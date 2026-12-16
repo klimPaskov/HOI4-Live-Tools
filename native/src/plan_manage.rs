@@ -2410,6 +2410,19 @@ pub(super) struct EditWait {
     pub need: HashMap<String, f64>,
 }
 
+/// Game hours before an order refused by a window over the screen is tried again.
+const TRANSIENT_RETRY_HOURS: GameHour = 6;
+
+/// A refusal that says nothing about the order itself: an open event, another order's panel or
+/// the shared input in use, or a window that did not answer its first step. It is gone within
+/// hours.
+fn transient_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "events_open" | "input_busy" | "ui_blocked" | "selection_lost" | "input_readback_failed"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn edit_stock_short(
     state: &mut State,
@@ -2594,12 +2607,22 @@ pub(super) fn edit_need(state: &State, now: GameHour) -> HashMap<String, f64> {
 /// The existing template nearest to a wanted layout, by the army experience the changes after
 /// it would cost (the tool's prices: 5 per battalion added or changed, 10 per support company
 /// added, 25 per column added): (name, cost). None without a readable template.
-pub(super) fn nearest_template(want: &Value, want_support: &[String], have: &[Value]) -> Option<(String, f64)> {
+pub(super) fn nearest_template(
+    want: &Value,
+    want_support: &[String],
+    have: &[Value],
+) -> Option<(String, f64)> {
     let cols = |v: &Value| -> Vec<Vec<String>> {
         v.as_array()
             .into_iter()
             .flatten()
-            .map(|c| c.as_array().into_iter().flatten().filter_map(|b| b.as_str().map(str::to_string)).collect())
+            .map(|c| {
+                c.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.as_str().map(str::to_string))
+                    .collect()
+            })
             .collect()
     };
     let w = cols(want);
@@ -2618,8 +2641,17 @@ pub(super) fn nearest_template(want: &Value, want_support: &[String], have: &[Va
                     }
                 }
             }
-            let hs: Vec<&str> = t["support"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            cost += 10.0 * want_support.iter().filter(|s| !hs.contains(&s.as_str())).count() as f64;
+            let hs: Vec<&str> = t["support"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            cost += 10.0
+                * want_support
+                    .iter()
+                    .filter(|s| !hs.contains(&s.as_str()))
+                    .count() as f64;
             Some((name, cost))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
@@ -2640,6 +2672,10 @@ fn templates_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // the fielded templates' improvement by army experience (computed layouts, plan_template_gain.rs)
+    if let Some(done) = super::plan_template_gain::step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
     let entries = list(plan, "templates");
     if entries.is_empty() {
         return Ok(None);
@@ -2658,6 +2694,14 @@ fn templates_step(
             };
             let key = format!("warprio:{name}");
             if name.is_empty() || state.skipped(now, "warprio", &name) {
+                continue;
+            }
+            // a template the game does not have yet has no priority to set (CAMP39: 46 priority
+            // edits refused template_unknown for a tank template never created): the create below
+            // comes first, its row is done once the game has it
+            let made = item_id(entry)
+                .map_or_else(|| format!("tpl:name:{name}"), |id| format!("tpl:id:{id}"));
+            if !state.done.contains_key(&made) {
                 continue;
             }
             let at_war = *war.get_or_insert_with(|| at_war(state, tools, plan, now));
@@ -2704,6 +2748,11 @@ fn templates_step(
     let mut army_xp: Option<Option<f64>> = None;
     let mut waits: Vec<String> = Vec::new();
     let mut refused = false;
+    // the templates the force design or a training row names are made first (the experience
+    // goes to what the plan trains), the plan's order kept within each group
+    let named = templates_named(plan);
+    let mut entries: Vec<&Value> = entries.iter().collect();
+    entries.sort_by_key(|e| !named.contains(text(&e["name"]).trim()));
     for entry in entries {
         let mut extra: Vec<String> = Vec::new();
         let name = text(&entry["name"]).trim().to_string();
@@ -2717,6 +2766,7 @@ fn templates_step(
         }
         if state.skipped(now, "tpl", &key) {
             refused = true;
+            waits.push(format!("{name}: rests after a refused or waiting attempt"));
             continue;
         }
         if when_holds(state, tools, &entry["when"], now) != Truth::True {
@@ -2755,9 +2805,13 @@ fn templates_step(
             if let Some(r) = columns(&entry["regiments"]) {
                 let want_support: Vec<String> = strings(entry, "support");
                 let read = tools.call("hoi4_template_get", &json!({})).ok();
-                match read.as_ref().and_then(|rd| nearest_template(&r, &want_support, list(rd, "templates"))) {
+                match read
+                    .as_ref()
+                    .and_then(|rd| nearest_template(&r, &want_support, list(rd, "templates")))
+                {
                     Some((near, cost)) => {
-                        let used = templates_in_use(plan).contains(&near) || state.done.contains_key(&format!("tplbusy:{near}"));
+                        let used = templates_in_use(plan).contains(&near)
+                            || state.done.contains_key(&format!("tplbusy:{near}"));
                         if used {
                             let full = create_cost(&r, want_support.len());
                             extra.push(format!("created at the full price ({full:.0} army experience): a duplicate of the nearest template {near}, which is in use, would have cost {cost:.0} (hoi4_template_duplicate is not built)"));
@@ -2767,7 +2821,8 @@ fn templates_step(
                             edit = Some(near);
                         }
                     }
-                    None => extra.push("no template read to make it from: created at the full price".into()),
+                    None => extra
+                        .push("no template read to make it from: created at the full price".into()),
                 }
             }
         }
@@ -2786,6 +2841,9 @@ fn templates_step(
             .cloned()
             .collect();
         if edit.is_none() && regiments.is_none() {
+            waits.push(format!(
+                "{name}: no regiments to create it from (rests 30 days)"
+            ));
             note(
                 state,
                 "templates",
@@ -2794,13 +2852,14 @@ fn templates_step(
             state.skip(now, "tpl", &key, 30 * DAY);
             continue;
         }
-        let need = entry["xp"]
-            .as_f64()
-            .or(variant_cost)
-            .unwrap_or_else(|| match (&regiments, edit) {
-                (Some(r), None) => create_cost(r, support.len()),
-                _ => 0.0,
-            });
+        let need =
+            entry["xp"]
+                .as_f64()
+                .or(variant_cost)
+                .unwrap_or_else(|| match (&regiments, edit) {
+                    (Some(r), None) => create_cost(r, support.len()),
+                    _ => 0.0,
+                });
         if need > 0.0 {
             if army_xp.is_none() {
                 army_xp = Some(
@@ -2913,7 +2972,13 @@ fn templates_step(
                     state.done.insert(format!("tplbusy:{near}"), now);
                 }
             }
-            let days = match super::plan_military::code(&why) {
+            let code = super::plan_military::code(&why);
+            // A window over the screen (an open event, another order's panel) refuses before any
+            // input: nothing about the template is wrong, so it is tried again within hours, not
+            // a week (LW-SEALION 1940: 5 of 5 edits refused events_open / a selection window and
+            // each one rested 7 days, so no template changed in the whole bed).
+            let days = match code {
+                _ if transient_refusal(code) => 0,
                 // short of army experience: the designer is not opened again for 30 game days
                 // (live 6 Dec 2026: t_fj at 67 of 120 opened it every round)
                 "insufficient_experience" => 30,
@@ -2925,15 +2990,43 @@ fn templates_step(
                 }
                 _ => 7,
             };
-            state.skip(now, "tpl", &key, days * DAY);
+            let rest = if days == 0 {
+                TRANSIENT_RETRY_HOURS
+            } else {
+                days * DAY
+            };
+            state.skip(now, "tpl", &key, rest);
         }
         if !extra.is_empty() {
             note(state, "templates", format!("{name}: {}", extra.join("; ")));
         }
         return Ok(Some(format!("template {verb} {name}: {ok} {why}")));
     }
+    // a template the force design or a training row names that no templates row makes
+    let rows: HashSet<String> = list(plan, "templates")
+        .iter()
+        .map(|e| text(&e["name"]).trim().to_string())
+        .collect();
+    let mut orphans: Vec<&String> = named.iter().filter(|n| !rows.contains(*n)).collect();
+    if !orphans.is_empty() {
+        if have.is_none() {
+            let read = tools.call("hoi4_division_templates", &json!({}))?;
+            have = Some(
+                list(&read, "templates")
+                    .iter()
+                    .map(|t| text(&t["template"]).to_string())
+                    .collect(),
+            );
+        }
+        orphans.retain(|n| have.as_ref().is_some_and(|h| !h.contains(*n)));
+        orphans.sort();
+        for n in orphans {
+            waits.push(format!("{n}: named by the force design or a training row, the game lacks it and no templates row makes it"));
+        }
+    }
     if !waits.is_empty() {
         note(state, "templates", waits.join("; "));
+        template_wait_records(state, now, &waits);
     }
     // everything done: weekly; an entry waiting (when, XP, a refusal's timer): daily
     let pending = refused || !waits.is_empty();
@@ -2965,6 +3058,35 @@ fn occupation_ladder(read: &Value) -> Vec<String> {
 
 /// The template names the plan's own steps still use: training entries and `templates[]`
 /// names and bases. Cleanup never deletes or renames one of them.
+/// The templates the plan trains: its `force_design.land` rows and its training rows.
+fn templates_named(plan: &Value) -> HashSet<String> {
+    let training: Vec<&Value> = match &plan["training"] {
+        entry @ Value::Object(_) => vec![entry],
+        Value::Array(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    training
+        .into_iter()
+        .chain(list(&plan["force_design"], "land").iter())
+        .map(|t| text(&t["template"]).trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// Each reason a plan template waits, as a hold row of the decision record (pool:templates), so
+/// a template never attempted shows why in the game record, not only in the step's note.
+fn template_wait_records(state: &State, now: GameHour, waits: &[String]) {
+    let rows: Vec<Value> = waits
+        .iter()
+        .map(|w| {
+            let (name, why) = w.split_once(": ").unwrap_or((w.as_str(), ""));
+            json!({"v": 1, "hour": now, "by": "pool:templates", "kind": "hold",
+                   "chose": {"id": name}, "why": why})
+        })
+        .collect();
+    crate::owners::append_records(state.issues.run_dir(), &rows);
+}
+
 fn templates_in_use(plan: &Value) -> HashSet<String> {
     let training: Vec<&Value> = match &plan["training"] {
         entry @ Value::Object(_) => vec![entry],
@@ -3391,7 +3513,10 @@ fn peace_rank(rows: &[Value]) -> Vec<i64> {
             .then(b.2.total_cmp(&a.2))
             .then(i.cmp(j))
     });
-    ranked.into_iter().filter_map(|(_, r)| r["state_id"].as_i64()).collect()
+    ranked
+        .into_iter()
+        .filter_map(|(_, r)| r["state_id"].as_i64())
+        .collect()
 }
 
 /// The conference's result in plain words for the panel and the narrator (seat 294), e.g.
@@ -5964,7 +6089,10 @@ fn fuel_rule(
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
     // the trade judgement buys oil for a low fuel ratio itself
-    if *m == json!(false) || off(plan, "fuel") || trade_judged(plan) || state.skipped(now, "mfuel", "x")
+    if *m == json!(false)
+        || off(plan, "fuel")
+        || trade_judged(plan)
+        || state.skipped(now, "mfuel", "x")
     {
         return Ok(None);
     }
@@ -8865,7 +8993,10 @@ fn offered_in_order(
         .filter(|h| !h.is_empty())
         // the seat's own holder stays an option (keeping it is the order's choice)
         .filter(|h| {
-            Some(*h) != options["current"].as_str().or(options["current"]["idea"].as_str())
+            Some(*h)
+                != options["current"]
+                    .as_str()
+                    .or(options["current"]["idea"].as_str())
         })
         .collect();
     let rows: Vec<&Value> = list(options, "options")
@@ -9024,7 +9155,10 @@ fn memo_of(
 fn politics_listed(state: &mut State, category: &str, read: &Value, now: GameHour) {
     for o in list(read, "options") {
         if !o["effects"].is_null() {
-            state.manage.pp_effects.insert(text(&o["idea"]).to_string(), o["effects"].clone());
+            state
+                .manage
+                .pp_effects
+                .insert(text(&o["idea"]).to_string(), o["effects"].clone());
         }
     }
     let Some(seats) = read["slots"].as_array() else {
@@ -9817,32 +9951,52 @@ pub(super) fn politics_reserve_valued(
         // Schacht) out of the standing policy for the whole war (cmps1, 27 Nov 2026: 480-800
         // political power banked, "saved for the next buy").
         if let Some(pp) = state.pol_pp_at_fail.get(&key).filter(|pp| **pp >= cost) {
-            lines.push(format!("{idea} not held (refused at {pp:.0} power: not for power)"));
+            lines.push(format!(
+                "{idea} not held (refused at {pp:.0} power: not for power)"
+            ));
             continue;
         }
         if state.skipped(now, "pol", &key) && !short_of_power {
-            let left = state.bad.get(&skip_key("pol", &key)).map_or(0, |until| until.saturating_sub(now) / DAY);
-            lines.push(format!("{idea} not held (refused, tried again in {left} days)"));
+            let left = state
+                .bad
+                .get(&skip_key("pol", &key))
+                .map_or(0, |until| until.saturating_sub(now) / DAY);
+            lines.push(format!(
+                "{idea} not held (refused, tried again in {left} days)"
+            ));
             continue;
         }
         match when_holds(state, tools, &pick["when"], now) {
             Truth::True => {
-                if let Some(lease) = lease.filter(|_| !state.manage.pp_effects.contains_key(&idea)) {
+                if let Some(lease) = lease.filter(|_| !state.manage.pp_effects.contains_key(&idea))
+                {
                     let category = text(&pick["category"]).to_string();
                     let args = json!({"category": category, "slot": pick["slot"].as_u64().unwrap_or(0),
                         "slots_only": true, "ideas": [idea], "lease_token": lease});
                     match tools.call("hoi4_politics_options", &args) {
-                        Ok(read) if list(&read, "options").iter().any(|o| text(&o["idea"]) == idea && !o["effects"].is_null()) => {
+                        Ok(read)
+                            if list(&read, "options")
+                                .iter()
+                                .any(|o| text(&o["idea"]) == idea && !o["effects"].is_null()) =>
+                        {
                             politics_listed(state, &category, &read, now);
                         }
-                        Ok(_) => read_failed = Some(format!("hoi4_politics_options {category} listed no effects for {idea}")),
-                        Err(e) => read_failed = Some(format!("hoi4_politics_options {category} for {idea}: {e}")),
+                        Ok(_) => {
+                            read_failed = Some(format!(
+                                "hoi4_politics_options {category} listed no effects for {idea}"
+                            ))
+                        }
+                        Err(e) => {
+                            read_failed =
+                                Some(format!("hoi4_politics_options {category} for {idea}: {e}"))
+                        }
                     }
                 }
                 if valued && !state.manage.pp_value.contains_key(&idea) {
                     if let Some(effects) = state.manage.pp_effects.get(&idea).cloned() {
                         let ctx = ctx.get_or_insert_with(|| {
-                            let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
+                            let economy =
+                                tools.call("hoi4_economy", &json!({})).unwrap_or_default();
                             crate::pick_value::Ctx::from_reads(&economy, None, plan)
                         });
                         match crate::pick_value::value(&effects, ctx, plan) {
@@ -9869,7 +10023,11 @@ pub(super) fn politics_reserve_valued(
             pb.total_cmp(&pa).then(a.0.cmp(&b.0))
         });
     }
-    let order = if by_value { "best value per power" } else { "the plan's order: a pick in line is not valued yet" };
+    let order = if by_value {
+        "best value per power"
+    } else {
+        "the plan's order: a pick in line is not valued yet"
+    };
     // payable now and not bought within the grace: its lane does not buy it, so it holds nothing
     // back and the next one is in line (t1939n, 27 Nov 2026: 975 of 1123 power held for months for
     // picks no lane bought: laws already in force, advisers the lane never reached)
@@ -9881,9 +10039,16 @@ pub(super) fn politics_reserve_valued(
         }
         let payable = when_holds(state, tools, &json!(format!("pp >= {cost}")), now) == Truth::True;
         if payable {
-            let since = *state.manage.pol_payable_since.entry(key.clone()).or_insert(now);
+            let since = *state
+                .manage
+                .pol_payable_since
+                .entry(key.clone())
+                .or_insert(now);
             if now.saturating_sub(since) > super::plan_xp::HOLD_GRACE {
-                lines.push(format!("{idea} not held (payable for {} days and not bought)", now.saturating_sub(since) / DAY));
+                lines.push(format!(
+                    "{idea} not held (payable for {} days and not bought)",
+                    now.saturating_sub(since) / DAY
+                ));
                 continue;
             }
         } else {
@@ -9892,13 +10057,26 @@ pub(super) fn politics_reserve_valued(
         next = Some((key.clone(), idea.clone(), *cost, *v));
     }
     let worth = |v: Option<f64>, cost: f64| {
-        v.map_or_else(|| "not valued".to_string(), |v| format!("worth {v:+.1}, {:.3} a power", v / cost.max(1.0)))
+        v.map_or_else(
+            || "not valued".to_string(),
+            |v| format!("worth {v:+.1}, {:.3} a power", v / cost.max(1.0)),
+        )
     };
     if let Some((_, nidea, ncost, nv)) = &next {
-        lines.push(format!("{nidea} holds {ncost} (next in line by {order}; {})", worth(*nv, *ncost)));
+        lines.push(format!(
+            "{nidea} holds {ncost} (next in line by {order}; {})",
+            worth(*nv, *ncost)
+        ));
         for (_, _, idea, cost, v) in &due {
-            if idea != nidea && !lines.iter().any(|l| l.starts_with(&format!("{idea} not held"))) {
-                lines.push(format!("{idea} waits after {nidea} ({cost} power, {})", worth(*v, *cost)));
+            if idea != nidea
+                && !lines
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{idea} not held")))
+            {
+                lines.push(format!(
+                    "{idea} waits after {nidea} ({cost} power, {})",
+                    worth(*v, *cost)
+                ));
             }
         }
     }
@@ -10656,7 +10834,8 @@ fn overdrawn_rule(
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
     // An army on an objective strike is one order: taking divisions out of it undoes the strike.
-    if *m == json!(false) || off(plan, "overdrawn") || super::plan_strike::owns_armies(state, plan) {
+    if *m == json!(false) || off(plan, "overdrawn") || super::plan_strike::owns_armies(state, plan)
+    {
         return Ok(None);
     }
     // A defender in its hold stands and entrenches: splitting stacks into new armies sent to
@@ -15227,11 +15406,24 @@ mod tests {
             let tools = fake(vec![]);
             let mut state = State::default();
             let _ = rule(&mut state, &tools, &json!({}), "l", START);
-            assert!(!tools.calls.borrow().is_empty(), "{name}: a silent plan reads the game");
+            assert!(
+                !tools.calls.borrow().is_empty(),
+                "{name}: a silent plan reads the game"
+            );
             let tools = fake(vec![]);
             let mut state = State::default();
-            let _ = rule(&mut state, &tools, &json!({"manage": false, "auto_import": false}), "l", START);
-            assert!(tools.calls.borrow().is_empty(), "{name}: false turns it off: {:?}", tools.calls.borrow());
+            let _ = rule(
+                &mut state,
+                &tools,
+                &json!({"manage": false, "auto_import": false}),
+                "l",
+                START,
+            );
+            assert!(
+                tools.calls.borrow().is_empty(),
+                "{name}: false turns it off: {:?}",
+                tools.calls.borrow()
+            );
         }
     }
 
@@ -15243,34 +15435,81 @@ mod tests {
         let plan = json!({"politics": [
             {"id": "a", "category": "government", "slot": 5, "idea": "law_a", "cost": 150},
             {"id": "b", "category": "government", "slot": 6, "idea": "law_b", "cost": 100}]});
-        let tools = fake(vec![
-            ("hoi4_economy", json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
-                "factory_trigger_count": {"civilian": 30, "military": 20}})),
-        ]);
+        let tools = fake(vec![(
+            "hoi4_economy",
+            json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
+                "factory_trigger_count": {"civilian": 30, "military": 20}}),
+        )]);
         let mut state = State::default();
         let effects = json!({"parts": [{"modifiers": {"production_speed_buildings_factor": 0.1}, "days": null}], "once": {}, "unread": []});
-        politics_listed(&mut state, "government", &json!({"options": [{"idea": "law_a", "effects": effects}]}), START);
+        politics_listed(
+            &mut state,
+            "government",
+            &json!({"options": [{"idea": "law_a", "effects": effects}]}),
+            START,
+        );
         // law_b unread: read in this hour without a window; the read does not answer here
         let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
         // one pick unvalued: the plan's order is the prior, the reserve is its first pick alone
         assert_eq!(r.pp, 150.0, "{:?}", r.lines);
         assert_eq!(r.value, None, "law_b unread");
-        assert!(r.read_failed.as_deref().is_some_and(|f| f.contains("law_b")), "{:?}", r.read_failed);
-        let asked = tools.calls.borrow().iter().filter(|(n, a)| n == "hoi4_politics_options" && a["ideas"] == json!(["law_b"]) && a["slots_only"] == json!(true)).count();
+        assert!(
+            r.read_failed
+                .as_deref()
+                .is_some_and(|f| f.contains("law_b")),
+            "{:?}",
+            r.read_failed
+        );
+        let asked = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| {
+                n == "hoi4_politics_options"
+                    && a["ideas"] == json!(["law_b"])
+                    && a["slots_only"] == json!(true)
+            })
+            .count();
         assert_eq!(asked, 1, "law_a was listed, only law_b is read");
         // the read answers: both priced
         let tools = fake(vec![
-            ("hoi4_economy", json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
-                "factory_trigger_count": {"civilian": 30, "military": 20}})),
-            ("hoi4_politics_options", json!({"slots_only": true, "slots": [], "options": [{"idea": "law_b", "effects": effects}]})),
+            (
+                "hoi4_economy",
+                json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
+                "factory_trigger_count": {"civilian": 30, "military": 20}}),
+            ),
+            (
+                "hoi4_politics_options",
+                json!({"slots_only": true, "slots": [], "options": [{"idea": "law_b", "effects": effects}]}),
+            ),
         ]);
         let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
-        assert!(r.value.is_some_and(|v| v > 0.0) && r.read_failed.is_none(), "{:?} {:?}", r.value, r.read_failed);
+        assert!(
+            r.value.is_some_and(|v| v > 0.0) && r.read_failed.is_none(),
+            "{:?} {:?}",
+            r.value,
+            r.read_failed
+        );
         // the same effects for less power: law_b is next in line and holds its cost alone
         assert_eq!(r.pp, 100.0, "{:?}", r.lines);
-        assert!(r.lines.iter().any(|l| l.starts_with("law_b holds 100 (next in line by best value per power")), "{:?}", r.lines);
-        assert!(r.lines.iter().any(|l| l.starts_with("law_a waits after law_b")), "{:?}", r.lines);
-        assert_eq!(politics_reserve_valued(&mut state, &tools, &plan, START, None).value, None);
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.starts_with("law_b holds 100 (next in line by best value per power")),
+            "{:?}",
+            r.lines
+        );
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.starts_with("law_a waits after law_b")),
+            "{:?}",
+            r.lines
+        );
+        assert_eq!(
+            politics_reserve_valued(&mut state, &tools, &plan, START, None).value,
+            None
+        );
     }
 
     #[test]
@@ -16638,6 +16877,81 @@ mod tests {
         assert_eq!(actions(&tools).len(), 2);
     }
 
+    /// CAMP39 (1939-40): the plan's tank template (named by the force design and a training row)
+    /// never existed: 46 war-priority edits went to it and failed template_unknown, and why its
+    /// create waited was only in the step's note. Now the priority waits for the template, the
+    /// named templates go first, and every wait (experience, a named template no row makes) is a
+    /// hold row of the decision record.
+    #[test]
+    fn a_missing_plan_template_is_created_first_or_its_wait_is_recorded() {
+        let tools = fake(vec![
+            (
+                "hoi4_wars",
+                json!({"wars": {"validated": true, "at_war": true, "enemies": ["POL"]}}),
+            ),
+            (
+                "hoi4_division_templates",
+                json!({"templates": [{"template": "Inf"}]}),
+            ),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 5.0}}}),
+            ),
+        ]);
+        let plan = json!({"war": {"enemies": ["POL"]},
+            "force_design": {"land": [{"template": "Pz", "count": 10, "ready": "1939.9.1"}]},
+            "training": [{"template": "Ghost", "queue": 2}],
+            "templates": [
+                {"id": "g", "name": "Garrison", "role": "garrison", "xp": 10, "regiments": [["infantry", "infantry"]]},
+                {"id": "pz", "name": "Pz", "role": "armour", "xp": 10, "regiments": [["medium_armor", "medium_armor"]]}]});
+        let dir = std::env::temp_dir().join(format!("tplwait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        assert_eq!(
+            templates_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(
+            !actions(&tools).iter().any(|a| a.0 == "hoi4_template_edit"),
+            "no priority for a template the game lacks"
+        );
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap_or_default();
+        let rows: Vec<Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        assert!(
+            rows.iter().any(|r| r["by"] == json!("pool:templates")
+                && r["chose"]["id"] == json!("Pz")
+                && r["why"]
+                    .as_str()
+                    .is_some_and(|w| w.contains("army XP 5 < 10"))),
+            "the named template waits first and says why: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r["chose"]["id"] == json!("Ghost")
+                && r["why"]
+                    .as_str()
+                    .is_some_and(|w| w.contains("no templates row makes it"))),
+            "{rows:?}"
+        );
+        // with the experience the named template is created at once, before the garrison
+        tools.replies.borrow_mut().insert(
+            "hoi4_doctrines".into(),
+            json!({"experience": {"army": {"value": 50.0}}}),
+        );
+        let later = START + 2 * DAY;
+        let out = templates_step(&mut state, &tools, &plan, "l", later).unwrap();
+        assert!(
+            out.as_deref()
+                .is_some_and(|o| o.starts_with("template create Pz")),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn at_war_strike_templates_go_elite_and_garrisons_reserve_and_peace_restores_them() {
         let tools = fake(vec![(
@@ -16724,16 +17038,17 @@ mod tests {
         // * 10 = 70 > 30: waits (from scratch it would be 95)
         assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
         assert!(actions(&tools).is_empty());
-        assert!(state.manage.notes["templates"].contains("army XP 30 < 70"), "{}", state.manage.notes["templates"]);
+        assert!(
+            state.manage.notes["templates"].contains("army XP 30 < 70"),
+            "{}",
+            state.manage.notes["templates"]
+        );
         tools.replies.borrow_mut().insert(
             "hoi4_doctrines".into(),
             json!({"experience": {"army": {"value": 120.0}}}),
         );
         let out = step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
-        assert_eq!(
-            out.as_deref(),
-            Some("template edit Alpini: true Verified")
-        );
+        assert_eq!(out.as_deref(), Some("template edit Alpini: true Verified"));
         let sent = actions(&tools);
         assert_eq!(sent[0].0, "hoi4_template_edit");
         assert_eq!(sent[0].1["template"], "Infantry Division");
@@ -16833,34 +17148,58 @@ mod tests {
     /// built the row is created at the full price as before (a wait on a missing tool would
     /// never make it), and the note says what a duplicate would have cost.
     #[test]
-    fn a_template_is_a_variant_of_the_nearest_and_a_used_nearest_is_created_without_a_duplicate_tool() {
+    fn a_template_is_a_variant_of_the_nearest_and_a_used_nearest_is_created_without_a_duplicate_tool(
+    ) {
         let have = json!([
             {"template": "Kav", "support": [], "columns": [["cavalry", "cavalry"]]},
             {"template": "Inf", "support": ["engineer"], "columns": [["infantry", "infantry", "infantry"], ["infantry", "infantry"]]}]);
-        let want = json!([["infantry", "infantry", "infantry"], ["infantry", "infantry", "artillery_brigade"]]);
+        let want = json!([
+            ["infantry", "infantry", "infantry"],
+            ["infantry", "infantry", "artillery_brigade"]
+        ]);
         let near = nearest_template(&want, &["engineer".to_string()], have.as_array().unwrap());
         assert_eq!(near, Some(("Inf".to_string(), 5.0)));
         let tools = fake(vec![
-            ("hoi4_division_templates", templates_read(&[("Inf", 0), ("Kav", 0)])),
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Inf", 0), ("Kav", 0)]),
+            ),
             ("hoi4_template_get", json!({"templates": have})),
-            ("hoi4_doctrines", json!({"experience": {"army": {"value": 100.0}}})),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 100.0}}}),
+            ),
         ]);
         // the plan trains Inf itself: it is not changed into the new template
         let plan = json!({"training": {"template": "Inf"},
             "templates": [{"id": "t_art", "name": "Inf-Art", "regiments": want, "support": ["engineer"]}]});
         let mut state = State::default();
         let out = step(&mut state, &tools, &plan, "l", START).unwrap();
-        assert_eq!(out.as_deref(), Some("template create Inf-Art: true Verified"));
+        assert_eq!(
+            out.as_deref(),
+            Some("template create Inf-Art: true Verified")
+        );
         let sent = actions(&tools);
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0].0, "hoi4_template_create");
         let note = &state.manage.notes["templates"];
-        assert!(note.contains("a duplicate of the nearest template Inf, which is in use, would have cost 5"), "{note}");
+        assert!(
+            note.contains(
+                "a duplicate of the nearest template Inf, which is in use, would have cost 5"
+            ),
+            "{note}"
+        );
         // a nearest nobody uses is changed into the new template (the difference only)
         let tools = fake(vec![
-            ("hoi4_division_templates", templates_read(&[("Inf", 0), ("Kav", 0)])),
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Inf", 0), ("Kav", 0)]),
+            ),
             ("hoi4_template_get", json!({"templates": have})),
-            ("hoi4_doctrines", json!({"experience": {"army": {"value": 100.0}}})),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 100.0}}}),
+            ),
         ]);
         let free = json!({"templates": [{"id": "t_art", "name": "Inf-Art", "regiments": want, "support": ["engineer"]}]});
         let mut state = State::default();
@@ -16934,7 +17273,8 @@ mod tests {
     /// through an occupied state first.
     #[test]
     fn the_occupation_law_goes_through_an_occupied_state_before_an_owned_one() {
-        let row = |id: i64, role: &str, r: f64| json!({"state_id": id, "role": role, "resistance": r});
+        let row =
+            |id: i64, role: &str, r: f64| json!({"state_id": id, "role": role, "resistance": r});
         let rows = [
             row(7, "owned_non_core_or_resisting", 40.0),
             row(16, "occupied_by_player", 28.0),
@@ -17655,7 +17995,8 @@ mod tests {
         // an idea another seat of the category holds is no option here; this seat's own holder is
         let mut held = options.clone();
         held["current"] = json!("cheap_nothing");
-        held["slots"] = json!([{"slot": 0, "current": "builder"}, {"slot": 1, "current": "cheap_nothing"}]);
+        held["slots"] =
+            json!([{"slot": 0, "current": "builder"}, {"slot": 1, "current": "cheap_nothing"}]);
         let names: Vec<String> = offered_in_order(&held, false, &mut ctx, &tools, &json!({}))
             .into_iter()
             .map(|(i, _)| i)
@@ -19476,24 +19817,45 @@ mod tests {
     fn with_no_manage_object_the_games_unused_reserve_alert_founds_a_wing_after_three_days() {
         let tools = fake(vec![
             ("hoi4_air", air_read()),
-            ("hoi4_stockpile", json!({"equipment": [{"archetype": "small_plane_cas_airframe",
-                "variants": [{"type": "small_plane_cas_airframe_0", "design_id": 7, "amount": 90.0}]}]})),
-            ("hoi4_designs", json!({"designs": [{"id": 7, "name": "Hs 123"}]})),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [{"archetype": "small_plane_cas_airframe",
+                "variants": [{"type": "small_plane_cas_airframe_0", "design_id": 7, "amount": 90.0}]}]}),
+            ),
+            (
+                "hoi4_designs",
+                json!({"designs": [{"id": 7, "name": "Hs 123"}]}),
+            ),
         ]);
         let plan = json!({});
         let mut state = State::default();
-        state.manage.alert_since.insert("air_reserve_unused".into(), START);
-        assert_eq!(air_reserve_step(&mut state, &tools, &plan, "l", START).unwrap(), None);
+        state
+            .manage
+            .alert_since
+            .insert("air_reserve_unused".into(), START);
+        assert_eq!(
+            air_reserve_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
         state.manage.stockpile = None;
-        assert_eq!(air_reserve_step(&mut state, &tools, &plan, "l", START + DAY).unwrap(), None);
+        assert_eq!(
+            air_reserve_step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
+            None
+        );
         state.manage.stockpile = None;
         let out = air_reserve_step(&mut state, &tools, &plan, "l", START + 3 * DAY).unwrap();
         assert!(out.is_some_and(|o| o.starts_with("air reserve: new wing of Hs 123")));
         // manage.off air_reserve stays the plan's choice
         let plan = json!({"manage": {"off": ["air_reserve"]}});
         let mut state = State::default();
-        state.manage.alert_since.insert("air_reserve_unused".into(), START);
-        assert_eq!(air_reserve_step(&mut state, &tools, &plan, "l", START + 9 * DAY).unwrap(), None);
+        state
+            .manage
+            .alert_since
+            .insert("air_reserve_unused".into(), START);
+        assert_eq!(
+            air_reserve_step(&mut state, &tools, &plan, "l", START + 9 * DAY).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -20409,7 +20771,8 @@ mod tests {
         );
         let line = &state.manage.notes["politics_auto"];
         assert!(
-            line.contains("plan reserve 150: ") && line.contains("war_economy holds 150 (next in line"),
+            line.contains("plan reserve 150: ")
+                && line.contains("war_economy holds 150 (next in line"),
             "{line}"
         );
         assert!(
@@ -20963,7 +21326,8 @@ mod tests {
         // seat 2 holds Beck and does not offer X; vacant seat 5 does: the entry buys X there.
         // Seat 2's own read stands: our own buy elsewhere does not list it again each day.
         let seat = |n: i64| format!("hoi4_politics_options military_staff:{n}");
-        let slots = |five: Value| json!([{"slot": 2, "current": "Beck"}, {"slot": 5, "current": five}]);
+        let slots =
+            |five: Value| json!([{"slot": 2, "current": "Beck"}, {"slot": 5, "current": five}]);
         let tools = fake(vec![("hoi4_economy", pp(160.0))]);
         tools.replies.borrow_mut().extend([
             (
@@ -20982,7 +21346,10 @@ mod tests {
         let mut state = State::default();
         state.inputs_changed();
         politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
-        let bought: Vec<Value> = actions(&tools).iter().map(|(_, a)| a["slot"].clone()).collect();
+        let bought: Vec<Value> = actions(&tools)
+            .iter()
+            .map(|(_, a)| a["slot"].clone())
+            .collect();
         assert_eq!(bought, vec![json!(5)]);
         // the game took it: seat 5 holds X from now on
         for n in [2, 5] {

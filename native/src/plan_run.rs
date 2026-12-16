@@ -400,7 +400,9 @@ mod plan_formations;
 #[path = "plan_manage.rs"]
 mod plan_manage;
 /// The dockyard decision the core's dockyards lane shares with the tick's dockyard rule.
-pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered};
+pub(crate) use plan_manage::{
+    dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered,
+};
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
 pub(crate) mod plan_military;
@@ -479,6 +481,8 @@ mod plan_speed;
 mod plan_refusal;
 pub use plan_speed::note_agent_speed;
 // One spending order per experience pool (plan key `xp_budget`).
+#[path = "plan_template_gain.rs"]
+mod plan_template_gain;
 #[path = "plan_xp.rs"]
 mod plan_xp;
 // Idle sinks spent by the evaluators' ranking unless the plan saves with a date (`idle_sinks`).
@@ -866,9 +870,18 @@ thread_local! {
 
 /// One row a game day under the hosted core: the tick lanes the ownership table switched off,
 /// each with its owner and what it did that the owner does not do yet (stderr and the feed).
-fn ownership_day_row(state: &mut State, plan: &Value, facts: crate::ownership::Facts, now: GameHour) {
+fn ownership_day_row(
+    state: &mut State,
+    plan: &Value,
+    facts: crate::ownership::Facts,
+    now: GameHour,
+) {
     let key = "ownership:day";
-    if state.done.get(key).is_some_and(|t| now.saturating_sub(*t) < DAY) {
+    if state
+        .done
+        .get(key)
+        .is_some_and(|t| now.saturating_sub(*t) < DAY)
+    {
         return;
     }
     state.done.insert(key.to_string(), now);
@@ -1077,7 +1090,10 @@ impl Tools for TickReads<'_> {
             // orders (never mid-order: orders are not cut here) to a core input order waiting
             if crate::tick_cadence::in_cadence() && crate::tick_cadence::core_input_waiting() {
                 TICK_CUT.with(|c| c.set(true));
-                return Err(Error::new("tick_budget", "the tick yields to a core input order waiting"));
+                return Err(Error::new(
+                    "tick_budget",
+                    "the tick yields to a core input order waiting",
+                ));
             }
             let due = self
                 .clock_at
@@ -1131,7 +1147,10 @@ impl Tools for TickReads<'_> {
         // owed the input and reads it in its input turn
         if in_command_round() && args.get("lease_token").is_some() && !budget_exempt(name) {
             COMMAND_PANEL_READS.with(|c| c.set(c.get() + 1));
-            return Err(Error::new("tick_budget", "the command round reads no panel: the lane's input turn reads it"));
+            return Err(Error::new(
+                "tick_budget",
+                "the command round reads no panel: the lane's input turn reads it",
+            ));
         }
         if args.get("lease_token").is_some() || TICK_UNSHARED_READS.contains(&name) {
             return self.inner.call(name, args);
@@ -1147,7 +1166,9 @@ impl Tools for TickReads<'_> {
         if let Some(p) = self.picture_read(name, args, hour) {
             PICTURE_READS.with(|c| c.set(c.get() + 1));
             let body = p.body.as_ref().clone();
-            self.seen.borrow_mut().insert(key, (Some(p.hour), body.clone()));
+            self.seen
+                .borrow_mut()
+                .insert(key, (Some(p.hour), body.clone()));
             return Ok(body);
         }
         // made again in this tick: this tick read it from the game already (a read carried from
@@ -1189,7 +1210,12 @@ impl TickReads<'_> {
         if !read_shared(Some(p.hour), hour) {
             return None;
         }
-        if self.stale_at.borrow().get(name).is_some_and(|t| p.built <= *t) {
+        if self
+            .stale_at
+            .borrow()
+            .get(name)
+            .is_some_and(|t| p.built <= *t)
+        {
             return None;
         }
         Some(p)
@@ -2133,7 +2159,12 @@ fn close_turn(
 /// Codes that mean an order never reached the game's own check: the input was taken, an event
 /// covered the screen, or the read-back of a mouse order failed. A turn ending on one of them is
 /// blocked, not done.
-const BLOCK_CODES: [&str; 4] = ["input_busy", "events_open", "event_open", "input_readback_failed"];
+const BLOCK_CODES: [&str; 4] = [
+    "input_busy",
+    "events_open",
+    "event_open",
+    "input_readback_failed",
+];
 
 /// The block a lane's turn ended on (the last order's answer code), None when it was not blocked.
 fn turn_block(state: &State) -> Option<String> {
@@ -2169,7 +2200,10 @@ fn turn_counted(
     if code.starts_with("event") {
         state.sched.events_blocked = true;
     }
-    trace_lanes(now, &format!("{name} blocked: {code}; the turn does not count"));
+    trace_lanes(
+        now,
+        &format!("{name} blocked: {code}; the turn does not count"),
+    );
     Some(code)
 }
 
@@ -3582,7 +3616,10 @@ impl State {
         // the daily governor's decision loop is retired: the executor decides every lane itself
         // (its UI-route modules stay in use by the typed tools); no order of the run reaches it
         if RETIRED_TOOLS.contains(&name) {
-            return Ok((false, format!("retired_loop: {name} is not run by the executor")));
+            return Ok((
+                false,
+                format!("retired_loop: {name} is not run by the executor"),
+            ));
         }
         let began = Wall::now();
         // `act` judged the fence itself, at the game's read hour (see `Metered`)
@@ -3637,12 +3674,22 @@ impl State {
         if crate::ownership::family_of(name).is_some_and(|f| f.name == "army") {
             return None;
         }
-        let lane = if self.sched.cur_lane.is_empty() { "war" } else { self.sched.cur_lane };
+        let lane = if self.sched.cur_lane.is_empty() {
+            "war"
+        } else {
+            self.sched.cur_lane
+        };
         let checked = crate::ownership::check(&format!("tick:{lane}"), name, facts);
         // a delegate's order goes out under its owner's name: one row a game day per lane and tool
-        if let Some(d) = crate::ownership::delegate_of(lane, facts).filter(|d| checked.is_ok() && d.sends.contains(&name)) {
+        if let Some(d) = crate::ownership::delegate_of(lane, facts)
+            .filter(|d| checked.is_ok() && d.sends.contains(&name))
+        {
             let told = format!("owndel:{lane}:{name}");
-            if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {
+            if self
+                .done
+                .get(&told)
+                .is_none_or(|t| self.clock.saturating_sub(*t) >= DAY)
+            {
                 self.done.insert(told, self.clock);
                 let row = json!({"kind": "ownership_delegate", "owner": d.owner, "executed_by": format!("tick:{lane}"),
                     "tool": name, "step": tag, "hour": self.clock});
@@ -3654,7 +3701,11 @@ impl State {
         let mut row = checked.err()?;
         let why = format!("ownership_violation: {}", row["why"].as_str().unwrap_or(""));
         let told = format!("ownblk:{lane}:{name}");
-        if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {
+        if self
+            .done
+            .get(&told)
+            .is_none_or(|t| self.clock.saturating_sub(*t) >= DAY)
+        {
             self.done.insert(told, self.clock);
             row["step"] = json!(tag);
             row["hour"] = json!(self.clock);
@@ -3670,12 +3721,20 @@ impl State {
         if !units_hosted || !(UNITS_LANE_ORDERS.contains(&name) || at_war_exercise) {
             return None;
         }
-        let lane = if self.sched.cur_lane.is_empty() { "war" } else { self.sched.cur_lane };
+        let lane = if self.sched.cur_lane.is_empty() {
+            "war"
+        } else {
+            self.sched.cur_lane
+        };
         let why = format!(
             "tick_army_order_blocked: {name} from the tick's {lane} lane (step tag {tag}) is not sent: the core's units lane owns the armies' fronts, plans, moves and groups"
         );
         let told = format!("armyblk:{lane}:{name}");
-        if self.done.get(&told).is_none_or(|t| self.clock.saturating_sub(*t) >= DAY) {
+        if self
+            .done
+            .get(&told)
+            .is_none_or(|t| self.clock.saturating_sub(*t) >= DAY)
+        {
             self.done.insert(told, self.clock);
             let mut shown = args.clone();
             if let Some(o) = shown.as_object_mut() {
@@ -5739,7 +5798,11 @@ fn lanes_turns(
         }
     }
     // a lane owed the input past the fairness's promise, when this tick's input is still free
-    if many && !picked_input && input_calls() == inputs_before && plan["scheduler"]["owed_first"] != json!(false) {
+    if many
+        && !picked_input
+        && input_calls() == inputs_before
+        && plan["scheduler"]["owed_first"] != json!(false)
+    {
         let round = Wall::now();
         if let Some(line) = owed_turn(state, tools, plan, lease, now)? {
             lines.push(line);
@@ -6036,7 +6099,12 @@ pub fn lane_turns_today(state: &State, now: GameHour) -> Value {
         .sched
         .owed
         .iter()
-        .map(|(k, (at, what))| (*k, json!({"since": hour_ymd(*at), "hours": now.saturating_sub(*at), "waits": what})))
+        .map(|(k, (at, what))| {
+            (
+                *k,
+                json!({"since": hour_ymd(*at), "hours": now.saturating_sub(*at), "waits": what}),
+            )
+        })
         .collect();
     json!({"day": hour_ymd(day), "turns": turns, "owed_input": owed})
 }
@@ -6069,7 +6137,11 @@ fn command_urgency(
     if let Some((at, _)) = owed.get(key) {
         return (1, *at);
     }
-    let last = turns.get(key).or(cmd_hour.get(key)).copied().unwrap_or(GameHour::MIN);
+    let last = turns
+        .get(key)
+        .or(cmd_hour.get(key))
+        .copied()
+        .unwrap_or(GameHour::MIN);
     (2, last)
 }
 
@@ -6117,7 +6189,13 @@ fn command_round(
     let mut seen = HashSet::new();
     order.retain(|(_, key, _)| seen.insert(*key));
     order.sort_by_key(|(_, key, _)| {
-        command_urgency(key, &state.sched.turns, &state.sched.cmd_hour, &state.sched.due_fresh, &state.sched.owed)
+        command_urgency(
+            key,
+            &state.sched.turns,
+            &state.sched.cmd_hour,
+            &state.sched.due_fresh,
+            &state.sched.owed,
+        )
     });
     for (name, key, step) in order {
         if started.elapsed() >= TICK_BUDGET || state.sched.events_blocked {
@@ -6179,8 +6257,16 @@ fn command_round(
                     None => state.sched.turns.remove(name),
                 };
             }
-            let what = if panel { "a read through a panel" } else { "an order by the input" };
-            state.sched.owed.entry(key).or_insert((now, what.to_string()));
+            let what = if panel {
+                "a read through a panel"
+            } else {
+                "an order by the input"
+            };
+            state
+                .sched
+                .owed
+                .entry(key)
+                .or_insert((now, what.to_string()));
             trace_lanes(now, &format!("command {key} owed the input ({what})"));
             continue;
         }
@@ -6216,13 +6302,21 @@ fn lane_dated_rows<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
     fn walk<'a>(v: &'a Value, by_when: bool, out: &mut Vec<&'a Value>) {
         match v {
             Value::Object(o) => {
-                if o.contains_key("expect") || o.contains_key("latest") || o.contains_key("war_day") {
+                if o.contains_key("expect") || o.contains_key("latest") || o.contains_key("war_day")
+                {
                     out.push(v);
                     return;
                 }
                 if o.contains_key("when") {
-                    let declares = o.get("action").and_then(Value::as_str).is_some_and(|a| a.starts_with("declare"));
-                    if by_when && declares && o.contains_key("id") && plan_affairs::row_planned_day(v).is_some() {
+                    let declares = o
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .is_some_and(|a| a.starts_with("declare"));
+                    if by_when
+                        && declares
+                        && o.contains_key("id")
+                        && plan_affairs::row_planned_day(v).is_some()
+                    {
                         out.push(v);
                     }
                     return;
@@ -6273,7 +6367,9 @@ fn watched_rows<'a>(plan: &'a Value, lanes: &[&'static str]) -> Vec<(&'static st
         }
         if name == "diplomacy" {
             for row in plan["diplomacy"].as_array().into_iter().flatten() {
-                let declares = row["action"].as_str().is_some_and(|a| a.starts_with("declare"));
+                let declares = row["action"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("declare"));
                 if declares && !out.iter().any(|(_, r)| std::ptr::eq(*r, row)) {
                     out.push((name, row));
                 }
@@ -6300,7 +6396,12 @@ fn row_watch(
     for (name, row) in watched_rows(plan, lanes) {
         let id = text(&row["id"]).to_string();
         let key = format!("watch:{name}:{id}");
-        if state.sched.dated_held.get(&key).is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY)) {
+        if state
+            .sched
+            .dated_held
+            .get(&key)
+            .is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY))
+        {
             continue;
         }
         let done = plan_affairs::row_done(state, name, row);
@@ -6309,7 +6410,9 @@ fn row_watch(
         }
         let when = &row["when"];
         let holds = when.is_null() || judge(state, tools, when, now) == Truth::True;
-        let declares = row["action"].as_str().is_some_and(|a| a.starts_with("declare"));
+        let declares = row["action"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("declare"));
         let latest = plan_affairs::row_latest_day(row);
         // a lane that keeps no done record: past its latest only while its condition still
         // holds it back (an operation that ran is not overdue)
@@ -6338,7 +6441,11 @@ fn row_watch(
         } else {
             format!(
                 "waits for {}",
-                unmet.iter().map(|u| format!("{} (now {})", text(&u["atom"]), u["now"])).collect::<Vec<_>>().join(", ")
+                unmet
+                    .iter()
+                    .map(|u| format!("{} (now {})", text(&u["atom"]), u["now"]))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         });
         let wait_why = text(&wait["why"]).to_string();
@@ -6346,7 +6453,11 @@ fn row_watch(
         let fault_key = format!("overdue:{name}:{id}");
         if overdue && !state.done.contains_key(&fault_key) {
             state.done.insert(fault_key, now);
-            let fault = if declares { "declaration_overdue" } else { "row_overdue" };
+            let fault = if declares {
+                "declaration_overdue"
+            } else {
+                "row_overdue"
+            };
             let why = format!(
                 "{name} row {id} is past its latest ({}) and not done; {}",
                 text(&row["latest"]),
@@ -6357,7 +6468,9 @@ fn row_watch(
             f["fault"] = json!(fault);
             f["why"] = json!(why);
             records.push(f.clone());
-            state.gave_up.push(json!({"code": "wake_player", "rule": fault,
+            state
+                .gave_up
+                .push(json!({"code": "wake_player", "rule": fault,
                 "reason": format!("{fault}:{name}:{id}"), "message": why, "evidence": f}));
         }
     }
@@ -6396,7 +6509,9 @@ fn dated_turn(
             continue;
         }
         for row in lane_dated_rows(plan, name) {
-            let Some(day) = plan_affairs::row_planned_day(row) else { continue };
+            let Some(day) = plan_affairs::row_planned_day(row) else {
+                continue;
+            };
             if now < day {
                 continue;
             }
@@ -6405,7 +6520,12 @@ fn dated_turn(
             if plan_affairs::row_done(state, name, row) == Some(true) {
                 continue;
             }
-            if state.sched.dated_quiet.get(&key).is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY)) {
+            if state
+                .sched
+                .dated_quiet
+                .get(&key)
+                .is_some_and(|at| at.div_euclid(DAY) == now.div_euclid(DAY))
+            {
                 continue;
             }
             // a row waiting on its own retry timer (a refusal, held borders) or held by its
@@ -6413,19 +6533,28 @@ fn dated_turn(
             // names what holds it once a game day, so a late row is always explained
             let waiting = plan_affairs::row_waiting(state, name, row, now);
             let held = waiting.is_some()
-                || (!row["when"].is_null() && judge(state, tools, &row["when"], now) == Truth::False);
+                || (!row["when"].is_null()
+                    && judge(state, tools, &row["when"], now) == Truth::False);
             if held {
-                if state.sched.dated_held.get(&key).is_none_or(|at| at.div_euclid(DAY) != now.div_euclid(DAY)) {
+                if state
+                    .sched
+                    .dated_held
+                    .get(&key)
+                    .is_none_or(|at| at.div_euclid(DAY) != now.div_euclid(DAY))
+                {
                     state.sched.dated_held.insert(key, now);
                     let why = waiting
                         .or_else(|| plan_affairs::row_gate(state, tools, row, now))
                         .unwrap_or_else(|| "its condition does not hold".to_string());
                     let latest = plan_affairs::row_latest_day(row);
-                    dated_row(now, json!({"lane": name, "row": id, "expect": row["expect"],
+                    dated_row(
+                        now,
+                        json!({"lane": name, "row": id, "expect": row["expect"],
                         "latest": row["latest"], "planned": hour_ymd(day),
                         "days_past_planned": (now - day) / DAY,
                         "days_to_latest": latest.map(|l| (l - now) / DAY),
-                        "outcome": "held", "why": why}));
+                        "outcome": "held", "why": why}),
+                    );
                 }
                 continue;
             }
@@ -6442,7 +6571,9 @@ fn dated_turn(
         if !seen.insert(name) {
             continue;
         }
-        let Some(&(_, step)) = all.iter().find(|(n, _)| *n == name) else { continue };
+        let Some(&(_, step)) = all.iter().find(|(n, _)| *n == name) else {
+            continue;
+        };
         let held = if war_holds_lane(state, name, now) {
             Some("the running war holds this lane")
         } else if opening_holds(state, tools, plan, name, now) {
@@ -6478,12 +6609,18 @@ fn dated_turn(
         match (&result, &block) {
             (_, Some(code)) => {
                 row["outcome"] = json!("blocked");
-                row["why"] = json!(format!("{code}: the turn does not count; offered again next tick"));
+                row["why"] = json!(format!(
+                    "{code}: the turn does not count; offered again next tick"
+                ));
             }
             (Some(line), None) => {
                 state.round.lane_acted(now);
                 state.round.acted.push(name);
-                row["outcome"] = json!(if state.last_ok == Some(false) { "refused" } else { "sent" });
+                row["outcome"] = json!(if state.last_ok == Some(false) {
+                    "refused"
+                } else {
+                    "sent"
+                });
                 row["why"] = json!(line.chars().take(300).collect::<String>());
             }
             (None, None) => {
@@ -6709,7 +6846,11 @@ fn owed_turn(
     };
     if state.sched.events_blocked
         || state.sched.war_watch.overdue(now)
-        || (state.round.war_waits && state.sched.owed_tick.is_some_and(|t| t + 1 >= state.sched.ticks))
+        || (state.round.war_waits
+            && state
+                .sched
+                .owed_tick
+                .is_some_and(|t| t + 1 >= state.sched.ticks))
     {
         return Ok(None);
     }
@@ -6733,7 +6874,12 @@ fn owed_turn(
         return Ok(None);
     }
     state.sched.owed_tick = Some(state.sched.ticks);
-    let (since, what) = state.sched.owed.get(name).cloned().unwrap_or((now, String::new()));
+    let (since, what) = state
+        .sched
+        .owed
+        .get(name)
+        .cloned()
+        .unwrap_or((now, String::new()));
     crate::watch::feed().note(
         "owed_turn",
         false,
@@ -6768,7 +6914,10 @@ fn owed_turn(
 
 /// The pass lane owed the input longest, once it is owed past [`FAIR_MAX_WAIT`] (a fast key such
 /// as `fast:focus` is not a pass lane: the fast turns serve it); pure.
-fn owed_pick(owed: &HashMap<&'static str, (GameHour, String)>, now: GameHour) -> Option<&'static str> {
+fn owed_pick(
+    owed: &HashMap<&'static str, (GameHour, String)>,
+    now: GameHour,
+) -> Option<&'static str> {
     owed.iter()
         .filter(|(k, (since, _))| !k.contains(':') && now.saturating_sub(*since) > FAIR_MAX_WAIT)
         .min_by_key(|(k, (since, _))| (*since, **k))
@@ -7416,7 +7565,10 @@ fn lanes_tick_inner(
             state.round.began = now;
         }
         if state.sched.events_blocked {
-            trace_lanes(now, "pass ends: an event is open (answered first next tick)");
+            trace_lanes(
+                now,
+                "pass ends: an event is open (answered first next tick)",
+            );
             break;
         }
         let (name, step) = lanes[state.round.cursor];
@@ -15700,7 +15852,9 @@ fn lane_turn_max_wait(plan: &Value) -> GameHour {
     plan["scheduler"]["lane_turn_max_days"]
         .as_f64()
         .filter(|d| d.is_finite() && *d > 0.0)
-        .map_or(FAIR_MAX_WAIT, |d| ((d * DAY as f64).round() as GameHour).max(1))
+        .map_or(FAIR_MAX_WAIT, |d| {
+            ((d * DAY as f64).round() as GameHour).max(1)
+        })
 }
 
 /// Whether some lane of `lanes` (by name) has gone without a turn longer than `max` at `now`;
@@ -15929,7 +16083,8 @@ fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
     let facts = crate::ownership::Facts::of(plan, units_lane_hosted());
     let mut out = lanes_unfiltered(plan, war_first);
     out.retain(|(name, _)| {
-        !crate::exec_owner_lanes::owned_by_core(plan, name) && crate::ownership::switched_off(name, facts).is_none()
+        !crate::exec_owner_lanes::owned_by_core(plan, name)
+            && crate::ownership::switched_off(name, facts).is_none()
     });
     out
 }
@@ -18662,8 +18817,11 @@ fn camera_on(plan: &Value) -> bool {
 /// The executor cores of this process, one per run folder (plan path). The core lives across
 /// `run` calls: a core made per call forgot its ledger, its pending orders and its lanes' memory
 /// every call (the live 1939 bed: 22 orders re-chosen 23 times each, none ever judged).
-pub(crate) fn cores() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>> {
-    static C: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>>> = std::sync::OnceLock::new();
+pub(crate) fn cores(
+) -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>> {
+    static C: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<std::path::PathBuf, crate::exec_loop::Core>>,
+    > = std::sync::OnceLock::new();
     C.get_or_init(Default::default)
 }
 
@@ -18679,10 +18837,13 @@ pub(crate) fn core_run_name(plan_path: &Path) -> String {
 pub(crate) fn new_core(plan_path: &Path) -> crate::exec_loop::Core {
     let dir = plan_path.parent().map(Path::to_path_buf);
     let run = core_run_name(plan_path);
-    let mut core = crate::exec_loop::Core::new(run, dir.as_ref().map(|d| d.join("decision_record.jsonl")));
+    let mut core =
+        crate::exec_loop::Core::new(run, dir.as_ref().map(|d| d.join("decision_record.jsonl")));
     // the unit layer: every division every hour, operations, the border guard intents (the
     // core's stop-gap stands down once it is registered)
-    core.add_lane(Box::new(crate::exec_units::core_lane::UnitsCoreLane::default()));
+    core.add_lane(Box::new(
+        crate::exec_units::core_lane::UnitsCoreLane::default(),
+    ));
     // the pool owners (one writer per pool: their tick lanes stay off while the core owns it)
     let mut names: Vec<&'static str> = vec!["units"];
     for lane in crate::exec_owner_lanes::lanes() {
@@ -18755,8 +18916,12 @@ impl CoreTap<'_> {
         if self.last.get().elapsed().as_secs_f64() * 1000.0 < self.every_ms.get() {
             return;
         }
-        let Ok(mut map) = cores().try_lock() else { return };
-        let Some(core) = map.get_mut(&self.key) else { return };
+        let Ok(mut map) = cores().try_lock() else {
+            return;
+        };
+        let Some(core) = map.get_mut(&self.key) else {
+            return;
+        };
         let t = Wall::now();
         match core.hour(self.core_tools, self.plan, self.lease) {
             Ok(Some(rep)) => {
@@ -18805,14 +18970,25 @@ pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
         .chain(state.sched.turns.keys())
         .chain(state.sched.owed.keys())
         .filter(|n| {
-            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).or(state.sched.owed.get(*n).map(|o| &o.0)).copied().unwrap_or(now);
+            let last = state
+                .sched
+                .turns
+                .get(*n)
+                .or(state.sched.fair_seen.get(*n))
+                .or(state.sched.owed.get(*n).map(|o| &o.0))
+                .copied()
+                .unwrap_or(now);
             now.saturating_sub(last) >= DAY
         })
-        .map(|n| match (state.sched.blocked.get(n), state.sched.owed.get(n)) {
-            (Some((code, at)), _) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
-            (None, Some((at, what))) => format!("{n} (owed the input since {}: {what})", hour_ymd(*at)),
-            (None, None) => n.to_string(),
-        })
+        .map(
+            |n| match (state.sched.blocked.get(n), state.sched.owed.get(n)) {
+                (Some((code, at)), _) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
+                (None, Some((at, what))) => {
+                    format!("{n} (owed the input since {}: {what})", hour_ymd(*at))
+                }
+                (None, None) => n.to_string(),
+            },
+        )
         .collect();
     out.sort();
     out.dedup();
@@ -18842,7 +19018,10 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
     let xp_reserve = if crate::exec_owner_lanes::owned_by_core(plan, "officer_corps") {
         let mut r = serde_json::Map::new();
         for pool in ["army", "navy", "air"] {
-            r.insert(pool.into(), json!(plan_xp::core_reserve(state, tools, plan, pool, now)));
+            r.insert(
+                pool.into(),
+                json!(plan_xp::core_reserve(state, tools, plan, pool, now)),
+            );
         }
         Some(Value::Object(r))
     } else {
@@ -18861,7 +19040,8 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
         let roster = tools.call("hoi4_armies", &json!({"threat": false})).ok();
         let supply = plan_manage::supply(state, tools, now);
         match (roster, supply) {
-            (Some(r), Some(s)) => plan_logistics::hub_raise_trucks(state, plan, &r, &s).map(|t| json!({"trucks": t, "hour": now})),
+            (Some(r), Some(s)) => plan_logistics::hub_raise_trucks(state, plan, &r, &s)
+                .map(|t| json!({"trucks": t, "hour": now})),
             _ => None,
         }
     } else {
@@ -18875,24 +19055,34 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             .and_then(Value::as_object)
             .map(|m| {
                 m.iter()
-                    .filter_map(|(k, v)| Some((k.clone(), (text(&v["spirit"]).to_string(), v["cost"].as_f64()?))))
+                    .filter_map(|(k, v)| {
+                        Some((
+                            k.clone(),
+                            (text(&v["spirit"]).to_string(), v["cost"].as_f64()?),
+                        ))
+                    })
                     .collect()
             })
             .unwrap_or_default()
     };
     let judged_hour = {
         let map = cores().lock().unwrap_or_else(|e| e.into_inner());
-        map.get(plan_path).and_then(|c| c.mem.get(crate::exec_owner_lanes::WHEN_ROW)).and_then(|r| r["hour"].as_i64())
+        map.get(plan_path)
+            .and_then(|c| c.mem.get(crate::exec_owner_lanes::WHEN_ROW))
+            .and_then(|r| r["hour"].as_i64())
     };
     let whens = if judged_hour != Some(now) {
         let mut truth = serde_json::Map::new();
         for w in crate::exec_owner_lanes::core_whens(plan) {
             let t = judge(state, tools, &w, now);
-            truth.insert(w.to_string(), match t {
-                Truth::True => json!(true),
-                Truth::False => json!(false),
-                _ => Value::Null,
-            });
+            truth.insert(
+                w.to_string(),
+                match t {
+                    Truth::True => json!(true),
+                    Truth::False => json!(false),
+                    _ => Value::Null,
+                },
+            );
         }
         Some(json!({"hour": now, "truth": truth}))
     } else {
@@ -18903,14 +19093,17 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
         let c = map
             .entry(plan_path.to_path_buf())
             .or_insert_with(|| new_core(plan_path));
-        c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
+        c.mem
+            .retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
         // the picks the tick's politics lane holds the power for, named in the decisions' rows
         c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "value": held.value, "unpriced": held.unpriced, "value_read_failed": held.read_failed, "writer": "tick:politics"}));
         if let Some(w) = &whens {
-            c.mem.insert(crate::exec_owner_lanes::WHEN_ROW.into(), w.clone());
+            c.mem
+                .insert(crate::exec_owner_lanes::WHEN_ROW.into(), w.clone());
         }
         if let Some(t) = &hub_trucks {
-            c.mem.insert(crate::exec_owner_lanes::HUB_TRUCKS.into(), t.clone());
+            c.mem
+                .insert(crate::exec_owner_lanes::HUB_TRUCKS.into(), t.clone());
         }
         if let Some(r) = &xp_reserve {
             c.mem.insert("xp:reserve".into(), r.clone());
@@ -18946,7 +19139,12 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             Vec::new()
         } else {
             let q = c.take_ui_queue();
-            q.into_iter().map(|(o, h)| { let a = c.ui_args(&o, h, lease); (o, h, a) }).collect::<Vec<_>>()
+            q.into_iter()
+                .map(|(o, h)| {
+                    let a = c.ui_args(&o, h, lease);
+                    (o, h, a)
+                })
+                .collect::<Vec<_>>()
         }
     };
     if queued.is_empty() {
@@ -18999,7 +19197,8 @@ pub fn run_with_core(
         .or_insert_with(|| new_core(plan_path));
     let stop = std::sync::atomic::AtomicBool::new(false);
     // the plan, read again only when its file changed
-    let cached: std::sync::Mutex<(Option<std::time::SystemTime>, Option<Value>)> = std::sync::Mutex::new((None, None));
+    let cached: std::sync::Mutex<(Option<std::time::SystemTime>, Option<Value>)> =
+        std::sync::Mutex::new((None, None));
     let plan = || -> Option<Value> {
         let m = std::fs::metadata(plan_path).and_then(|m| m.modified()).ok();
         let mut c = cached.lock().unwrap_or_else(|e| e.into_inner());
@@ -19015,7 +19214,9 @@ pub fn run_with_core(
             let ring = crate::launch::macos::hour_ring::RingSignal::start(5).ok();
             #[cfg(not(target_os = "macos"))]
             let ring: Option<crate::exec_loop::PollSignal> = None;
-            let poll = crate::exec_loop::PollSignal { every: Duration::from_millis(50) };
+            let poll = crate::exec_loop::PollSignal {
+                every: Duration::from_millis(50),
+            };
             let signal: &dyn crate::exec_loop::HourSignal = match &ring {
                 Some(r) => r,
                 None => &poll,
@@ -19148,7 +19349,10 @@ pub fn run(
                     state.done.insert(plan_speed::DUE_CUT.into(), now);
                 }
                 Ok(Tick::Acted(if crate::tick_cadence::in_cadence() {
-                    format!("tick yielded to a core input order: {} carried to the next tick", state.sched.cur_lane)
+                    format!(
+                        "tick yielded to a core input order: {} carried to the next tick",
+                        state.sched.cur_lane
+                    )
                 } else {
                     format!(
                         "tick ended at its budget ({}): {} carried to the next tick",
@@ -20195,7 +20399,11 @@ mod tests {
         let e = end_save(&mut state, &game, &path, "l", "end").unwrap_err();
         assert_eq!(e.code, "end_save_refused");
         assert!(answers(&game).is_empty(), "{:?}", answers(&game));
-        assert!(e.message.contains("left to the events lane"), "{}", e.message);
+        assert!(
+            e.message.contains("left to the events lane"),
+            "{}",
+            e.message
+        );
         // the plan's own option is its owner's choice: answered, and the chain followed
         let game = EndSaveGame {
             open: RefCell::new(vec!["germany.14"]),
@@ -20206,7 +20414,10 @@ mod tests {
         let mut state = State::default();
         let saved = end_save(&mut state, &game, &path, "l", "end").unwrap();
         assert_eq!(saved["save_rounds"], 3);
-        assert_eq!(answers(&game), vec![json!(["germany.14", 0]), json!(["germany.15", 0])]);
+        assert_eq!(
+            answers(&game),
+            vec![json!(["germany.14", 0]), json!(["germany.15", 0])]
+        );
     }
 
     #[test]
@@ -24140,10 +24351,25 @@ mod tests {
             }
         }
         let tools = Front(Default::default());
-        let mut state = State { war_active: true, ..State::default() };
-        air_war_missions(&mut state, &tools, &json!({}), "l", START).unwrap().unwrap();
-        let sent: Vec<Value> = tools.0.borrow().iter().filter(|(n, _)| n == "hoi4_air_mission").map(|(_, a)| a.clone()).collect();
-        assert_eq!(sent.first().map(|a| a["mission"].clone()), Some(json!("air_superiority")), "{sent:?}");
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        air_war_missions(&mut state, &tools, &json!({}), "l", START)
+            .unwrap()
+            .unwrap();
+        let sent: Vec<Value> = tools
+            .0
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_air_mission")
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(
+            sent.first().map(|a| a["mission"].clone()),
+            Some(json!("air_superiority")),
+            "{sent:?}"
+        );
         assert_eq!(sent[0]["wing"], json!("F1"));
         assert_eq!(sent[0]["state_id"], json!(35));
     }
@@ -24231,9 +24457,24 @@ mod tests {
         // at war an own battle flies the wings, under "operations" and under a plan that names no
         // air at all; a quiet front does not; an unreadable battle read at war is not quiet
         assert!(default_war_missions_on(&state, &plan, START + DAY, &fought));
-        assert!(default_war_missions_on(&state, &json!({}), START + DAY, &fought));
-        assert!(!default_war_missions_on(&state, &json!({}), START + DAY, &quiet));
-        assert!(default_war_missions_on(&state, &json!({}), START + DAY, &fake(vec![])));
+        assert!(default_war_missions_on(
+            &state,
+            &json!({}),
+            START + DAY,
+            &fought
+        ));
+        assert!(!default_war_missions_on(
+            &state,
+            &json!({}),
+            START + DAY,
+            &quiet
+        ));
+        assert!(default_war_missions_on(
+            &state,
+            &json!({}),
+            START + DAY,
+            &fake(vec![])
+        ));
     }
 
     #[test]
@@ -24967,32 +25208,58 @@ mod tests {
         // within the bound: the war keeps its turn
         let max = lane_turn_max_wait(&plan);
         assert_eq!(max, FAIR_MAX_WAIT);
-        assert!(!lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, START + DAY, max));
-        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", START + DAY, &lanes)
-            .unwrap()
-            .is_none());
+        assert!(!lanes_starved(
+            &state.sched.turns,
+            &state.sched.fair_seen,
+            &names,
+            START + DAY,
+            max
+        ));
+        assert!(
+            starved_ahead_of_war(&mut state, &tools, &plan, "l", START + DAY, &lanes)
+                .unwrap()
+                .is_none()
+        );
         // past the bound: the starved lane takes this tick ahead of the war
         let now = START + 4 * DAY;
-        assert!(lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now, max));
-        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
-            .unwrap()
-            .is_some());
+        assert!(lanes_starved(
+            &state.sched.turns,
+            &state.sched.fair_seen,
+            &names,
+            now,
+            max
+        ));
+        assert!(
+            starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(state.sched.turns["invasion"], now);
         // never two fairness ticks in a row: the next tick is the war's, the navy waits for it
         state.sched.tick_no = 11;
-        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
-            .unwrap()
-            .is_none());
+        assert!(
+            starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+                .unwrap()
+                .is_none()
+        );
         state.sched.war_tick = Some(11);
         state.sched.tick_no = 12;
-        assert!(starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
-            .unwrap()
-            .is_some());
+        assert!(
+            starved_ahead_of_war(&mut state, &tools, &plan, "l", now, &lanes)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(state.sched.turns["navy"], now);
         // the bound is a plan key
         let short = json!({"scheduler": {"lane_turn_max_days": 1}});
         assert_eq!(lane_turn_max_wait(&short), DAY);
-        assert!(lanes_starved(&state.sched.turns, &state.sched.fair_seen, &names, now + DAY + 1, DAY));
+        assert!(lanes_starved(
+            &state.sched.turns,
+            &state.sched.fair_seen,
+            &names,
+            now + DAY + 1,
+            DAY
+        ));
         // the war's own work never waits for an executing operation
         assert!(WAR_WORK_LANES.contains(&"invasion") && WAR_WORK_LANES.contains(&"navy"));
         assert!(!slow_lane_waits("navy", true, true, Some(now), now + 1));
@@ -27285,8 +27552,10 @@ mod tests {
             fn call(&self, name: &str, args: &Value) -> Result<Value> {
                 Ok(match name {
                     "hoi4_overview" => json!({"player": "GER"}),
-                    "hoi4_wars" => json!({"wars": [{"enemy_land": {"states_controlled": *self.1.borrow()}}],
-                        "occupied_own_states": []}),
+                    "hoi4_wars" => {
+                        json!({"wars": [{"enemy_land": {"states_controlled": *self.1.borrow()}}],
+                        "occupied_own_states": []})
+                    }
                     "hoi4_railway_build" => {
                         *self.0.borrow_mut() += 1;
                         return Err(Error::new(
@@ -27311,7 +27580,11 @@ mod tests {
             construction_plan_step(&mut state, &tools, &plan, "l", now).unwrap();
             now += 3 * DAY;
         }
-        assert_eq!(*tools.0.borrow(), 1, "sent again while control stood the same");
+        assert_eq!(
+            *tools.0.borrow(),
+            1,
+            "sent again while control stood the same"
+        );
         // the front moved: the enemy controls fewer states
         *tools.1.borrow_mut() = 38;
         construction_plan_step(&mut state, &tools, &plan, "l", now).unwrap();
@@ -30994,9 +31267,23 @@ mod tests {
         ] {
             let tools = fake(vec![]);
             let mut state = State::default();
-            let step = tick(&mut state, &tools, &plan, "l", date_hour("1939.9.2").unwrap()).unwrap();
+            let step = tick(
+                &mut state,
+                &tools,
+                &plan,
+                "l",
+                date_hour("1939.9.2").unwrap(),
+            )
+            .unwrap();
             assert!(matches!(step, Tick::DateStop(_)), "{step:?}");
-            assert!(!tools.calls.borrow().iter().any(|(n, a)| n == "hoi4_time" && a.get("paused").is_some()), "{plan}");
+            assert!(
+                !tools
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|(n, a)| n == "hoi4_time" && a.get("paused").is_some()),
+                "{plan}"
+            );
         }
     }
 
@@ -32666,7 +32953,10 @@ mod tests {
         let step = doctrine_fill(&mut state, &tools, &plan, "l", START)
             .unwrap()
             .unwrap();
-        assert!(step.starts_with("doctrine fill land/infantry: inf_b"), "{step}");
+        assert!(
+            step.starts_with("doctrine fill land/infantry: inf_b"),
+            "{step}"
+        );
         assert!(step.contains("no valuation: cheapest"), "{step}");
         let held = plan_manage::note_of(&state, "doctrines").unwrap_or("");
         assert!(held.contains("waits for experience"), "{held}");
@@ -33701,7 +33991,10 @@ mod tests {
             lines[0].contains("X_law not held (payable for 8 days and not bought)"),
             "{lines:?}"
         );
-        assert!(lines.iter().any(|l| l.starts_with("X_adv holds 150")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("X_adv holds 150")),
+            "{lines:?}"
+        );
         let (reserve, lines) =
             plan_manage::politics_reserve(&mut state, &read, &plan, START + 17 * DAY);
         assert_eq!(reserve, 0.0, "{lines:?}");

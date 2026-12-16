@@ -419,7 +419,12 @@ impl ReadMemory for MacProcess {
                 &mut got,
             )
         };
-        mirror::note_slow("mach_read", std::time::Duration::ZERO, began.elapsed(), size as u64);
+        mirror::note_slow(
+            "mach_read",
+            std::time::Duration::ZERO,
+            began.elapsed(),
+            size as u64,
+        );
         if kr != 0 || got != size as u64 {
             return Err(read_failure(address, size, kr, got, self.base));
         }

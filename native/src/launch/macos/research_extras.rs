@@ -148,15 +148,24 @@ pub(super) fn read_extras(r: &Reader<'_>, status: u64) -> Result<Extras> {
         bonuses.clear();
     }
     let mut reductions = Vec::new();
-    if !part("tech_cost_reductions", read_reductions(r, status, &mut reductions)) {
+    if !part(
+        "tech_cost_reductions",
+        read_reductions(r, status, &mut reductions),
+    ) {
         reductions.clear();
     }
     let mut idea_bonuses = Vec::new();
-    if !part("idea_research_bonuses", read_idea_bonuses(r, status, &mut idea_bonuses)) {
+    if !part(
+        "idea_research_bonuses",
+        read_idea_bonuses(r, status, &mut idea_bonuses),
+    ) {
         idea_bonuses.clear();
     }
     let (mut sharing, mut sharing_groups) = (Vec::new(), 0);
-    if !part("tech_sharing", read_sharing(r, status, &mut sharing, &mut sharing_groups)) {
+    if !part(
+        "tech_sharing",
+        read_sharing(r, status, &mut sharing, &mut sharing_groups),
+    ) {
         sharing.clear();
         sharing_groups = 0;
     }
@@ -238,7 +247,12 @@ fn read_idea_bonuses(r: &Reader<'_>, status: u64, idea_bonuses: &mut Vec<IdeaBon
     Ok(())
 }
 
-fn read_sharing(r: &Reader<'_>, status: u64, sharing: &mut Vec<String>, groups: &mut usize) -> Result<()> {
+fn read_sharing(
+    r: &Reader<'_>,
+    status: u64,
+    sharing: &mut Vec<String>,
+    groups: &mut usize,
+) -> Result<()> {
     let memberships = [SHARING_TYPE, SHARING_GROUP_TYPE];
     for (s, kind) in typed_pointers(r, status + f(r, &STATUS, 0x118)?, &memberships)? {
         if kind == 1 {
@@ -455,14 +469,20 @@ mod tests {
         let e = read_extras(&r, 0x100000).unwrap();
         assert!(e.bonuses.is_empty());
         assert_eq!(e.failures.len(), 1);
-        assert_eq!((e.failures[0].source, e.failures[0].code), ("tech_bonuses", "invalid_type"));
+        assert_eq!(
+            (e.failures[0].source, e.failures[0].code),
+            ("tech_bonuses", "invalid_type")
+        );
         assert_eq!(e.reductions.len(), 1);
         assert_eq!(e.sharing, ["Axis"]);
         let v = assemble(&e);
         assert_eq!(v["tech_bonuses"]["validated"], json!(false));
         assert_eq!(v["tech_cost_reductions"]["validated"], json!(true));
         assert_eq!(v["unavailable"][0]["source"], json!("tech_bonuses"));
-        assert!(v["unavailable"][0]["message"].as_str().unwrap().contains(REDUCTION_TYPE));
+        assert!(v["unavailable"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(REDUCTION_TYPE));
         // Status that is not a technology status refuses the whole read.
         let m = build();
         object(&m, 0x100000, "8CCountry", 5);
@@ -473,7 +493,10 @@ mod tests {
         m.q(0x110008, 0);
         let r = Reader::new(&m);
         let e = read_extras(&r, 0x100000).unwrap();
-        assert_eq!((e.failures[0].source, e.failures[0].code), ("tech_bonuses", "invalid_pointer"));
+        assert_eq!(
+            (e.failures[0].source, e.failures[0].code),
+            ("tech_bonuses", "invalid_pointer")
+        );
         assert!(e.failures.iter().all(|f| f.source == "tech_bonuses"));
     }
 
@@ -514,7 +537,10 @@ mod tests {
         let r = Reader::new(&m);
         let e = read_extras(&r, 0x100000).unwrap();
         let f = &e.failures[0];
-        assert_eq!((e.failures.len(), f.source, f.code), (1, "tech_sharing", "invalid_type"));
+        assert_eq!(
+            (e.failures.len(), f.source, f.code),
+            (1, "tech_sharing", "invalid_type")
+        );
         assert!(f.message.contains(SHARING_TYPE) && f.message.contains(SHARING_GROUP_TYPE));
         assert_eq!(e.bonuses.len(), 2, "the other sources are kept");
     }

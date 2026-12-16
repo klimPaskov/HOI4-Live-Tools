@@ -79,7 +79,11 @@ impl MenuMode {
                 let _ = self.bound.set(c);
                 eprintln!("menu mode ended: a game is loaded, every tool is served");
                 if super::start_probe::wanted() {
-                    super::start_probe::report(&*self.process, Some(&self.directory), "start after the menu");
+                    super::start_probe::report(
+                        &*self.process,
+                        Some(&self.directory),
+                        "start after the menu",
+                    );
                 }
                 self.bound.get()
             }
@@ -230,9 +234,15 @@ mod tests {
         let e = Error::new("invalid_gui_geometry", "In-game Mac idler required");
         let mut last = format!("{} ({})", e.message, e.code);
         assert_eq!(retry_line(&mut last, &e), None);
-        let moved = Error::new("invalid_gui_geometry", "Exact Mac game GUI required (idler)");
+        let moved = Error::new(
+            "invalid_gui_geometry",
+            "Exact Mac game GUI required (idler)",
+        );
         let line = retry_line(&mut last, &moved).unwrap();
-        assert!(line.starts_with("menu mode: the binding still fails: Exact Mac game GUI"), "{line}");
+        assert!(
+            line.starts_with("menu mode: the binding still fails: Exact Mac game GUI"),
+            "{line}"
+        );
         assert_eq!(retry_line(&mut last, &moved), None);
     }
 }

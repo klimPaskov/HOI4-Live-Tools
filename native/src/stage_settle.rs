@@ -218,7 +218,8 @@ mod tests {
             panic!("closed")
         };
         assert!(
-            why.starts_with(&format!("target not observed (polls={MIN_READS} ")) && why.ends_with("; x"),
+            why.starts_with(&format!("target not observed (polls={MIN_READS} "))
+                && why.ends_with("; x"),
             "{why}"
         );
         // A host so slow that the window passes inside the first read still reads the game three times, and the

@@ -36,7 +36,12 @@ use crate::sim::defines::Defines;
 use serde_json::{json, Value};
 
 /// The NMilitary defines [`GroundRules::from_read`] takes from a `hoi4_defines` answer.
-pub const GROUND_DEFINES: [&str; 4] = ["BASE_FORT_PENALTY", "RIVER_CROSSING_PENALTY", "RIVER_CROSSING_PENALTY_LARGE", "ENEMY_AIR_SUPERIORITY_IMPACT"];
+pub const GROUND_DEFINES: [&str; 4] = [
+    "BASE_FORT_PENALTY",
+    "RIVER_CROSSING_PENALTY",
+    "RIVER_CROSSING_PENALTY_LARGE",
+    "ENEMY_AIR_SUPERIORITY_IMPACT",
+];
 
 /// Game facts of the ground, from the defines when the game files are loaded.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,7 +94,12 @@ impl GroundRules {
         let v = GroundRules::vanilla();
         let mut used = serde_json::Map::new();
         let mut take = |name: &str, vanilla: f64| -> f64 {
-            let x = body.and_then(|b| b.get(name).or_else(|| b["values"].get(name)).or_else(|| b["defines"].get(name)))
+            let x = body
+                .and_then(|b| {
+                    b.get(name)
+                        .or_else(|| b["values"].get(name))
+                        .or_else(|| b["defines"].get(name))
+                })
                 .and_then(|x| x.as_f64().or_else(|| x["value"].as_f64()))
                 .filter(|x| x.is_finite());
             match x {
@@ -98,8 +108,15 @@ impl GroundRules {
                     x
                 }
                 None => {
-                    let why = if body.is_some() { "the defines read answered null" } else { "no defines read answered" };
-                    used.insert(name.into(), json!({"used": "vanilla", "value": vanilla, "why": why}));
+                    let why = if body.is_some() {
+                        "the defines read answered null"
+                    } else {
+                        "no defines read answered"
+                    };
+                    used.insert(
+                        name.into(),
+                        json!({"used": "vanilla", "value": vanilla, "why": why}),
+                    );
                     vanilla
                 }
             }
@@ -117,9 +134,15 @@ impl GroundRules {
     pub fn from_defines(d: &Defines) -> GroundRules {
         let v = GroundRules::vanilla();
         GroundRules {
-            fort_penalty: d.num("NMilitary.BASE_FORT_PENALTY").unwrap_or(v.fort_penalty),
-            river_small: d.num("NMilitary.RIVER_CROSSING_PENALTY").unwrap_or(v.river_small),
-            river_large: d.num("NMilitary.RIVER_CROSSING_PENALTY_LARGE").unwrap_or(v.river_large),
+            fort_penalty: d
+                .num("NMilitary.BASE_FORT_PENALTY")
+                .unwrap_or(v.fort_penalty),
+            river_small: d
+                .num("NMilitary.RIVER_CROSSING_PENALTY")
+                .unwrap_or(v.river_small),
+            river_large: d
+                .num("NMilitary.RIVER_CROSSING_PENALTY_LARGE")
+                .unwrap_or(v.river_large),
             air_full: d
                 .num("NMilitary.ENEMY_AIR_SUPERIORITY_IMPACT")
                 .map(|x| -x.abs())
@@ -203,7 +226,11 @@ pub fn attack_mult(g: &Ground, r: &GroundRules) -> f64 {
         Some(s) => (s.clamp(0.0, 1.0) - 0.5) * 2.0 * -r.air_full,
         None => 0.0,
     };
-    ((1.0 + g.terrain) * (1.0 + g.river) * (1.0 + r.fort_penalty * g.forts) * (1.0 + g.planning) * (1.0 + air)
+    ((1.0 + g.terrain)
+        * (1.0 + g.river)
+        * (1.0 + r.fort_penalty * g.forts)
+        * (1.0 + g.planning)
+        * (1.0 + air)
         * (1.0 + g.weather))
         .max(0.05)
 }
@@ -277,7 +304,11 @@ pub fn at_planning(o: &Odds, from: f64, to: f64, r: &GroundRules) -> Odds {
         return *o;
     }
     let ratio = o.ratio * (r.planning_gain * (to.max(0.0) - from.max(0.0))).exp();
-    Odds { p: p_of_ratio(ratio, r.sharpness), ratio, route: o.route }
+    Odds {
+        p: p_of_ratio(ratio, r.sharpness),
+        ratio,
+        route: o.route,
+    }
 }
 
 /// The odds that `def` holds when `att` attacks it: 1 - attack odds.
@@ -298,7 +329,14 @@ pub fn defence(att: &[Fighter], def: &[Fighter], g: &Ground, r: &GroundRules) ->
 }
 
 /// The fewest defenders of kind `one` for which `defence` odds reach `confidence`, up to `max`.
-pub fn defenders_needed(att: &[Fighter], one: Fighter, g: &Ground, r: &GroundRules, confidence: f64, max: usize) -> usize {
+pub fn defenders_needed(
+    att: &[Fighter],
+    one: Fighter,
+    g: &Ground,
+    r: &GroundRules,
+    confidence: f64,
+    max: usize,
+) -> usize {
     if att.is_empty() {
         return 0;
     }
@@ -323,7 +361,14 @@ pub fn defenders_needed(att: &[Fighter], one: Fighter, g: &Ground, r: &GroundRul
 }
 
 /// The fewest attackers of kind `one` for which the attack odds reach `confidence`, up to `max`.
-pub fn attackers_needed(def: &[Fighter], one: Fighter, g: &Ground, r: &GroundRules, confidence: f64, max: usize) -> usize {
+pub fn attackers_needed(
+    def: &[Fighter],
+    one: Fighter,
+    g: &Ground,
+    r: &GroundRules,
+    confidence: f64,
+    max: usize,
+) -> usize {
     let mut att = Vec::new();
     for n in 1..=max {
         att.push(one);
@@ -348,7 +393,8 @@ pub fn sim_odds(
         return Odds::none();
     }
     let setup = combat::Setup {
-        width: r.width_per_province + r.width_extra_direction * (g.frontage.max(1.0) - 1.0).max(0.0),
+        width: r.width_per_province
+            + r.width_extra_direction * (g.frontage.max(1.0) - 1.0).max(0.0),
         directions: g.frontage.max(1.0) as usize,
         hours,
     };
@@ -429,7 +475,12 @@ mod tests {
     #[test]
     fn two_to_one_follows_the_fitted_sharpness() {
         let r = GroundRules::vanilla();
-        let o = closed_form(&[Fighter::infantry(); 4], &[Fighter::infantry(); 2], &g(3.0), &r);
+        let o = closed_form(
+            &[Fighter::infantry(); 4],
+            &[Fighter::infantry(); 2],
+            &g(3.0),
+            &r,
+        );
         assert!((o.p - p_of_ratio(2.0, r.sharpness)).abs() < 1e-9, "{o:?}");
         assert!(o.p > 0.65 && o.p < 0.75, "{o:?}");
     }
@@ -440,10 +491,40 @@ mod tests {
         let a = vec![Fighter::infantry(); 4];
         let d = vec![Fighter::infantry(); 2];
         let open = closed_form(&a, &d, &g(3.0), &r).p;
-        let river = closed_form(&a, &d, &Ground { river: r.river_large, ..g(3.0) }, &r).p;
-        let fort = closed_form(&a, &d, &Ground { forts: 3.0, ..g(3.0) }, &r).p;
-        let mud = closed_form(&a, &d, &Ground { weather: -0.4, ..g(3.0) }, &r).p;
-        assert!(river < open && fort < open && mud < open, "{open} {river} {fort} {mud}");
+        let river = closed_form(
+            &a,
+            &d,
+            &Ground {
+                river: r.river_large,
+                ..g(3.0)
+            },
+            &r,
+        )
+        .p;
+        let fort = closed_form(
+            &a,
+            &d,
+            &Ground {
+                forts: 3.0,
+                ..g(3.0)
+            },
+            &r,
+        )
+        .p;
+        let mud = closed_form(
+            &a,
+            &d,
+            &Ground {
+                weather: -0.4,
+                ..g(3.0)
+            },
+            &r,
+        )
+        .p;
+        assert!(
+            river < open && fort < open && mud < open,
+            "{open} {river} {fort} {mud}"
+        );
     }
 
     #[test]
@@ -459,7 +540,12 @@ mod tests {
         // line alone could never show
         assert!(twelve.p > 0.65, "{twelve:?}");
         // the same depth on both sides cancels
-        let both = closed_form(&vec![Fighter::infantry(); 12], &vec![Fighter::infantry(); 12], &g(1.0), &r);
+        let both = closed_form(
+            &vec![Fighter::infantry(); 12],
+            &vec![Fighter::infantry(); 12],
+            &g(1.0),
+            &r,
+        );
         assert!((both.p - 0.5).abs() < 0.05, "{both:?}");
     }
 
@@ -532,10 +618,24 @@ mod tests {
     fn brier(r: &GroundRules) -> f64 {
         let mut sum = 0.0;
         for &(ad, ae, ast, ao, dd, de, dst, dor, pl, won) in RECORDED {
-            let side = |n: usize, st: f64, o: f64| vec![Fighter { strength: st, org: o, ..Fighter::infantry() }; n];
+            let side = |n: usize, st: f64, o: f64| {
+                vec![
+                    Fighter {
+                        strength: st,
+                        org: o,
+                        ..Fighter::infantry()
+                    };
+                    n
+                ]
+            };
             // the frontage whose width holds the larger engaged line; the rest stand behind it
-            let fr = (ae.max(de) as f64 * 20.0 / (r.width_per_province + r.width_extra_direction)).max(1.0);
-            let ground = Ground { frontage: fr, planning: pl, ..Default::default() };
+            let fr = (ae.max(de) as f64 * 20.0 / (r.width_per_province + r.width_extra_direction))
+                .max(1.0);
+            let ground = Ground {
+                frontage: fr,
+                planning: pl,
+                ..Default::default()
+            };
             let p = closed_form(&side(ad, ast, ao), &side(dd, dst, dor), &ground, r).p;
             sum += (p - won as f64).powi(2);
         }
@@ -545,7 +645,12 @@ mod tests {
     #[test]
     fn the_fitted_odds_predict_recorded_battles_better_than_the_first_line_alone() {
         let fitted = GroundRules::vanilla();
-        let first_line = GroundRules { sharpness: 2.0, depth_exponent: 0.0, planning_gain: 1.0, ..fitted.clone() };
+        let first_line = GroundRules {
+            sharpness: 2.0,
+            depth_exponent: 0.0,
+            planning_gain: 1.0,
+            ..fitted.clone()
+        };
         let (bf, bl) = (brier(&fitted), brier(&first_line));
         assert!(bf < bl, "fitted {bf:.3} first line only {bl:.3}");
         assert!(bf < 0.2, "fitted {bf:.3}");
@@ -564,10 +669,27 @@ mod tests {
     #[test]
     fn defenders_needed_grows_with_the_threat() {
         let r = GroundRules::vanilla();
-        let few = defenders_needed(&[Fighter::infantry(); 2], Fighter::infantry(), &g(3.0), &r, 0.6, 30);
-        let many = defenders_needed(&vec![Fighter::infantry(); 8], Fighter::infantry(), &g(3.0), &r, 0.6, 30);
+        let few = defenders_needed(
+            &[Fighter::infantry(); 2],
+            Fighter::infantry(),
+            &g(3.0),
+            &r,
+            0.6,
+            30,
+        );
+        let many = defenders_needed(
+            &vec![Fighter::infantry(); 8],
+            Fighter::infantry(),
+            &g(3.0),
+            &r,
+            0.6,
+            30,
+        );
         assert!(few < many, "{few} {many}");
-        assert_eq!(defenders_needed(&[], Fighter::infantry(), &g(3.0), &r, 0.6, 30), 0);
+        assert_eq!(
+            defenders_needed(&[], Fighter::infantry(), &g(3.0), &r, 0.6, 30),
+            0
+        );
     }
 
     fn rules() -> combat::Rules {
@@ -616,7 +738,11 @@ mod tests {
     #[test]
     fn an_unholdable_segment_needs_only_what_still_helps() {
         let r = GroundRules::vanilla();
-        let g = Ground { frontage: 1.0, entrenched: true, ..Ground::default() };
+        let g = Ground {
+            frontage: 1.0,
+            entrenched: true,
+            ..Ground::default()
+        };
         let att = vec![Fighter::infantry(); 200];
         let n = defenders_needed(&att, Fighter::infantry(), &g, &r, 0.6, 96);
         assert!(n < 20, "{n}");
@@ -625,8 +751,22 @@ mod tests {
     #[test]
     fn the_sim_route_agrees_in_direction_with_the_closed_form() {
         let r = GroundRules::vanilla();
-        let strong = sim_odds(&rules(), vec![unit(60.0, 40.0, 20.0); 4], vec![unit(20.0, 200.0, 10.0); 1], &g(2.0), &r, 168);
-        let weak = sim_odds(&rules(), vec![unit(20.0, 200.0, 10.0); 1], vec![unit(60.0, 300.0, 20.0); 4], &g(2.0), &r, 168);
+        let strong = sim_odds(
+            &rules(),
+            vec![unit(60.0, 40.0, 20.0); 4],
+            vec![unit(20.0, 200.0, 10.0); 1],
+            &g(2.0),
+            &r,
+            168,
+        );
+        let weak = sim_odds(
+            &rules(),
+            vec![unit(20.0, 200.0, 10.0); 1],
+            vec![unit(60.0, 300.0, 20.0); 4],
+            &g(2.0),
+            &r,
+            168,
+        );
         assert_eq!(strong.route, "hoi4_sim");
         assert!(strong.p > 0.5 && weak.p < 0.5, "{strong:?} {weak:?}");
     }

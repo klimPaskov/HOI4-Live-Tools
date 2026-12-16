@@ -2268,12 +2268,10 @@
       "x-owner": "executor",
       "description": "The unit lane's parameters (native/src/exec_units): front (FrontParams::from_plan), templates ({name: {fast, attack, defence, breakthrough, width, paratroopers, marines, speed}} relative to a line infantry division: the lane's TemplateBook; strategist/feasibility.py writes them from the combat model) and the lane's switches and tunings.",
       "properties": {
+        "mobile": {"type": "object", "description": "Mobile divisions classed by their exact statistics (native/src/exec_units/mobile.rs, hoi4_sim op=division per fielded template): the line template is the most fielded one; mobile when faster, harder or breaking through more than it. Feeds the lane's template book (fast, width, speed, attack/defence relative to the line), the `mobile` and `force_demand` rows.", "properties": {"speed_ratio": {"type": "number", "minimum": 0, "description": "mobile when the template marches at least this many times the line's speed (default 1.5)"}, "hardness_min": {"type": "number", "minimum": 0, "description": "mobile (armour) when the template's hardness is at least this (default 0.5)"}, "breakthrough_ratio": {"type": "number", "minimum": 0, "description": "mobile when breakthrough per width is at least this many times the line's (default 2)"}, "spent_org": {"type": "number", "minimum": 0, "description": "organisation share below which a mobile division is spent and pulled out to recover (default 0.35)"}, "ready_share": {"type": "number", "minimum": 0, "description": "organisation and strength share a mobile division needs to lead (default 0.7)"}, "share_wanted": {"type": "number", "minimum": 0, "description": "share of all divisions owned operations want mobile: the force_demand row (default 0.2)"}, "demand_days": {"type": "integer", "minimum": 0, "description": "game days the force demand is wanted by when no start is known (default 90)"}, "stat_classes": {"type": "boolean", "description": "attack/defence classes from the statistics relative to the line (default true; false: 1 for every template)"}, "reread_days": {"type": "integer", "minimum": 1, "description": "game days before a template's statistics are read again (default 7)"}, "reads_per_hour": {"type": "integer", "minimum": 1, "description": "sim reads of templates in one hour at most (default 2)"}}, "additionalProperties": false},
         "diagnostic_group_only": {"type": "boolean", "default": false, "description": "DIAGNOSTIC, off by default (the full lane is the war path): when true the units lane sends only the group's war path (the structure that forms the one army group, its group front, whole-group offensive and execute, the disconnected stretch's holder) and every other rule's order becomes a silenced row counting what it wanted; for running one bed both ways from one build and attributing the difference"},
+        "structure_rebuild_days": {"type": "integer", "minimum": 1, "description": "game days a structure_not_formed fault stands (at war in a land operation with no army group) before the units lane forgets its structure orders and decides the structure again from the current fronts (default 2: one daily structure pass to send, one to re-send a refused order)"},
         "planning_cap": {"type": "number", "description": "the planning bonus cap the declared war is prepared ahead for (default the game define PLANNING_MAX 0.3; the lead is the cap over PLANNING_GAIN a day)"},
-        "prepare": {"type": "object", "description": "prepare, then declare, then execute (native/src/exec_units/prepare.rs): an army whose own plan stands is not reshaped outside a computed emergency; a dated war is prepared from its horizon", "properties": {
-          "emergency_defend": {"type": "number", "minimum": 0, "default": 0.35, "description": "an army on a war segment whose defence odds fall below this is in an emergency: orders reshaping it pass even though a plan stands"},
-          "horizon_days": {"type": "number", "minimum": 0, "description": "game days before a dated declaration its war is prepared (armies composed, fronts and offensive lines drawn); default three planning leads, never less than one"}
-        }, "additionalProperties": false},
         "prepare_max_days": {"type": "integer", "minimum": 0, "description": "the latest date of an operation's prepare wait, in game days after its execute condition holds (native/src/exec_units/ops.rs, Prepare): an operation starts as soon as its attack odds at the current planning clear units.front.attack_confidence, waits only while the odds projected to this date would clear it, and is released as not viable when they would not; default the whole planning lead (the planning cap over its daily gain, from the game's defines)"},
         "assess": {"type": "object", "description": "the units lane's assessment of an operation", "properties": {"deadline_days": {"type": "number", "exclusiveMinimum": 0, "description": "the game days within which an operation is expected to reach its objective, used by the units lane's assessment and by the air lane's fuel planning for training"}}, "additionalProperties": false},
         "layout": {"type": "object", "description": "the army layout (native/src/exec_units/layout.rs, LayoutParams::from_plan): divisions outside every army join an army standing where they are; a new army only while the armies are fewer than the own divisions over divisions_per_army; each key optional", "properties": {"creates_per_day": {"type": "integer", "minimum": 0, "default": 2, "description": "army creations posted in one game day at most"}, "divisions_per_army": {"type": "integer", "minimum": 1, "default": 24, "description": "divisions one army is planned to lead: the armies wanted are the own divisions over it, rounded up"}, "recreate_days": {"type": "number", "minimum": 0, "default": 7, "description": "game days a settled army creation waits before the read's lack of an army in its state may create again"}, "keep_planned_armies": {"type": "boolean", "default": true, "description": "no merge or detach names an army whose battle plan is drawn or executing (its divisions keep their planning)"}}, "additionalProperties": false},
@@ -2287,8 +2285,9 @@
           "rail_hops": {"type": "integer", "minimum": 0, "default": 6, "description": "the number of hops beyond which a move of a division between fronts goes by rail"},
           "settle_hours": {"type": "integer", "minimum": 0, "default": 24, "description": "the game hours an applied order settles before its cause may order the same object again"}
         }, "additionalProperties": false},
-        "front": {"type": "object", "description": "FrontParams (native/src/exec_units/front.rs FrontParams::from_plan); each key optional, the lane's default otherwise", "properties": {"hold_confidence": {"type": "number", "description": "defence odds a hold is sized to reach (default 0.6)"}, "per_province": {"type": "number", "description": "divisions per contact province a held stretch keeps at least (default 1)"}, "frontage_default": {"type": "number", "description": "contact provinces assumed when the map read has none for a pair (default 2)"}, "enemy_class": {"type": "number", "description": "an unseen enemy division counts as this many line infantry (default 1)"}, "attack_confidence": {"type": "number", "description": "attack odds an attack package is sized to reach (default 0.65), against the enemy expected on the stretch (seen plus its share of the unseen reserve); when no stretch reaches it the best positive-value attack is funded and a no_attack_funded fault row records its odds"}, "terrain_attack": {"type": "object", "additionalProperties": {"type": "number"}, "description": "terrain key -> the attacker's attack modifier (common/terrain; empty: 0)"}}, "additionalProperties": false},
-        "allocation": {"type": "object", "description": "AllocParams (native/src/exec_units/alloc.rs AllocParams::from_plan)", "properties": {"quota_hysteresis": {"type": "number", "description": "a re-run's quota on a stretch stands when the new one differs by no more than this share (default 0.15)"}, "reserve_share": {"type": "number", "description": "share of the free force kept back as reserve before attacks are packaged when no operation runs (default 0.1)"}, "attack_cap": {"type": "integer", "description": "the most divisions one attack package may ask for (default 64)"}}, "additionalProperties": false},
+        "front": {"type": "object", "description": "FrontParams (native/src/exec_units/front.rs FrontParams::from_plan); each key optional, the lane's default otherwise", "properties": {"hold_confidence": {"type": "number", "description": "defence odds a hold is sized to reach (default 0.6)"}, "per_province": {"type": "number", "description": "divisions per contact province a held stretch keeps at least (default 1)"}, "frontage_default": {"type": "number", "description": "contact provinces assumed when the map read has none for a pair (default 2)"}, "enemy_class": {"type": "number", "description": "an unseen enemy division counts as this many line infantry (default 1)"}, "reinforce_share": {"type": "number", "minimum": 0, "description": "the enemy reinforcement an attack is sized against beyond the divisions seen next to the stretch, as a share of them (at least one division's worth): what can reach it before the attack resolves; the enemy reader's expectation sizes holds only (default 0.5)"}, "attack_confidence": {"type": "number", "description": "attack odds an attack package is sized to reach (default 0.65), against the enemy expected on the stretch (seen plus its share of the unseen reserve); when no stretch reaches it the best positive-value attack is funded and a no_attack_funded fault row records its odds"}, "terrain_attack": {"type": "object", "additionalProperties": {"type": "number"}, "description": "terrain key -> the attacker's attack modifier (common/terrain; empty: 0)"}}, "additionalProperties": false},
+        "shapes": {"type": "object", "description": "ShapeParams (native/src/exec_units/alloc.rs ShapeParams::from_plan): on each enemy front the allocator scores the operation shapes (broad offensive, concentrated spearheads, encirclement, hold) with the attack odds as expected progress toward the enemy's surrender minus expected losses over a horizon, and funds the best; each key optional", "properties": {"allowed": {"type": "array", "items": {"enum": ["broad", "spearhead", "encirclement", "hold"]}, "description": "the shapes the allocator may choose (default all; one shape forces it, for an A/B)"}, "horizon_days": {"type": "number", "minimum": 1, "description": "days over which the shapes are compared (default 14)"}, "days_per_stretch": {"type": "number", "minimum": 0.5, "description": "days a won attack takes to carry a stretch's value (default 7)"}, "loss_rate": {"type": "number", "minimum": 0, "description": "divisions' worth lost per attacking division and day of a losing attack, times one minus its odds (default 0.05)"}, "division_value": {"type": "number", "minimum": 0, "description": "one division in value units, victory points and states across (default 1)"}, "pocket_share": {"type": "number", "minimum": 0, "maximum": 1, "description": "share of the enemy divisions between two closing spearheads counted as cut off (default 0.5)"}, "spearheads": {"type": "integer", "minimum": 1, "description": "the most spearheads of the concentrated shape (default 2)"}, "planning_ready": {"type": "number", "minimum": 0, "description": "the planning a holding front waits for before it attacks (default 0.3)"}, "planning_per_day": {"type": "number", "minimum": 0, "description": "the planning a holding front gains per day (default 0.03)"}}, "additionalProperties": false},
+        "allocation": {"type": "object", "description": "AllocParams (native/src/exec_units/alloc.rs AllocParams::from_plan)", "properties": {"quota_hysteresis": {"type": "number", "description": "a re-run's quota on a stretch stands when the new one differs by no more than this share (default 0.15)"}, "reserve_share": {"type": "number", "description": "share of the free force kept back as reserve before attacks are packaged when no operation runs (default 0.1)"}, "attack_cap": {"type": "integer", "description": "the most divisions one attack package may ask for (default 64)"}, "neutral_screen_share": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.25, "description": "a neutral border with no war planned keeps this share of the defenders the odds need against its seen divisions (0: no screen); faction members, subjects, overlord and guarantees either way are never screened at peace"}}, "additionalProperties": false},
         "march": {"type": "object", "description": "MarchParams (native/src/exec_units/march.rs MarchParams::from_plan); positive numbers, defaults otherwise", "properties": {"km_per_pixel": {"type": "number", "description": "km per map pixel"}, "foot_kmh": {"type": "number", "description": "march speed of foot divisions when the template's speed is unknown [km/h]"}, "fast_kmh": {"type": "number", "description": "march speed of motorised and armour divisions when unknown [km/h]"}, "infra_impact": {"type": "number", "description": "the speed impact per infrastructure level below the maximum (zero or negative)"}, "infra_max": {"type": "number", "description": "the maximum infrastructure level"}, "strategic_kmh": {"type": "number", "description": "strategic redeployment speed [km/h]"}, "fallback_hours": {"type": "number", "description": "one state's crossing when a centre is unread [hours]"}}, "additionalProperties": false},
         "templates": {"type": "object", "additionalProperties": {"type": "object"}},
         "air_share": {},
@@ -2297,8 +2296,18 @@
         "go": {},
         "guard_coasts": {},
         "guard_ports": {},
+        "pockets": {"type": "object", "description": "the operations' pockets (native/src/exec_units/ops.rs OpParams::apply_pockets); each key optional", "properties": {
+          "close_max_days": {"type": "number", "minimum": 0, "default": 30, "description": "game days a chosen pocket's neck may take to close before it is given up"},
+          "reduce_max_days": {"type": "number", "minimum": 0, "default": 30, "description": "game days a closed pocket may take to be reduced before it is left to the line"},
+          "min_score": {"type": "number", "minimum": 0, "default": 1.0, "description": "pocket value per effort, times the arms' attack odds, a candidate needs to be chosen"},
+          "failures_max": {"type": "integer", "minimum": 0, "default": 2, "description": "pockets given up before the operation pushes on a broad front"},
+          "close_arm_divisions": {"type": "integer", "minimum": 0, "default": 4, "description": "an arm with no mobile division sends its strongest this many to close the neck (mobile divisions are always preferred)"},
+          "reduce_min_score": {"type": "number", "minimum": 0, "default": 0.0, "description": "pocket value per effort a closed pocket needs to be reduced before the line moves on; below it the line takes it"}
+        }, "additionalProperties": false},
         "propose_operations": {},
         "war_displace_ratio": {"type": "number", "exclusiveMinimum": 0, "default": 2.0, "description": "a war aborted before whose cause has changed displaces the running land operation when its border gain is at least this many times the running war's; a war never fought starts beside the running one when its border gain per enemy division facing it is at least this many times the running war's"},
+        "side_min_odds": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.6, "description": "a side operation on another war beside the running one starts only when the attack odds on its front, with what already stands there, reach this; it never draws divisions from the main operation"},
+        "defend": {"type": "object", "description": "the defence answers (native/src/exec_units/defend.rs DefendParams::from_plan): undefended threatened and lost own states get the nearest least-needed divisions the same hour", "properties": {"enabled": {"type": "boolean", "default": true}, "guard_max": {"type": "integer", "minimum": 0, "default": 2, "description": "divisions sent at most to one undefended state"}, "retake_max": {"type": "integer", "minimum": 0, "default": 4, "description": "divisions sent at most to retake one lost state"}, "min_org": {"type": "number", "minimum": 0, "default": 0.5, "description": "organisation share a division needs to be sent"}, "fallback_max": {"type": "integer", "minimum": 0, "default": 3, "description": "states of one fallback line the defence mans at most with divisions it claims (a weak war segment whose army is held by its group plan: the army itself may not take the fallback order)"}}, "additionalProperties": false},
         "threat": {},
         "why": {"type": "string"}
       },
@@ -2322,6 +2331,18 @@
       "description": "Owner valuation weights: doctrine_weights and tech_weights ({modifier: weight}) for owners::doctrine_strength and owners::tech_value; weights ({factories, vp, war, manpower, equipment}: multiplier) a prior on the value function's computed weights (exec_value).",
       "properties": {"doctrine_weights": {"type": "object"}, "tech_weights": {"type": "object"},
         "weights": {"type": "object", "properties": {"factories": {"type": "number"}, "vp": {"type": "number"}, "war": {"type": "number"}, "manpower": {"type": "number"}, "equipment": {"type": "number"}}}}
+    },
+    "production_rules": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "The factories pool's one line rule (exec_owner_lanes FactoriesLane): idle military factories always go to the line of the highest computed need, a production row is a prior need (never an override), and factories move off a running line only when the factory-days the move delivers exceed the output its efficiency loss costs times move_margin.",
+      "properties": {
+        "move_margin": {"type": "number", "description": "gain / cost a move must exceed (default 1.5): the hysteresis against flips"},
+        "ramp_days": {"type": "number", "description": "days a moved factory takes to reach the receiving line's efficiency (default 90)"},
+        "new_line_efficiency": {"type": "number", "description": "starting efficiency of a new line, 0..1 (default 0.1)"},
+        "donor_cover_days": {"type": "number", "description": "a line gives factories only while its stock covers more days than this (default 180) and nothing lacks it"},
+        "horizon_days": {"type": "number", "description": "days a move's gain is counted over when no operation date is nearer (default 180)"}
+      }
     },
     "construction_costs": {
       "type": "object",
@@ -2907,6 +2928,46 @@
       },
       "x-owner": "executor",
       "description": "judged once their date is reached: a false must -> checkpoint_missed and `else`; an unknown must waits"
+    },
+    "signal_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the thresholds of the campaign series' decision rows (hoi4_live/analytics/series.py rules): when a signal suggests an action; the planner reads the rows into its packet and triggers (series_signal)",
+      "properties": {
+        "idle_factories": {"type": "number", "minimum": 0, "description": "military factories off their lines from which add_production_lines is suggested; unset: 1"},
+        "idle_divisions": {"type": "number", "minimum": 0, "description": "divisions idle at war (outside executing armies) from which the army counts idle; unset: 1"},
+        "fill_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "equipment fill under which fielded equipment is prioritised; unset: 0.9"},
+        "supply_min": {"type": "number", "minimum": 0, "maximum": 100, "description": "mean supply percent under which logistics is suggested; unset: 70"},
+        "days_to_empty": {"type": "number", "minimum": 0, "description": "days of fuel or manpower left under which a remedy is suggested; unset: 90"},
+        "flat_days": {"type": "integer", "minimum": 1, "description": "window of game days over which the division count must have grown while manpower and equipment are available; unset: 30"},
+        "flat_growth": {"type": "number", "minimum": 0, "description": "divisions gained in that window under which the force counts flat; unset: 1"},
+        "surrender_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "own surrender progress (share) from which it is a signal; unset: 0.05"}
+      }
+    },
+    "planner_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the rolling planner's own thresholds (hoi4_live/planner/warfacts.py rules): when a model answer is too old to apply, and when an idle army at war asks the model",
+      "properties": {
+        "stale_answer_days": {
+          "type": "number",
+          "minimum": 0,
+          "description": "game days between a model packet and its apply after which the answer is not applied but asked again (update.Updater._stale); unset: the trigger schedule's period, war or peace"
+        },
+        "idle_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "share of the divisions idle at war (next to no enemy, in no executing plan; warfacts.idle) above which the army counts idle; unset: 0.5"
+        },
+        "idle_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "game days the army stays idle at war before the army_idle trigger asks the model (triggers.py); unset: 14"
+        }
+      }
     },
     "horizons": {
       "type": "array",
@@ -6111,6 +6172,7 @@
           "maximum": 1,
           "x-rule": "convoys"
         },
+        "template_gain": {"default": {}, "description": "Fielded templates improved by army experience (native/src/plan_template_gain.rs): hoi4_sim op=search per most fielded template, the best affordable candidate by R gained x divisions / experience applied as a variant (false: off).", "anyOf": [{"type": "boolean", "const": false}, {"type": "object", "properties": {"off": {"type": "boolean"}, "days": {"type": "integer", "minimum": 1, "description": "game days between evaluations (default 7)"}, "min_xp": {"type": "number", "minimum": 0, "description": "army experience below which nothing is weighed (default 25)"}, "min_gain": {"type": "number", "minimum": 0, "description": "R gain over the incumbent a candidate needs (share, default 0.05)"}, "ic_slack": {"type": "number", "minimum": 0, "description": "frontage IC a candidate may add over the incumbent (share, default 0.25)"}, "templates": {"type": "integer", "minimum": 1, "description": "most fielded templates searched (default 3)"}, "terrain": {"description": "terrain key or {key: share} instead of the mix of our battles", "anyOf": [{"type": "string"}, {"type": "object"}]}}, "additionalProperties": false}]},
         "casualty_ratio_max": {
           "type": "number",
           "exclusiveMinimum": 0,

@@ -77,6 +77,9 @@ pub struct Allocation {
     pub stretches: Vec<Value>,
     /// fault rows of the run (`no_attack_funded`)
     pub faults: Vec<Value>,
+    /// decision rows of the run (`operation_shape`: per front the shape funded, its value, the
+    /// runner-up and why)
+    pub decisions: Vec<Value>,
 }
 
 impl Allocation {
@@ -93,7 +96,7 @@ impl Allocation {
         }
         json!({"tasks": by, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
                "hold_shortfall": self.hold_shortfall, "moved": self.moved, "attack_ratio": self.attack_ratio,
-               "screens": self.screens, "raised": self.raised, "stretches": self.stretches,
+               "screens": self.screens, "raised": self.raised, "stretches": self.stretches, "shapes": self.decisions,
                "quota": self.quota.iter().filter(|(_, q)| q.0 + q.1 > 0).map(|(k, q)| json!([k, q.0, q.1])).collect::<Vec<_>>()})
     }
 }
@@ -109,6 +112,16 @@ pub struct AllocParams {
     /// the enemies of the running (or preparing) land operation: their borders get what the
     /// objective needs, every other border what its enemy actually threatens
     pub focus: BTreeSet<String>,
+    /// how the operation shapes are scored (plan `units.shapes`)
+    pub shapes: ShapeParams,
+    /// countries never screened at peace: faction members, subjects, our overlord, countries we
+    /// guarantee or that guarantee us (the diplomacy read)
+    pub friendly: BTreeSet<String>,
+    /// neutrals a war with is planned (a war goal, a plan declaration): screened in full
+    pub planned_war: BTreeSet<String>,
+    /// a neutral with no planned war keeps this share of the defenders its seen divisions need
+    /// (0: no screen)
+    pub neutral_share: f64,
 }
 
 impl Default for AllocParams {
@@ -118,6 +131,10 @@ impl Default for AllocParams {
             reserve_share: 0.1,
             attack_cap: 64,
             focus: BTreeSet::new(),
+            shapes: ShapeParams::default(),
+            friendly: BTreeSet::new(),
+            planned_war: BTreeSet::new(),
+            neutral_share: 0.25,
         }
     }
 }
@@ -129,10 +146,63 @@ impl AllocParams {
         AllocParams {
             quota_hysteresis: a["quota_hysteresis"].as_f64().unwrap_or(d.quota_hysteresis),
             reserve_share: a["reserve_share"].as_f64().unwrap_or(d.reserve_share),
-            attack_cap: a["attack_cap"].as_u64().map(|x| x as usize).unwrap_or(d.attack_cap),
-            focus: BTreeSet::new(),
+            attack_cap: a["attack_cap"]
+                .as_u64()
+                .map(|x| x as usize)
+                .unwrap_or(d.attack_cap),
+            shapes: ShapeParams::from_plan(plan),
+            neutral_share: a["neutral_screen_share"]
+                .as_f64()
+                .map(|x| x.clamp(0.0, 1.0))
+                .unwrap_or(d.neutral_share),
+            ..d
         }
     }
+}
+
+/// From a `hoi4_diplomacy_state` read: (the countries never screened at peace: faction
+/// members, subjects, overlord, guarantees either way; the targets of our war goals).
+pub fn diplomacy_sides(d: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
+    let tag = |v: &Value| {
+        v.as_str()
+            .map(str::to_string)
+            .or_else(|| v["tag"].as_str().map(str::to_string))
+            .filter(|t| !t.is_empty())
+    };
+    let me = tag(&d["player"]);
+    let mut friendly = BTreeSet::new();
+    for m in d["faction"]["faction"]["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        friendly.extend(tag(m));
+    }
+    for k in [
+        "subjects",
+        "overlord",
+        "guarantees_given",
+        "guarantees_received",
+    ] {
+        for r in d[k].as_array().into_iter().flatten() {
+            friendly.extend(
+                tag(&r["with"])
+                    .or_else(|| tag(&r["subject"]))
+                    .or_else(|| tag(&r["from"]))
+                    .or_else(|| tag(&r["to"])),
+            );
+        }
+    }
+    let goals = d["own_war_goals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| tag(&g["target"]))
+        .collect();
+    if let Some(me) = me {
+        friendly.remove(&me);
+    }
+    (friendly, goals)
 }
 
 /// Hops between states over the map's province graph and the reads' adjacency (BFS once per
@@ -190,11 +260,6 @@ impl Hops {
     }
 }
 
-/// gain_s(n) of the stated objective.
-fn gain(value: f64, o: odds::Odds) -> f64 {
-    value * o.p * (o.ratio.min(4.0) / 4.0)
-}
-
 /// Allocate. `claims`: division id -> (operation, role) fixed by the operation layer.
 /// `prev`: the previous allocation for hysteresis.
 #[allow(clippy::too_many_arguments)]
@@ -215,10 +280,13 @@ pub fn allocate(
     };
     for (d, (op, role)) in claims {
         if w.div_index.contains_key(d) {
-            out.task.insert(d.clone(), Task::Op(op.clone(), role.clone()));
+            out.task
+                .insert(d.clone(), Task::Op(op.clone(), role.clone()));
         }
     }
-    let free: Vec<usize> = (0..w.divs.len()).filter(|i| !claims.contains_key(&w.divs[*i].id)).collect();
+    let free: Vec<usize> = (0..w.divs.len())
+        .filter(|i| !claims.contains_key(&w.divs[*i].id))
+        .collect();
     let mut hops = Hops::new(w);
     // ---- quotas
     let material = prev.is_none_or(|p| p.front_signature != m.signature);
@@ -239,7 +307,12 @@ pub fn allocate(
     // whole western cover east and a border toward an armed neighbour stood empty)
     let armed = |s: &super::front::Segment| s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0;
     let must: Vec<usize> = (0..m.segments.len())
-        .filter(|i| m.segments[*i].relation != Relation::Peace || (focused && (focus(&m.segments[*i]) || armed(&m.segments[*i]))))
+        .filter(|i| {
+            m.segments[*i].relation != Relation::Peace
+                || (focused
+                    && (focus(&m.segments[*i])
+                        || (armed(&m.segments[*i]) && !ap.friendly.contains(&m.segments[*i].tag))))
+        })
         .collect();
     let foe = Fighter {
         class: fp.enemy_class,
@@ -247,7 +320,14 @@ pub fn allocate(
     };
     let hold_need = |s: &super::front::Segment| -> (usize, &'static str) {
         if !focused || focus(s) {
-            return (if s.relation == Relation::Peace { s.need_if_war } else { s.need }, if focus(s) { "operation" } else { "hold" });
+            return (
+                if s.relation == Relation::Peace {
+                    s.need_if_war
+                } else {
+                    s.need
+                },
+                if focus(s) { "operation" } else { "hold" },
+            );
         }
         if s.battles.iter().any(|(we_attack, _)| !we_attack) {
             return (s.need, "its enemy attacks here: held in full");
@@ -268,8 +348,24 @@ pub fn allocate(
         // capped by the full hold (at peace: the hold if war came); never zero while the
         // neighbour has divisions there
         let floor = usize::from(armed(s));
-        (odds::defenders_needed(&foes, Fighter::infantry(), &g_def, gr, fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor),
-            "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
+        let full = odds::defenders_needed(
+            &foes,
+            Fighter::infantry(),
+            &g_def,
+            gr,
+            fp.hold_confidence,
+            96,
+        )
+        .min(s.need.max(s.need_if_war))
+        .max(floor);
+        // A NEUTRAL IS SCREENED BY ITS THREAT (a live bed: 32 divisions asked against a neutral
+        // that never moved while the operation ran short): no war planned with it, its share of
+        // the full screen, zero when the plan says so
+        if s.relation == Relation::Peace && !ap.planned_war.contains(&s.tag) {
+            let q = (full as f64 * ap.neutral_share).ceil() as usize;
+            return (if ap.neutral_share > 0.0 { q.max(floor) } else { 0 }, "a neutral's screen: no war is planned with it, its threat share of the defenders the odds need against what is seen");
+        }
+        (full, "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
     };
     let mut left = free.len();
     // holds first, the most threatened (largest gap) first. With an operation, in three passes
@@ -280,15 +376,28 @@ pub fn allocate(
     // operation's holds first every screen kept 0 against 5 to 7 divisions seen across; with all
     // screens first the operation's border kept 0.)
     let mut order = must.clone();
-    order.sort_by_key(|i| std::cmp::Reverse(hold_need(&m.segments[*i]).0.saturating_sub(m.segments[*i].own.len())));
-    let screen_at_peace = |s: &super::front::Segment| focused && !focus(s) && s.relation == Relation::Peace;
+    order.sort_by_key(|i| {
+        std::cmp::Reverse(
+            hold_need(&m.segments[*i])
+                .0
+                .saturating_sub(m.segments[*i].own.len()),
+        )
+    });
+    let screen_at_peace =
+        |s: &super::front::Segment| focused && !focus(s) && s.relation == Relation::Peace;
     let mut need_of: BTreeMap<usize, (usize, &'static str)> = BTreeMap::new();
     for pass in 0..3 {
         for &i in &order {
             let s = &m.segments[i];
             let (need, _) = *need_of.entry(i).or_insert_with(|| hold_need(s));
             let want = match pass {
-                0 if !focused || !focus(s) => if screen_at_peace(s) { need.min(usize::from(armed(s))) } else { need },
+                0 if !focused || !focus(s) => {
+                    if screen_at_peace(s) {
+                        need.min(usize::from(armed(s)))
+                    } else {
+                        need
+                    }
+                }
                 1 if focused && focus(s) => need,
                 2 if screen_at_peace(s) => need,
                 _ => continue,
@@ -305,17 +414,28 @@ pub fn allocate(
         let q = quota.get(&s.key).map_or(0, |q| q.0);
         out.hold_shortfall += need.saturating_sub(q);
         if focused && !focus(s) {
-            out.screens.push(json!({"key": s.key, "tag": s.tag, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
+            let side = if s.relation != Relation::Peace {
+                "hostile"
+            } else if ap.friendly.contains(&s.tag) {
+                "friendly"
+            } else {
+                "neutral"
+            };
+            out.screens.push(json!({"key": s.key, "tag": s.tag, "side": side, "keeps": q, "enemy_seen": s.enemy_seen, "enemy_expected": s.enemy, "full_need": s.need, "why": why}));
         }
     }
-    // attack packages
-    let reserve_keep = if focused { 0 } else { ((left as f64) * ap.reserve_share).floor() as usize };
+    // attack: on each enemy front the operation shapes (broad offensive, concentrated
+    // spearheads, encirclement, hold) are scored with the same odds as expected progress toward
+    // the enemy's surrender minus expected losses over the horizon; the best allowed one is
+    // funded and a decision row names it, its value, the runner-up and why (November's live
+    // Poland was won with every line division attacking on one front: against a weak enemy the
+    // broad shape wins on these numbers, against a strong one the concentrated ones)
+    let reserve_keep = if focused {
+        0
+    } else {
+        ((left as f64) * ap.reserve_share).floor() as usize
+    };
     let mut attackable = left.saturating_sub(reserve_keep);
-    struct Pkg {
-        seg: usize,
-        n: usize,
-        gain: f64,
-    }
     let ground = |s: &super::front::Segment| Ground {
         terrain: s.terrain,
         river: s.river,
@@ -326,78 +446,95 @@ pub fn allocate(
         frontage: s.frontage,
         entrenched: fp.entrenched,
     };
-    let mut pkgs: Vec<Pkg> = Vec::new();
-    // (stretch, attackers, gain, p) of the best attack that missed the confidence
-    let mut best_short: Option<(usize, usize, f64, f64)> = None;
+    let sp = &ap.shapes;
+    // with an operation only its enemy's borders attack (one offensive war at a time), its peace
+    // borders too while it prepares; otherwise every border at war
+    let mut by_tag: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for &i in &must {
         let s = &m.segments[i];
-        // with an operation only its enemy's borders take attack packages (one offensive war at a
-        // time), its peace borders too while it prepares
-        if if focused { !focus(s) } else { s.relation != Relation::War } {
-            continue;
-        }
-        let foes = vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
-        let holders = quota.get(&s.key).map_or(0, |q| q.0);
-        // the holders attack with the plan; the package is what has to come on top
-        let need = odds::attackers_needed(&foes, Fighter::infantry(), &ground(s), gr, fp.attack_confidence, ap.attack_cap);
-        if need > ap.attack_cap {
-            // the confidence is out of reach here: the best this stretch could do with what is
-            // free is remembered, so an unreachable threshold never silently means no attack
-            let n = attackable.min(ap.attack_cap).max(1);
-            let o = odds::closed_form(&vec![Fighter::infantry(); holders + n], &foes, &ground(s), gr);
-            let g = gain(s.value, o);
-            if g > 0.0 && best_short.as_ref().is_none_or(|b: &(usize, usize, f64, f64)| g > b.2) {
-                best_short = Some((i, n, g, o.p));
-            }
-            continue;
-        }
-        let n = need.saturating_sub(holders).max(1);
-        let o = odds::closed_form(&vec![Fighter::infantry(); holders + n], &foes, &ground(s), gr);
-        pkgs.push(Pkg {
-            seg: i,
-            n,
-            gain: gain(s.value, o),
-        });
-    }
-    // no stretch reaches the confidence: the best positive-value attack is funded instead of
-    // none, and the shortfall is a fault row (the threshold or the odds need a look)
-    if pkgs.is_empty() {
-        if let Some((seg, n, g, p)) = best_short.filter(|_| attackable > 0) {
-            let s = &m.segments[seg];
-            out.faults.push(json!({"kind": "fault", "fault": "no_attack_funded", "code": "no_attack_funded", "stretch": s.key, "tag": s.tag,
-                "best_p": p, "attackers": n, "confidence": fp.attack_confidence,
-                "why": "no stretch reached the attack confidence: the best positive-value attack is funded"}));
-            pkgs.push(Pkg { seg, n, gain: g });
+        if if focused {
+            focus(s)
+        } else {
+            s.relation == Relation::War
+        } {
+            by_tag.entry(s.tag.clone()).or_default().push(i);
         }
     }
-    pkgs.sort_by(|a, b| (b.gain / b.n as f64).total_cmp(&(a.gain / a.n as f64)));
+    let stretches_of = |segs: &[usize], quota: &BTreeMap<String, (usize, usize)>| -> Vec<Stretch> {
+        segs.iter()
+            .map(|&i| {
+                let s = &m.segments[i];
+                Stretch {
+                    seg: i,
+                    holders: quota.get(&s.key).map_or(0, |q| q.0),
+                    foes: vec![
+                        foe;
+                        s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize
+                    ],
+                    ground: ground(s),
+                    value: s.value,
+                }
+            })
+            .collect()
+    };
+    // the fronts in the order of what their best shape makes of the whole free force
+    let mut fronts: Vec<(f64, String)> = by_tag
+        .iter()
+        .map(|(t, segs)| {
+            let sts = stretches_of(segs, &quota);
+            let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+            let v = choose_shape(&sts, &own, attackable, ap.attack_cap, &mut hops, gr, sp)
+                .0
+                .value;
+            (v, t.clone())
+        })
+        .collect();
+    fronts.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut opened: Vec<usize> = Vec::new();
-    for p in &pkgs {
-        if p.n <= attackable && p.gain > 0.0 {
-            attackable -= p.n;
-            quota.get_mut(&m.segments[p.seg].key).unwrap().1 = p.n;
-            opened.push(p.seg);
-            out.objective += p.gain;
-        }
-    }
-    // single extras by marginal gain on opened segments
-    while attackable > 0 && !opened.is_empty() {
-        let mut best: Option<(usize, f64)> = None;
-        for &i in &opened {
-            let s = &m.segments[i];
-            let q = quota[&s.key];
-            let foes = vec![foe; s.enemy_attack.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
-            let now = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1], &foes, &ground(s), gr));
-            let next = gain(s.value, odds::closed_form(&vec![Fighter::infantry(); q.0 + q.1 + 1], &foes, &ground(s), gr));
-            let d = next - now;
-            if d > 1e-9 && best.is_none_or(|b| d > b.1) {
-                best = Some((i, d));
+    for (_, tag) in &fronts {
+        let segs = &by_tag[tag];
+        let sts = stretches_of(segs, &quota);
+        let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+        let (best, runner, cands) =
+            choose_shape(&sts, &own, attackable, ap.attack_cap, &mut hops, gr, sp);
+        let key = |i: usize| m.segments[sts[i].seg].key.clone();
+        let mut best_p: Option<(usize, usize, f64)> = None;
+        for &(i, n) in &best.attack {
+            let s = &m.segments[sts[i].seg];
+            quota.get_mut(&s.key).unwrap().1 = n;
+            attackable -= n;
+            if n > 0 {
+                opened.push(sts[i].seg);
+            }
+            let p = stretch_rate(&sts[i], n, None, gr, sp).2;
+            if best_p.is_none_or(|b| p > b.2) {
+                best_p = Some((i, n, p));
             }
         }
-        let Some((i, d)) = best else { break };
-        quota.get_mut(&m.segments[i].key).unwrap().1 += 1;
-        out.objective += d;
-        attackable -= 1;
+        out.objective += best.value.max(0.0);
+        let r2 = |x: f64| (x * 100.0).round() / 100.0;
+        let why = match &runner {
+            Some(r) => format!(
+                "{} {:.2} over {} {:.2}: progress {:.2}, losses {:.2}, pocket {:.2} over {} days (runner-up: progress {:.2}, losses {:.2}, pocket {:.2})",
+                best.shape.name(), best.value, r.shape.name(), r.value, best.progress, best.losses, best.pocket, sp.horizon_days, r.progress, r.losses, r.pocket
+            ),
+            None => format!("{} {:.2}: the only allowed shape", best.shape.name(), best.value),
+        };
+        out.decisions.push(json!({"kind": "operation_shape", "tag": tag, "shape": best.shape.name(), "value": r2(best.value),
+            "progress": r2(best.progress), "losses": r2(best.losses), "pocket": r2(best.pocket),
+            "attack": best.attack.iter().map(|(i, n)| json!([key(*i), sts[*i].holders, n])).collect::<Vec<_>>(),
+            "pocketed": best.pocketed.iter().map(|i| key(*i)).collect::<Vec<_>>(),
+            "runner_up": runner.as_ref().map(|r| r.shape.name()), "runner_up_value": runner.as_ref().map(|r| r2(r.value)),
+            "candidates": cands.iter().map(|c| json!({"shape": c.shape.name(), "value": r2(c.value)})).collect::<Vec<_>>(),
+            "allowed": sp.allowed.iter().map(|s| s.name()).collect::<Vec<_>>(), "free": attackable, "why": why}));
+        // an attack no stretch of which reaches the confidence is a fault row (the threshold or
+        // the odds need a look); the shape still attacks, the numbers chose it
+        if let Some((i, n, p)) = best_p.filter(|b| b.2 < fp.attack_confidence) {
+            let s = &m.segments[sts[i].seg];
+            out.faults.push(json!({"kind": "fault", "fault": "no_attack_funded", "code": "no_attack_funded", "stretch": s.key, "tag": s.tag,
+                "best_p": p, "attackers": n, "confidence": fp.attack_confidence, "shape": best.shape.name(),
+                "why": "no attacked stretch reaches the attack confidence: the best-valued shape attacks anyway"}));
+        }
     }
     // hysteresis on quotas: holds keep the previous quota only when the front did not change
     // materially (a hold must answer a new threat); attack quotas keep theirs within the band
@@ -419,10 +556,14 @@ pub fn allocate(
         }
     }
     if focused {
-        let (own, enemy) = m.segments.iter().filter(|s| focus(s)).fold((0usize, 0.0f64), |(o, e), s| {
-            let q = quota.get(&s.key).copied().unwrap_or((0, 0));
-            (o + q.0 + q.1, e + s.enemy.unwrap_or(0.0))
-        });
+        let (own, enemy) =
+            m.segments
+                .iter()
+                .filter(|s| focus(s))
+                .fold((0usize, 0.0f64), |(o, e), s| {
+                    let q = quota.get(&s.key).copied().unwrap_or((0, 0));
+                    (o + q.0 + q.1, e + s.enemy.unwrap_or(0.0))
+                });
         out.attack_ratio = (enemy > 0.0).then(|| (own as f64 / enemy * 100.0).round() / 100.0);
         // every stretch that touches the enemy holds first (its hold need against what is next
         // to it), so concentration never uncovers one (a live bed lost the exclave's southern
@@ -434,7 +575,9 @@ pub fn allocate(
         for sc in &out.screens {
             let k = sc["key"].as_str().unwrap_or("");
             let now = quota.get(k).map_or(0, |q| q.0);
-            let before = prev.and_then(|p| p.screens.iter().find(|x| x["key"] == k)).and_then(|x| x["keeps"].as_u64());
+            let before = prev
+                .and_then(|p| p.screens.iter().find(|x| x["key"] == k))
+                .and_then(|x| x["keeps"].as_u64());
             if before.is_some_and(|b| (now as u64) > b) {
                 out.raised.push(json!({"key": k, "tag": sc["tag"], "keeps": now, "was": before, "enemy": sc["enemy"], "why": sc["why"]}));
             }
@@ -446,8 +589,10 @@ pub fn allocate(
         .max_by(|a, b| m.segments[**a].value.total_cmp(&m.segments[**b].value))
         .map(|i| m.segments[*i].key.clone());
     // ---- divisions onto quotas: keep tasks first, then nearest, infantry holds, armour attacks
-    let mut room_hold: HashMap<String, usize> = quota.iter().map(|(k, q)| (k.clone(), q.0)).collect();
-    let mut room_att: HashMap<String, usize> = quota.iter().map(|(k, q)| (k.clone(), q.1)).collect();
+    let mut room_hold: HashMap<String, usize> =
+        quota.iter().map(|(k, q)| (k.clone(), q.0)).collect();
+    let mut room_att: HashMap<String, usize> =
+        quota.iter().map(|(k, q)| (k.clone(), q.1)).collect();
     let mut taken: HashSet<usize> = HashSet::new();
     if let Some(p) = prev {
         for &i in &free {
@@ -488,7 +633,13 @@ pub fn allocate(
         let mut cand: Vec<(u32, bool, usize)> = free
             .iter()
             .filter(|i| !taken.contains(i))
-            .map(|&i| (hops.between(w.divs[i].state, s.own_state), w.divs[i].fast, i))
+            .map(|&i| {
+                (
+                    hops.between(w.divs[i].state, s.own_state),
+                    w.divs[i].fast,
+                    i,
+                )
+            })
             .collect();
         cand.sort();
         for (_, _, i) in cand {
@@ -497,7 +648,8 @@ pub fn allocate(
             }
             taken.insert(i);
             room -= 1;
-            out.task.insert(w.divs[i].id.clone(), Task::Hold(s.key.clone()));
+            out.task
+                .insert(w.divs[i].id.clone(), Task::Hold(s.key.clone()));
         }
         room_hold.insert(s.key.clone(), room);
     }
@@ -511,7 +663,13 @@ pub fn allocate(
         let mut cand: Vec<(bool, u32, usize)> = free
             .iter()
             .filter(|i| !taken.contains(i))
-            .map(|&i| (axis != w.divs[i].fast, hops.between(w.divs[i].state, s.own_state), i))
+            .map(|&i| {
+                (
+                    axis != w.divs[i].fast,
+                    hops.between(w.divs[i].state, s.own_state),
+                    i,
+                )
+            })
             .collect();
         cand.sort();
         for (_, _, i) in cand {
@@ -520,7 +678,8 @@ pub fn allocate(
             }
             taken.insert(i);
             room -= 1;
-            out.task.insert(w.divs[i].id.clone(), Task::Attack(s.key.clone()));
+            out.task
+                .insert(w.divs[i].id.clone(), Task::Attack(s.key.clone()));
         }
     }
     // reserve: behind the valuable segment with the weakest defence
@@ -547,16 +706,414 @@ pub fn allocate(
     for &i in &free {
         if !taken.contains(&i) {
             if let Some(r) = &reserve_at {
-                out.task.insert(w.divs[i].id.clone(), Task::Reserve(r.clone()));
+                out.task
+                    .insert(w.divs[i].id.clone(), Task::Reserve(r.clone()));
             }
         }
     }
     out.quota = quota;
     out.moved = match prev {
-        Some(p) => out.task.iter().filter(|(d, t)| p.task.get(*d).is_some_and(|q| q != *t)).count(),
+        Some(p) => out
+            .task
+            .iter()
+            .filter(|(d, t)| p.task.get(*d).is_some_and(|q| q != *t))
+            .count(),
         None => 0,
     };
     out
+}
+
+// ------------------------------------------------------------------ operation shapes
+
+/// The operational shapes compared on each enemy front with the same odds: every line division
+/// of the front attacking everywhere, the free force concentrated on the best stretches, two
+/// spearheads closing on the stretches between them, or holding (no losses, planning grows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Shape {
+    Broad,
+    Spearhead,
+    Encirclement,
+    Hold,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 4] = [
+        Shape::Broad,
+        Shape::Spearhead,
+        Shape::Encirclement,
+        Shape::Hold,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shape::Broad => "broad",
+            Shape::Spearhead => "spearhead",
+            Shape::Encirclement => "encirclement",
+            Shape::Hold => "hold",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Shape> {
+        Shape::ALL.into_iter().find(|x| x.name() == s)
+    }
+}
+
+/// What the shapes are scored with (plan `units.shapes`; each key optional).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeParams {
+    /// the shapes the allocator may choose (default all)
+    pub allowed: Vec<Shape>,
+    /// days over which the shapes are compared
+    pub horizon_days: f64,
+    /// days a won attack takes to carry a stretch's value
+    pub days_per_stretch: f64,
+    /// divisions' worth lost per attacking division and day of a losing attack (times 1 - p)
+    pub loss_rate: f64,
+    /// one division in value units (victory points and states across)
+    pub division_value: f64,
+    /// share of the enemy divisions between two closing spearheads counted as cut off
+    pub pocket_share: f64,
+    /// the most spearheads of the concentrated shape
+    pub spearheads: usize,
+    /// the planning an attack waits for when holding, and the planning gained per day
+    pub planning_ready: f64,
+    pub planning_per_day: f64,
+}
+
+impl Default for ShapeParams {
+    fn default() -> Self {
+        ShapeParams {
+            allowed: Shape::ALL.to_vec(),
+            horizon_days: 14.0,
+            days_per_stretch: 7.0,
+            loss_rate: 0.05,
+            division_value: 1.0,
+            pocket_share: 0.5,
+            spearheads: 2,
+            planning_ready: 0.3,
+            planning_per_day: 0.03,
+        }
+    }
+}
+
+impl ShapeParams {
+    pub fn from_plan(plan: &Value) -> ShapeParams {
+        let d = ShapeParams::default();
+        let a = &plan["units"]["shapes"];
+        let f = |k: &str, x: f64| a[k].as_f64().unwrap_or(x);
+        let allowed: Vec<Shape> = a["allowed"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter_map(|x| x.as_str().and_then(Shape::parse))
+                    .collect()
+            })
+            .unwrap_or_default();
+        ShapeParams {
+            allowed: if allowed.is_empty() {
+                d.allowed.clone()
+            } else {
+                allowed
+            },
+            horizon_days: f("horizon_days", d.horizon_days).max(1.0),
+            days_per_stretch: f("days_per_stretch", d.days_per_stretch).max(0.5),
+            loss_rate: f("loss_rate", d.loss_rate).max(0.0),
+            division_value: f("division_value", d.division_value).max(0.0),
+            pocket_share: f("pocket_share", d.pocket_share).clamp(0.0, 1.0),
+            spearheads: a["spearheads"]
+                .as_u64()
+                .map(|x| x as usize)
+                .unwrap_or(d.spearheads)
+                .max(1),
+            planning_ready: f("planning_ready", d.planning_ready).max(0.0),
+            planning_per_day: f("planning_per_day", d.planning_per_day).max(1e-6),
+        }
+    }
+}
+
+/// One stretch of a front as the shapes see it.
+struct Stretch {
+    seg: usize,
+    holders: usize,
+    foes: Vec<Fighter>,
+    ground: Ground,
+    value: f64,
+}
+
+/// Per day: (progress toward the enemy's surrender, divisions' worth lost, attack p) of the
+/// stretch's holders plus `extra` attacking, at `planning` when given.
+fn stretch_rate(
+    st: &Stretch,
+    extra: usize,
+    planning: Option<f64>,
+    gr: &GroundRules,
+    sp: &ShapeParams,
+) -> (f64, f64, f64) {
+    let n = st.holders + extra;
+    if n == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut g = st.ground;
+    if let Some(p) = planning {
+        g.planning = g.planning.max(p);
+    }
+    let o = odds::closed_form(&vec![Fighter::infantry(); n], &st.foes, &g, gr);
+    let progress = st.value * o.p * (o.ratio.min(4.0) / 4.0) / sp.days_per_stretch;
+    let loss = n as f64 * (1.0 - o.p) * sp.loss_rate * sp.division_value;
+    (progress, loss, o.p)
+}
+
+fn stretch_net(
+    st: &Stretch,
+    extra: usize,
+    planning: Option<f64>,
+    gr: &GroundRules,
+    sp: &ShapeParams,
+) -> f64 {
+    let (g, l, _) = stretch_rate(st, extra, planning, gr, sp);
+    g - l
+}
+
+/// A scored candidate: the stretches it attacks with their extra attackers.
+#[derive(Clone, Debug)]
+struct Candidate {
+    shape: Shape,
+    /// (index into the front's stretches, extra attackers)
+    attack: Vec<(usize, usize)>,
+    value: f64,
+    progress: f64,
+    losses: f64,
+    pocket: f64,
+    /// the stretches a pocket closes on
+    pocketed: Vec<usize>,
+}
+
+/// The extra attackers of `pool` spread over the stretches `set` (each at least `min_each`
+/// while the pool lasts), the rest by marginal net value; what adds nothing stays back.
+#[allow(clippy::too_many_arguments)]
+fn fill(
+    sts: &[Stretch],
+    set: &[usize],
+    pool: usize,
+    min_each: usize,
+    cap: usize,
+    planning: Option<f64>,
+    gr: &GroundRules,
+    sp: &ShapeParams,
+) -> Vec<(usize, usize)> {
+    let mut ex: Vec<usize> = vec![0; set.len()];
+    let mut left = pool;
+    for e in ex.iter_mut() {
+        let a = min_each.min(left).min(cap);
+        *e = a;
+        left -= a;
+    }
+    let step = (pool / 32).max(1);
+    while left > 0 {
+        let st = step.min(left);
+        let mut best: Option<(usize, f64)> = None;
+        for (k, &i) in set.iter().enumerate() {
+            if ex[k] + st > cap {
+                continue;
+            }
+            let d = stretch_net(&sts[i], ex[k] + st, planning, gr, sp)
+                - stretch_net(&sts[i], ex[k], planning, gr, sp);
+            if d > 1e-9 && best.is_none_or(|b| d > b.1) {
+                best = Some((k, d));
+            }
+        }
+        let Some((k, _)) = best else { break };
+        ex[k] += st;
+        left -= st;
+    }
+    set.iter().copied().zip(ex).collect()
+}
+
+fn score(
+    shape: Shape,
+    sts: &[Stretch],
+    attack: Vec<(usize, usize)>,
+    pocketed: Vec<usize>,
+    planning: Option<f64>,
+    gr: &GroundRules,
+    sp: &ShapeParams,
+) -> Candidate {
+    let (mut progress, mut losses) = (0.0, 0.0);
+    let mut ps: Vec<f64> = Vec::new();
+    for &(i, n) in &attack {
+        let (g, l, p) = stretch_rate(&sts[i], n, planning, gr, sp);
+        progress += g;
+        losses += l;
+        ps.push(p);
+    }
+    // enemy divisions between two closing spearheads count once, at the chance both arms win
+    let pocket = if pocketed.is_empty() {
+        0.0
+    } else {
+        let cut: f64 = pocketed.iter().map(|i| sts[*i].foes.len() as f64).sum();
+        ps.iter().product::<f64>() * cut * sp.pocket_share * sp.division_value
+    };
+    let h = sp.horizon_days;
+    Candidate {
+        shape,
+        attack,
+        value: h * (progress - losses) + pocket,
+        progress: h * progress,
+        losses: h * losses,
+        pocket,
+        pocketed,
+    }
+}
+
+/// The attacking candidates of one front with `pool` extra attackers, at `planning` when given.
+#[allow(clippy::too_many_arguments)]
+fn attack_candidates(
+    sts: &[Stretch],
+    pool: usize,
+    cap: usize,
+    planning: Option<f64>,
+    hops: &mut Hops,
+    own: &[StateId],
+    gr: &GroundRules,
+    sp: &ShapeParams,
+) -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let all: Vec<usize> = (0..sts.len()).collect();
+    if all.is_empty() {
+        return out;
+    }
+    // broad: every stretch attacks, holders with it, the free force spread over all
+    out.push(score(
+        Shape::Broad,
+        sts,
+        fill(sts, &all, pool, 1, cap, planning, gr, sp),
+        Vec::new(),
+        planning,
+        gr,
+        sp,
+    ));
+    // the stretches ranked by what one spearhead of the whole pool makes of them
+    let mut rank: Vec<(f64, usize)> = all
+        .iter()
+        .map(|&i| (stretch_net(&sts[i], pool.min(cap), planning, gr, sp), i))
+        .collect();
+    rank.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // spearheads: the best one, two, ... stretches take the free force, the rest hold
+    let mut best_spear: Option<Candidate> = None;
+    for k in 1..=sp.spearheads.min(sts.len()) {
+        let set: Vec<usize> = rank.iter().take(k).map(|x| x.1).collect();
+        let c = score(
+            Shape::Spearhead,
+            sts,
+            fill(sts, &set, pool, 1, cap, planning, gr, sp),
+            Vec::new(),
+            planning,
+            gr,
+            sp,
+        );
+        if best_spear.as_ref().is_none_or(|b| c.value > b.value) {
+            best_spear = Some(c);
+        }
+    }
+    out.extend(best_spear);
+    // encirclement: two spearheads with stretches between them on the map (on a shortest path
+    // between the two), the pocket the enemy divisions there
+    let top: Vec<usize> = rank.iter().take(6).map(|x| x.1).collect();
+    let mut best_ring: Option<Candidate> = None;
+    for (x, &a) in top.iter().enumerate() {
+        for &b in &top[x + 1..] {
+            let ab = hops.between(Some(own[a]), own[b]);
+            if ab >= 64 {
+                continue;
+            }
+            let between: Vec<usize> = all
+                .iter()
+                .copied()
+                .filter(|&c| c != a && c != b && own[c] != own[a] && own[c] != own[b])
+                .filter(|&c| {
+                    hops.between(Some(own[a]), own[c]) + hops.between(Some(own[c]), own[b]) == ab
+                })
+                .collect();
+            if between.is_empty() {
+                continue;
+            }
+            let c = score(
+                Shape::Encirclement,
+                sts,
+                fill(sts, &[a, b], pool, 1, cap, planning, gr, sp),
+                between,
+                planning,
+                gr,
+                sp,
+            );
+            if best_ring.as_ref().is_none_or(|r| c.value > r.value) {
+                best_ring = Some(c);
+            }
+        }
+    }
+    out.extend(best_ring);
+    out
+}
+
+/// The shapes of one front scored, the best allowed first: (best, runner-up, every candidate).
+/// Holding loses nothing now; its value is the best attack made once the planning it lacks is
+/// reached, over what is left of the horizon (never below zero: holding is the floor).
+fn choose_shape(
+    sts: &[Stretch],
+    own: &[StateId],
+    pool: usize,
+    cap: usize,
+    hops: &mut Hops,
+    gr: &GroundRules,
+    sp: &ShapeParams,
+) -> (Candidate, Option<Candidate>, Vec<Candidate>) {
+    let mut cands = attack_candidates(sts, pool, cap, None, hops, own, gr, sp);
+    let plan_now = sts.iter().map(|s| s.ground.planning).fold(0.0, f64::max);
+    let wait = ((sp.planning_ready - plan_now) / sp.planning_per_day).max(0.0);
+    let later = (wait > 0.0 && wait < sp.horizon_days)
+        .then(|| attack_candidates(sts, pool, cap, Some(sp.planning_ready), hops, own, gr, sp))
+        .into_iter()
+        .flatten()
+        .filter(|c| c.shape != Shape::Hold && sp.allowed.contains(&c.shape))
+        .max_by(|a, b| a.value.total_cmp(&b.value));
+    let f = (sp.horizon_days - wait).max(0.0) / sp.horizon_days;
+    cands.push(match later {
+        Some(c) if c.value > 0.0 => Candidate {
+            shape: Shape::Hold,
+            attack: Vec::new(),
+            value: c.value * f,
+            progress: c.progress * f,
+            losses: c.losses * f,
+            pocket: c.pocket * f,
+            pocketed: Vec::new(),
+        },
+        _ => Candidate {
+            shape: Shape::Hold,
+            attack: Vec::new(),
+            value: 0.0,
+            progress: 0.0,
+            losses: 0.0,
+            pocket: 0.0,
+            pocketed: Vec::new(),
+        },
+    });
+    cands.sort_by(|a, b| b.value.total_cmp(&a.value));
+    let mut allowed: Vec<Candidate> = cands
+        .iter()
+        .filter(|c| sp.allowed.contains(&c.shape))
+        .cloned()
+        .collect();
+    if allowed.is_empty() {
+        // a forced shape this front cannot take (no pocket to close): holding
+        allowed = cands
+            .iter()
+            .filter(|c| c.shape == Shape::Hold)
+            .cloned()
+            .collect();
+    }
+    let best = allowed.remove(0);
+    let runner = (!allowed.is_empty()).then(|| allowed.remove(0));
+    (best, runner, cands)
 }
 
 // ------------------------------------------------------------------ command structure
@@ -566,7 +1123,11 @@ pub enum StructOrder {
     /// merge the first army into the second
     Merge { from: String, into: String },
     /// move the divisions out of an over-limit army into another with room
-    Detach { from: String, into: String, divisions: Vec<String> },
+    Detach {
+        from: String,
+        into: String,
+        divisions: Vec<String>,
+    },
     /// a new army group of these armies
     Group { armies: Vec<String> },
     /// these armies join an existing army group (the game's own assign command)
@@ -586,11 +1147,24 @@ pub struct StructPlan {
 
 /// The potential every structure order lowers.
 pub fn potential(w: &World, task_armies: &BTreeSet<String>) -> (usize, usize, usize) {
-    let line: Vec<_> = w.armies.iter().filter(|a| !task_armies.contains(&a.name) && !a.divs.is_empty()).collect();
+    let line: Vec<_> = w
+        .armies
+        .iter()
+        .filter(|a| !task_armies.contains(&a.name) && !a.divs.is_empty())
+        .collect();
     let divs: usize = line.iter().map(|a| a.divs.len()).sum();
-    let limit = line.iter().map(|a| a.limit as usize).max().unwrap_or(24).max(1);
+    let limit = line
+        .iter()
+        .map(|a| a.limit as usize)
+        .max()
+        .unwrap_or(24)
+        .max(1);
     let needed = divs.div_ceil(limit);
-    let over: usize = w.armies.iter().map(|a| a.divs.len().saturating_sub(a.limit as usize)).sum();
+    let over: usize = w
+        .armies
+        .iter()
+        .map(|a| a.divs.len().saturating_sub(a.limit as usize))
+        .sum();
     let ungrouped = line.iter().filter(|a| a.group.is_none()).count();
     (line.len().saturating_sub(needed), over, ungrouped)
 }
@@ -610,10 +1184,16 @@ pub fn hold_needs(w: &World, m: &crate::exec_units::front::FrontModel) -> BTreeM
     let mut per_state: BTreeMap<u32, usize> = BTreeMap::new();
     for g in &m.segments {
         // with no enemy force read, the piece's frontage (a division a province of the line)
-        *per_state.entry(g.own_state).or_insert(0) += g.need.max(g.need_if_war).max(g.frontage.ceil() as usize);
+        *per_state.entry(g.own_state).or_insert(0) +=
+            g.need.max(g.need_if_war).max(g.frontage.ceil() as usize);
     }
     let total: usize = per_state.values().sum();
-    let armies = w.armies.iter().filter(|a| !a.divs.is_empty()).count().max(1);
+    let armies = w
+        .armies
+        .iter()
+        .filter(|a| !a.divs.is_empty())
+        .count()
+        .max(1);
     if total == 0 {
         return BTreeMap::new();
     }
@@ -658,10 +1238,17 @@ pub fn state_sides(m: &FrontModel, targets: &BTreeSet<String>) -> BTreeMap<u32, 
 }
 
 /// An army's divisions by the side of the state each stands in.
-pub fn army_side_divs(w: &World, a: &crate::exec_units::world::Army, sides: &BTreeMap<u32, Side>) -> BTreeMap<Side, Vec<usize>> {
+pub fn army_side_divs(
+    w: &World,
+    a: &crate::exec_units::world::Army,
+    sides: &BTreeMap<u32, Side>,
+) -> BTreeMap<Side, Vec<usize>> {
     let mut out: BTreeMap<Side, Vec<usize>> = BTreeMap::new();
     for &d in &a.divs {
-        let s = w.divs[d].state.and_then(|s| sides.get(&s).copied()).unwrap_or(Side::Interior);
+        let s = w.divs[d]
+            .state
+            .and_then(|s| sides.get(&s).copied())
+            .unwrap_or(Side::Interior);
         out.entry(s).or_default().push(d);
     }
     out
@@ -669,7 +1256,11 @@ pub fn army_side_divs(w: &World, a: &crate::exec_units::world::Army, sides: &BTr
 
 /// An army's home side: the side most of its border divisions stand on (a tie is the screen's:
 /// a border is never uncovered on a tie); interior when none stands on a border.
-pub fn army_side(w: &World, a: &crate::exec_units::world::Army, sides: &BTreeMap<u32, Side>) -> Side {
+pub fn army_side(
+    w: &World,
+    a: &crate::exec_units::world::Army,
+    sides: &BTreeMap<u32, Side>,
+) -> Side {
     let by = army_side_divs(w, a, sides);
     let n = |s: Side| by.get(&s).map_or(0, Vec::len);
     match (n(Side::Attack), n(Side::Screen)) {
@@ -692,7 +1283,10 @@ pub fn mixed_groups(w: &World, sides: &BTreeMap<u32, Side>) -> BTreeSet<String> 
             Side::Interior => {}
         }
     }
-    seen.into_iter().filter(|(_, (at, sc))| *at && *sc).map(|(g, _)| g).collect()
+    seen.into_iter()
+        .filter(|(_, (at, sc))| *at && *sc)
+        .map(|(g, _)| g)
+        .collect()
 }
 
 /// Every army's home side; an army in a group takes its group's (the side most of the group's
@@ -716,11 +1310,14 @@ pub fn army_sides(w: &World, sides: &BTreeMap<u32, Side>) -> BTreeMap<String, Si
     }
     for a in &w.armies {
         if let Some((at, sc)) = a.group.as_ref().and_then(|g| per_group.get(g)) {
-            out.insert(a.name.clone(), match (at, sc) {
-                (0, 0) => Side::Interior,
-                (x, y) if x > y => Side::Attack,
-                _ => Side::Screen,
-            });
+            out.insert(
+                a.name.clone(),
+                match (at, sc) {
+                    (0, 0) => Side::Interior,
+                    (x, y) if x > y => Side::Attack,
+                    _ => Side::Screen,
+                },
+            );
         }
     }
     out
@@ -733,7 +1330,12 @@ pub fn sides_join(a: Side, b: Side) -> bool {
 
 /// `structure` with each army's hold need (`hold_needs`): an army smaller than the need of its
 /// piece of the border is a remnant.
-pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>, hold: &BTreeMap<String, usize>) -> StructPlan {
+pub fn structure_with(
+    w: &World,
+    task_armies: &BTreeSet<String>,
+    busy: &BTreeSet<String>,
+    hold: &BTreeMap<String, usize>,
+) -> StructPlan {
     structure_sided(w, task_armies, busy, hold, &BTreeMap::new())
 }
 
@@ -743,7 +1345,13 @@ pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet
 /// any group of the other side, else into a new army (no `into`). Then merges, transfers and
 /// groups only join armies of one side (or interior ones), so an army or a group the operation's
 /// front takes holds no cover of another border. With no sides every army is interior (as before).
-pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>, hold: &BTreeMap<String, usize>, sides: &BTreeMap<u32, Side>) -> StructPlan {
+pub fn structure_sided(
+    w: &World,
+    task_armies: &BTreeSet<String>,
+    busy: &BTreeSet<String>,
+    hold: &BTreeMap<String, usize>,
+    sides: &BTreeMap<u32, Side>,
+) -> StructPlan {
     let mut plan = StructPlan {
         potential_before: potential(w, task_armies),
         ..Default::default()
@@ -755,14 +1363,34 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         plan.kept.push((a.clone(), "task army".into()));
     }
     let divs: usize = line.iter().map(|i| w.armies[*i].divs.len()).sum();
-    let limit = line.iter().map(|i| w.armies[*i].limit as usize).max().unwrap_or(24).max(1);
+    let limit = line
+        .iter()
+        .map(|i| w.armies[*i].limit as usize)
+        .max()
+        .unwrap_or(24)
+        .max(1);
     plan.needed_armies = divs.div_ceil(limit);
     // sizes as orders apply (so two orders never fill the same room twice)
-    let mut size: HashMap<String, usize> = w.armies.iter().map(|a| (a.name.clone(), a.divs.len())).collect();
-    let room = |size: &HashMap<String, usize>, i: usize| (w.armies[i].limit as usize).saturating_sub(size[&w.armies[i].name]);
-    let shares_state = |a: usize, b: usize| w.armies[a].states.keys().any(|s| w.armies[b].states.contains_key(s));
+    let mut size: HashMap<String, usize> = w
+        .armies
+        .iter()
+        .map(|a| (a.name.clone(), a.divs.len()))
+        .collect();
+    let room = |size: &HashMap<String, usize>, i: usize| {
+        (w.armies[i].limit as usize).saturating_sub(size[&w.armies[i].name])
+    };
+    let shares_state = |a: usize, b: usize| {
+        w.armies[a]
+            .states
+            .keys()
+            .any(|s| w.armies[b].states.contains_key(s))
+    };
     let home = army_sides(w, sides);
-    let side_of = |i: usize| home.get(&w.armies[i].name).copied().unwrap_or(Side::Interior);
+    let side_of = |i: usize| {
+        home.get(&w.armies[i].name)
+            .copied()
+            .unwrap_or(Side::Interior)
+    };
     let joins = |i: usize, j: usize| sides_join(side_of(i), side_of(j));
     let mut splitting: BTreeSet<String> = BTreeSet::new();
     // 00. A MIXED GROUP IS SPLIT ONCE, by whole armies (a group front takes every army of the
@@ -773,39 +1401,99 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     let mut room_left: BTreeMap<String, usize> = w
         .groups
         .iter()
-        .map(|g| (g.name.clone(), (g.limit.max(1) as usize).saturating_sub(w.armies.iter().filter(|a| a.group.as_deref() == Some(g.name.as_str()) && !a.divs.is_empty()).count())))
+        .map(|g| {
+            (
+                g.name.clone(),
+                (g.limit.max(1) as usize).saturating_sub(
+                    w.armies
+                        .iter()
+                        .filter(|a| {
+                            a.group.as_deref() == Some(g.name.as_str()) && !a.divs.is_empty()
+                        })
+                        .count(),
+                ),
+            )
+        })
         .collect();
     let pure_side = |g: &str| -> Option<Side> {
         if mixed.contains(g) {
             return None;
         }
-        let s: BTreeSet<Side> = line.iter().filter(|i| w.armies[**i].group.as_deref() == Some(g)).map(|i| side_of(*i)).filter(|s| *s != Side::Interior).collect();
+        let s: BTreeSet<Side> = line
+            .iter()
+            .filter(|i| w.armies[**i].group.as_deref() == Some(g))
+            .map(|i| side_of(*i))
+            .filter(|s| *s != Side::Interior)
+            .collect();
         (s.len() == 1).then(|| *s.iter().next().unwrap())
     };
     for g in &mixed {
-        let members: Vec<usize> = line.iter().copied().filter(|i| w.armies[*i].group.as_deref() == Some(g.as_str())).collect();
+        let members: Vec<usize> = line
+            .iter()
+            .copied()
+            .filter(|i| w.armies[*i].group.as_deref() == Some(g.as_str()))
+            .collect();
         if members.iter().any(|i| busy.contains(&w.armies[*i].name)) {
-            plan.kept.push((g.clone(), "a mixed group with an army in a running offensive: split once it ends".into()));
+            plan.kept.push((
+                g.clone(),
+                "a mixed group with an army in a running offensive: split once it ends".into(),
+            ));
             continue;
         }
-        let of = |s: Side| -> Vec<usize> { members.iter().copied().filter(|i| side_of(*i) == s).collect() };
+        let of = |s: Side| -> Vec<usize> {
+            members
+                .iter()
+                .copied()
+                .filter(|i| side_of(*i) == s)
+                .collect()
+        };
         let divs_of = |v: &[usize]| -> usize { v.iter().map(|i| w.armies[*i].divs.len()).sum() };
         let (at, sc) = (of(Side::Attack), of(Side::Screen));
-        let order = if divs_of(&at) < divs_of(&sc) { [(Side::Attack, at.clone()), (Side::Screen, sc.clone())] } else { [(Side::Screen, sc.clone()), (Side::Attack, at.clone())] };
+        let order = if divs_of(&at) < divs_of(&sc) {
+            [(Side::Attack, at.clone()), (Side::Screen, sc.clone())]
+        } else {
+            [(Side::Screen, sc.clone()), (Side::Attack, at.clone())]
+        };
         let mut done = false;
         for (side, leavers) in order {
             let names: Vec<String> = leavers.iter().map(|i| w.armies[*i].name.clone()).collect();
-            let why = |how: &str| format!("{g} holds attacking and covering armies (a group front takes every army): {} ({:?}) leave{how}", names.join(", "), side);
+            let why = |how: &str| {
+                format!("{g} holds attacking and covering armies (a group front takes every army): {} ({:?}) leave{how}", names.join(", "), side)
+            };
             // a group of their side with room for all of them
-            let into = room_left.iter().filter(|(o, r)| *o != g && **r >= names.len() && pure_side(o) == Some(side)).map(|(o, _)| o.clone()).next();
+            let into = room_left
+                .iter()
+                .filter(|(o, r)| *o != g && **r >= names.len() && pure_side(o) == Some(side))
+                .map(|(o, _)| o.clone())
+                .next();
             if let Some(o) = into {
                 *room_left.get_mut(&o).unwrap() -= names.len();
-                plan.orders.push((StructOrder::Join { armies: names.clone(), group: o.clone() }, why(&format!(" into {o}, a group of their side"))));
+                plan.orders.push((
+                    StructOrder::Join {
+                        armies: names.clone(),
+                        group: o.clone(),
+                    },
+                    why(&format!(" into {o}, a group of their side")),
+                ));
             } else if names.len() >= 2 {
-                plan.orders.push((StructOrder::Group { armies: names.clone() }, why(" together as a new group")));
-            } else if let Some(p) = line.iter().copied().find(|j| w.armies[*j].group.is_none() && side_of(*j) == side && !busy.contains(&w.armies[*j].name)) {
+                plan.orders.push((
+                    StructOrder::Group {
+                        armies: names.clone(),
+                    },
+                    why(" together as a new group"),
+                ));
+            } else if let Some(p) = line.iter().copied().find(|j| {
+                w.armies[*j].group.is_none()
+                    && side_of(*j) == side
+                    && !busy.contains(&w.armies[*j].name)
+            }) {
                 splitting.insert(w.armies[p].name.clone());
-                plan.orders.push((StructOrder::Group { armies: vec![names[0].clone(), w.armies[p].name.clone()] }, why(&format!(" with {} as a new group", w.armies[p].name))));
+                plan.orders.push((
+                    StructOrder::Group {
+                        armies: vec![names[0].clone(), w.armies[p].name.clone()],
+                    },
+                    why(&format!(" with {} as a new group", w.armies[p].name)),
+                ));
             } else {
                 continue;
             }
@@ -814,7 +1502,10 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
             break;
         }
         if !done {
-            plan.kept.push((g.clone(), "a mixed group neither side of which can form a group of its own".into()));
+            plan.kept.push((
+                g.clone(),
+                "a mixed group neither side of which can form a group of its own".into(),
+            ));
         }
     }
     // 0. divisions on the other side from their army's home leave it first (detached to their
@@ -825,14 +1516,28 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         if h == Side::Interior || busy.contains(&a.name) {
             continue;
         }
-        let other = if h == Side::Attack { Side::Screen } else { Side::Attack };
+        let other = if h == Side::Attack {
+            Side::Screen
+        } else {
+            Side::Attack
+        };
         let by = army_side_divs(w, a, sides);
-        let Some(away) = by.get(&other).filter(|v| !v.is_empty() && v.len() < size[&a.name]) else { continue };
+        let Some(away) = by
+            .get(&other)
+            .filter(|v| !v.is_empty() && v.len() < size[&a.name])
+        else {
+            continue;
+        };
         let n = away.len();
         let target = line
             .iter()
             .copied()
-            .filter(|j| *j != i && side_of(*j) == other && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= n)
+            .filter(|j| {
+                *j != i
+                    && side_of(*j) == other
+                    && !busy.contains(&w.armies[*j].name)
+                    && room(&size, *j) >= n
+            })
             .max_by_key(|j| (shares_state(i, *j), room(&size, *j)));
         let into = target.map(|j| w.armies[j].name.clone()).unwrap_or_default();
         let ids: Vec<String> = away.iter().map(|d| w.divs[*d].id.clone()).collect();
@@ -842,15 +1547,36 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
             splitting.insert(w.armies[j].name.clone());
         }
         splitting.insert(a.name.clone());
-        let whose = if other == Side::Screen { "the cover of another border" } else { "on the operation's border" };
+        let whose = if other == Side::Screen {
+            "the cover of another border"
+        } else {
+            "on the operation's border"
+        };
         for chunk in ids.chunks(18) {
             plan.orders.push((
-                StructOrder::Detach { from: a.name.clone(), into: into.clone(), divisions: chunk.to_vec() },
-                format!("{} of {} stand {whose}, away from its side: they leave it for {} first", n, a.name, if into.is_empty() { "a new army" } else { into.as_str() }),
+                StructOrder::Detach {
+                    from: a.name.clone(),
+                    into: into.clone(),
+                    divisions: chunk.to_vec(),
+                },
+                format!(
+                    "{} of {} stand {whose}, away from its side: they leave it for {} first",
+                    n,
+                    a.name,
+                    if into.is_empty() {
+                        "a new army"
+                    } else {
+                        into.as_str()
+                    }
+                ),
             ));
         }
     }
-    let busy: BTreeSet<String> = busy.iter().cloned().chain(splitting.iter().cloned()).collect();
+    let busy: BTreeSet<String> = busy
+        .iter()
+        .cloned()
+        .chain(splitting.iter().cloned())
+        .collect();
     let busy = &busy;
     // 1. over-limit armies give their excess to a neighbour with room (never a new army)
     for &i in &line {
@@ -862,10 +1588,27 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         let target = line
             .iter()
             .copied()
-            .filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= over)
-            .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == a.group, room(&size, *j)));
+            .filter(|j| {
+                *j != i
+                    && joins(i, *j)
+                    && !busy.contains(&w.armies[*j].name)
+                    && room(&size, *j) >= over
+            })
+            .max_by_key(|j| {
+                (
+                    shares_state(i, *j),
+                    w.armies[*j].group == a.group,
+                    room(&size, *j),
+                )
+            });
         if let Some(j) = target {
-            let ids: Vec<String> = a.divs.iter().rev().take(over).map(|d| w.divs[*d].id.clone()).collect();
+            let ids: Vec<String> = a
+                .divs
+                .iter()
+                .rev()
+                .take(over)
+                .map(|d| w.divs[*d].id.clone())
+                .collect();
             *size.get_mut(&a.name).unwrap() -= over;
             *size.get_mut(&w.armies[j].name).unwrap() += over;
             plan.orders.push((
@@ -874,7 +1617,10 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
                     into: w.armies[j].name.clone(),
                     divisions: ids,
                 },
-                format!("{} holds {} over its general's limit of {}", a.name, over, a.limit),
+                format!(
+                    "{} holds {} over its general's limit of {}",
+                    a.name, over, a.limit
+                ),
             ));
         }
     }
@@ -884,7 +1630,11 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         if alive.len() <= plan.needed_armies {
             break;
         }
-        let mut by_size: Vec<usize> = alive.iter().copied().filter(|i| !busy.contains(&w.armies[*i].name)).collect();
+        let mut by_size: Vec<usize> = alive
+            .iter()
+            .copied()
+            .filter(|i| !busy.contains(&w.armies[*i].name))
+            .collect();
         by_size.sort_by_key(|i| size[&w.armies[*i].name]);
         let mut done = false;
         for &i in &by_size {
@@ -892,8 +1642,19 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
             let target = alive
                 .iter()
                 .copied()
-                .filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name) && room(&size, *j) >= n)
-                .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == w.armies[i].group, size[&w.armies[*j].name]));
+                .filter(|j| {
+                    *j != i
+                        && joins(i, *j)
+                        && !busy.contains(&w.armies[*j].name)
+                        && room(&size, *j) >= n
+                })
+                .max_by_key(|j| {
+                    (
+                        shares_state(i, *j),
+                        w.armies[*j].group == w.armies[i].group,
+                        size[&w.armies[*j].name],
+                    )
+                });
             if let Some(j) = target {
                 let (from, into) = (w.armies[i].name.clone(), w.armies[j].name.clone());
                 *size.get_mut(&into).unwrap() += n;
@@ -923,15 +1684,29 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     // hold_needs) goes into a neighbour with room even when the army count is not over the need
     for i in alive.clone() {
         let n = size[&w.armies[i].name];
-        let Some(&remnant) = hold.get(&w.armies[i].name) else { continue };
+        let Some(&remnant) = hold.get(&w.armies[i].name) else {
+            continue;
+        };
         if n == 0 || n >= remnant || busy.contains(&w.armies[i].name) {
             continue;
         }
         let target = alive
             .iter()
             .copied()
-            .filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name) && size[&w.armies[*j].name] >= n && room(&size, *j) >= n)
-            .max_by_key(|j| (shares_state(i, *j), w.armies[*j].group == w.armies[i].group, room(&size, *j)));
+            .filter(|j| {
+                *j != i
+                    && joins(i, *j)
+                    && !busy.contains(&w.armies[*j].name)
+                    && size[&w.armies[*j].name] >= n
+                    && room(&size, *j) >= n
+            })
+            .max_by_key(|j| {
+                (
+                    shares_state(i, *j),
+                    w.armies[*j].group == w.armies[i].group,
+                    room(&size, *j),
+                )
+            });
         if let Some(j) = target {
             let (from, into) = (w.armies[i].name.clone(), w.armies[j].name.clone());
             *size.get_mut(&into).unwrap() += n;
@@ -953,8 +1728,17 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
                 continue;
             }
             let mut need = even.saturating_sub(n);
-            let mut donors: Vec<usize> = alive.iter().copied().filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name)).collect();
-            donors.sort_by_key(|j| (std::cmp::Reverse(size[&w.armies[*j].name]), !shares_state(i, *j)));
+            let mut donors: Vec<usize> = alive
+                .iter()
+                .copied()
+                .filter(|j| *j != i && joins(i, *j) && !busy.contains(&w.armies[*j].name))
+                .collect();
+            donors.sort_by_key(|j| {
+                (
+                    std::cmp::Reverse(size[&w.armies[*j].name]),
+                    !shares_state(i, *j),
+                )
+            });
             for j in donors {
                 if need == 0 {
                     break;
@@ -963,7 +1747,13 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
                 if give == 0 {
                     continue;
                 }
-                let ids: Vec<String> = w.armies[j].divs.iter().rev().take(give).map(|d| w.divs[*d].id.clone()).collect();
+                let ids: Vec<String> = w.armies[j]
+                    .divs
+                    .iter()
+                    .rev()
+                    .take(give)
+                    .map(|d| w.divs[*d].id.clone())
+                    .collect();
                 *size.get_mut(&w.armies[j].name).unwrap() -= give;
                 *size.get_mut(&w.armies[i].name).unwrap() += give;
                 need -= give;
@@ -976,7 +1766,13 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         }
     }
     // 3. ungrouped line armies: into new groups filled to the marshal limit (any number of them)
-    let glimit = w.groups.iter().map(|g| g.limit as usize).max().unwrap_or(5).max(2);
+    let glimit = w
+        .groups
+        .iter()
+        .map(|g| g.limit as usize)
+        .max()
+        .unwrap_or(5)
+        .max(2);
     let ungrouped: Vec<String> = alive
         .iter()
         .filter(|i| w.armies[**i].group.is_none() && !splitting.contains(&w.armies[**i].name))
@@ -989,9 +1785,19 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     // never 5 and one left alone)
     let mut rest: Vec<String> = Vec::new();
     // (the room left after the mixed groups' leavers joined)
-    let mut room: Vec<(String, usize)> = w.groups.iter().map(|g| (g.name.clone(), room_left.get(&g.name).copied().unwrap_or(0))).collect();
+    let mut room: Vec<(String, usize)> = w
+        .groups
+        .iter()
+        .map(|g| (g.name.clone(), room_left.get(&g.name).copied().unwrap_or(0)))
+        .collect();
     let mut group_joins: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let group_side = |g: &str| w.armies.iter().find(|x| x.group.as_deref() == Some(g)).and_then(|x| home.get(&x.name).copied()).unwrap_or(Side::Interior);
+    let group_side = |g: &str| {
+        w.armies
+            .iter()
+            .find(|x| x.group.as_deref() == Some(g))
+            .and_then(|x| home.get(&x.name).copied())
+            .unwrap_or(Side::Interior)
+    };
     for a in &ungrouped {
         // the group whose armies stand nearest (a shared state), else the one with most room;
         // only a group of the army's side
@@ -1002,7 +1808,8 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
             .filter(|(g, r)| *r > 0 && !mixed.contains(g) && sides_join(side_of(ai), group_side(g)))
             .max_by_key(|(g, r)| {
                 let near = w.armies.iter().any(|b| {
-                    b.group.as_deref() == Some(g.as_str()) && b.states.keys().any(|s| w.armies[ai].states.contains_key(s))
+                    b.group.as_deref() == Some(g.as_str())
+                        && b.states.keys().any(|s| w.armies[ai].states.contains_key(s))
                 });
                 (near, *r)
             });
@@ -1016,49 +1823,78 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     }
     for (group, armies) in group_joins {
         plan.orders.push((
-            StructOrder::Join { armies: armies.clone(), group: group.clone() },
-            format!("{} without a field marshal joins {group} (room under its limit)", armies.join(", ")),
+            StructOrder::Join {
+                armies: armies.clone(),
+                group: group.clone(),
+            },
+            format!(
+                "{} without a field marshal joins {group} (room under its limit)",
+                armies.join(", ")
+            ),
         ));
     }
     // new groups one side at a time (interior armies go with the attack, else the screen)
     let mut by_side: BTreeMap<Side, Vec<String>> = BTreeMap::new();
     for a in rest {
-        by_side.entry(side_of(w.army_index[&a])).or_default().push(a);
+        by_side
+            .entry(side_of(w.army_index[&a]))
+            .or_default()
+            .push(a);
     }
     if let Some(inner) = by_side.remove(&Side::Interior) {
-        let to = if by_side.contains_key(&Side::Attack) { Side::Attack } else { Side::Screen };
+        let to = if by_side.contains_key(&Side::Attack) {
+            Side::Attack
+        } else {
+            Side::Screen
+        };
         by_side.entry(to).or_default().extend(inner);
     }
     for rest in by_side.into_values() {
-    if rest.len() >= 2 {
-        let n = rest.len().div_ceil(glimit);
-        let size = rest.len().div_ceil(n);
-        for chunk in rest.chunks(size) {
-            plan.orders.push((
-                StructOrder::Group { armies: chunk.to_vec() },
-                format!("{} armies without a field marshal", chunk.len()),
-            ));
-        }
-    } else {
-        for a in rest {
-            // every group full and one army left over (6 armies at a limit of 5): it forms a new
-            // group with the grouped army nearest to it (a shared state, else the smallest), so
-            // no army stands outside a group (a live 1939 declaration bed: 5 + 1 alone at the end)
-            let ai = w.army_index[&a];
-            let donor = alive
-                .iter()
-                .map(|i| &w.armies[*i])
-                .filter(|b| b.name != a && b.group.is_some() && !busy.contains(&b.name) && !b.divs.is_empty() && sides_join(side_of(ai), home.get(&b.name).copied().unwrap_or(Side::Interior)))
-                .max_by_key(|b| (b.states.keys().any(|s| w.armies[ai].states.contains_key(s)), std::cmp::Reverse(b.divs.len())));
-            match donor {
+        if rest.len() >= 2 {
+            let n = rest.len().div_ceil(glimit);
+            let size = rest.len().div_ceil(n);
+            for chunk in rest.chunks(size) {
+                plan.orders.push((
+                    StructOrder::Group {
+                        armies: chunk.to_vec(),
+                    },
+                    format!("{} armies without a field marshal", chunk.len()),
+                ));
+            }
+        } else {
+            for a in rest {
+                // every group full and one army left over (6 armies at a limit of 5): it forms a new
+                // group with the grouped army nearest to it (a shared state, else the smallest), so
+                // no army stands outside a group (a live 1939 declaration bed: 5 + 1 alone at the end)
+                let ai = w.army_index[&a];
+                let donor = alive
+                    .iter()
+                    .map(|i| &w.armies[*i])
+                    .filter(|b| {
+                        b.name != a
+                            && b.group.is_some()
+                            && !busy.contains(&b.name)
+                            && !b.divs.is_empty()
+                            && sides_join(
+                                side_of(ai),
+                                home.get(&b.name).copied().unwrap_or(Side::Interior),
+                            )
+                    })
+                    .max_by_key(|b| {
+                        (
+                            b.states.keys().any(|s| w.armies[ai].states.contains_key(s)),
+                            std::cmp::Reverse(b.divs.len()),
+                        )
+                    });
+                match donor {
                 Some(b) => plan.orders.push((
                     StructOrder::Group { armies: vec![a.clone(), b.name.clone()] },
                     format!("{a} is alone and every group is full: it forms a new group with {} (from {})", b.name, b.group.as_deref().unwrap_or("")),
                 )),
                 None => plan.kept.push((a, "alone without a group and no grouped army to pair with".into())),
             }
+            }
         }
-    }
     }
     plan
 }
@@ -1070,11 +1906,76 @@ mod tests {
     use crate::exec_units::synth;
     use crate::exec_units::world::{Army, TemplateBook};
 
+    /// Cut from a live war's screen rows: with the operation on one enemy, 42 divisions stood on
+    /// borders that were no threat (a neutral asked 32; faction members and subjects screened).
+    /// A friendly border keeps none, a neutral with no war planned its threat share, one a war
+    /// is planned with its full screen.
+    #[test]
+    fn no_screen_against_friends_and_a_neutral_by_its_threat() {
+        let w = synth::two_borders(
+            &[(1, 10), (2, 10), (3, 10)],
+            &[
+                (11, "E", Some(4.0)),
+                (12, "NF", Some(12.0)),
+                (13, "NN", Some(12.0)),
+            ],
+            &[(1, 11), (2, 12), (3, 13)],
+        );
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let keeps = |ap: &AllocParams, tag: &str| -> Option<u64> {
+            let a = allocate(&w, &m, &fp, &gr, ap, &BTreeMap::new(), None, 10);
+            a.screens
+                .iter()
+                .find(|x| x["tag"] == tag)
+                .and_then(|x| x["keeps"].as_u64())
+        };
+        let mut ap = AllocParams {
+            focus: ["E".to_string()].into_iter().collect(),
+            neutral_share: 1.0,
+            planned_war: ["NN".to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+        let full = keeps(&ap, "NN").unwrap();
+        assert!(full > 1, "{full}");
+        assert!(
+            keeps(&ap, "NF").unwrap() > 0,
+            "an unknown neutral is screened"
+        );
+        ap.friendly = ["NF".to_string()].into_iter().collect();
+        assert_eq!(keeps(&ap, "NF"), None, "a friend is never screened");
+        ap.planned_war.clear();
+        ap.neutral_share = 0.25;
+        let part = keeps(&ap, "NN").unwrap();
+        assert!(part >= 1 && part < full, "{part} of {full}");
+        ap.neutral_share = 0.0;
+        assert_eq!(keeps(&ap, "NN"), Some(0));
+        let (friendly, goals) = diplomacy_sides(
+            &json!({"player": {"tag": "ME"}, "faction": {"faction": {"members": [{"tag": "ME"}, {"tag": "F1"}]}},
+            "subjects": [{"with": {"tag": "S1"}}], "guarantees_given": [{"with": {"tag": "G1"}}], "own_war_goals": [{"target": {"tag": "T1"}}]}),
+        );
+        assert_eq!(
+            friendly,
+            ["F1", "G1", "S1"].iter().map(|x| x.to_string()).collect()
+        );
+        assert_eq!(goals, ["T1".to_string()].into_iter().collect());
+    }
+
     fn run(w: &World, prev: Option<&Allocation>) -> (FrontModel, Allocation) {
         let fp = FrontParams::default();
         let gr = GroundRules::vanilla();
         let m = FrontModel::build(w, &TemplateBook::default(), &fp, &gr);
-        let a = allocate(w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), prev, 10);
+        let a = allocate(
+            w,
+            &m,
+            &fp,
+            &gr,
+            &AllocParams::default(),
+            &BTreeMap::new(),
+            prev,
+            10,
+        );
         (m, a)
     }
 
@@ -1089,7 +1990,12 @@ mod tests {
             assert!(a.quota[&s.key].0 >= s.need.min(1), "{}", s.key);
         }
         let opened = a.quota.values().filter(|q| q.1 > 0).count();
-        assert_eq!(opened, m.segments.len(), "a weak enemy is attacked everywhere: {:?}", a.quota);
+        assert_eq!(
+            opened,
+            m.segments.len(),
+            "a weak enemy is attacked everywhere: {:?}",
+            a.quota
+        );
         assert!(a.armour_axis.is_some());
         // fast divisions go to the armour axis first
         let axis = a.armour_axis.clone().unwrap();
@@ -1106,6 +2012,68 @@ mod tests {
     /// concentrated) about 21 on every stretch, no own reserve to answer it. Every stretch
     /// charged the worst case and no allocation funded an attack. Attacks are sized on the
     /// mean (the reserve counted once across the stretches); holds keep the worst case.
+    fn shape_of(a: &Allocation) -> String {
+        eprintln!("[shapes] {:?}", a.decisions);
+        a.decisions[0]["shape"].as_str().unwrap().to_string()
+    }
+
+    /// A strong enemy (10 a stretch) with two weak flank stretches (1 each).
+    fn strong_with_weak_flanks() -> World {
+        let mut w = synth::line(6, 90, 10.0);
+        for e in [1001, 1006] {
+            w.states.get_mut(&e).unwrap().enemy_divs = Some(1.0);
+        }
+        w
+    }
+
+    #[test]
+    fn a_weak_enemy_is_met_with_the_broad_offensive() {
+        let (_, a) = run(&synth::line(6, 120, 3.0), None);
+        assert_eq!(a.decisions.len(), 1, "one decision row a front");
+        assert_eq!(shape_of(&a), "broad", "{}", a.decisions[0]);
+        assert!(
+            a.decisions[0]["runner_up"].is_string()
+                && a.decisions[0]["why"].as_str().unwrap().contains("over")
+        );
+    }
+
+    #[test]
+    fn a_strong_front_with_weak_flanks_is_met_with_concentration() {
+        let (m, a) = run(&strong_with_weak_flanks(), None);
+        let shape = shape_of(&a);
+        assert!(
+            shape == "spearhead" || shape == "encirclement",
+            "{}",
+            a.decisions[0]
+        );
+        let opened = a.quota.values().filter(|q| q.1 > 0).count();
+        assert!(
+            opened >= 1 && opened < m.segments.len(),
+            "concentrated: {:?}",
+            a.quota
+        );
+    }
+
+    #[test]
+    fn an_outnumbered_front_holds() {
+        let (_, a) = run(&synth::line(6, 40, 14.0), None);
+        assert_eq!(shape_of(&a), "hold", "{}", a.decisions[0]);
+        assert!(a.quota.values().all(|q| q.1 == 0), "{:?}", a.quota);
+    }
+
+    #[test]
+    fn a_forced_shape_is_obeyed() {
+        let w = strong_with_weak_flanks();
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let ap = AllocParams::from_plan(&json!({"units": {"shapes": {"allowed": ["broad"]}}}));
+        assert_eq!(ap.shapes.allowed, vec![Shape::Broad]);
+        let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 10);
+        assert_eq!(shape_of(&a), "broad");
+        assert!(a.decisions[0]["runner_up"].is_null());
+    }
+
     #[test]
     fn attacks_are_sized_on_the_reserve_share_not_the_worst_case() {
         let mut w = synth::line(6, 120, 3.0);
@@ -1116,21 +2084,53 @@ mod tests {
         w.reserve_state = None;
         let (m, a) = run(&w, None);
         for s in &m.segments {
-            assert!(s.enemy >= Some(21.0), "the hold keeps the worst case: {:?}", s.enemy);
-            assert_eq!(s.enemy_attack, Some(4.5), "{}", s.key);
+            assert!(
+                s.enemy >= Some(21.0),
+                "the hold keeps the worst case: {:?}",
+                s.enemy
+            );
+            // what is seen plus the reinforcement that can reach it, never above the reader's mean
+            let seen = s.enemy_seen.unwrap();
+            let want = seen + (4.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
+            assert!(
+                (s.enemy_attack.unwrap() - want).abs() < 1e-9 && want <= 4.5,
+                "{}: {:?} vs {want}",
+                s.key,
+                s.enemy_attack
+            );
         }
         let opened = a.quota.values().filter(|q| q.1 > 0).count();
-        assert!(opened >= 1, "an attack is funded against the mean: {:?}", a.quota);
+        assert!(
+            opened >= 1,
+            "an attack is funded against the mean: {:?}",
+            a.quota
+        );
     }
 
     #[test]
     fn an_unreachable_confidence_funds_the_best_attack_and_says_so() {
         let w = synth::line(6, 120, 3.0);
-        let fp = FrontParams { attack_confidence: 0.9999, ..FrontParams::default() };
+        let fp = FrontParams {
+            attack_confidence: 0.9999,
+            ..FrontParams::default()
+        };
         let gr = GroundRules::vanilla();
         let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
-        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 10);
-        assert!(a.quota.values().any(|q| q.1 > 0), "the best attack is funded: {:?}", a.quota);
+        let a = allocate(
+            &w,
+            &m,
+            &fp,
+            &gr,
+            &AllocParams::default(),
+            &BTreeMap::new(),
+            None,
+            10,
+        );
+        assert!(
+            a.quota.values().any(|q| q.1 > 0),
+            "the best attack is funded: {:?}",
+            a.quota
+        );
         assert_eq!(a.faults.len(), 1, "{:?}", a.faults);
         assert_eq!(a.faults[0]["fault"], "no_attack_funded");
         assert!(a.faults[0]["best_p"].as_f64().unwrap() > 0.0);
@@ -1163,11 +2163,28 @@ mod tests {
         let (m2, b) = run(&w2, Some(&a));
         // the divisions the higher need asks for, each moved once, and as many again for the
         // gaps their departure opens: nothing beyond that is churn
-        let extra: usize = m2.segments.iter().map(|s| s.need.saturating_sub(m1.segments[m1.by_key[&s.key]].need)).sum();
+        let extra: usize = m2
+            .segments
+            .iter()
+            .map(|s| s.need.saturating_sub(m1.segments[m1.by_key[&s.key]].need))
+            .sum();
         // attacks the stronger enemy made unworthy release their divisions: those moves are the
         // answer, not churn
-        let dropped: usize = b.quota.iter().map(|(k, q)| a.quota.get(k).map_or(0, |p| p.1.saturating_sub(q.1))).sum();
-        let diff: Vec<String> = b.task.iter().filter_map(|(d, t)| a.task.get(d).filter(|q| *q != t).map(|q| format!("{d}: {q:?} -> {t:?}"))).collect();
+        let dropped: usize = b
+            .quota
+            .iter()
+            .map(|(k, q)| a.quota.get(k).map_or(0, |p| p.1.saturating_sub(q.1)))
+            .sum();
+        let diff: Vec<String> = b
+            .task
+            .iter()
+            .filter_map(|(d, t)| {
+                a.task
+                    .get(d)
+                    .filter(|q| *q != t)
+                    .map(|q| format!("{d}: {q:?} -> {t:?}"))
+            })
+            .collect();
         assert!(b.moved <= extra + dropped, "moved {} for {} more needed and {dropped} attackers released: {diff:?} quotas {:?} -> {:?}", b.moved, extra, a.quota, b.quota);
     }
 
@@ -1214,9 +2231,16 @@ mod tests {
                     let moved = std::mem::take(&mut w.armies[f].divs);
                     w.armies[t].divs.extend(moved);
                 }
-                StructOrder::Detach { from, into, divisions } => {
+                StructOrder::Detach {
+                    from,
+                    into,
+                    divisions,
+                } => {
                     let (f, t) = (w.army_index[from], w.army_index[into]);
-                    let ids: Vec<usize> = divisions.iter().map(|d| w.divs.iter().position(|x| &x.id == d).unwrap()).collect();
+                    let ids: Vec<usize> = divisions
+                        .iter()
+                        .map(|d| w.divs.iter().position(|x| &x.id == d).unwrap())
+                        .collect();
                     w.armies[f].divs.retain(|d| !ids.contains(d));
                     w.armies[t].divs.extend(ids);
                 }
@@ -1249,7 +2273,13 @@ mod tests {
         let mut w = World::default();
         army("Big", 46, Some("G0"), &mut w, 1);
         for k in 0..9 {
-            army(&format!("Small{k}"), 2 + k % 3, None, &mut w, 1 + k as u32 % 3);
+            army(
+                &format!("Small{k}"),
+                2 + k % 3,
+                None,
+                &mut w,
+                1 + k as u32 % 3,
+            );
         }
         army("Mid", 12, None, &mut w, 2);
         w.groups.push(crate::exec_units::world::Group {
@@ -1268,14 +2298,23 @@ mod tests {
             }
             apply(&mut w, &p);
             w.armies.retain(|a| !a.divs.is_empty());
-            w.army_index = w.armies.iter().enumerate().map(|(i, a)| (a.name.clone(), i)).collect();
+            w.army_index = w
+                .armies
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.name.clone(), i))
+                .collect();
             let now = potential(&w, &none);
             assert!(now < last, "the potential falls: {last:?} -> {now:?}");
             last = now;
         }
         assert!(w.armies.iter().all(|a| a.divs.len() <= a.limit as usize));
         let divs: usize = w.armies.iter().map(|a| a.divs.len()).sum();
-        assert!(w.armies.len() <= divs.div_ceil(24) + 1, "{} armies for {divs}", w.armies.len());
+        assert!(
+            w.armies.len() <= divs.div_ceil(24) + 1,
+            "{} armies for {divs}",
+            w.armies.len()
+        );
         let final_plan = structure(&w, &none, &none);
         assert!(final_plan.orders.is_empty(), "{:?}", final_plan.orders);
     }
@@ -1291,7 +2330,9 @@ mod tests {
         let p = structure(&w, &tasks, &busy);
         for (o, _) in &p.orders {
             if let StructOrder::Merge { from, into } = o {
-                assert!(from != "Strike" && into != "Strike" && from != "Landing" && into != "Landing");
+                assert!(
+                    from != "Strike" && into != "Strike" && from != "Landing" && into != "Landing"
+                );
             }
         }
     }
@@ -1303,7 +2344,11 @@ mod tests {
             army(&format!("A{k}"), 24, None, &mut w, 1 + k as u32);
         }
         let p = structure(&w, &BTreeSet::new(), &BTreeSet::new());
-        let groups = p.orders.iter().filter(|(o, _)| matches!(o, StructOrder::Group { .. })).count();
+        let groups = p
+            .orders
+            .iter()
+            .filter(|(o, _)| matches!(o, StructOrder::Group { .. }))
+            .count();
         assert_eq!(groups, 3);
         assert_eq!(p.needed_groups, 3);
     }

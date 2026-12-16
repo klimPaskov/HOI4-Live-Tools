@@ -206,7 +206,12 @@ pub(super) fn decisions_gate(
 /// by this country, cannot be taken: it joins the gate held by those states instead of opening
 /// the panel; so does one the last read showed offered and enabled while the power is short of
 /// its cost. Anything else is read. Returns whether it joined.
-pub(super) fn decisions_gate_admit(state: &mut State, tools: &dyn Tools, key: &str, pp: Option<f64>) -> bool {
+pub(super) fn decisions_gate_admit(
+    state: &mut State,
+    tools: &dyn Tools,
+    key: &str,
+    pp: Option<f64>,
+) -> bool {
     // offered and enabled at the last read, short of its cost now: held by the power
     let short_of = state.manage.decisions_seen.as_ref().and_then(|(_, seen)| {
         list(seen, "decisions")
@@ -1054,4 +1059,3 @@ pub(super) fn decisions_left_note(plan: &Value, offered: &Value, pending: &[Stri
         parts.join("; ")
     }
 }
-

@@ -56,7 +56,9 @@ fn doctrines_with_no_plan_row_fill_every_folder_with_the_cheapest_offer_it_pays_
     // land: b (60) before d (80) and a (100); c is taken elsewhere; air: gb (90); naval: 10 < 50
     assert_eq!(taken(&v), vec!["b", "gb"]);
     let naval = v.iter().find(|sv| sv.slot.contains("naval")).unwrap();
-    assert!(matches!(&naval.verdict, Verdict::Hold { why } if why.contains("waits for experience")));
+    assert!(
+        matches!(&naval.verdict, Verdict::Hold { why } if why.contains("waits for experience"))
+    );
     // every verdict writes one record naming the slot and why
     let rec = record("doctrines", 1, &v[0], "hoi4_doctrine_adopt", json!({}));
     assert_eq!(rec["kind"], "choose");
@@ -81,7 +83,9 @@ fn doctrines_with_no_plan_row_fill_every_folder_with_the_cheapest_offer_it_pays_
 fn a_named_doctrine_comes_first_and_the_best_named_one_the_experience_pays_for_is_taken() {
     let held = HashMap::new();
     let mut owner = doctrine_owner(&held);
-    owner.preferred.insert("land".into(), vec!["a".into(), "d".into()]);
+    owner
+        .preferred
+        .insert("land".into(), vec!["a".into(), "d".into()]);
     owner.reserve.insert("army".into(), 60.0);
     // a (100) > 150 - 60; d (80) pays: the named d, not the cheaper unnamed b
     let v = owner.verdicts(&pic_of(doctrines()), &json!({}));
@@ -90,7 +94,9 @@ fn a_named_doctrine_comes_first_and_the_best_named_one_the_experience_pays_for_i
     owner.reserve.insert("army".into(), 100.0);
     let v = owner.verdicts(&pic_of(doctrines()), &json!({}));
     let land = v.iter().find(|sv| sv.slot.contains("land")).unwrap();
-    assert!(matches!(&land.verdict, Verdict::Hold { why } if why.contains("a (the plan's preference")));
+    assert!(
+        matches!(&land.verdict, Verdict::Hold { why } if why.contains("a (the plan's preference"))
+    );
 }
 
 #[test]
@@ -99,20 +105,30 @@ fn a_refused_doctrine_is_held_until_its_slot_changes_and_the_next_offer_is_taken
     let owner = doctrine_owner(&held);
     let pic = pic_of(doctrines());
     // the plan's (preferred) b is refused by the game
-    let b = owner.options(&pic).into_iter().find(|c| c.id == "b").unwrap();
+    let b = owner
+        .options(&pic)
+        .into_iter()
+        .find(|c| c.id == "b")
+        .unwrap();
     held.insert(held_key("doctrines", "b"), Doctrines::dependency(&b));
     let v = doctrine_owner(&held).verdicts(&pic, &json!({}));
     // the substitute: d (80), the next cheapest on an empty track
     assert_eq!(taken(&v), vec!["d", "gb"]);
     // unchanged: b is never offered again
-    assert!(doctrine_owner(&held).options(&pic).iter().all(|c| c.id != "b"));
+    assert!(doctrine_owner(&held)
+        .options(&pic)
+        .iter()
+        .all(|c| c.id != "b"));
     // the track's offers change (a new subdoctrine unlocked): b is offered again
     let mut read = doctrines();
     read["folders"][0]["tracks"][1]["available_subdoctrines"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "e", "estimated_cost_after_reduction": 300.0}));
-    assert!(doctrine_owner(&held).options(&pic_of(read)).iter().any(|c| c.id == "b"));
+    assert!(doctrine_owner(&held)
+        .options(&pic_of(read))
+        .iter()
+        .any(|c| c.id == "b"));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -156,9 +172,19 @@ fn focus_with_no_plan_row_starts_the_shortest_focus_the_game_certainly_lets_star
     // certain before unknown, shorter first; never unavailable, bypass, refused by the game,
     // or completed
     assert_eq!(focus_take(&sv).as_deref(), Some("f_short"));
-    let ids: Vec<String> = owner.options(&focus_pic()).into_iter().map(|c| c.id).collect();
+    let ids: Vec<String> = owner
+        .options(&focus_pic())
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
     assert_eq!(ids, vec!["f_long", "f_short", "f_unknown"]);
-    let rec = record("focus", 1, sv.as_ref().unwrap(), "hoi4_focus_start", json!({}));
+    let rec = record(
+        "focus",
+        1,
+        sv.as_ref().unwrap(),
+        "hoi4_focus_start",
+        json!({}),
+    );
     assert!(rec["why"].as_str().unwrap().contains("no plan row"));
 }
 
@@ -175,7 +201,10 @@ fn a_refused_plan_focus_is_held_until_a_focus_completes_and_a_substitute_starts_
         rows: rows.clone(),
         filler: &none,
     };
-    assert_eq!(focus_take(&owner.verdict(&focus_pic(), &json!({}))).as_deref(), Some("f_long"));
+    assert_eq!(
+        focus_take(&owner.verdict(&focus_pic(), &json!({}))).as_deref(),
+        Some("f_long")
+    );
     // the game refuses f_long: held on the completed set
     held.insert(held_key("focus", "f_long"), Focus::dependency(&completed));
     let owner = Focus {
@@ -184,7 +213,10 @@ fn a_refused_plan_focus_is_held_until_a_focus_completes_and_a_substitute_starts_
         rows: rows.clone(),
         filler: &none,
     };
-    assert_eq!(focus_take(&owner.verdict(&focus_pic(), &json!({}))).as_deref(), Some("f_short"));
+    assert_eq!(
+        focus_take(&owner.verdict(&focus_pic(), &json!({}))).as_deref(),
+        Some("f_short")
+    );
     assert!(owner.options(&focus_pic()).iter().all(|c| c.id != "f_long"));
     // a focus completes: the refusal's dependency changed, f_long is tried again
     completed.insert("f_short".into());
@@ -194,7 +226,10 @@ fn a_refused_plan_focus_is_held_until_a_focus_completes_and_a_substitute_starts_
         rows,
         filler: &none,
     };
-    assert_eq!(focus_take(&owner.verdict(&focus_pic(), &json!({}))).as_deref(), Some("f_long"));
+    assert_eq!(
+        focus_take(&owner.verdict(&focus_pic(), &json!({}))).as_deref(),
+        Some("f_long")
+    );
 }
 
 #[test]
@@ -214,7 +249,9 @@ fn a_focus_that_would_break_a_deadline_waits_and_the_slot_takes_one_that_fits() 
     let sv = owner.verdict(&focus_pic(), &json!({}));
     assert_eq!(focus_take(&sv).as_deref(), Some("f_short"));
     let why = &sv.unwrap().rejected;
-    assert!(why.iter().any(|(id, _, w)| id == "f_long" && w.contains("late")));
+    assert!(why
+        .iter()
+        .any(|(id, _, w)| id == "f_long" && w.contains("late")));
     // nothing fits: a hold with the reason, never an empty slot without one
     let tight = |_: &str, _: Option<f64>| Some("every chain is late".to_string());
     let owner = Focus {
@@ -265,9 +302,12 @@ fn a_focus_is_valued_by_what_it_unlocks_toward_the_targets_and_the_shortest_only
         now,
         &[
             (focus_rows_key(), focus_rows()),
-            (focus_target_rows_key(), json!({"focuses": [
+            (
+                focus_target_rows_key(),
+                json!({"focuses": [
                 {"focus": "f_war", "state": "unavailable", "chain": ["f_long", "f_war"],
-                 "serving": ["f_war", "f_long"]}]})),
+                 "serving": ["f_war", "f_long"]}]}),
+            ),
         ],
     );
     let sv = owner.verdict(&pic, &plan).unwrap();
@@ -275,12 +315,21 @@ fn a_focus_is_valued_by_what_it_unlocks_toward_the_targets_and_the_shortest_only
     // adds nothing
     assert_eq!(focus_take(&Some(sv.clone())).as_deref(), Some("f_long"));
     let rec = record("focus", now, &sv, "hoi4_focus_start", json!({}));
-    assert!(rec["why"].as_str().unwrap().contains("unlocks toward t_war_land"), "{rec}");
+    assert!(
+        rec["why"]
+            .as_str()
+            .unwrap()
+            .contains("unlocks toward t_war_land"),
+        "{rec}"
+    );
     // with no target touching any offer: no valuation, the shortest certain one, said so
     let sv = owner.verdict(&pic, &json!({})).unwrap();
     assert_eq!(focus_take(&Some(sv.clone())).as_deref(), Some("f_short"));
     let rec = record("focus", now, &sv, "hoi4_focus_start", json!({}));
-    assert!(rec["why"].as_str().unwrap().contains("no valuation"), "{rec}");
+    assert!(
+        rec["why"].as_str().unwrap().contains("no valuation"),
+        "{rec}"
+    );
 }
 
 #[test]
@@ -292,7 +341,11 @@ fn doctrine_experience_is_valued_by_the_targets_its_folder_serves() {
         Verdict::Take { why, .. } | Verdict::Hold { why } => why.clone(),
     };
     assert!(why("air").contains("serves t_air"), "{}", why("air"));
-    assert!(why("land").contains("no target this experience serves; no valuation: cheapest"), "{}", why("land"));
+    assert!(
+        why("land").contains("no target this experience serves; no valuation: cheapest"),
+        "{}",
+        why("land")
+    );
     assert_eq!(taken(&v), vec!["b", "gb"]);
 }
 
@@ -309,19 +362,30 @@ fn with_no_construction_row_the_queue_builds_what_the_nearest_target_calls_for()
     assert_eq!(jobs[0]["building"], "arms_factory", "{why}");
     assert!(why.contains("t_land"));
     // no target: civilian; at war with civilians dropped: military
-    assert_eq!(construction_default(&json!({}), now, false).0[0]["building"], "industrial_complex");
-    assert_eq!(construction_default(&json!({}), now, true).0[0]["building"], "arms_factory");
+    assert_eq!(
+        construction_default(&json!({}), now, false).0[0]["building"],
+        "industrial_complex"
+    );
+    assert_eq!(
+        construction_default(&json!({}), now, true).0[0]["building"],
+        "arms_factory"
+    );
 }
 
 #[test]
 fn a_dated_naval_target_brings_dockyards_while_their_ships_can_still_arrive() {
     let now = crate::plan_predicate::date_hour("1937.1.1").unwrap();
-    let plan = |navy: &str, w: f64| json!({"_targets": [
+    let plan = |navy: &str, w: f64| {
+        json!({"_targets": [
         {"id": "t_sea", "kind": "force.navy", "weight": w, "expect": navy},
-        {"id": "t_land", "kind": "force.land", "weight": 0.1, "expect": "1937.6.1"}]});
+        {"id": "t_land", "kind": "force.land", "weight": 0.1, "expect": "1937.6.1"}]})
+    };
     // the crossing is years away and weighs more: dockyards first, then military factories
     let (jobs, why) = construction_default(&plan("1939.6.1", 0.9), now, false);
-    let b: Vec<&str> = jobs.iter().map(|j| j["building"].as_str().unwrap()).collect();
+    let b: Vec<&str> = jobs
+        .iter()
+        .map(|j| j["building"].as_str().unwrap())
+        .collect();
     assert_eq!(b, vec!["dockyard", "arms_factory"], "{why}");
     assert!(why.contains("t_sea") && why.contains("not read"), "{why}");
     // a lighter crossing: dockyards after the factories
@@ -338,7 +402,8 @@ fn doctrines_with_modifiers_are_valued_by_them_against_the_targets() {
     let mut read = doctrines();
     let t2 = &mut read["folders"][0]["tracks"][1]["available_subdoctrines"];
     // b is cheaper, a grants more (and a penalty that falls counts for it)
-    t2[0]["modifiers"] = json!({"army_org_factor": 0.1, "category_infantry": 0.0, "category_infantry.attack": 0.1});
+    t2[0]["modifiers"] =
+        json!({"army_org_factor": 0.1, "category_infantry": 0.0, "category_infantry.attack": 0.1});
     t2[0]["reward_modifiers"] = json!({"land_reinforce_rate": 0.02, "attrition": -0.1});
     t2[1]["modifiers"] = json!({"army_org_factor": 0.05});
     read["folders"][0]["tracks"][2]["available_subdoctrines"][0]["modifiers"] = json!({});
@@ -346,12 +411,19 @@ fn doctrines_with_modifiers_are_valued_by_them_against_the_targets() {
     let v = doctrine_owner(&held).verdicts(&pic_of(read.clone()), &plan);
     assert_eq!(taken(&v)[0], "a");
     let land = v.iter().find(|sv| sv.slot.contains("land")).unwrap();
-    let Verdict::Take { why, .. } = &land.verdict else { panic!() };
-    assert!(why.contains("serves t_land") && why.contains("valued by its modifiers"), "{why}");
+    let Verdict::Take { why, .. } = &land.verdict else {
+        panic!()
+    };
+    assert!(
+        why.contains("serves t_land") && why.contains("valued by its modifiers"),
+        "{why}"
+    );
     // the plan's weights: only organisation counts (x3); a's 0.1 still beats b's 0.05
     let plan = json!({"_targets": plan["_targets"], "value": {"doctrine_weights": {"category_infantry": 0.0, "army_org_factor": 3.0, "land_reinforce_rate": 0.0, "attrition": 0.0}}});
     let v = doctrine_owner(&held).verdicts(&pic_of(read), &plan);
     assert_eq!(taken(&v)[0], "a");
-    assert!(doctrine_strength(&json!({"modifiers": {"army_org_factor": 0.05}}), &plan).unwrap() > 0.14);
+    assert!(
+        doctrine_strength(&json!({"modifiers": {"army_org_factor": 0.05}}), &plan).unwrap() > 0.14
+    );
     assert_eq!(doctrine_strength(&json!({}), &plan), None);
 }

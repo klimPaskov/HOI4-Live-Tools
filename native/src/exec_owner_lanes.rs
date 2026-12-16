@@ -17,9 +17,10 @@ type GameHour = i64;
 const DAY: GameHour = 24;
 
 /// The pools the core owns while `plan.executor.core` is true (the old tick lanes of these names
-/// stay off: one writer per pool). Military factories belong to the core only when the plan has
-/// no production rows (a dated allocation stays the tick's); then the tick's other military line
-/// writers (the stockpile and balance rules, the logistics train line) stand down with it.
+/// stay off: one writer per pool). Military factories belong to the core (the plan's production
+/// rows are the factories pool's prior needs, never a second writer); the tick's military line
+/// writers (the plan line, the stockpile and balance rules, the logistics train line) stand down.
+/// Dockyards belong to the core only when the plan has no production rows.
 pub const CORE_POOLS: [&str; 7] = [
     "research",
     "construction",
@@ -31,7 +32,15 @@ pub const CORE_POOLS: [&str; 7] = [
 ];
 
 /// Every pool with a core lane, owned or not (the writers row names each one's writer).
-pub const POOLS: [&str; 7] = ["research", "construction", "factories", "dockyards", "training", "decisions", "officer_corps"];
+pub const POOLS: [&str; 7] = [
+    "research",
+    "construction",
+    "factories",
+    "dockyards",
+    "training",
+    "decisions",
+    "officer_corps",
+];
 
 /// Pools the tick writes by a rule of its manage step, not a lane of that name (the dockyard and
 /// convoy rules): their tick writer runs whenever the core does not own them.
@@ -43,7 +52,7 @@ const TICK_RULE_POOLS: [&str; 1] = ["dockyards"];
 pub fn owned_by_core(plan: &Value, name: &str) -> bool {
     plan["executor"]["core"] == json!(true)
         && CORE_POOLS.contains(&name)
-        && (!matches!(name, "factories" | "dockyards") || !has_production_rows(plan))
+        && (name != "dockyards" || !has_production_rows(plan))
 }
 
 /// The writer of every core pool, from the one ownership function: "core" (a registered core
@@ -67,12 +76,14 @@ pub fn pool_writers(plan: &Value, core_lanes: &[&str], tick_lanes: &[&str]) -> (
             }
             (false, false) if off => json!("off"),
             (false, false) => {
-                faults.push(json!({"kind": "fault", "by": format!("pool:{pool}"), "chose": {"id": pool},
+                faults.push(
+                    json!({"kind": "fault", "by": format!("pool:{pool}"), "chose": {"id": pool},
                     "why": if core {
                         "no writer: the core owns the pool and no core lane of it is registered"
                     } else {
                         "no writer: the core does not own the pool and no tick lane of it runs"
-                    }}));
+                    }}),
+                );
                 Value::Null
             }
         };
@@ -104,13 +115,21 @@ const NOT_THE_GAMES_WORD: &[&str] = &[
 
 /// Route refusals among them: the same order answers the same until the route changes (a
 /// module family switched on, a new build), so a lane holds it instead of sending it hourly.
-const ROUTE_REFUSALS: &[&str] = &["ui_route_only", "inproc_route_unavailable", "module_declined"];
+const ROUTE_REFUSALS: &[&str] = &[
+    "ui_route_only",
+    "inproc_route_unavailable",
+    "module_declined",
+];
 
 /// The game's own refusal code of an outcome, None for an applied, pending or deferred order and
 /// for an outcome that is not the game's word ([`NOT_THE_GAMES_WORD`]).
 pub(crate) fn games_refusal(result: &Result_) -> Option<&str> {
     match result {
-        Result_::Refused(why) | Result_::Diverged(why) if !NOT_THE_GAMES_WORD.iter().any(|c| why.contains(c)) => Some(why.as_str()),
+        Result_::Refused(why) | Result_::Diverged(why)
+            if !NOT_THE_GAMES_WORD.iter().any(|c| why.contains(c)) =>
+        {
+            Some(why.as_str())
+        }
         _ => None,
     }
 }
@@ -118,7 +137,11 @@ pub(crate) fn games_refusal(result: &Result_) -> Option<&str> {
 /// An outcome that is not the game's word: the order is due again (its code, for the record).
 pub(crate) fn due_again(result: &Result_) -> Option<&str> {
     match result {
-        Result_::Refused(why) | Result_::Diverged(why) if NOT_THE_GAMES_WORD.iter().any(|c| why.contains(c)) => Some(why.as_str()),
+        Result_::Refused(why) | Result_::Diverged(why)
+            if NOT_THE_GAMES_WORD.iter().any(|c| why.contains(c)) =>
+        {
+            Some(why.as_str())
+        }
         _ => None,
     }
 }
@@ -213,28 +236,44 @@ impl IdleWatch {
         }
         let [nothing, declined, acted, not_idle] = std::mem::take(&mut self.hours);
         let best = self.best_declined.take();
-        Some(json!({"kind": "pool_day", "by": format!("pool:{pool}"), "chose": {"id": alert},
+        Some(
+            json!({"kind": "pool_day", "by": format!("pool:{pool}"), "chose": {"id": alert},
             "hours": {"nothing": nothing, "declined": declined, "acted": acted, "not_idle": not_idle},
             "best_declined_value": best,
             "why": format!("the {alert} alert stood {} game hours of the day: {nothing} with nothing decided (idle), {declined} declined by value{}, {acted} with an order out, {not_idle} with the pool's own read showing no room",
                 nothing + declined + acted + not_idle,
-                best.map(|b| format!(" (best option {b:+.2})")).unwrap_or_default())}))
+                best.map(|b| format!(" (best option {b:+.2})")).unwrap_or_default())}),
+        )
     }
 
     /// `own`: the pool's own read where the lane has one (free slots, idle factories, queued
     /// lines): it overrules the alert. Live, the picture's alerts section was read once and
     /// "kept" on 1543 of 1545 pictures (its input fingerprint does not move when the alerts do),
     /// so an alert alone is no proof that it still stands.
-    fn see(&mut self, pic: &Picture, alert: &str, pool: &str, owns: bool, own: Option<bool>) -> Vec<Value> {
+    fn see(
+        &mut self,
+        pic: &Picture,
+        alert: &str,
+        pool: &str,
+        owns: bool,
+        own: Option<bool>,
+    ) -> Vec<Value> {
         let mut out: Vec<Value> = self.day_row(pic, alert, pool).into_iter().collect();
         // the alerts read must be of this hour's picture: a stale section says nothing now
-        let fresh = pic.sections.get("alerts").is_some_and(|s| s.error.is_none() && pic.hour - s.hour <= 1);
+        let fresh = pic
+            .sections
+            .get("alerts")
+            .is_some_and(|s| s.error.is_none() && pic.hour - s.hour <= 1);
         if !owns || !fresh || !alert_up(pic, alert) {
             self.counted = None;
         } else {
             // the hours since the last count (a lane decided only while due sees the alert at its
             // hours; a gap longer than a stand's is one hour)
-            let dh = self.counted.map(|c| pic.hour - c).filter(|g| (1..=ALERT_GAP).contains(g)).unwrap_or(1);
+            let dh = self
+                .counted
+                .map(|c| pic.hour - c)
+                .filter(|g| (1..=ALERT_GAP).contains(g))
+                .unwrap_or(1);
             if self.counted != Some(pic.hour) {
                 let k = match (self.verdict, own) {
                     (Verdict::Declined(b), _) => {
@@ -273,14 +312,19 @@ impl IdleWatch {
 /// The value a decline line names ("<key>: worth <v> ...").
 fn worth_of(line: &str) -> Option<f64> {
     let rest = line.split(": worth ").nth(1)?;
-    rest.split_whitespace().next()?.trim_end_matches(',').parse().ok()
+    rest.split_whitespace()
+        .next()?
+        .trim_end_matches(',')
+        .parse()
+        .ok()
 }
 
 fn has_production_rows(plan: &Value) -> bool {
     plan["production"].as_array().is_some_and(|a| !a.is_empty())
-        || plan["production_priority"].as_array().is_some_and(|a| !a.is_empty())
+        || plan["production_priority"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
 }
-
 
 /// The core lanes of the pool owners, in the order of their measured idle days.
 pub fn lanes() -> Vec<Box<dyn Lane>> {
@@ -296,6 +340,8 @@ pub fn lanes() -> Vec<Box<dyn Lane>> {
         Box::new(Routed(crate::exec_theatre::TheatreLane::default())),
         // the wings' bases and missions over the units lane's operations and the sea theatres (exec_air)
         Box::new(Routed(crate::exec_air::AirLane::default())),
+        // the monthly economy row the loop scores (decides nothing)
+        Box::new(crate::exec_economy::EconomyLane::default()),
     ]
 }
 
@@ -329,8 +375,11 @@ impl<L: Lane> Lane for Routed<L> {
     ) -> Decision {
         let mut d = self.0.decide(pic, mem, plan, outcomes, broken);
         if !d.orders.is_empty() {
-            let routes: serde_json::Map<String, Value> =
-                d.orders.iter().map(|o| (o.tool.clone(), json!(route_of(&o.tool)))).collect();
+            let routes: serde_json::Map<String, Value> = d
+                .orders
+                .iter()
+                .map(|o| (o.tool.clone(), json!(route_of(&o.tool))))
+                .collect();
             for r in d.records.iter_mut().filter(|r| r["kind"] == "choose") {
                 r["routes"] = json!(routes);
             }
@@ -340,7 +389,14 @@ impl<L: Lane> Lane for Routed<L> {
 }
 
 /// The lanes of the pool owners (their names as orders carry them).
-pub const OWNER_LANES: [&str; 6] = ["research", "construction", "factories", "training", "decisions", "officer_corps"];
+pub const OWNER_LANES: [&str; 6] = [
+    "research",
+    "construction",
+    "factories",
+    "training",
+    "decisions",
+    "officer_corps",
+];
 
 /// How an order kind reaches the game: "in_process" (a batch takes it: the game's own command,
 /// milliseconds) or "input" (the panels and the mouse: seconds of the whole server).
@@ -519,8 +575,11 @@ impl Lane for ResearchLane {
         } else {
             self.alert_since = None;
         }
-        let own = self.slots_now(pic).map(|b| !Self::empty_slots(&b).is_empty());
-        d.records.extend(self.watch.see(pic, SLOT_ALERT, "research", true, own));
+        let own = self
+            .slots_now(pic)
+            .map(|b| !Self::empty_slots(&b).is_empty());
+        d.records
+            .extend(self.watch.see(pic, SLOT_ALERT, "research", true, own));
         let Some(body) = self.slots_now(pic) else {
             return d;
         };
@@ -564,7 +623,10 @@ impl Lane for ResearchLane {
                 // (the tree's structure, the read's sub_of), until the researched set changes
                 if let Some((_, _, offer)) = &self.offer {
                     if let Some(parent) = offer["sub_of"][&tech].as_str() {
-                        let siblings: Vec<String> = offer["sub_of"].as_object().into_iter().flatten()
+                        let siblings: Vec<String> = offer["sub_of"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
                             .filter(|(k, p)| p.as_str() == Some(parent) && **k != tech)
                             .map(|(k, _)| k.clone())
                             .collect();
@@ -618,7 +680,10 @@ impl Lane for ResearchLane {
         };
         let mut rows: Vec<String> = Vec::new();
         for step in plan["research_path"].as_array().into_iter().flatten() {
-            let due = match step["not_before"].as_str().and_then(crate::plan_predicate::date_hour) {
+            let due = match step["not_before"]
+                .as_str()
+                .and_then(crate::plan_predicate::date_hour)
+            {
                 Some(at) => pic.hour >= at,
                 None => step["year"].as_i64().unwrap_or(0) <= year,
             };
@@ -658,7 +723,11 @@ impl Lane for ResearchLane {
         ranked.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then(b.1.total_cmp(&a.1))
-                .then(offer["start_years"][&a.2].as_i64().cmp(&offer["start_years"][&b.2].as_i64()))
+                .then(
+                    offer["start_years"][&a.2]
+                        .as_i64()
+                        .cmp(&offer["start_years"][&b.2].as_i64()),
+                )
                 .then(a.2.cmp(&b.2))
         });
         let mut taken: BTreeSet<String> = BTreeSet::new();
@@ -706,7 +775,8 @@ impl Lane for ResearchLane {
                 .take(3)
                 .map(|r| json!({"id": r.2, "value": r.1, "why": "lower value"}))
                 .collect();
-            d.records.push(json!({"kind": "choose", "by": "pool:research",
+            d.records
+                .push(json!({"kind": "choose", "by": "pool:research",
                 "chose": {"id": pick.2, "objects": [format!("slot:research:{slot}")],
                           "order": "hoi4_research_start", "rank": pick.0, "value": pick.1},
                 "why": format!("{}; {}", pick.3, owners::TECH_SCALE), "rejected": rejected}));
@@ -715,7 +785,6 @@ impl Lane for ResearchLane {
         d
     }
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Construction
@@ -793,7 +862,12 @@ impl ConstructionLane {
                     .into_iter()
                     .flatten()
                     .filter(|b| b["hostile"] == json!(true))
-                    .flat_map(|b| b["own_border_states"].as_array().cloned().unwrap_or_default())
+                    .flat_map(|b| {
+                        b["own_border_states"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                    })
                     .filter_map(|v| v.as_i64())
                     .collect()
             })
@@ -814,13 +888,16 @@ impl ConstructionLane {
             })
             .collect();
         rows.sort();
-        rows.into_iter().map(|(e, _, id, free)| (id, e, free)).collect()
+        rows.into_iter()
+            .map(|(e, _, id, free)| (id, e, free))
+            .collect()
     }
     /// The daily row of an owner that places nothing.
     fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
         if self.told.is_none_or(|t| hour - t >= DAY) {
             self.told = Some(hour);
-            d.records.push(json!({"kind": "hold", "by": "pool:construction",
+            d.records
+                .push(json!({"kind": "hold", "by": "pool:construction",
                 "chose": {"id": "civilian_factories"}, "why": why}));
         }
     }
@@ -841,7 +918,10 @@ impl Lane for ConstructionLane {
                     || self.idle() > 0
                     || alert_up(pic, CIV_ALERT)
                     || self.economy.is_none()
-                    || self.economy.as_ref().is_some_and(|(at, _)| pic.hour - *at >= DAY)))
+                    || self
+                        .economy
+                        .as_ref()
+                        .is_some_and(|(at, _)| pic.hour - *at >= DAY)))
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
         let mut out = Vec::new();
@@ -850,8 +930,9 @@ impl Lane for ConstructionLane {
         }
         // both reads once a game day, and again when the queue moved
         let stale = |r: &Option<(GameHour, Value)>| {
-            r.as_ref()
-                .is_none_or(|(at, _)| pic.hour - *at >= DAY || (pic.changed.contains("construction") && *at < pic.hour))
+            r.as_ref().is_none_or(|(at, _)| {
+                pic.hour - *at >= DAY || (pic.changed.contains("construction") && *at < pic.hour)
+            })
         };
         if stale(&self.economy) {
             out.push((ECONOMY.to_string(), json!({})));
@@ -877,7 +958,8 @@ impl Lane for ConstructionLane {
             return d;
         }
         let own = self.economy.as_ref().map(|_| self.idle() > 0);
-        d.records.extend(self.watch.see(pic, CIV_ALERT, "construction", true, own));
+        d.records
+            .extend(self.watch.see(pic, CIV_ALERT, "construction", true, own));
         let sig = Self::queue_sig(pic);
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((pic.hour, e.clone()));
@@ -906,7 +988,11 @@ impl Lane for ConstructionLane {
             return d;
         }
         if self.economy.is_none() {
-            self.quiet(&mut d, pic.hour, "no economy read yet (hoi4_economy did not answer)".into());
+            self.quiet(
+                &mut d,
+                pic.hour,
+                "no economy read yet (hoi4_economy did not answer)".into(),
+            );
             return d;
         }
         let idle = self.idle();
@@ -929,14 +1015,27 @@ impl Lane for ConstructionLane {
         let mut jobs: Vec<Value> = Vec::new();
         let mut row_why: Vec<String> = Vec::new();
         for r in plan["construction"].as_array().into_iter().flatten() {
-            match r.get("when").filter(|w| !w.is_null()).map(|w| plan_when(mem, w, pic.hour)) {
-                Some(Some(false)) => row_why.push(format!("{}: its when does not hold", r["building"].as_str().unwrap_or("?"))),
-                _ => jobs.push(json!({"building": r["building"], "count": r["count"], "states": r["states"],
-                    "fallback": r["fallback_any_own_state"] != json!(false), "row": true})),
+            match r
+                .get("when")
+                .filter(|w| !w.is_null())
+                .map(|w| plan_when(mem, w, pic.hour))
+            {
+                Some(Some(false)) => row_why.push(format!(
+                    "{}: its when does not hold",
+                    r["building"].as_str().unwrap_or("?")
+                )),
+                _ => jobs.push(
+                    json!({"building": r["building"], "count": r["count"], "states": r["states"],
+                    "fallback": r["fallback_any_own_state"] != json!(false), "row": true}),
+                ),
             }
         }
         jobs.extend(defaults);
-        let why = if row_why.is_empty() { default_why } else { format!("{default_why}; rows not open: {}", row_why.join(", ")) };
+        let why = if row_why.is_empty() {
+            default_why
+        } else {
+            format!("{default_why}; rows not open: {}", row_why.join(", "))
+        };
         let lines = (idle / 15 + 1).min(5) as usize;
         let states = self.ranked_states(pic);
         // an exposed state only when no unexposed state has room
@@ -954,7 +1053,12 @@ impl Lane for ConstructionLane {
             }
             let building = job["building"].as_str().unwrap_or("");
             // a row's own states first (in its order), the rest only when it allows any own state
-            let preferred: Vec<i64> = job["states"].as_array().into_iter().flatten().filter_map(|s| s.as_i64()).collect();
+            let preferred: Vec<i64> = job["states"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_i64())
+                .collect();
             let mut job_order: Vec<(i64, bool, i64)> = preferred
                 .iter()
                 .filter_map(|p| order.iter().find(|s| s.0 == *p).copied())
@@ -962,14 +1066,20 @@ impl Lane for ConstructionLane {
             if preferred.is_empty() || job["fallback"] != json!(false) {
                 job_order.extend(order.iter().filter(|s| !preferred.contains(&s.0)).copied());
             }
-            let source = if job["row"] == json!(true) { "the plan's construction row" } else { "by value" };
+            let source = if job["row"] == json!(true) {
+                "the plan's construction row"
+            } else {
+                "by value"
+            };
             for (id, exposed, free) in &job_order {
                 let key = format!("{building}:{id}");
                 // one order per state an hour (its count carries the rest)
                 if self.held.contains_key(&key) || used.contains(id) {
                     continue;
                 }
-                let count = (*free).min(job["count"].as_i64().unwrap_or(2).max(lines as i64)).max(1);
+                let count = (*free)
+                    .min(job["count"].as_i64().unwrap_or(2).max(lines as i64))
+                    .max(1);
                 used.insert(*id);
                 let oid = format!("construction:{id}:{building}");
                 let mut o = Order::new(
@@ -1001,7 +1111,6 @@ impl Lane for ConstructionLane {
         d
     }
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Dockyards
@@ -1046,7 +1155,9 @@ impl DockyardsLane {
                 Some((
                     l["entry_index"].as_i64()?,
                     l["equipment_id"].as_str()?.to_string(),
-                    l["factory_counters"]["requested_factories_raw_signed"].as_i64().unwrap_or(0),
+                    l["factory_counters"]["requested_factories_raw_signed"]
+                        .as_i64()
+                        .unwrap_or(0),
                 ))
             })
             .collect()
@@ -1085,7 +1196,10 @@ impl Lane for DockyardsLane {
         self.gate.asking(pic.hour)
             || (self.gate.owns()
                 && (pic.changed.contains("production")
-                    || self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY)
+                    || self
+                        .economy
+                        .as_ref()
+                        .is_none_or(|(at, _)| pic.hour - *at >= DAY)
                     || self.idle(pic).is_some_and(|i| i > 0)
                     || alert_up(pic, DOCK_ALERT)))
     }
@@ -1125,7 +1239,10 @@ impl Lane for DockyardsLane {
             self.economy = Some((h, e.clone()));
         }
         if let Some(o) = pic.extra(NAVAL_OPTIONS, &json!({})) {
-            let offered = o["designs"].as_array().into_iter().flatten()
+            let offered = o["designs"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .filter(|d| d["equipment"].as_str().is_some_and(|e| !e.is_empty()))
                 .map(|d| crate::plan_run::Offered {
                     equipment: d["equipment"].as_str().unwrap_or("").to_string(),
@@ -1139,11 +1256,13 @@ impl Lane for DockyardsLane {
             self.convoys = Some((h, c.clone()));
         }
         let own = self.idle(pic).map(|i| i > 0);
-        d.records.extend(self.watch.see(pic, DOCK_ALERT, "dockyards", true, own));
+        d.records
+            .extend(self.watch.see(pic, DOCK_ALERT, "dockyards", true, own));
         let sig = pic.sections.get("production").map_or(0, |s| s.counter);
         for o in outcomes {
             if let Some(fam) = self.sent.get(&o.id) {
-                if matches!(&o.result, Result_::Refused(w) if w.starts_with("ownership_violation")) {
+                if matches!(&o.result, Result_::Refused(w) if w.starts_with("ownership_violation"))
+                {
                     if self.barred.insert(fam.clone()) {
                         d.records.push(json!({"kind": "hold", "by": "pool:dockyards", "chose": {"id": fam},
                             "why": format!("the ownership gate refused it ({}): {fam} is not sent again until the plan's facts change", games_refusal(&o.result).unwrap_or(""))}));
@@ -1159,11 +1278,18 @@ impl Lane for DockyardsLane {
             }
         }
         self.resting.retain(|_, at| *at == sig);
-        if self.waiting.is_some_and(|(at, was)| was == sig && h - at < DAY) {
+        if self
+            .waiting
+            .is_some_and(|(at, was)| was == sig && h - at < DAY)
+        {
             return d;
         }
         let Some(idle) = self.idle(pic) else {
-            self.quiet(&mut d, h, "no economy read yet (hoi4_economy): idle dockyards unknown".into());
+            self.quiet(
+                &mut d,
+                h,
+                "no economy read yet (hoi4_economy): idle dockyards unknown".into(),
+            );
             return d;
         };
         if idle <= 0 {
@@ -1177,18 +1303,29 @@ impl Lane for DockyardsLane {
         use crate::plan_run::DockWant;
         let mut wants: Vec<DockWant> = Vec::new();
         let short = self.convoys_short(plan);
-        let convoy = |source: String| DockWant { family: "convoy".into(), target: None, design: None, source };
+        let convoy = |source: String| DockWant {
+            family: "convoy".into(),
+            target: None,
+            design: None,
+            source,
+        };
         if let Some((true, why)) = &short {
             wants.push(convoy(format!("convoys short: {why}")));
         }
         for e in plan["navy"]["programme"].as_array().into_iter().flatten() {
-            if e.get("when").filter(|w| !w.is_null()).is_some_and(|w| plan_when(mem, w, h) == Some(false)) {
+            if e.get("when")
+                .filter(|w| !w.is_null())
+                .is_some_and(|w| plan_when(mem, w, h) == Some(false))
+            {
                 continue;
             }
             let role = e["role"].as_str().unwrap_or("");
             let fams: Vec<String> = match e["equipment"].as_str() {
                 Some(k) => vec![crate::plan_run::equipment_family(k).to_string()],
-                None => crate::plan_run::role_families(role).iter().map(|f| f.to_string()).collect(),
+                None => crate::plan_run::role_families(role)
+                    .iter()
+                    .map(|f| f.to_string())
+                    .collect(),
             };
             for fam in fams {
                 if wants.iter().any(|w| w.family == fam) {
@@ -1197,7 +1334,10 @@ impl Lane for DockyardsLane {
                 wants.push(DockWant {
                     family: fam,
                     target: e["dockyards"].as_i64(),
-                    design: e["design"].as_str().map(String::from).or_else(|| e["design"].as_i64().map(|d| d.to_string())),
+                    design: e["design"]
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| e["design"].as_i64().map(|d| d.to_string())),
                     source: format!("the plan's naval programme ({role})"),
                 });
             }
@@ -1208,24 +1348,52 @@ impl Lane for DockyardsLane {
                 None => "no dockyard stays free: convoys carry trade, supply over sea and landings (convoys unread)".into(),
             }));
         }
-        let resting: HashSet<String> = self.resting.keys().chain(self.barred.iter()).cloned().collect();
+        let resting: HashSet<String> = self
+            .resting
+            .keys()
+            .chain(self.barred.iter())
+            .cloned()
+            .collect();
         let lines = Self::lines(pic);
-        let (act, skipped) = crate::plan_run::dockyard_decide(&lines, &wants, &offered, &resting, idle);
-        let passed = if skipped.is_empty() { String::new() } else { format!(" (passed over: {})", skipped.join("; ")) };
+        let (act, skipped) =
+            crate::plan_run::dockyard_decide(&lines, &wants, &offered, &resting, idle);
+        let passed = if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(" (passed over: {})", skipped.join("; "))
+        };
         let Some(act) = act else {
-            self.quiet(&mut d, h, format!("{idle} idle dockyards; no wanted family can take them{passed}; wanted: {}",
-                wants.iter().map(|w| format!("{} ({})", w.family, w.source)).collect::<Vec<_>>().join(", ")));
+            self.quiet(
+                &mut d,
+                h,
+                format!(
+                    "{idle} idle dockyards; no wanted family can take them{passed}; wanted: {}",
+                    wants
+                        .iter()
+                        .map(|w| format!("{} ({})", w.family, w.source))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
             return d;
         };
         let (o, what, fam) = match act {
             crate::plan_run::DockAct::Set(index, equipment, to) => {
                 let id = format!("dockyards:{index}:{to}");
-                let mut o = Order::new("dockyards", id, "hoi4_production_set",
-                    json!({"line": index, "equipment": equipment, "factories": to}));
+                let mut o = Order::new(
+                    "dockyards",
+                    id,
+                    "hoi4_production_set",
+                    json!({"line": index, "equipment": equipment, "factories": to}),
+                );
                 o.objects = vec![format!("line:{index}")];
                 o.cause = format!("{sig}:{index}");
                 let fam = crate::plan_run::equipment_family(&equipment).to_string();
-                (o, format!("{equipment} line {index} -> {to} dockyards"), fam)
+                (
+                    o,
+                    format!("{equipment} line {index} -> {to} dockyards"),
+                    fam,
+                )
             }
             crate::plan_run::DockAct::Add(equipment, n, design) => {
                 let id = format!("dockyards:add:{equipment}:{n}");
@@ -1238,13 +1406,21 @@ impl Lane for DockyardsLane {
                 o.cause = format!("{sig}:add:{equipment}");
                 let fam = crate::plan_run::equipment_family(&equipment).to_string();
                 let of = design.map_or(String::new(), |dz| format!(" (design {dz})"));
-                (o, format!("a new {equipment} line{of} with {n} dockyards"), fam)
+                (
+                    o,
+                    format!("a new {equipment} line{of} with {n} dockyards"),
+                    fam,
+                )
             }
         };
-        let source = wants.iter().find(|w| w.family == fam).map_or(String::new(), |w| w.source.clone());
+        let source = wants
+            .iter()
+            .find(|w| w.family == fam)
+            .map_or(String::new(), |w| w.source.clone());
         self.sent.insert(o.id.clone(), fam.clone());
         self.waiting = Some((h, sig));
-        d.records.push(json!({"kind": "choose", "by": "pool:dockyards",
+        d.records
+            .push(json!({"kind": "choose", "by": "pool:dockyards",
             "chose": {"id": fam, "objects": o.objects, "order": o.tool},
             "why": format!("{idle} idle dockyards: {what}: {source}{passed}")}));
         d.orders.push(o);
@@ -1260,8 +1436,11 @@ impl Lane for DockyardsLane {
 /// shortfall plus what the queued training lines still draw, less the stock (a lacking equipment
 /// no line makes gets a new line), then a stock a war drains; what no need takes goes to the
 /// running line at the highest efficiency: never a free factory. A line the game refused is held
-/// until the production section changes. The core owns the pool when the plan has no production
-/// rows; then the tick's stockpile, balance and train-line rules write no line.
+/// until the production section changes. The plan's production rows are prior needs
+/// ([`row_needs`]), after what the divisions lack now. With no factory idle, factories move to a
+/// lacking equipment only from an overstocked line and only when the move pays its efficiency loss
+/// ([`move_pays`]): the one line rule, so no line flips. The core owns the pool, rows or not; the
+/// tick's plan-line, stockpile, balance and train-line rules write no line.
 #[derive(Default)]
 pub struct FactoriesLane {
     economy: Option<(GameHour, Value)>,
@@ -1276,7 +1455,14 @@ pub struct FactoriesLane {
     designs: Option<(GameHour, Value)>,
     gate: Gate,
     watch: IdleWatch,
+    /// line index -> the hour factories were moved onto it (no donor inside its ramp)
+    moved_at: HashMap<i64, GameHour>,
+    /// the production signature a move was last judged at (judged once per change of the lines)
+    move_judged: Option<u64>,
 }
+
+/// A military line: (index, equipment, factories, efficiency).
+type MilLine = (i64, String, i64, f64);
 
 /// The own designs read a new production line names its design from.
 const DESIGNS: &str = "hoi4_designs";
@@ -1286,18 +1472,24 @@ impl FactoriesLane {
     /// already on a line first, then the newest; never an obsolete one. A line added with it goes
     /// by the module's command (a kind with several designs and none named has no route there).
     fn design_for(designs: &Value, archetype: &str) -> Option<i64> {
-        let base = archetype.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
+        let base = archetype
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .trim_end_matches('_');
         designs["designs"]
             .as_array()?
             .iter()
             .filter(|d| d["obsolete"] != json!(true))
             .filter(|d| {
                 let t = d["hull_or_chassis"].as_str().unwrap_or("");
-                let tb = t.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
+                let tb = t
+                    .trim_end_matches(|c: char| c.is_ascii_digit())
+                    .trim_end_matches('_');
                 !t.is_empty() && (t == archetype || tb == base)
             })
             .max_by_key(|d| {
-                let used = d["production_lines"].as_array().is_some_and(|l| !l.is_empty());
+                let used = d["production_lines"]
+                    .as_array()
+                    .is_some_and(|l| !l.is_empty());
                 (used, d["design_id"].as_i64().unwrap_or(0))
             })
             .and_then(|d| d["design_id"].as_i64())
@@ -1313,7 +1505,9 @@ impl FactoriesLane {
                 Some((
                     l["entry_index"].as_i64()?,
                     l["equipment_id"].as_str()?.to_string(),
-                    l["factory_counters"]["requested_factories_raw_signed"].as_i64().unwrap_or(0),
+                    l["factory_counters"]["requested_factories_raw_signed"]
+                        .as_i64()
+                        .unwrap_or(0),
                     l["output"]["efficiency"].as_f64().unwrap_or(0.0),
                 ))
             })
@@ -1324,6 +1518,155 @@ impl FactoriesLane {
             e["factory_trigger_count"]["military"].as_i64().unwrap_or(0)
         });
         total - Self::lines(pic).iter().map(|l| l.2).sum::<i64>()
+    }
+
+    /// No factory idle and an equipment the divisions lack (rank 0 or 1): factories move to it
+    /// from the overstocked line no need names (its stock covers more than
+    /// `production_rules.donor_cover_days` of its own output, nothing drains it), only when the
+    /// move pays its efficiency loss ([`move_pays`]); a line that just received factories is no
+    /// donor inside its ramp. One judgement per change of the lines, a row either way.
+    #[allow(clippy::too_many_arguments)]
+    fn move_step(
+        &mut self,
+        d: &mut Decision,
+        pic: &Picture,
+        plan: &Value,
+        needs: &[FactoryNeed],
+        lines: &[(i64, String, i64, f64)],
+        rows: &[Value],
+        sig: u64,
+    ) {
+        let Some(target) = needs.iter().find(|n| n.rank <= 1) else {
+            return;
+        };
+        if self.move_judged == Some(sig) {
+            return;
+        }
+        self.move_judged = Some(sig);
+        let rules = &plan["production_rules"];
+        let cover_floor = rules["donor_cover_days"].as_f64().unwrap_or(180.0);
+        let ramp = (rules["ramp_days"].as_f64().unwrap_or(90.0) * 24.0) as GameHour;
+        let eff = |e: f64| if e > 1.0 { e / 100.0 } else { e };
+        self.moved_at.retain(|_, at| pic.hour - *at < ramp);
+        let mut donors: Vec<(f64, &MilLine)> = Vec::new();
+        let mut rejected: Vec<Value> = Vec::new();
+        for l in lines.iter().filter(|l| l.2 > 1) {
+            let a = archetype_of(&l.1);
+            if needs.iter().any(|n| archetype_of(&n.archetype) == a) {
+                continue;
+            }
+            let Some(st) = rows.iter().find(|x| {
+                x["archetype"]
+                    .as_str()
+                    .is_some_and(|x| archetype_of(x) == a)
+            }) else {
+                continue;
+            };
+            let made = st["produced_per_day"].as_f64().unwrap_or(0.0);
+            let cover = st["stockpile"].as_f64().unwrap_or(0.0) / made.max(1e-6);
+            let why = if self.held.contains_key(&l.0) {
+                Some("the game refused its line".to_string())
+            } else if self.moved_at.contains_key(&l.0) {
+                Some("received factories inside its ramp".to_string())
+            } else if st["fielded_short"].as_f64().unwrap_or(0.0) > 0.0
+                || st["net_per_day"].as_f64().unwrap_or(0.0) < 0.0
+            {
+                Some("its stock is short or drains".to_string())
+            } else if cover <= cover_floor {
+                Some(format!(
+                    "its stock covers {cover:.0} days, under {cover_floor:.0}"
+                ))
+            } else {
+                None
+            };
+            match why {
+                Some(w) => {
+                    rejected.push(json!({"id": format!("line:{}", l.0), "value": cover, "why": w}))
+                }
+                None => donors.push((cover, l)),
+            }
+        }
+        donors.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let Some((cover, from)) = donors.first().copied() else {
+            d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": target.archetype},
+                "why": format!("no military factory idle; {}: no line is overstocked enough to give factories", target.why),
+                "rejected": rejected}));
+            return;
+        };
+        let horizon = rules["horizon_days"].as_f64().unwrap_or(180.0);
+        let asked = target
+            .want
+            .or_else(|| target.factory_days.map(|fd| (fd / horizon).ceil() as i64))
+            .unwrap_or(from.2 - 1);
+        let n = asked.clamp(1, from.2 - 1);
+        let to_eff = target
+            .line
+            .as_ref()
+            .and_then(|t| lines.iter().find(|l| l.0 == t.0))
+            .map(|l| eff(l.3));
+        let (pays, gain, loss) = move_pays(plan, n, eff(from.3), to_eff, target.factory_days);
+        for (c, l) in donors.iter().skip(1) {
+            rejected.push(json!({"id": format!("line:{}", l.0), "value": c, "why": "a smaller overstock than the donor chosen"}));
+        }
+        if !pays {
+            rejected.push(json!({"id": format!("move:{}->{}", from.0, target.archetype), "value": gain - loss,
+                "why": format!("moving {n} factories delivers {gain:.0} factory-days against {loss:.0} lost to efficiency: under the margin")}));
+            d.records.push(json!({"kind": "hold", "by": "pool:factories", "chose": {"id": format!("line:{}", from.0), "value": 0.0},
+                "why": format!("no military factory idle; {}: the move does not pay its efficiency loss, the lines stay", target.why),
+                "rejected": rejected}));
+            return;
+        }
+        let set = |index: i64, equipment: &str, count: i64| {
+            let id = format!("factories:{index}:{count}");
+            let mut o = Order::new(
+                "factories",
+                id,
+                "hoi4_production_set",
+                json!({"line": index, "equipment": equipment, "factories": count}),
+            );
+            o.objects = vec![format!("line:{index}")];
+            o.cause = format!("{sig}:move:{index}");
+            o.facts = vec!["production".into()];
+            o.max_age = DAY;
+            o
+        };
+        let down = set(from.0, &from.1, from.2 - n);
+        self.sent.insert(down.id.clone(), from.0);
+        d.orders.push(down);
+        let up = match &target.line {
+            Some((index, equipment, have)) => {
+                self.moved_at.insert(*index, pic.hour);
+                let o = set(*index, equipment, have + n);
+                self.sent.insert(o.id.clone(), *index);
+                o
+            }
+            None => {
+                let id = format!("factories:add:{}:{n}", target.archetype);
+                let mut args = json!({"equipment": target.archetype, "factories": n});
+                if let Some(id) = self
+                    .designs
+                    .as_ref()
+                    .and_then(|(_, r)| Self::design_for(r, &target.archetype))
+                {
+                    args["design"] = json!(id);
+                }
+                let mut o = Order::new("factories", id.clone(), "hoi4_production_add", args);
+                o.objects = vec![format!("equipment:{}", target.archetype)];
+                o.cause = format!("{sig}:add:{}", target.archetype);
+                o.facts = vec!["production".into()];
+                o.max_age = DAY;
+                self.added.insert(id, target.archetype.clone());
+                o
+            }
+        };
+        d.orders.push(up);
+        self.waiting = Some((pic.hour, sig));
+        d.records.push(json!({"kind": "choose", "by": "pool:factories",
+            "chose": {"id": format!("move:{}->{}", from.0, target.archetype), "value": gain - loss,
+                      "objects": d.orders.iter().flat_map(|o| o.objects.clone()).collect::<Vec<_>>()},
+            "why": format!("no military factory idle; {}: {n} factories from line {} ({}, stock covers {cover:.0} days) deliver {gain:.0} factory-days against {loss:.0} lost to efficiency",
+                target.why, from.0, from.1),
+            "rejected": rejected}));
     }
 }
 
@@ -1338,7 +1681,10 @@ impl Lane for FactoriesLane {
         self.gate.asking(pic.hour)
             || (self.gate.owns()
                 && (pic.changed.contains("production")
-                    || self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY)
+                    || self
+                        .economy
+                        .as_ref()
+                        .is_none_or(|(at, _)| pic.hour - *at >= DAY)
                     || self.idle(pic) > 0
                     || alert_up(pic, MIL_ALERT)))
     }
@@ -1350,7 +1696,11 @@ impl Lane for FactoriesLane {
                 .is_none_or(|(at, _)| pic.hour - *at >= DAY || pic.changed.contains("production"))
         {
             let mut v = vec![(ECONOMY.to_string(), json!({}))];
-            if self.designs.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY) {
+            if self
+                .designs
+                .as_ref()
+                .is_none_or(|(at, _)| pic.hour - *at >= DAY)
+            {
                 v.push((DESIGNS.to_string(), json!({})));
             }
             v
@@ -1372,7 +1722,8 @@ impl Lane for FactoriesLane {
             return d;
         }
         let own = self.economy.as_ref().map(|_| self.idle(pic) > 0);
-        d.records.extend(self.watch.see(pic, MIL_ALERT, "factories", true, own));
+        d.records
+            .extend(self.watch.see(pic, MIL_ALERT, "factories", true, own));
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((pic.hour, e.clone()));
         }
@@ -1408,12 +1759,14 @@ impl Lane for FactoriesLane {
         }
         self.held.retain(|_, at| *at == sig);
         self.held_new.retain(|_, at| *at == sig);
-        if self.waiting.is_some_and(|(at, was)| was == sig && pic.hour - at < DAY)
+        if self
+            .waiting
+            .is_some_and(|(at, was)| was == sig && pic.hour - at < DAY)
         {
             return d;
         }
         let idle = self.idle(pic);
-        if idle <= 0 || self.economy.is_none() {
+        if self.economy.is_none() {
             return d;
         }
         let rows: Vec<Value> = pic
@@ -1421,14 +1774,26 @@ impl Lane for FactoriesLane {
             .and_then(|s| s["equipment"].as_array().cloned())
             .unwrap_or_default();
         let row = mem.get(TRAINING_DRAW).cloned().unwrap_or(Value::Null);
-        let mut draw: HashMap<String, f64> = serde_json::from_value(row["draw"].clone()).unwrap_or_default();
+        let mut draw: HashMap<String, f64> =
+            serde_json::from_value(row["draw"].clone()).unwrap_or_default();
         // the trucks the supply hubs' wanted motorisation still takes (the tick's logistics
         // judgement, written once a game day): drawn from the same stock as the divisions'
-        if let Some(t) = mem.get(HUB_TRUCKS).and_then(|v| v["trucks"].as_f64()).filter(|t| *t > 0.0) {
+        if let Some(t) = mem
+            .get(HUB_TRUCKS)
+            .and_then(|v| v["trucks"].as_f64())
+            .filter(|t| *t > 0.0)
+        {
             *draw.entry("motorized_equipment".into()).or_insert(0.0) += t;
         }
         let lines: Vec<(i64, String, i64, f64)> = Self::lines(pic);
-        let needs = factory_needs(&rows, &draw, &row["goal"], &lines, plan);
+        let mut needs = factory_needs(&rows, &draw, &row["goal"], &lines, plan);
+        let prior = row_needs(plan, pic.hour, &lines, &needs);
+        needs.extend(prior);
+        needs.sort_by_key(|n| n.rank);
+        if idle <= 0 {
+            self.move_step(&mut d, pic, plan, &needs, &lines, &rows, sig);
+            return d;
+        }
         let mut left = idle;
         let mut chosen: Vec<String> = Vec::new();
         let mut rejected: Vec<Value> = Vec::new();
@@ -1438,12 +1803,18 @@ impl Lane for FactoriesLane {
         let mut group: Option<(u8, i64, f64, i64)> = None;
         for n in &needs {
             if left <= 0 {
-                rejected.push(json!({"id": n.archetype, "value": n.lack, "why": "no idle factory left"}));
+                rejected.push(
+                    json!({"id": n.archetype, "value": n.lack, "why": "no idle factory left"}),
+                );
                 continue;
             }
             if group.is_none_or(|g| g.0 != n.rank) {
                 let same: Vec<&FactoryNeed> = needs.iter().filter(|m| m.rank == n.rank).collect();
-                let known: f64 = same.iter().filter(|m| m.line.is_some()).filter_map(|m| m.factory_days).sum();
+                let known: f64 = same
+                    .iter()
+                    .filter(|m| m.line.is_some())
+                    .filter_map(|m| m.factory_days)
+                    .sum();
                 group = Some((n.rank, left, known, same.len() as i64));
             }
             let (_, pool, known, count) = group.unwrap_or((n.rank, left, 0.0, 1));
@@ -1451,29 +1822,42 @@ impl Lane for FactoriesLane {
             let share = match (&n.line, n.factory_days) {
                 // the plan's train line: its own size (logistics.trains.factories), else the one
                 // factory the owner's standing rule puts on trains
-                (None, _) if n.archetype.starts_with("train_equipment") => {
-                    plan["logistics"]["trains"]["factories"].as_i64().unwrap_or(1)
-                }
+                (None, _) if n.archetype.starts_with("train_equipment") => plan["logistics"]
+                    ["trains"]["factories"]
+                    .as_i64()
+                    .unwrap_or(1),
                 // a new line's output per factory is unread: an equal share of the idle ones
                 (None, _) => (idle + all - 1) / all.max(1),
                 (Some(_), Some(fd)) if known > 0.0 => ((pool as f64) * fd / known).ceil() as i64,
                 _ => (pool + count - 1) / count.max(1),
             }
-            .clamp(1, left);
+            .clamp(1, left)
+            .min(n.want.unwrap_or(i64::MAX).max(1));
             let order = match &n.line {
                 Some((index, equipment, have)) if !self.held.contains_key(index) => {
                     let id = format!("factories:{index}:{}", have + share);
-                    let mut o = Order::new("factories", id.clone(), "hoi4_production_set",
-                        json!({"line": index, "equipment": equipment, "factories": have + share}));
+                    let mut o = Order::new(
+                        "factories",
+                        id.clone(),
+                        "hoi4_production_set",
+                        json!({"line": index, "equipment": equipment, "factories": have + share}),
+                    );
                     o.objects = vec![format!("line:{index}")];
                     o.cause = format!("{sig}:{index}");
                     self.sent.insert(id, *index);
-                    Some((o, format!("line {index} ({equipment}) {have} -> {}", have + share)))
+                    Some((
+                        o,
+                        format!("line {index} ({equipment}) {have} -> {}", have + share),
+                    ))
                 }
                 None if !self.held_new.contains_key(&n.archetype) => {
                     let id = format!("factories:add:{}:{share}", n.archetype);
                     let mut args = json!({"equipment": n.archetype, "factories": share});
-                    if let Some(id) = self.designs.as_ref().and_then(|(_, r)| Self::design_for(r, &n.archetype)) {
+                    if let Some(id) = self
+                        .designs
+                        .as_ref()
+                        .and_then(|(_, r)| Self::design_for(r, &n.archetype))
+                    {
                         args["design"] = json!(id);
                     }
                     let mut o = Order::new("factories", id.clone(), "hoi4_production_add", args);
@@ -1496,13 +1880,25 @@ impl Lane for FactoriesLane {
         }
         // never a free factory: what no need takes goes to the running line that loses least
         if left > 0 {
-            let mut rest: Vec<&(i64, String, i64, f64)> = lines.iter().filter(|l| !self.held.contains_key(&l.0)
-                && !d.orders.iter().any(|o| o.objects.contains(&format!("line:{}", l.0)))).collect();
+            let mut rest: Vec<&(i64, String, i64, f64)> = lines
+                .iter()
+                .filter(|l| {
+                    !self.held.contains_key(&l.0)
+                        && !d
+                            .orders
+                            .iter()
+                            .any(|o| o.objects.contains(&format!("line:{}", l.0)))
+                })
+                .collect();
             rest.sort_by(|a, b| b.3.total_cmp(&a.3).then(a.0.cmp(&b.0)));
             if let Some(best) = rest.first() {
                 let id = format!("factories:{}:{}", best.0, best.2 + left);
-                let mut o = Order::new("factories", id.clone(), "hoi4_production_set",
-                    json!({"line": best.0, "equipment": best.1, "factories": best.2 + left}));
+                let mut o = Order::new(
+                    "factories",
+                    id.clone(),
+                    "hoi4_production_set",
+                    json!({"line": best.0, "equipment": best.1, "factories": best.2 + left}),
+                );
                 o.objects = vec![format!("line:{}", best.0)];
                 o.cause = format!("{sig}:{}", best.0);
                 o.facts = vec!["production".into()];
@@ -1545,6 +1941,8 @@ pub struct FactoryNeed {
     /// the line that makes it (index, equipment, factories), the largest
     pub line: Option<(i64, String, i64)>,
     pub why: String,
+    /// the factories the need asks at most (a production row's gap to its line size)
+    pub want: Option<i64>,
 }
 
 /// The equipment needs, most urgent first: what nothing makes yet, then the lack in factory-days,
@@ -1563,14 +1961,18 @@ pub fn factory_needs(
             .iter()
             .filter(|l| {
                 l.1.starts_with(a)
-                    || row["variants"].as_array().is_some_and(|v| v.iter().any(|x| x["type"] == json!(l.1)))
+                    || row["variants"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|x| x["type"] == json!(l.1)))
             })
             .max_by_key(|l| (l.2, -l.0))
             .map(|l| (l.0, l.1.clone(), l.2))
     };
     let mut out: Vec<(u8, f64, FactoryNeed)> = Vec::new();
     for row in rows {
-        let Some(a) = row["archetype"].as_str() else { continue };
+        let Some(a) = row["archetype"].as_str() else {
+            continue;
+        };
         let short = row["fielded_short"].as_f64().unwrap_or(0.0);
         let stock = row["stockpile"]
             .as_f64()
@@ -1594,12 +1996,31 @@ pub fn factory_needs(
             }
             why.push_str(&format!(", stock {stock:.0})"));
             match (fd, &line) {
-                (Some(fd), Some(_)) => why.push_str(&format!(": {fd:.0} factory-days at {:.2} a factory a day", per_factory.unwrap_or(0.0))),
+                (Some(fd), Some(_)) => why.push_str(&format!(
+                    ": {fd:.0} factory-days at {:.2} a factory a day",
+                    per_factory.unwrap_or(0.0)
+                )),
                 (_, None) => why.push_str(": no line makes it"),
                 _ => {}
             }
-            let (rank, key) = if line.is_none() { (0, lack) } else { (1, fd.unwrap_or(lack)) };
-            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack, factory_days: fd, line, why }));
+            let (rank, key) = if line.is_none() {
+                (0, lack)
+            } else {
+                (1, fd.unwrap_or(lack))
+            };
+            out.push((
+                rank,
+                key,
+                FactoryNeed {
+                    rank,
+                    archetype: a.into(),
+                    lack,
+                    factory_days: fd,
+                    line,
+                    why,
+                    want: None,
+                },
+            ));
             continue;
         }
         // the force goal: its divisions' equipment by its date, beyond the spare stock and what
@@ -1620,8 +2041,24 @@ pub fn factory_needs(
             if line.is_none() {
                 why.push_str(": no line makes it");
             }
-            let (rank, key) = if line.is_none() { (0, ahead) } else { (2, fd.unwrap_or(ahead)) };
-            out.push((rank, key, FactoryNeed { rank, archetype: a.into(), lack: ahead, factory_days: fd, line, why }));
+            let (rank, key) = if line.is_none() {
+                (0, ahead)
+            } else {
+                (2, fd.unwrap_or(ahead))
+            };
+            out.push((
+                rank,
+                key,
+                FactoryNeed {
+                    rank,
+                    archetype: a.into(),
+                    lack: ahead,
+                    factory_days: fd,
+                    line,
+                    why,
+                    want: None,
+                },
+            ));
             continue;
         }
         // a stock a war drains (the measured net is negative) runs out in its days of cover
@@ -1630,23 +2067,140 @@ pub fn factory_needs(
             let spare = -lack;
             let days = spare / -net;
             let fd = per_factory.map(|p| -net / p);
-            out.push((3, -days, FactoryNeed { rank: 3, archetype: a.into(), lack: -net, factory_days: fd, line,
-                why: format!("{a} drains {:.1} a day: {spare:.0} spare lasts {days:.0} days", -net) }));
+            out.push((
+                3,
+                -days,
+                FactoryNeed {
+                    rank: 3,
+                    archetype: a.into(),
+                    lack: -net,
+                    factory_days: fd,
+                    line,
+                    why: format!(
+                        "{a} drains {:.1} a day: {spare:.0} spare lasts {days:.0} days",
+                        -net
+                    ),
+                    want: None,
+                },
+            ));
         }
     }
     // the plan's logistics: a train line runs unless the plan declines it
     let trains = &plan["logistics"]["trains"];
     if *trains != json!(false)
         && !lines.iter().any(|l| l.1.starts_with("train_equipment"))
-        && !out.iter().any(|n| n.2.archetype.starts_with("train_equipment"))
-        && rows.iter().any(|r| r["archetype"].as_str().is_some_and(|a| a.starts_with("train_equipment")))
+        && !out
+            .iter()
+            .any(|n| n.2.archetype.starts_with("train_equipment"))
+        && rows.iter().any(|r| {
+            r["archetype"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("train_equipment"))
+        })
     {
-        out.push((0, 0.0, FactoryNeed { rank: 0, archetype: "train_equipment".into(), lack: 0.0,
-            factory_days: None, line: None,
-            why: "the plan's logistics asks a train line and none runs".into() }));
+        out.push((
+            0,
+            0.0,
+            FactoryNeed {
+                rank: 0,
+                archetype: "train_equipment".into(),
+                lack: 0.0,
+                factory_days: None,
+                line: None,
+                why: "the plan's logistics asks a train line and none runs".into(),
+                want: None,
+            },
+        ));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
     out.into_iter().map(|(_, _, n)| n).collect()
+}
+
+/// The archetype of an equipment id ("infantry_equipment_1" -> "infantry_equipment").
+fn archetype_of(equipment: &str) -> &str {
+    equipment
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end_matches('_')
+}
+
+/// The plan's production rows as prior needs of the factories pool (never an override): a row
+/// whose `from` has come, with `factories` above what its equipment's lines hold, asks the gap,
+/// ranked with the force goal (2), after what the divisions lack now; an equipment a computed need
+/// already names is left to it. `remove` rows ask nothing (a line is never emptied by a row).
+pub fn row_needs(
+    plan: &Value,
+    now: GameHour,
+    lines: &[(i64, String, i64, f64)],
+    computed: &[FactoryNeed],
+) -> Vec<FactoryNeed> {
+    let mut out: Vec<FactoryNeed> = Vec::new();
+    for r in plan["production"].as_array().into_iter().flatten() {
+        let (Some(eq), Some(n)) = (r["equipment"].as_str(), r["factories"].as_i64()) else {
+            continue;
+        };
+        if r["remove"] == json!(true) || n <= 0 {
+            continue;
+        }
+        if r["from"]
+            .as_str()
+            .and_then(crate::plan_predicate::date_hour)
+            .is_some_and(|f| f > now)
+        {
+            continue;
+        }
+        let a = archetype_of(eq);
+        if computed
+            .iter()
+            .chain(out.iter())
+            .any(|c| archetype_of(&c.archetype) == a)
+        {
+            continue;
+        }
+        let mine: Vec<&(i64, String, i64, f64)> =
+            lines.iter().filter(|l| archetype_of(&l.1) == a).collect();
+        let have: i64 = mine.iter().map(|l| l.2).sum();
+        if have >= n {
+            continue;
+        }
+        let line = mine
+            .iter()
+            .max_by_key(|l| (l.2, -l.0))
+            .map(|l| (l.0, l.1.clone(), l.2));
+        out.push(FactoryNeed { rank: 2, archetype: a.to_string(), lack: (n - have) as f64, factory_days: None,
+            why: format!("the plan's production row asks {n} factories on {a}, its lines hold {have} (a prior)"),
+            line, want: Some(n - have) });
+    }
+    out
+}
+
+/// The factories pool's one line rule, the price of a move: moving `n` factories to a line at
+/// `to_eff` efficiency (a new line: `production_rules.new_line_efficiency`) from one at
+/// `from_eff` loses the efficiency gap over the ramp (`ramp_days`, half of it on average) in
+/// factory-days; the move delivers at most `gain_fd` factory-days the receiving need lacks, within
+/// `horizon_days`. It pays when the gain passes the loss times `move_margin` (the hysteresis: a
+/// line moved back must pay the ramp again, so no line flips). Returns (pays, gain, loss).
+pub fn move_pays(
+    plan: &Value,
+    n: i64,
+    from_eff: f64,
+    to_eff: Option<f64>,
+    gain_fd: Option<f64>,
+) -> (bool, f64, f64) {
+    let rules = &plan["production_rules"];
+    let k = |key: &str, d: f64| {
+        rules[key]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(d)
+    };
+    let to = to_eff
+        .unwrap_or_else(|| k("new_line_efficiency", 0.1))
+        .max(0.0);
+    let from = from_eff.max(to).max(1e-6);
+    let horizon = k("horizon_days", 180.0);
+    let loss = n as f64 * k("ramp_days", 90.0) * 0.5 * (from - to) / from;
+    let gain = gain_fd.unwrap_or(f64::INFINITY).min(n as f64 * horizon);
+    (n > 0 && gain > loss * k("move_margin", 1.5), gain, loss)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1684,6 +2238,16 @@ pub struct TrainingLane {
     waiting: Option<GameHour>,
     /// the hour ready lines were last given a location
     deployed: Option<GameHour>,
+    /// the hour of the last decision made while the game's no-training alert was down: the lane
+    /// decides once a game day against the force goal, the stock and the manpower whether or not
+    /// the queue is empty (a queue refilled only when empty left a 1940 campaign at 128 divisions
+    /// for eight months with 27,000 rifles and 1.4M men in stock)
+    decided: Option<GameHour>,
+    /// the template reads taken when a train order's outcome came back: no next order until a
+    /// read after it (a read from before the order still shows its lines unqueued)
+    reread_after: Option<u64>,
+    /// the template reads taken so far (a count, so two reads within one game hour differ)
+    template_reads: u64,
     told: Option<GameHour>,
     gate: Gate,
     watch: IdleWatch,
@@ -1716,7 +2280,11 @@ pub fn core_whens(plan: &Value) -> Vec<Value> {
             _ => Vec::new(),
         }
     };
-    for r in rows("decision_rules").iter().chain(rows("training").iter()).chain(rows("officer_corps").iter()) {
+    for r in rows("decision_rules")
+        .iter()
+        .chain(rows("training").iter())
+        .chain(rows("officer_corps").iter())
+    {
         let w = &r["when"];
         if !w.is_null() && !out.contains(w) {
             out.push(w.clone());
@@ -1733,7 +2301,10 @@ fn plan_when(mem: &dyn Memory, when: &Value, now: GameHour) -> Option<bool> {
     if when.is_null() {
         return Some(true);
     }
-    if let Some(row) = mem.get(WHEN_ROW).filter(|r| r["hour"].as_i64().is_some_and(|h| now - h < DAY)) {
+    if let Some(row) = mem
+        .get(WHEN_ROW)
+        .filter(|r| r["hour"].as_i64().is_some_and(|h| now - h < DAY))
+    {
         if let Some(b) = row["truth"][when.to_string()].as_bool() {
             return Some(b);
         }
@@ -1756,7 +2327,11 @@ fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
             crate::plan_predicate::date_hour(d).map(|at| now >= at)
         }
         Value::Object(m) if m.len() == 1 && m.contains_key("all") => {
-            let parts: Vec<Option<bool>> = m["all"].as_array()?.iter().map(|w| when_date_holds(w, now)).collect();
+            let parts: Vec<Option<bool>> = m["all"]
+                .as_array()?
+                .iter()
+                .map(|w| when_date_holds(w, now))
+                .collect();
             if parts.contains(&Some(false)) {
                 Some(false)
             } else if parts.iter().all(|p| *p == Some(true)) {
@@ -1766,7 +2341,11 @@ fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
             }
         }
         Value::Object(m) if m.len() == 1 && m.contains_key("any") => {
-            let parts: Vec<Option<bool>> = m["any"].as_array()?.iter().map(|w| when_date_holds(w, now)).collect();
+            let parts: Vec<Option<bool>> = m["any"]
+                .as_array()?
+                .iter()
+                .map(|w| when_date_holds(w, now))
+                .collect();
             if parts.contains(&Some(true)) {
                 Some(true)
             } else if parts.iter().all(|p| *p == Some(false)) {
@@ -1775,7 +2354,9 @@ fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
                 None
             }
         }
-        Value::Object(m) if m.len() == 1 && m.contains_key("not") => when_date_holds(&m["not"], now).map(|b| !b),
+        Value::Object(m) if m.len() == 1 && m.contains_key("not") => {
+            when_date_holds(&m["not"], now).map(|b| !b)
+        }
         _ => None,
     }
 }
@@ -1783,7 +2364,11 @@ fn when_date_holds(when: &Value, now: GameHour) -> Option<bool> {
 /// The route's land force goals ahead: (estimated divisions, date), earliest first; and the
 /// largest estimate of all (the goal once every date has passed).
 fn land_goals(plan: &Value, now: GameHour) -> (Vec<(u64, GameHour)>, Option<u64>) {
-    let list = if plan["targets"].is_array() { &plan["targets"] } else { &plan["_targets"] };
+    let list = if plan["targets"].is_array() {
+        &plan["targets"]
+    } else {
+        &plan["_targets"]
+    };
     let rows: Vec<(u64, Option<GameHour>)> = list
         .as_array()
         .into_iter()
@@ -1791,7 +2376,12 @@ fn land_goals(plan: &Value, now: GameHour) -> (Vec<(u64, GameHour)>, Option<u64>
         .filter(|t| t["kind"] == json!("force.land"))
         .filter_map(|t| {
             let est = t["need"]["attack_divisions"]["est"].as_u64()?;
-            Some((est, t["expect"].as_str().and_then(crate::plan_predicate::date_hour)))
+            Some((
+                est,
+                t["expect"]
+                    .as_str()
+                    .and_then(crate::plan_predicate::date_hour),
+            ))
         })
         .collect();
     let mut ahead: Vec<(u64, GameHour)> = rows
@@ -1807,6 +2397,9 @@ fn land_goals(plan: &Value, now: GameHour) -> (Vec<(u64, GameHour)>, Option<u64>
 pub struct TrainingNeed {
     pub lines: u64,
     pub why: String,
+    /// the divisions short of the land force goal a line started now can reach (fielded and
+    /// queued counted); None without a goal
+    pub short: Option<u64>,
 }
 
 /// The lines of `template` (its hoi4_template_get row) to open now. `stock`: hoi4_stockpile rows;
@@ -1845,14 +2438,22 @@ pub fn training_need(
                 None if !ahead.is_empty() => {
                     return TrainingNeed {
                         lines: 0,
-                        why: format!("{name}: {}; nothing started now is ready by a theatre's date", said.join("; ")),
+                        why: format!(
+                            "{name}: {}; nothing started now is ready by a theatre's date",
+                            said.join("; ")
+                        ),
+                        short: None,
                     };
                 }
                 None => (largest, t),
             }
         }
         None => {
-            return TrainingNeed { lines: 0, why: format!("{name}: its training time is not read") };
+            return TrainingNeed {
+                lines: 0,
+                why: format!("{name}: its training time is not read"),
+                short: None,
+            };
         }
     };
     let gap = goal.map(|g| g.saturating_sub(fielded + queued));
@@ -1872,7 +2473,9 @@ pub fn training_need(
             continue;
         };
         let Some(row) = stock.iter().find(|r| {
-            r["archetype"].as_str().is_some_and(|a| a == archetype || archetype.starts_with(a) || a.starts_with(archetype.as_str()))
+            r["archetype"].as_str().is_some_and(|a| {
+                a == archetype || archetype.starts_with(a) || a.starts_with(archetype.as_str())
+            })
         }) else {
             continue;
         };
@@ -1893,7 +2496,11 @@ pub fn training_need(
             } else {
                 format!("{cover:.0} in stock")
             };
-            let queued_part = if drawn > 0.0 { format!(", less {drawn:.0} the queued lines still draw") } else { String::new() };
+            let queued_part = if drawn > 0.0 {
+                format!(", less {drawn:.0} the queued lines still draw")
+            } else {
+                String::new()
+            };
             equip = Some((n, format!("{archetype} equips {n}: {reinforce}, + {made:.1} a day over its {train_days:.0} training days{queued_part}, {per:.0} a division")));
         }
     }
@@ -1902,8 +2509,17 @@ pub fn training_need(
     let by_men = match (manpower, totals["manpower"].as_f64().filter(|m| *m > 0.0)) {
         (Some(have), Some(per)) => {
             let n = ((have - men_drawn) / per).floor().max(0.0);
-            Some((n as u64, format!("manpower {have:.0}{} equips {n} at {per:.0} a division",
-                if men_drawn > 0.0 { format!(" less {men_drawn:.0} the queued lines take") } else { String::new() })))
+            Some((
+                n as u64,
+                format!(
+                    "manpower {have:.0}{} equips {n} at {per:.0} a division",
+                    if men_drawn > 0.0 {
+                        format!(" less {men_drawn:.0} the queued lines take")
+                    } else {
+                        String::new()
+                    }
+                ),
+            ))
         }
         (None, _) => {
             said.push("manpower unread (the country read gave none): not a bound".into());
@@ -1912,7 +2528,10 @@ pub fn training_need(
         _ => None,
     };
     if equip.is_none() {
-        said.push("no stockpile row matches the template's equipment: the equipment is not a bound".into());
+        said.push(
+            "no stockpile row matches the template's equipment: the equipment is not a bound"
+                .into(),
+        );
     }
     let mut lines = TRAIN_MAX;
     let mut binding = format!("the train order's bound {TRAIN_MAX}");
@@ -1935,11 +2554,61 @@ pub fn training_need(
     }
     TrainingNeed {
         lines,
-        why: format!("{name}: {lines} lines; bound by {binding}; {}", said.join("; ")),
+        why: format!(
+            "{name}: {lines} lines; bound by {binding}; {}",
+            said.join("; ")
+        ),
+        short: gap,
     }
 }
 
+/// What a template's plan rows allow the "by need" fallback: nothing while no row's `when`
+/// holds (the plan said not now), else at most the room under the holding rows' cap.
+#[derive(Debug, PartialEq)]
+enum RowLimit {
+    Not(String),
+    Room(Option<u64>),
+}
+
 impl TrainingLane {
+    /// The once-a-game-day decision with the alert down is due.
+    fn daily_due(&self, hour: GameHour) -> bool {
+        self.decided.is_none_or(|t| hour - t >= DAY)
+    }
+    /// Per template named by a plan training row: what the fallback may train of it.
+    fn row_limits(
+        &self,
+        mem: &dyn Memory,
+        rows: &[&Value],
+        hour: GameHour,
+    ) -> HashMap<String, RowLimit> {
+        let mut by: HashMap<String, (Vec<String>, Vec<Option<u64>>)> = HashMap::new();
+        for row in rows {
+            let Some(template) = row["template"].as_str() else {
+                continue;
+            };
+            let e = by.entry(template.to_string()).or_default();
+            match plan_when(mem, &row["when"], hour) {
+                Some(true) => e.1.push(row["cap"].as_u64()),
+                Some(false) => e.0.push("its row's when does not hold".into()),
+                None => e.0.push("its row's when is unjudged".into()),
+            }
+        }
+        by.into_iter()
+            .map(|(t, (not, caps))| {
+                let limit = if caps.is_empty() {
+                    RowLimit::Not(not.join(", "))
+                } else if caps.contains(&None) {
+                    RowLimit::Room(None)
+                } else {
+                    let cap = caps.iter().flatten().copied().max().unwrap_or(0);
+                    let used = self.fielded(&t) + self.queued(&t).unwrap_or(0);
+                    RowLimit::Room(Some(cap.saturating_sub(used)))
+                };
+                (t, limit)
+            })
+            .collect()
+    }
     fn stale(r: &Option<(GameHour, Value)>, hour: GameHour, after: Option<GameHour>) -> bool {
         r.as_ref()
             .is_none_or(|(at, _)| hour - *at >= DAY || after.is_some_and(|w| *at <= w && hour > w))
@@ -1974,10 +2643,18 @@ impl TrainingLane {
             let Some(name) = r["template"].as_str().filter(|_| lines > 0.0) else {
                 continue;
             };
-            for (k, per) in self.detail(name).and_then(|d| d["totals"]["equipment_need"].as_object()).into_iter().flatten() {
+            for (k, per) in self
+                .detail(name)
+                .and_then(|d| d["totals"]["equipment_need"].as_object())
+                .into_iter()
+                .flatten()
+            {
                 *out.entry(k.clone()).or_insert(0.0) += lines * per.as_f64().unwrap_or(0.0);
             }
-            if let Some(m) = self.detail(name).and_then(|d| d["totals"]["manpower"].as_f64()) {
+            if let Some(m) = self
+                .detail(name)
+                .and_then(|d| d["totals"]["manpower"].as_f64())
+            {
                 *out.entry(MANPOWER_KEY.into()).or_insert(0.0) += lines * m;
             }
         }
@@ -1988,10 +2665,17 @@ impl TrainingLane {
     /// gate: it is demand for the factories months ahead. Null without a goal ahead.
     fn goal_demand(&self, plan: &Value, now: GameHour) -> Value {
         let (ahead, _) = land_goals(plan, now);
-        let Some((goal, at)) = ahead.first().copied() else { return Value::Null };
+        let Some((goal, at)) = ahead.first().copied() else {
+            return Value::Null;
+        };
         let short = goal.saturating_sub(self.fielded_all() + self.queued_all());
-        let Some((_, d)) = self.details.as_ref() else { return Value::Null };
-        let Some(t) = d["templates"].as_array().and_then(|a| a.iter().max_by_key(|r| r["divisions_using_template"].as_u64().unwrap_or(0))) else {
+        let Some((_, d)) = self.details.as_ref() else {
+            return Value::Null;
+        };
+        let Some(t) = d["templates"].as_array().and_then(|a| {
+            a.iter()
+                .max_by_key(|r| r["divisions_using_template"].as_u64().unwrap_or(0))
+        }) else {
             return Value::Null;
         };
         let need: serde_json::Map<String, Value> = t["totals"]["equipment_need"]
@@ -2004,7 +2688,10 @@ impl TrainingLane {
     }
     fn detail(&self, template: &str) -> Option<&Value> {
         let (_, d) = self.details.as_ref()?;
-        d["templates"].as_array()?.iter().find(|r| r["template"] == json!(template))
+        d["templates"]
+            .as_array()?
+            .iter()
+            .find(|r| r["template"] == json!(template))
     }
     fn fielded(&self, template: &str) -> u64 {
         self.detail(template)
@@ -2059,9 +2746,19 @@ impl TrainingLane {
     }
     /// The free manpower (the country read's top bar figure), None when unread.
     fn manpower(pic: &Picture) -> Option<f64> {
-        pic.get("country").and_then(|c| c["fields"]["manpower"]["value"].as_f64().or(c["manpower"].as_f64()))
+        pic.get("country").and_then(|c| {
+            c["fields"]["manpower"]["value"]
+                .as_f64()
+                .or(c["manpower"].as_f64())
+        })
     }
-    fn need(&self, pic: &Picture, plan: &Value, template: &str, wanted: Option<u64>) -> Option<TrainingNeed> {
+    fn need(
+        &self,
+        pic: &Picture,
+        plan: &Value,
+        template: &str,
+        wanted: Option<u64>,
+    ) -> Option<TrainingNeed> {
         let row = self.detail(template)?;
         let stock: Vec<Value> = pic
             .get("stockpile")
@@ -2092,14 +2789,19 @@ impl Lane for TrainingLane {
     fn due(&self, pic: &Picture, _mem: &dyn Memory) -> bool {
         self.gate.asking(pic.hour)
             || (self.gate.owns()
-                && (alert_up(pic, TRAIN_ALERT) || alert_up(pic, DEPLOY_ALERT) || self.waiting.is_some()))
+                && (alert_up(pic, TRAIN_ALERT)
+                    || alert_up(pic, DEPLOY_ALERT)
+                    || self.waiting.is_some()
+                    || self.daily_due(pic.hour)))
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
         let mut out = Vec::new();
-        if !self.gate.owns() || !alert_up(pic, TRAIN_ALERT) {
+        if !self.gate.owns() || !(alert_up(pic, TRAIN_ALERT) || self.daily_due(pic.hour)) {
             return out;
         }
-        if Self::stale(&self.templates, pic.hour, self.waiting) {
+        if Self::stale(&self.templates, pic.hour, self.waiting)
+            || self.reread_after.is_some_and(|n| n >= self.template_reads)
+        {
             out.push((TEMPLATES_READ.to_string(), json!({})));
         }
         if Self::stale(&self.details, pic.hour, None) {
@@ -2124,16 +2826,20 @@ impl Lane for TrainingLane {
             return d;
         }
         let own = self.templates.as_ref().map(|_| self.queued_all() == 0);
-        d.records.extend(self.watch.see(pic, TRAIN_ALERT, "training", true, own));
+        d.records
+            .extend(self.watch.see(pic, TRAIN_ALERT, "training", true, own));
         let h = pic.hour;
         if let Some(b) = pic.extra(TEMPLATES_READ, &json!({})) {
             self.templates = Some((h, b.clone()));
+            self.template_reads += 1;
         }
         if let Some(b) = pic.extra(DETAILS_READ, &json!({})) {
             self.details = Some((h, b.clone()));
         }
         // what the queued lines still draw, for the factories lane (a fresh read only)
-        if pic.extra(TEMPLATES_READ, &json!({})).is_some() || pic.extra(DETAILS_READ, &json!({})).is_some() {
+        if pic.extra(TEMPLATES_READ, &json!({})).is_some()
+            || pic.extra(DETAILS_READ, &json!({})).is_some()
+        {
             d.writes.push(MemoryWrite {
                 key: TRAINING_DRAW.into(),
                 value: json!({"hour": h, "draw": self.queued_draw(), "goal": self.goal_demand(plan, h)}),
@@ -2157,13 +2863,27 @@ impl Lane for TrainingLane {
                     continue;
                 }
             }
-            if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) = (&o.result, self.sent.get(&o.id).cloned()) {
+            if let (Result_::Refused(why) | Result_::Diverged(why), Some(t)) =
+                (&o.result, self.sent.get(&o.id).cloned())
+            {
                 if why == "ui_route_only" || why.contains("inproc_route_unavailable") {
                     // the in-process route is switched off (not live-passed): no input fallback;
                     // asked again in a game day
                     self.route_block = Some(h);
                     d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
                         "why": "the in-process training route refused it (ui_route_only: its family is not switched on): no input fallback, asked again in a game day"}));
+                } else if why.contains("already_stands") {
+                    // the executor's own rule: an equal order was read back applied within the day
+                    // (the lane decided again on a template read from before it): not the game's
+                    // word on the template, so nothing is held; the next order waits for a read
+                    // made after it
+                    self.reread_after = Some(self.template_reads);
+                    d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
+                        "why": "an equal train order stands (already_stands): not a refusal of the template; the next order waits for a template read made after it"}));
+                    if o.id.starts_with("train:") {
+                        self.waiting = None;
+                    }
+                    continue;
                 } else if why == "events_open" {
                     // the template is not at fault: an event window stands; wait for it to close
                     self.events_block = true;
@@ -2173,7 +2893,8 @@ impl Lane for TrainingLane {
                     // the game disables training (a shared resource: manpower, the queue) or this
                     // template: the kind waits for the reads to change, never the next template
                     // straight after (each try is seconds of input)
-                    let sig = reads_sig(self) ^ owners::signature(&Self::manpower(pic).map(|m| m.to_bits()));
+                    let sig = reads_sig(self)
+                        ^ owners::signature(&Self::manpower(pic).map(|m| m.to_bits()));
                     self.held.insert(t.clone(), sig);
                     self.refused_block = Some(sig);
                     d.records.push(json!({"kind": "hold", "by": "pool:training", "chose": {"id": t},
@@ -2182,6 +2903,10 @@ impl Lane for TrainingLane {
             }
             if !matches!(o.result, Result_::Pending) && o.id.starts_with("train:") {
                 self.waiting = None;
+                if o.result == Result_::Applied {
+                    // the game took some or all of the lines: the next decision counts them
+                    self.reread_after = Some(self.template_reads);
+                }
             }
         }
         if let Some(e) = pic.extra(EVENTS_READ, &json!({})) {
@@ -2199,7 +2924,12 @@ impl Lane for TrainingLane {
         if alert_up(pic, DEPLOY_ALERT) && self.deployed.is_none_or(|at| h - at >= DAY) {
             if let Some(id) = crate::plan_run::training_deploy_state(&wars) {
                 self.deployed = Some(h);
-                let mut o = Order::new("training", format!("deploy:{id}"), "hoi4_deploy_locations", json!({"state_id": id}));
+                let mut o = Order::new(
+                    "training",
+                    format!("deploy:{id}"),
+                    "hoi4_deploy_locations",
+                    json!({"state_id": id}),
+                );
                 o.objects = vec!["training:deploy".into()];
                 o.cause = format!("deploy:{h}");
                 o.max_age = DAY;
@@ -2212,14 +2942,25 @@ impl Lane for TrainingLane {
         if self.waiting.is_some() {
             self.watch.judged(Verdict::Acted);
         }
-        if !alert_up(pic, TRAIN_ALERT) || self.waiting.is_some() {
+        let alert = alert_up(pic, TRAIN_ALERT);
+        if self.waiting.is_some() || (!alert && !self.daily_due(h)) {
             return d;
+        }
+        if let Some(after) = self.reread_after {
+            if self.template_reads <= after {
+                return d;
+            }
+            self.reread_after = None;
+        }
+        if !alert {
+            self.decided = Some(h);
         }
         if self.events_block {
             self.quiet(&mut d, h, "nothing trains while an event window stands (the last order was refused events_open)".into());
             return d;
         }
-        let block_sig = reads_sig(self) ^ owners::signature(&Self::manpower(pic).map(|m| m.to_bits()));
+        let block_sig =
+            reads_sig(self) ^ owners::signature(&Self::manpower(pic).map(|m| m.to_bits()));
         if self.refused_block.is_some_and(|s| s == block_sig) {
             self.quiet(&mut d, h, "nothing trains: the game refused the last order and neither the template reads nor the manpower changed since".into());
             return d;
@@ -2242,6 +2983,7 @@ impl Lane for TrainingLane {
         let mut why_not: Vec<String> = Vec::new();
         let mut pick: Option<(String, u64, Option<i64>, String)> = None;
         let rows_empty = rows.is_empty();
+        let limits = self.row_limits(mem, &rows, h);
         if !rows.is_empty() {
             // several rows of one template add up (the game counts queued lines per template)
             let mut before: HashMap<String, u64> = HashMap::new();
@@ -2258,19 +3000,25 @@ impl Lane for TrainingLane {
                         continue;
                     }
                     None => {
-                        why_not.push(format!("{template}: its when is read by neither the tick nor the core"));
+                        why_not.push(format!(
+                            "{template}: its when is read by neither the tick nor the core"
+                        ));
                         continue;
                     }
                 }
                 if self.held.contains_key(&template) {
-                    why_not.push(format!("{template}: held after a refusal until the template reads change"));
+                    why_not.push(format!(
+                        "{template}: held after a refusal until the template reads change"
+                    ));
                     continue;
                 }
                 let prior = before.entry(template.clone()).or_insert(0);
                 let target = *prior + crate::plan_run::training_row_queue(row, h);
                 *prior = target;
                 if have >= target {
-                    why_not.push(format!("{template}: {have} lines queued, its queue is full"));
+                    why_not.push(format!(
+                        "{template}: {have} lines queued, its queue is full"
+                    ));
                     continue;
                 }
                 let mut wanted = target - have;
@@ -2278,7 +3026,9 @@ impl Lane for TrainingLane {
                     let n = self.fielded(&template);
                     let room = cap.saturating_sub(n + have);
                     if room == 0 {
-                        why_not.push(format!("{template}: at its cap ({n} fielded + {have} queued >= {cap})"));
+                        why_not.push(format!(
+                            "{template}: at its cap ({n} fielded + {have} queued >= {cap})"
+                        ));
                         continue;
                     }
                     wanted = wanted.min(room);
@@ -2310,23 +3060,56 @@ impl Lane for TrainingLane {
         // among the templates that exist
         if pick.is_none() {
             // by need: the templates the fielded divisions use, most used first
-            let mut names: Vec<(u64, String)> = self.details.as_ref().map_or(Vec::new(), |(_, t)| {
-                t["templates"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| r["template"].as_str().map(str::to_string))
-                    .filter(|n| !self.held.contains_key(n))
-                    .map(|n| (self.fielded(&n), n))
-                    .collect()
-            });
+            let mut names: Vec<(u64, String)> =
+                self.details.as_ref().map_or(Vec::new(), |(_, t)| {
+                    t["templates"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|r| r["template"].as_str().map(str::to_string))
+                        .filter(|n| !self.held.contains_key(n))
+                        .map(|n| (self.fielded(&n), n))
+                        .collect()
+                });
             names.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             // every template the game has, most fielded first: one the equipment or the
             // manpower does not bind (a template of other equipment) trains when the usual do not
             for (_, template) in names.iter() {
+                // a template the plan's rows name trains by need only within those rows: never
+                // while no row's when holds, never past the holding rows' cap
+                let room = match limits.get(template) {
+                    Some(RowLimit::Not(why)) => {
+                        why_not.push(format!(
+                            "{template}: by need only within its plan rows: {why}"
+                        ));
+                        continue;
+                    }
+                    Some(RowLimit::Room(Some(0))) => {
+                        why_not.push(format!(
+                            "{template}: by need only within its plan rows: at its rows' cap"
+                        ));
+                        continue;
+                    }
+                    Some(RowLimit::Room(r)) => *r,
+                    None => None,
+                };
                 match self.need(pic, plan, template, None) {
+                    // the queue is not empty (the alert is down): a new line only for the
+                    // divisions the force goal still lacks, never the spare equipment alone
+                    Some(need) if !alert && need.short.is_none_or(|n| n == 0) => {
+                        why_not.push(format!("{template}: lines are queued and the force goal lacks no division ({})", need.why));
+                    }
                     Some(need) if need.lines > 0 => {
-                        pick = Some((template.clone(), need.lines, deploy_default, format!("by need; {}", need.why)));
+                        let mut lines = need.lines;
+                        let mut why = format!("by need; {}", need.why);
+                        if let Some(r) = room.filter(|r| *r < lines) {
+                            lines = r;
+                            why = format!("{why}; its plan rows' cap leaves room for {r}");
+                        }
+                        if !alert {
+                            why = format!("{why}; decided with lines queued (the daily decision, not the empty-queue alert)");
+                        }
+                        pick = Some((template.clone(), lines, deploy_default, why));
                         break;
                     }
                     Some(need) => why_not.push(need.why),
@@ -2339,7 +3122,16 @@ impl Lane for TrainingLane {
         }
         if let Some(p) = pick.as_mut().filter(|_| !rows_empty) {
             if !p.3.starts_with("the plan's") {
-                p.3 = format!("the plan's rows opened no line ({}); {}", why_not.iter().take(4).cloned().collect::<Vec<_>>().join("; "), p.3);
+                p.3 = format!(
+                    "the plan's rows opened no line ({}); {}",
+                    why_not
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                    p.3
+                );
             }
         }
         let Some((template, count, deploy, why)) = pick else {
@@ -2364,8 +3156,10 @@ impl Lane for TrainingLane {
         o.max_age = DAY;
         self.sent.insert(id, template.clone());
         self.waiting = Some(h);
+        let (fielded, queued) = (self.fielded_all(), self.queued_all());
         d.records.push(json!({"kind": "choose", "by": "pool:training",
             "chose": {"id": template, "order": "hoi4_train", "count": count, "deploy_state": deploy},
+            "facts": {"no_training_alert": alert, "fielded": fielded, "queued": queued},
             "why": why}));
         d.orders.push(o);
         self.watch.judged(Verdict::Acted);
@@ -2444,7 +3238,14 @@ enum DecisionHold {
     /// taken at this hour: offered again once a listing asked later shows it enabled
     Taken(GameHour),
     /// refused with `code` at `at`: its rows' signature, the power and its cost, the open events
-    Refused { code: String, at: GameHour, rows: u64, pp: f64, cost: Option<f64>, events: Option<u64> },
+    Refused {
+        code: String,
+        at: GameHour,
+        rows: u64,
+        pp: f64,
+        cost: Option<f64>,
+        events: Option<u64>,
+    },
 }
 
 const DECISION_ALERT: &str = "decisions_available";
@@ -2463,7 +3264,12 @@ fn decision_rows_sig(listing: &Value, key: &str) -> u64 {
         .into_iter()
         .flatten()
         .filter(|r| r["decision"] == json!(key))
-        .map(|r| format!("{}|{}|{}|{}", r["enabled"], r["active_timer"], r["title"], r["cost"]))
+        .map(|r| {
+            format!(
+                "{}|{}|{}|{}",
+                r["enabled"], r["active_timer"], r["title"], r["cost"]
+            )
+        })
         .collect();
     rows.sort();
     owners::signature(&rows)
@@ -2488,29 +3294,52 @@ fn decision_ready(listing: &Value, key: &str) -> bool {
         .flatten()
         .filter(|r| r["decision"] == json!(key))
         .collect();
-    !rows.iter().any(|r| r["active_timer"] == json!(true)) && rows.iter().any(|r| r["enabled"] == json!(true))
+    !rows.iter().any(|r| r["active_timer"] == json!(true))
+        && rows.iter().any(|r| r["enabled"] == json!(true))
 }
 
 impl DecisionHold {
     /// Whether the facts the hold rests on changed (`listed`: the hour the listing was asked).
-    fn released(&self, key: &str, listing: &Value, listed: GameHour, pp: Option<f64>, events: Option<u64>) -> Option<String> {
+    fn released(
+        &self,
+        key: &str,
+        listing: &Value,
+        listed: GameHour,
+        pp: Option<f64>,
+        events: Option<u64>,
+    ) -> Option<String> {
         match self {
             DecisionHold::Taken(at) => (listed > *at && decision_ready(listing, key))
                 .then(|| "a listing after the take shows it enabled again".to_string()),
-            DecisionHold::Refused { code, at, rows, pp: was, cost, events: ev } => {
+            DecisionHold::Refused {
+                code,
+                at,
+                rows,
+                pp: was,
+                cost,
+                events: ev,
+            } => {
                 if code == "insufficient_political_power" {
                     let now = pp?;
                     return match cost {
-                        Some(c) if now + 1e-6 >= *c => Some(format!("the power {now:.0} reaches its cost {c:.0}")),
-                        None if now > *was => Some(format!("the power rose from {was:.0} to {now:.0}")),
+                        Some(c) if now + 1e-6 >= *c => {
+                            Some(format!("the power {now:.0} reaches its cost {c:.0}"))
+                        }
+                        None if now > *was => {
+                            Some(format!("the power rose from {was:.0} to {now:.0}"))
+                        }
                         _ => None,
                     };
                 }
                 if listed > *at && decision_rows_sig(listing, key) != *rows {
-                    return Some(format!("its rows in the listing changed since the refusal ({code})"));
+                    return Some(format!(
+                        "its rows in the listing changed since the refusal ({code})"
+                    ));
                 }
                 if ev.is_some() && events.is_some() && events != *ev {
-                    return Some(format!("the open events changed since the refusal ({code})"));
+                    return Some(format!(
+                        "the open events changed since the refusal ({code})"
+                    ));
                 }
                 None
             }
@@ -2521,11 +3350,17 @@ impl DecisionHold {
 impl DecisionsLane {
     fn pp(&self) -> Option<f64> {
         // the state read carries the power held with its rows
-        if let Some(p) = self.listing.as_ref().and_then(|(_, l)| l["political_power"].as_f64()) {
+        if let Some(p) = self
+            .listing
+            .as_ref()
+            .and_then(|(_, l)| l["political_power"].as_f64())
+        {
             return Some(p);
         }
         let (_, e) = self.economy.as_ref()?;
-        e["political_power"]["raw_signed"].as_f64().map(|r| r / 100_000.0)
+        e["political_power"]["raw_signed"]
+            .as_f64()
+            .map(|r| r / 100_000.0)
     }
     /// Whether the pure read is the listing now (not while it failed in the last game day).
     fn state_read(&self, hour: GameHour) -> bool {
@@ -2534,7 +3369,8 @@ impl DecisionsLane {
     fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
         if self.told.is_none_or(|t| hour - t >= DAY) {
             self.told = Some(hour);
-            d.records.push(json!({"kind": "hold", "by": "pool:decisions",
+            d.records
+                .push(json!({"kind": "hold", "by": "pool:decisions",
                 "chose": {"id": "decisions"}, "why": why}));
         }
     }
@@ -2575,17 +3411,19 @@ impl Lane for DecisionsLane {
         self.gate.asking(pic.hour)
             || (self.gate.owns()
                 && (alert_up(pic, DECISION_ALERT)
-                    || self
-                        .asked
-                        .as_ref()
-                        .is_some_and(|(_, id)| mem.get(&format!("answer:{id}")).is_some_and(|v| !v.is_null()))))
+                    || self.asked.as_ref().is_some_and(|(_, id)| {
+                        mem.get(&format!("answer:{id}"))
+                            .is_some_and(|v| !v.is_null())
+                    })))
     }
     fn extra_reads(&self, pic: &Picture, _mem: &dyn Memory) -> Vec<(String, Value)> {
         let mut out = Vec::new();
         if !self.gate.owns() || !alert_up(pic, DECISION_ALERT) {
             return out;
         }
-        if self.economy.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY || self.listing.as_ref().is_some_and(|(l, _)| l > at)) {
+        if self.economy.as_ref().is_none_or(|(at, _)| {
+            pic.hour - *at >= DAY || self.listing.as_ref().is_some_and(|(l, _)| l > at)
+        }) {
             out.push((ECONOMY.to_string(), json!({})));
         }
         if self.wants_events() {
@@ -2594,8 +3432,16 @@ impl Lane for DecisionsLane {
         if self.state_read(pic.hour) {
             out.push((DECISIONS_STATE.to_string(), json!({})));
         }
-        if let Some(tag) = self.economy.as_ref().and_then(|(_, e)| e["player"].as_str()) {
-            if self.own_states.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY) {
+        if let Some(tag) = self
+            .economy
+            .as_ref()
+            .and_then(|(_, e)| e["player"].as_str())
+        {
+            if self
+                .own_states
+                .as_ref()
+                .is_none_or(|(at, _)| pic.hour - *at >= DAY)
+            {
                 out.push((STATES.to_string(), own_states_args(tag)));
             }
         }
@@ -2623,13 +3469,29 @@ impl Lane for DecisionsLane {
         }
         // the alert is a fault only while a decision worth taking and paid for sits untaken; a
         // declined decision is a decision made
-        d.records.extend(self.watch.see(pic, DECISION_ALERT, "decisions", true, self.worth_untaken));
+        d.records.extend(self.watch.see(
+            pic,
+            DECISION_ALERT,
+            "decisions",
+            true,
+            self.worth_untaken,
+        ));
         if let Some(e) = pic.extra(ECONOMY, &json!({})) {
             self.economy = Some((h, e.clone()));
         }
-        if let Some(tag) = self.economy.as_ref().and_then(|(_, e)| e["player"].as_str().map(str::to_string)) {
+        if let Some(tag) = self
+            .economy
+            .as_ref()
+            .and_then(|(_, e)| e["player"].as_str().map(str::to_string))
+        {
             if let Some(s) = pic.extra(STATES, &own_states_args(&tag)) {
-                let rows: Vec<Value> = s["states"].as_array().into_iter().flatten().filter(|r| r["owner"] == r["controller"]).cloned().collect();
+                let rows: Vec<Value> = s["states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["owner"] == r["controller"])
+                    .cloned()
+                    .collect();
                 self.own_states = Some((h, rows));
             }
         }
@@ -2655,17 +3517,26 @@ impl Lane for DecisionsLane {
             let key = format!("answer:{id}");
             if let Some(v) = mem.get(&key).filter(|v| !v.is_null()) {
                 self.listing = Some((*at, v.clone()));
-                d.writes.push(MemoryWrite { key, value: Value::Null });
+                d.writes.push(MemoryWrite {
+                    key,
+                    value: Value::Null,
+                });
             }
         }
         let pp_now = self.pp();
         // a fresh read after an applied take: the power before and after against the read cost;
         // a difference beyond the day's gain is a fault row (its cause is not the take's cost)
-        if let (Some((key, before, cost)), Some((at, _)), Some(now)) = (self.learning.clone(), self.listing.as_ref(), pp_now) {
+        if let (Some((key, before, cost)), Some((at, _)), Some(now)) =
+            (self.learning.clone(), self.listing.as_ref(), pp_now)
+        {
             if *at > self.changed.unwrap_or(0) {
                 self.learning = None;
                 let spent = before - now;
-                let kind = if (spent - cost).abs() > 1.0 + 0.1 * cost.abs() && spent > cost { "fault" } else { "spent" };
+                let kind = if (spent - cost).abs() > 1.0 + 0.1 * cost.abs() && spent > cost {
+                    "fault"
+                } else {
+                    "spent"
+                };
                 d.records.push(json!({"kind": kind, "by": "pool:decisions", "chose": {"id": key},
                     "pp": {"before": before, "after": now, "read_cost": cost},
                     "why": format!("political power {before:.2} -> {now:.2} across the take ({spent:+.2} spent) against a read cost of {cost:.0}{}",
@@ -2688,14 +3559,19 @@ impl Lane for DecisionsLane {
                         self.listing = None;
                         self.changed = Some(h);
                     }
-                    Result_::Refused(why) | Result_::Diverged(why) if due_again(&o.result).is_some() => {
+                    Result_::Refused(why) | Result_::Diverged(why)
+                        if due_again(&o.result).is_some() =>
+                    {
                         d.records.push(json!({"kind": "retry", "by": "pool:decisions", "chose": {"id": key},
                             "why": format!("the take did not reach the game ({why}): not the game's word, due again")}));
                     }
                     Result_::Refused(why) | Result_::Diverged(why) => {
                         let listing = self.listing.as_ref().map(|(_, l)| l);
                         let cost = listing.and_then(|l| {
-                            l["decisions"].as_array().into_iter().flatten()
+                            l["decisions"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
                                 .find(|r| r["decision"] == json!(key))
                                 .and_then(|r| r["cost"].as_f64())
                         });
@@ -2758,19 +3634,38 @@ impl Lane for DecisionsLane {
         // player's; the module read once listed other countries' decisions as enabled). No
         // country-prefix guess: until the read says so, every take is held
         let vouched = self.listing.as_ref().is_some_and(|(_, l)| {
-            l["player_only"] == json!(true) || l["source"] == json!("panel") || l["source"].is_null() && !l["decisions"].as_array().is_some_and(|a| a.iter().any(|r| r.get("blocked").is_some()))
+            l["player_only"] == json!(true)
+                || l["source"] == json!("panel")
+                || l["source"].is_null()
+                    && !l["decisions"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|r| r.get("blocked").is_some()))
         });
         if !vouched {
             self.quiet(&mut d, h, "no decision taken: the decisions read does not vouch that its rows are the player's own (player_only is not set; it once offered other countries' decisions as enabled): every take is held until it does".into());
             return d;
         }
         let Some(pp) = self.pp() else {
-            self.quiet(&mut d, h, "no political power read (hoi4_economy did not answer)".into());
+            self.quiet(
+                &mut d,
+                h,
+                "no political power read (hoi4_economy did not answer)".into(),
+            );
             return d;
         };
-        let reserve = mem.get("politics:reserve").and_then(|v| v["pp"].as_f64()).unwrap_or(0.0);
-        let listing = self.listing.as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
-        let rows: Vec<&Value> = listing["decisions"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let reserve = mem
+            .get("politics:reserve")
+            .and_then(|v| v["pp"].as_f64())
+            .unwrap_or(0.0);
+        let listing = self
+            .listing
+            .as_ref()
+            .map(|(_, l)| l.clone())
+            .unwrap_or_default();
+        let rows: Vec<&Value> = listing["decisions"]
+            .as_array()
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
         let ready = |r: &Value, budget: f64| {
             r["enabled"] == json!(true)
                 // the game's own first reason (running, cooldown, in effect, power, trigger)
@@ -2784,13 +3679,23 @@ impl Lane for DecisionsLane {
         // (decision, target, rule id, why)
         let mut pick: Option<(String, Option<String>, Option<String>, String)> = None;
         // the plan's rules, in order
-        for (i, rule) in plan["decision_rules"].as_array().into_iter().flatten().enumerate() {
+        for (i, rule) in plan["decision_rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             let key = rule["decision"].as_str().unwrap_or("");
             if key.is_empty() || rule["never"] == json!(true) || resting(key) {
                 continue;
             }
-            let id = rule["id"].as_str().map_or_else(|| format!("{i}:{key}"), str::to_string);
-            if rule["max"].as_u64().is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m) {
+            let id = rule["id"]
+                .as_str()
+                .map_or_else(|| format!("{i}:{key}"), str::to_string);
+            if rule["max"]
+                .as_u64()
+                .is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m)
+            {
                 continue;
             }
             match plan_when(mem, &rule["when"], h) {
@@ -2808,22 +3713,42 @@ impl Lane for DecisionsLane {
                 r["decision"] == json!(key)
                     && ready(r, pp)
                     && target.as_ref().is_none_or(|t| {
-                        r["title"].as_str().is_some_and(|x| x.to_lowercase().contains(&t.to_lowercase()))
+                        r["title"]
+                            .as_str()
+                            .is_some_and(|x| x.to_lowercase().contains(&t.to_lowercase()))
                             || r["target"] == json!(t)
                     })
             });
             if found {
-                pick = Some((key.to_string(), target, Some(id), "the plan's decision rule".into()));
+                pick = Some((
+                    key.to_string(),
+                    target,
+                    Some(id),
+                    "the plan's decision rule".into(),
+                ));
                 break;
             }
         }
         if pick.is_none() {
-            for key in plan["decisions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            for key in plan["decisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 if crate::plan_run::decision_forbidden(plan, key) || resting(key) {
                     continue;
                 }
-                if rows.iter().any(|r| r["decision"] == json!(key) && ready(r, pp)) {
-                    pick = Some((key.to_string(), None, None, "the plan's decisions list".into()));
+                if rows
+                    .iter()
+                    .any(|r| r["decision"] == json!(key) && ready(r, pp))
+                {
+                    pick = Some((
+                        key.to_string(),
+                        None,
+                        None,
+                        "the plan's decisions list".into(),
+                    ));
                     break;
                 }
             }
@@ -2835,7 +3760,11 @@ impl Lane for DecisionsLane {
                 None,
                 plan,
             )
-            .with_states(self.own_states.as_ref().map_or(&[][..], |(_, r)| r.as_slice()));
+            .with_states(
+                self.own_states
+                    .as_ref()
+                    .map_or(&[][..], |(_, r)| r.as_slice()),
+            );
             let budget = pp - reserve;
             // the income measured between reads with no take in between
             if let Some((at, before)) = self.pp_seen {
@@ -2864,10 +3793,22 @@ impl Lane for DecisionsLane {
                         "reason": format!("the read of the plan's picks' value has not answered for {} game hours ({failed}); the plan stands as the prior and decisions that would eat into its reserve wait", h - since),
                         "why": format!("the read of the plan's picks' value has not answered for {} game hours: {failed}", h - since)}));
                 }
-                Some(format!("the picks' value is unread ({failed}){}", if h - since >= DAY { "; the plan stands as the prior" } else { "; read again next hour" }))
+                Some(format!(
+                    "the picks' value is unread ({failed}){}",
+                    if h - since >= DAY {
+                        "; the plan stands as the prior"
+                    } else {
+                        "; read again next hour"
+                    }
+                ))
             } else {
                 self.value_unread_since = None;
-                let unpriced: Vec<String> = row["unpriced"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_string)).collect();
+                let unpriced: Vec<String> = row["unpriced"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect();
                 Some(if unpriced.is_empty() {
                     "the picks' value is being read".to_string()
                 } else {
@@ -2886,14 +3827,23 @@ impl Lane for DecisionsLane {
             // not to hold now (its date, its condition) or used up; a rule nobody can read is a
             // prior, and its decision is judged by value
             let rules_of = |key: &str| -> Vec<&Value> {
-                plan["decision_rules"].as_array().into_iter().flatten().filter(|r| r["decision"] == json!(key)).collect()
+                plan["decision_rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["decision"] == json!(key))
+                    .collect()
             };
             let left_to_rules = |key: &str| {
                 let rs = rules_of(key);
                 !rs.is_empty()
                     && rs.iter().enumerate().all(|(i, r)| {
-                        let id = r["id"].as_str().map_or_else(|| format!("{i}:{key}"), str::to_string);
-                        r["max"].as_u64().is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m)
+                        let id = r["id"]
+                            .as_str()
+                            .map_or_else(|| format!("{i}:{key}"), str::to_string);
+                        r["max"]
+                            .as_u64()
+                            .is_some_and(|m| self.taken.get(&id).copied().unwrap_or(0) >= m)
                             || plan_when(mem, &r["when"], h) == Some(false)
                     })
             };
@@ -2930,10 +3880,18 @@ impl Lane for DecisionsLane {
                 // not worthless when the model lacks what it does: unpriced, with the effects named
                 let unpriced = |priced: &str| {
                     let names = crate::pick_value::named(&r["effects"]);
-                    format!("{key}: unpriced{priced} (effects {})",
-                        if names.is_empty() { "not read".to_string() } else { names.iter().take(6).cloned().collect::<Vec<_>>().join(", ") })
+                    format!(
+                        "{key}: unpriced{priced} (effects {})",
+                        if names.is_empty() {
+                            "not read".to_string()
+                        } else {
+                            names.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+                        }
+                    )
                 };
-                let Some((value, terms, unvalued)) = crate::pick_value::value(&r["effects"], &ctx, plan) else {
+                let Some((value, terms, unvalued)) =
+                    crate::pick_value::value(&r["effects"], &ctx, plan)
+                else {
                     why_not.push(unpriced(""));
                     continue;
                 };
@@ -2943,7 +3901,11 @@ impl Lane for DecisionsLane {
                     if unvalued.is_empty() {
                         why_not.push(format!("{key}: worth {value:+.1} factory-years against its cost of {:.0} political power ({})", r["cost"].as_f64().unwrap_or(0.0), terms.join(", ")));
                     } else {
-                        why_not.push(unpriced(&format!(": its priced part {value:+.1} factory-years ({}) against {}", terms.join(", "), unvalued.join(", "))));
+                        why_not.push(unpriced(&format!(
+                            ": its priced part {value:+.1} factory-years ({}) against {}",
+                            terms.join(", "),
+                            unvalued.join(", ")
+                        )));
                     }
                     continue;
                 }
@@ -2981,7 +3943,13 @@ impl Lane for DecisionsLane {
                 };
                 let per = value / cost.max(1.0);
                 if best.as_ref().is_none_or(|b| per > b.0) {
-                    best = Some((per, key.to_string(), format!("{}{delay}", terms.join(", ")), value, cost));
+                    best = Some((
+                        per,
+                        key.to_string(),
+                        format!("{}{delay}", terms.join(", ")),
+                        value,
+                        cost,
+                    ));
                 }
             }
             if !short.is_empty() {
@@ -3001,8 +3969,16 @@ impl Lane for DecisionsLane {
         let Some((key, target, rule, why)) = pick else {
             // the decisions judged not worth taking are a decision made: said once per change
             // of the rows
-            let declined: Vec<&String> = why_not.iter().filter(|w| w.contains(": worth ") && !w.contains("delays")).collect();
-            let sig = owners::signature(&rows.iter().map(|r| format!("{}|{}|{}", r["decision"], r["enabled"], r["blocked"])).collect::<Vec<_>>());
+            let declined: Vec<&String> = why_not
+                .iter()
+                .filter(|w| w.contains(": worth ") && !w.contains("delays"))
+                .collect();
+            let sig = owners::signature(
+                &rows
+                    .iter()
+                    .map(|r| format!("{}|{}|{}", r["decision"], r["enabled"], r["blocked"]))
+                    .collect::<Vec<_>>(),
+            );
             if !declined.is_empty() && self.declined_sig != Some(sig) {
                 self.declined_sig = Some(sig);
                 for w in &declined {
@@ -3015,8 +3991,12 @@ impl Lane for DecisionsLane {
             }
             // the verdict for the idle measure: declined by value (the best option's worth), or
             // nothing open to it
-            let best = why_not.iter().filter_map(|w| worth_of(w)).fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.max(v))));
-            self.watch.judged(best.map_or(Verdict::NoRoom, Verdict::Declined));
+            let best = why_not
+                .iter()
+                .filter_map(|w| worth_of(w))
+                .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |x| x.max(v))));
+            self.watch
+                .judged(best.map_or(Verdict::NoRoom, Verdict::Declined));
             // what the value judged first (each with its numbers), then the rules
             let shown: Vec<String> = why_not.iter().take(8).cloned().collect();
             let offered = rows.iter().filter(|r| r["enabled"] == json!(true)).count();
@@ -3042,12 +4022,17 @@ impl Lane for DecisionsLane {
         o.objects = vec![format!("decision:{key}")];
         o.cause = format!("{h}:{key}");
         o.max_age = DAY;
-        let read_cost = rows.iter().find(|r| r["decision"] == json!(key)).and_then(|r| r["cost"].as_f64()).unwrap_or(0.0);
+        let read_cost = rows
+            .iter()
+            .find(|r| r["decision"] == json!(key))
+            .and_then(|r| r["cost"].as_f64())
+            .unwrap_or(0.0);
         self.sent_pp.insert(id.clone(), (pp, read_cost));
         self.sent.insert(id, (key.clone(), rule));
         // no second take of it until the outcome
         self.pending.insert(key.clone(), h);
-        d.records.push(json!({"kind": "choose", "by": "pool:decisions",
+        d.records
+            .push(json!({"kind": "choose", "by": "pool:decisions",
             "chose": {"id": key, "order": "hoi4_decision_take", "target": target}, "why": why}));
         d.orders.push(o);
         self.watch.judged(Verdict::Acted);
@@ -3107,7 +4092,10 @@ const OFFICER_ALERT: &str = "modify_officer_corps";
 
 /// A spirit name or key as compared with a plan row (case, spaces and punctuation ignored).
 fn spirit_norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// The spirit window's slot index of each category of the officer corps read (`slots`, in the
@@ -3124,7 +4112,9 @@ fn spirit_window_indices(slots: &[Value]) -> Vec<Option<usize>> {
             if slot["offered"].as_array().is_none_or(|o| o.is_empty()) {
                 return None;
             }
-            let n = next.entry(slot["branch"].as_str().unwrap_or("army").to_string()).or_insert(0);
+            let n = next
+                .entry(slot["branch"].as_str().unwrap_or("army").to_string())
+                .or_insert(0);
             *n += 1;
             Some(*n - 1)
         })
@@ -3144,19 +4134,29 @@ impl OfficerCorpsLane {
     fn quiet(&mut self, d: &mut Decision, hour: GameHour, why: String) {
         if self.told.is_none_or(|t| hour - t >= DAY) {
             self.told = Some(hour);
-            d.records.push(json!({"kind": "hold", "by": "pool:officer_corps",
+            d.records
+                .push(json!({"kind": "hold", "by": "pool:officer_corps",
                 "chose": {"id": "officer_corps"}, "why": why}));
         }
     }
     /// What a non-experience refusal of `spirit` rests on: every slot's taken spirits and the
     /// offer of its own slot.
     fn sig(read: &Value, spirit: &str) -> u64 {
-        let taken: Vec<String> = read["slots"].as_array().into_iter().flatten().map(|s| s["taken"].to_string()).collect();
+        let taken: Vec<String> = read["slots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| s["taken"].to_string())
+            .collect();
         let offer: Vec<String> = read["slots"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|s| s["offered"].as_array().is_some_and(|o| o.iter().any(|x| x["spirit"] == json!(spirit))))
+            .filter(|s| {
+                s["offered"]
+                    .as_array()
+                    .is_some_and(|o| o.iter().any(|x| x["spirit"] == json!(spirit)))
+            })
             .map(|s| s["offered"].to_string())
             .collect();
         owners::signature(&(taken, offer))
@@ -3188,7 +4188,10 @@ impl Lane for OfficerCorpsLane {
         {
             // the doctrines the same experience could buy, judged on one scale with the spirits
             let (tool, args) = owners::doctrines_read();
-            vec![(OFFICER_READ.to_string(), json!({})), (tool.to_string(), args)]
+            vec![
+                (OFFICER_READ.to_string(), json!({})),
+                (tool.to_string(), args),
+            ]
         } else {
             Vec::new()
         }
@@ -3212,7 +4215,10 @@ impl Lane for OfficerCorpsLane {
         } else {
             self.alert_since = None;
         }
-        d.records.extend(self.watch.see(pic, OFFICER_ALERT, "officer_corps", true, None));
+        d.records.extend(
+            self.watch
+                .see(pic, OFFICER_ALERT, "officer_corps", true, None),
+        );
         if let Some(b) = pic.extra(OFFICER_READ, &json!({})) {
             self.read = Some((h, b.clone()));
             self.stale = false;
@@ -3229,7 +4235,9 @@ impl Lane for OfficerCorpsLane {
             };
             match &o.result {
                 Result_::Pending => continue,
-                Result_::Refused(code) | Result_::Diverged(code) if due_again(&o.result).is_some() => {
+                Result_::Refused(code) | Result_::Diverged(code)
+                    if due_again(&o.result).is_some() =>
+                {
                     d.records.push(json!({"kind": "retry", "by": "pool:officer_corps", "chose": {"id": spirit},
                         "why": format!("the pick did not reach the game ({code}): not the game's word, due again")}));
                 }
@@ -3237,7 +4245,9 @@ impl Lane for OfficerCorpsLane {
                     let hold = if code == "insufficient_experience" {
                         SpiritHold::Experience(xp_at)
                     } else {
-                        SpiritHold::Facts(self.read.as_ref().map_or(0, |(_, r)| Self::sig(r, &spirit)))
+                        SpiritHold::Facts(
+                            self.read.as_ref().map_or(0, |(_, r)| Self::sig(r, &spirit)),
+                        )
                     };
                     d.records.push(json!({"kind": "hold", "by": "pool:officer_corps", "chose": {"id": spirit},
                         "why": format!("the game did not take it ({code}): held until {}", if code == "insufficient_experience" {
@@ -3291,11 +4301,17 @@ impl Lane for OfficerCorpsLane {
             }
         });
         d.records.extend(freed);
-        if read["slots"].as_array().is_none_or(|a| a.iter().all(|s| s["taken"].is_null())) {
+        if read["slots"]
+            .as_array()
+            .is_none_or(|a| a.iter().all(|s| s["taken"].is_null()))
+        {
             self.quiet(&mut d, h, "the officer corps read shows no slot or no taken spirits (unreadable): nothing is picked blind".into());
             return d;
         }
-        let rows: Vec<&Value> = plan["officer_corps"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+        let rows: Vec<&Value> = plan["officer_corps"]
+            .as_array()
+            .map(|a| a.iter().collect())
+            .unwrap_or_default();
         let weights = plan["value"]["doctrine_weights"].as_object();
         let reserve_of = |branch: &str| {
             mem.get("xp:reserve")
@@ -3334,7 +4350,8 @@ impl Lane for OfficerCorpsLane {
                     r["spirit"].as_str().is_some_and(|w| {
                         let w = spirit_norm(w);
                         w == spirit_norm(key) || (!name.is_empty() && w == spirit_norm(name))
-                    }) && (r["when_strict"] != json!(true) || plan_when(mem, &r["when"], h) == Some(true))
+                    }) && (r["when_strict"] != json!(true)
+                        || plan_when(mem, &r["when"], h) == Some(true))
                 });
                 // the slot is where the read places the spirit, never the plan row's own slot
                 // (a plan written for another install named air:1 for spirits of air:0)
@@ -3345,7 +4362,9 @@ impl Lane for OfficerCorpsLane {
                         let m = o["modifiers"].as_object();
                         let points = m.map_or(0.0, |m| owners::modifier_points(m, weights));
                         if points <= 0.0 || !cost.is_finite() {
-                            why_not.push(format!("{key}: nothing in its script is valued ({points:+.3})"));
+                            why_not.push(format!(
+                                "{key}: nothing in its script is valued ({points:+.3})"
+                            ));
                             continue;
                         }
                         let value = if stake > 0.0 { stake * points } else { points };
@@ -3353,7 +4372,11 @@ impl Lane for OfficerCorpsLane {
                         // not evaluate comes after every spirit without one: its pick was the
                         // order the game ignored and polled 3 s for, again and again (a recorded
                         // war bed: 15 officer corps orders, 42-55 s of the shared input)
-                        let rank = if o["conditional"] == json!(true) { 0 } else { 1 };
+                        let rank = if o["conditional"] == json!(true) {
+                            0
+                        } else {
+                            1
+                        };
                         (rank, value / cost.max(1.0), format!(
                             "by value: {points:.3} modifier points{} for {cost:.0} {branch} experience ({})",
                             if stake > 0.0 { format!(" x stake {stake:.3} of the targets the {branch} experience serves") } else { String::new() },
@@ -3362,7 +4385,18 @@ impl Lane for OfficerCorpsLane {
                 };
                 let better = best.get(&branch).is_none_or(|b| (rank, score) > (b.0, b.1));
                 if better {
-                    best.insert(branch.clone(), (rank, score, key.to_string(), slot_arg, category.clone(), cost, why));
+                    best.insert(
+                        branch.clone(),
+                        (
+                            rank,
+                            score,
+                            key.to_string(),
+                            slot_arg,
+                            category.clone(),
+                            cost,
+                            why,
+                        ),
+                    );
                 }
             }
         }
@@ -3392,11 +4426,18 @@ impl Lane for OfficerCorpsLane {
                 }
             }
         });
-        d.writes.push(MemoryWrite { key: "xp:spirit_first".into(), value: Value::Object(spirit_first) });
+        d.writes.push(MemoryWrite {
+            key: "xp:spirit_first".into(),
+            value: Value::Object(spirit_first),
+        });
         // the pick goes by the input route (seconds of the whole server): one at a time, the
         // best branch first, the rest wait for its verdict
         let mut best: Vec<_> = best.into_iter().collect();
-        best.sort_by(|a, b| (b.1 .0, b.1 .1).partial_cmp(&(a.1 .0, a.1 .1)).unwrap_or(std::cmp::Ordering::Equal));
+        best.sort_by(|a, b| {
+            (b.1 .0, b.1 .1)
+                .partial_cmp(&(a.1 .0, a.1 .1))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         for (branch, (rank, score, spirit, slot_arg, category, cost, why)) in best {
             if self.waiting.contains_key(&branch) {
                 continue;
@@ -3419,7 +4460,12 @@ impl Lane for OfficerCorpsLane {
                 continue;
             }
             let id = format!("officer:{slot_arg}:{spirit}");
-            let mut o = Order::new("officer_corps", id.clone(), "hoi4_officer_corps", json!({"slot": slot_arg, "spirit": spirit}));
+            let mut o = Order::new(
+                "officer_corps",
+                id.clone(),
+                "hoi4_officer_corps",
+                json!({"slot": slot_arg, "spirit": spirit}),
+            );
             o.objects = vec![format!("slot:officer:{category}")];
             o.cause = format!("{}:{spirit}", Self::sig(&read, &spirit));
             o.value = score;
@@ -3435,14 +4481,26 @@ impl Lane for OfficerCorpsLane {
         }
         // the verdict for the idle measure: an order out, declined by value (the experience saved
         // or given to a doctrine), or no spirit open
-        self.watch.judged(if !d.orders.is_empty() || !self.waiting.is_empty() {
-            Verdict::Acted
-        } else {
-            declined_best.map_or(Verdict::NoRoom, Verdict::Declined)
-        });
+        self.watch
+            .judged(if !d.orders.is_empty() || !self.waiting.is_empty() {
+                Verdict::Acted
+            } else {
+                declined_best.map_or(Verdict::NoRoom, Verdict::Declined)
+            });
         if d.orders.is_empty() && self.waiting.is_empty() {
             let shown: Vec<String> = why_not.iter().take(6).cloned().collect();
-            self.quiet(&mut d, h, format!("no spirit picked: {}", if shown.is_empty() { "no empty slot offers a spirit not held".to_string() } else { shown.join("; ") }));
+            self.quiet(
+                &mut d,
+                h,
+                format!(
+                    "no spirit picked: {}",
+                    if shown.is_empty() {
+                        "no empty slot offers a spirit not held".to_string()
+                    } else {
+                        shown.join("; ")
+                    }
+                ),
+            );
         }
         d
     }
@@ -3451,3 +4509,7 @@ impl Lane for OfficerCorpsLane {
 #[cfg(test)]
 #[path = "exec_owner_lanes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exec_factories_tests.rs"]
+mod factories_tests;

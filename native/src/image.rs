@@ -989,12 +989,32 @@ mod tests {
 
     #[test]
     fn only_writes_that_may_change_the_armies_move_the_armies_write_count() {
-        assert!(army_neutral_cmd("research.start") && army_neutral_cmd("mio.queue_trait") && army_neutral_cmd("air.set_mission"));
-        assert!(!army_neutral_cmd("units.transfer") && !army_neutral_cmd("orders2.assign") && !army_neutral_cmd("move.division"));
-        assert!(!army_neutral_cmd("diplomacy.send_volunteers"), "volunteers take divisions away");
-        assert!(!army_neutral_cmd("leader.learn_trait") && !army_neutral_cmd("somefamily.new"), "unknown: an army write");
-        assert!(army_neutral_tool("hoi4_research_start") && army_neutral_tool("hoi4_fleet_mission"));
-        assert!(!army_neutral_tool("hoi4_army_detach") && !army_neutral_tool("hoi4_air_attach") && !army_neutral_tool("hoi4_new_tool"));
+        assert!(
+            army_neutral_cmd("research.start")
+                && army_neutral_cmd("mio.queue_trait")
+                && army_neutral_cmd("air.set_mission")
+        );
+        assert!(
+            !army_neutral_cmd("units.transfer")
+                && !army_neutral_cmd("orders2.assign")
+                && !army_neutral_cmd("move.division")
+        );
+        assert!(
+            !army_neutral_cmd("diplomacy.send_volunteers"),
+            "volunteers take divisions away"
+        );
+        assert!(
+            !army_neutral_cmd("leader.learn_trait") && !army_neutral_cmd("somefamily.new"),
+            "unknown: an army write"
+        );
+        assert!(
+            army_neutral_tool("hoi4_research_start") && army_neutral_tool("hoi4_fleet_mission")
+        );
+        assert!(
+            !army_neutral_tool("hoi4_army_detach")
+                && !army_neutral_tool("hoi4_air_attach")
+                && !army_neutral_tool("hoi4_new_tool")
+        );
         let (a, w) = (army_write_epoch(), write_epoch());
         note_write_scoped(false);
         assert!(write_epoch() > w);
@@ -1012,7 +1032,10 @@ mod tests {
             Ok(7)
         };
         // outside a batch: every call reads
-        assert_eq!(batch_kept("k", read).unwrap() + batch_kept("k", read).unwrap(), 14);
+        assert_eq!(
+            batch_kept("k", read).unwrap() + batch_kept("k", read).unwrap(),
+            14
+        );
         assert_eq!(reads.get(), 2);
         let hits = batch_kept_hits();
         let ((), _) = with_collect(
@@ -1286,7 +1309,8 @@ mod tests {
         s.invalidate();
         // thread CPU time: the capture's and walk's own cost (both run on this thread), not the wait for a
         // core in a full parallel test run beside a game
-        let cpu_ms = |since: u64| crate::phase::thread_cpu_us().saturating_sub(since) as f64 / 1000.0;
+        let cpu_ms =
+            |since: u64| crate::phase::thread_cpu_us().saturating_sub(since) as f64 / 1000.0;
         let t = crate::phase::thread_cpu_us();
         let i = s.current(&g, MAX_AGE, &stamp).unwrap();
         let capture_ms = cpu_ms(t);
@@ -1325,7 +1349,10 @@ mod picture_hook_tests {
     fn the_picture_hook_runs_as_a_read_of_the_picture_and_never_queues_for_the_lease() {
         assert!(!super::on_image());
         super::run_picture_hook(hook, Some(1));
-        assert!(SEEN_ON_IMAGE.load(Ordering::SeqCst), "the bundle request must take the one-off connection");
+        assert!(
+            SEEN_ON_IMAGE.load(Ordering::SeqCst),
+            "the bundle request must take the one-off connection"
+        );
         assert!(!super::on_image(), "the mark ends with the hook");
     }
 }

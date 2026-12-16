@@ -974,9 +974,9 @@ pub(super) fn focus_lane_inner(
                 }
                 filler_refusal(key, plan, &slacks, days)
             };
-            if let Some(out) =
-                focus_owner_fill(state, tools, plan, lease, now, &completed, &path_keys, &filler)?
-            {
+            if let Some(out) = focus_owner_fill(
+                state, tools, plan, lease, now, &completed, &path_keys, &filler,
+            )? {
                 return Ok(Some(out));
             }
         }
@@ -1067,7 +1067,10 @@ pub(super) fn focus_owner_fill(
     };
     let record = crate::owners::record("focus", now, &sv, "hoi4_focus_start", json!({}));
     crate::owners::append_records(state.issues.run_dir(), &[record]);
-    let crate::owners::Verdict::Take { choice, why: chose, .. } = &sv.verdict else {
+    let crate::owners::Verdict::Take {
+        choice, why: chose, ..
+    } = &sv.verdict
+    else {
         if let crate::owners::Verdict::Hold { why } = &sv.verdict {
             state.stages.focus = Some((format!("focus: none active, owner holds: {why}"), false));
         }
@@ -1075,7 +1078,13 @@ pub(super) fn focus_owner_fill(
         return Ok(None);
     };
     let key = choice.id.clone();
-    let (ok, why) = state.act(tools, lease, "hoi4_focus_start", json!({"focus": key}), "fo")?;
+    let (ok, why) = state.act(
+        tools,
+        lease,
+        "hoi4_focus_start",
+        json!({"focus": key}),
+        "fo",
+    )?;
     if ok {
         state.stages.focus = Some((format!("focus: started {key} (owner: {chose})"), false));
     } else {
@@ -1088,7 +1097,6 @@ pub(super) fn focus_owner_fill(
     }
     Ok(Some(format!("focus {key} (owner: {chose}): {ok} {why}")))
 }
-
 
 /// What `hoi4_focus_available` settles about focus keys without input.
 #[derive(Default)]
@@ -1177,7 +1185,6 @@ pub(super) fn focus_blocked(state: &State, plan: &Value, now: GameHour) -> Vec<S
         .collect()
 }
 
-
 #[cfg(test)]
 mod owner_lane_tests {
     use super::*;
@@ -1195,9 +1202,18 @@ mod owner_lane_tests {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
             self.calls.borrow_mut().push((name.into(), args.clone()));
             if args.get("request_id").is_some() {
-                let key = format!("{name} {}", args["focus"].as_str().or(args["doctrine"].as_str()).unwrap_or(""));
+                let key = format!(
+                    "{name} {}",
+                    args["focus"]
+                        .as_str()
+                        .or(args["doctrine"].as_str())
+                        .unwrap_or("")
+                );
                 if self.refuse.borrow().contains(&key) {
-                    return Err(crate::error::Error::new("invalid_target", "the game refuses it"));
+                    return Err(crate::error::Error::new(
+                        "invalid_target",
+                        "the game refuses it",
+                    ));
                 }
                 if name == "hoi4_focus_start" {
                     *self.active.borrow_mut() = args["focus"].as_str().map(str::to_string);
@@ -1244,7 +1260,9 @@ mod owner_lane_tests {
     fn with_no_plan_row_the_focus_lane_starts_a_focus_the_tree_offers() {
         let g = game();
         let mut state = State::default();
-        let out = focus_lane_inner(&mut state, &g, &json!({}), "l", NOW).unwrap().unwrap();
+        let out = focus_lane_inner(&mut state, &g, &json!({}), "l", NOW)
+            .unwrap()
+            .unwrap();
         assert!(out.contains("owner"), "{out}");
         assert_eq!(sent(&g, "hoi4_focus_start", "focus"), vec!["short"]);
     }
@@ -1264,6 +1282,10 @@ mod owner_lane_tests {
         }
         let starts = sent(&g, "hoi4_focus_start", "focus");
         assert!(starts.contains(&"short".to_string()), "{starts:?}");
-        assert_eq!(starts.iter().filter(|k| *k == "long").count(), 1, "{starts:?}");
+        assert_eq!(
+            starts.iter().filter(|k| *k == "long").count(),
+            1,
+            "{starts:?}"
+        );
     }
 }

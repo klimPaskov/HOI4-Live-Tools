@@ -1,7 +1,7 @@
 use super::*;
-use std::collections::VecDeque;
 use crate::exec_core::{Expect, ExpectTest, Request};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 /// A server: `hoi4_snapshot` answers from a queue of (hour, speed, sections), the rest from a map.
 struct Server {
@@ -21,7 +21,9 @@ impl Tools for Server {
             for (k, v) in secs.as_object().unwrap() {
                 sections[k] = json!({"counter": h, "changed": true, "body": v});
             }
-            return Ok(json!({"date_raw": h, "image": {"generation": h}, "session": "single_player", "sections": sections}));
+            return Ok(
+                json!({"date_raw": h, "image": {"generation": h}, "session": "single_player", "sections": sections}),
+            );
         }
         if name == "hoi4_orders" {
             let results: Vec<Value> = args["orders"]
@@ -88,7 +90,14 @@ impl Lane for Probe {
     fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
         true
     }
-    fn decide(&mut self, _: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+    fn decide(
+        &mut self,
+        _: &Picture,
+        _: &dyn Memory,
+        _: &Value,
+        out: &[Outcome],
+        _: &[Assumption],
+    ) -> Decision {
         self.seen.extend(out.iter().cloned());
         Decision {
             orders: self.order.clone().into_iter().collect(),
@@ -100,7 +109,12 @@ impl Lane for Probe {
 }
 
 fn research_order(cause: &str) -> Order {
-    let mut o = Order::new("probe", "r1", "hoi4_probe_order", json!({"slot": 1, "tech": "radio"}));
+    let mut o = Order::new(
+        "probe",
+        "r1",
+        "hoi4_probe_order",
+        json!({"slot": 1, "tech": "radio"}),
+    );
     o.objects = vec!["slot:research:1".into()];
     o.cause = cause.into();
     o.facts = vec!["research".into()];
@@ -122,7 +136,11 @@ fn the_loop_runs_on_a_new_hour_only_and_sends_one_batch() {
     let mut core = Core::new("t", Some(path.clone()));
     // the game already at the plan's ceiling (speed.max 4 = internal 3): no speed write
     let plan = json!({"speed": {"max": 4}});
-    core.add_lane(Box::new(Probe { order: Some(research_order("c1")), seen: vec![], request: None }));
+    core.add_lane(Box::new(Probe {
+        order: Some(research_order("c1")),
+        seen: vec![],
+        request: None,
+    }));
     s.at(100, 3, json!({"research": {"slots": [{"tech": null}]}}));
     let rep = core.hour(&s, &plan, "L").unwrap().expect("a new hour");
     assert_eq!(rep.speed_order, None, "{:?}", rep.speed_reason);
@@ -143,7 +161,11 @@ fn the_loop_runs_on_a_new_hour_only_and_sends_one_batch() {
 fn an_order_is_judged_from_the_next_picture_and_never_left_pending() {
     let s = server(vec![]);
     let mut core = Core::new("t", None);
-    core.add_lane(Box::new(Probe { order: Some(research_order("c1")), seen: vec![], request: None }));
+    core.add_lane(Box::new(Probe {
+        order: Some(research_order("c1")),
+        seen: vec![],
+        request: None,
+    }));
     s.at(100, 3, json!({"research": {"slots": [{"tech": null}]}}));
     core.hour(&s, &json!({}), "L").unwrap();
     assert_eq!(core.pending(), 1);
@@ -158,11 +180,19 @@ fn an_order_is_judged_from_the_next_picture_and_never_left_pending() {
     let mut core = Core::new("t", None);
     let mut once = research_order("c2");
     once.id = "r2".into();
-    core.add_lane(Box::new(Probe { order: Some(once), seen: vec![], request: None }));
+    core.add_lane(Box::new(Probe {
+        order: Some(once),
+        seen: vec![],
+        request: None,
+    }));
     s.at(200, 3, json!({"research": {"slots": [{"tech": null}]}}));
     core.hour(&s, &json!({}), "L").unwrap();
     core.lanes.clear();
-    let probe = Probe { order: None, seen: vec![], request: None };
+    let probe = Probe {
+        order: None,
+        seen: vec![],
+        request: None,
+    };
     core.add_lane(Box::new(probe));
     for h in 201..=200 + UNSEEN_PICTURES as GameHour {
         s.at(h, 3, json!({"research": {"slots": [{"tech": null}]}}));
@@ -178,31 +208,53 @@ fn a_refused_order_with_an_unchanged_cause_is_not_sent_again() {
     let mut o = research_order("same");
     o.expect = None;
     o.args["refuse"] = json!(true);
-    core.add_lane(Box::new(Probe { order: Some(o), seen: vec![], request: None }));
+    core.add_lane(Box::new(Probe {
+        order: Some(o),
+        seen: vec![],
+        request: None,
+    }));
     for h in 300..305 {
         s.at(h, 3, json!({"research": {"slots": [{"tech": null}]}}));
         core.hour(&s, &json!({}), "L").unwrap();
     }
-    assert_eq!(s.sent("hoi4_probe_order").len(), 1, "one send, then held by its cause");
+    assert_eq!(
+        s.sent("hoi4_probe_order").len(),
+        1,
+        "one send, then held by its cause"
+    );
 }
 
 #[test]
 fn a_request_unanswered_by_its_deadline_runs_its_default() {
     let s = server(vec![]);
     let mut core = Core::new("t", None);
-    let mut d = Order::new("probe", "ev1", "hoi4_probe_order", json!({"event": "e.1", "option": 0}));
+    let mut d = Order::new(
+        "probe",
+        "ev1",
+        "hoi4_probe_order",
+        json!({"event": "e.1", "option": 0}),
+    );
     d.cause = "event:e.1".into();
     core.add_lane(Box::new(Probe {
         order: None,
         seen: vec![],
-        request: Some(Request { key: "e.1".into(), answerer: "model".into(), deadline: 405, default: d }),
+        request: Some(Request {
+            key: "e.1".into(),
+            answerer: "model".into(),
+            deadline: 405,
+            default: d,
+        }),
     }));
     s.at(400, 3, json!({"research": {}}));
     core.hour(&s, &json!({}), "L").unwrap();
     assert!(s.sent("hoi4_probe_order").is_empty());
     s.at(405, 3, json!({"research": {}}));
     core.hour(&s, &json!({}), "L").unwrap();
-    assert_eq!(s.sent("hoi4_probe_order").len(), 1, "the default runs at the deadline");
+    assert_eq!(
+        s.sent("hoi4_probe_order").len(),
+        1,
+        "the default runs at the deadline"
+    );
     s.at(406, 3, json!({"research": {}}));
     core.hour(&s, &json!({}), "L").unwrap();
     assert_eq!(s.sent("hoi4_probe_order").len(), 1, "once");
@@ -225,15 +277,24 @@ fn s1936_a_guard_intent_fronts_the_nearest_army_and_faults_past_its_limit() {
     // the game at the plan's ceiling (game speed 4): no clock write in this scenario
     core.mem.insert("intent:guard:FRA".into(), json!(1000));
     s.at(1000, 3, json!({"armies": {"armies": []}}));
-    let rep = core.hour(&s, &json!({"speed": {"max": 4}}), "L").unwrap().unwrap();
+    let rep = core
+        .hour(&s, &json!({"speed": {"max": 4}}), "L")
+        .unwrap()
+        .unwrap();
     let sent = s.sent("hoi4_army_front");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["args"]["army"], "1. Armee");
-    assert!(s.sent("hoi4_army_plan").is_empty(), "a guard draws the line, it does not attack");
+    assert!(
+        s.sent("hoi4_army_plan").is_empty(),
+        "a guard draws the line, it does not attack"
+    );
     assert!(rep.faults.is_empty());
     let limit = guard_limit(Some(1));
     s.at(1000 + limit + 1, 3, json!({"armies": {"armies": []}}));
-    let rep = core.hour(&s, &json!({"speed": {"max": 4}}), "L").unwrap().unwrap();
+    let rep = core
+        .hour(&s, &json!({"speed": {"max": 4}}), "L")
+        .unwrap()
+        .unwrap();
     assert_eq!(rep.faults, vec!["guard_unanswered:FRA".to_string()]);
     assert!(core.mem.contains_key("fault:guard_unanswered:FRA"));
 }
@@ -272,8 +333,14 @@ fn the_slowest_speed_is_no_pause_and_the_writer_asks_the_top_from_it() {
 #[test]
 fn a_method_is_offered_only_with_its_capabilities_proven() {
     let none = Support::default();
-    assert!(none.offered("pockets").is_ok(), "no table read: offered, the record says so");
-    assert!(none.offered("teleport").is_err(), "an undeclared method never runs");
+    assert!(
+        none.offered("pockets").is_ok(),
+        "no table read: offered, the record says so"
+    );
+    assert!(
+        none.offered("teleport").is_err(),
+        "an undeclared method never runs"
+    );
     let s = Support::from_value(&json!({"proven": ["army_front", "front_plan"]}));
     assert!(s.offered("border_guard").is_ok());
     let why = s.offered("pockets").unwrap_err();
@@ -332,17 +399,22 @@ fn beside_run(settle_ms: u64) {
                 "hoi4_snapshot" => {
                     let h = self.hour();
                     let v = std::mem::take(&mut *self.verdicts.lock().unwrap());
-                    Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": {
+                    Ok(
+                        json!({"date_raw": h, "image": {"generation": h}, "sections": {
                         "clock": {"counter": h, "changed": true, "body": {"speed": 5, "paused": false}},
                         "research": {"counter": h, "changed": true, "body": {"slots": []}},
-                        "orders": {"counter": h, "changed": true, "body": {"verdicts": v}}}}))
+                        "orders": {"counter": h, "changed": true, "body": {"verdicts": v}}}}),
+                    )
                 }
                 "hoi4_orders" => {
                     std::thread::sleep(std::time::Duration::from_millis(self.settle_ms));
                     self.batches.fetch_add(1, Ordering::Relaxed);
                     let mut rows = Vec::new();
                     for o in args["orders"].as_array().unwrap() {
-                        self.verdicts.lock().unwrap().push(json!({"id": o["id"], "result": "applied"}));
+                        self.verdicts
+                            .lock()
+                            .unwrap()
+                            .push(json!({"id": o["id"], "result": "applied"}));
                         rows.push(json!({"id": o["id"], "result": "pending"}));
                     }
                     Ok(json!({"results": rows}))
@@ -365,25 +437,54 @@ fn beside_run(settle_ms: u64) {
         fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
             true
         }
-        fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
-            self.judged.fetch_add(out.iter().filter(|o| o.result == Result_::Applied).count(), Ordering::Relaxed);
-            let mut o = Order::new("hourly", format!("h{}", p.hour), "hoi4_probe_order", json!({"slot": 1}));
+        fn decide(
+            &mut self,
+            p: &Picture,
+            _: &dyn Memory,
+            _: &Value,
+            out: &[Outcome],
+            _: &[Assumption],
+        ) -> Decision {
+            self.judged.fetch_add(
+                out.iter().filter(|o| o.result == Result_::Applied).count(),
+                Ordering::Relaxed,
+            );
+            let mut o = Order::new(
+                "hourly",
+                format!("h{}", p.hour),
+                "hoi4_probe_order",
+                json!({"slot": 1}),
+            );
             o.objects = vec![format!("slot:{}", p.hour)];
             o.cause = format!("hour {}", p.hour);
-            Decision { orders: vec![o], ..Default::default() }
+            Decision {
+                orders: vec![o],
+                ..Default::default()
+            }
         }
     }
-    let game = Clocked { start: Instant::now(), ms_per_hour: 10_000 / 60, shown: AtomicUsize::new(1_000), batches: AtomicUsize::new(0), verdicts: Mutex::new(Vec::new()), settle_ms };
+    let game = Clocked {
+        start: Instant::now(),
+        ms_per_hour: 10_000 / 60,
+        shown: AtomicUsize::new(1_000),
+        batches: AtomicUsize::new(0),
+        verdicts: Mutex::new(Vec::new()),
+        settle_ms,
+    };
     let judged = std::sync::Arc::new(AtomicUsize::new(0));
     let key = std::path::PathBuf::from("/beside/plan.json");
     let cores = Mutex::new(std::collections::HashMap::new());
     let mut core = Core::new("t", None);
     core.speed.max = 4;
-    core.add_lane(Box::new(Hourly { judged: judged.clone() }));
+    core.add_lane(Box::new(Hourly {
+        judged: judged.clone(),
+    }));
     cores.lock().unwrap().insert(key.clone(), core);
     let stop = AtomicBool::new(false);
     let plan = || Some(json!({}));
-    let poll = PollSignal { every: std::time::Duration::from_millis(20) };
+    let poll = PollSignal {
+        every: std::time::Duration::from_millis(20),
+    };
     let hours = std::thread::scope(|sc| {
         let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
         // the old tick: one call that blocks for 10 s
@@ -395,15 +496,33 @@ fn beside_run(settle_ms: u64) {
     let (hours, at_stop) = hours;
     // the hours that passed while the core ran (a post still in the poster ends after the stop)
     let passed = (at_stop - 1_000) as usize;
-    eprintln!("[beside] {passed} game hours passed, {hours} core hours, {} batches, {} judged applied",
-        game.batches.load(Ordering::Relaxed), judged.load(Ordering::Relaxed));
-    assert!(passed >= 20, "the core kept the game going beside the blocking call: {passed} of up to 60 hours");
-    assert!(hours + 1 >= passed, "the core ran every hour: {hours} of {passed}");
+    eprintln!(
+        "[beside] {passed} game hours passed, {hours} core hours, {} batches, {} judged applied",
+        game.batches.load(Ordering::Relaxed),
+        judged.load(Ordering::Relaxed)
+    );
+    assert!(
+        passed >= 20,
+        "the core kept the game going beside the blocking call: {passed} of up to 60 hours"
+    );
+    assert!(
+        hours + 1 >= passed,
+        "the core ran every hour: {hours} of {passed}"
+    );
     if settle_ms == 0 {
-        assert!(game.batches.load(Ordering::Relaxed) + 1 >= hours, "one batch an hour");
-        assert!(judged.load(Ordering::Relaxed) + 3 >= hours, "every order judged within two hours");
+        assert!(
+            game.batches.load(Ordering::Relaxed) + 1 >= hours,
+            "one batch an hour"
+        );
+        assert!(
+            judged.load(Ordering::Relaxed) + 3 >= hours,
+            "every order judged within two hours"
+        );
     } else {
-        assert!(game.batches.load(Ordering::Relaxed) >= 2, "the poster ran the batches");
+        assert!(
+            game.batches.load(Ordering::Relaxed) >= 2,
+            "the poster ran the batches"
+        );
     }
 }
 
@@ -436,7 +555,9 @@ impl Tools for RealClock {
                     self.speed.set(*v);
                 }
             }
-            return Ok(json!({"receipt": {"status": "Verified", "detail": {"speed": self.speed.get()}}}));
+            return Ok(
+                json!({"receipt": {"status": "Verified", "detail": {"speed": self.speed.get()}}}),
+            );
         }
         if name == "hoi4_snapshot" {
             let (h, _, secs) = self.inner.hours.borrow().front().cloned().expect("an hour");
@@ -449,15 +570,29 @@ impl Tools for RealClock {
 #[cfg(target_os = "macos")]
 fn real_clock(busy: u32) -> (RealClock, String) {
     let epoch = crate::actions::Epoch {
-        game: crate::platform::Identity { pid: 123, start_ticks: "5".into(), exe: "/fixture".into(), uid: 1000 },
+        game: crate::platform::Identity {
+            pid: 123,
+            start_ticks: "5".into(),
+            exe: "/fixture".into(),
+            uid: 1000,
+        },
         campaign: "fixture-generation".into(),
         player: "GER".into(),
     };
-    let mut authority = crate::input_lease::InputAuthority::new("core".into(), epoch.clone()).unwrap();
+    let mut authority =
+        crate::input_lease::InputAuthority::new("core".into(), epoch.clone()).unwrap();
     let token = "a".repeat(32);
-    authority.acquire("core", token.clone(), 300, &epoch).unwrap();
-    let c = RealClock { inner: server(vec![]), authority, epoch, busy: std::cell::Cell::new(busy),
-        speed: std::cell::Cell::new(0), writes: RefCell::new(Vec::new()) };
+    authority
+        .acquire("core", token.clone(), 300, &epoch)
+        .unwrap();
+    let c = RealClock {
+        inner: server(vec![]),
+        authority,
+        epoch,
+        busy: std::cell::Cell::new(busy),
+        speed: std::cell::Cell::new(0),
+        writes: RefCell::new(Vec::new()),
+    };
     (c, token)
 }
 
@@ -475,7 +610,10 @@ fn the_core_clock_write_passes_the_real_argument_and_lease_code_and_retries_unti
     assert_eq!(id, "run:speed:7");
     assert_eq!(steps.len(), 1);
     // the live miss: no lease token is refused by the same code
-    let e = crate::launch::macos::clock_request(json!({"speed": 4, "request_id": "x"}).as_object().unwrap()).unwrap_err();
+    let e = crate::launch::macos::clock_request(
+        json!({"speed": 4, "request_id": "x"}).as_object().unwrap(),
+    )
+    .unwrap_err();
     assert_eq!(e.message, "lease_token must be a string");
     // the write is one call: a busy controller is waited for in the controller's queue inside
     // the tool (crate::controller_queue), never by retries here; an input_busy answer is the
@@ -485,7 +623,12 @@ fn the_core_clock_write_passes_the_real_argument_and_lease_code_and_retries_unti
     let plan = json!({});
     c.inner.at(100, 0, json!({}));
     let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
-    assert_eq!(rep.speed_verdict.as_ref().map(|v| v["ok"].clone()), Some(json!(true)), "{:?}", rep.speed_verdict);
+    assert_eq!(
+        rep.speed_verdict.as_ref().map(|v| v["ok"].clone()),
+        Some(json!(true)),
+        "{:?}",
+        rep.speed_verdict
+    );
     assert_eq!(c.writes.borrow().len(), 1, "one call, taken");
     assert_eq!(c.speed.get(), 4);
     // busy longer than the hour's wait: refused this hour, asked again EVERY hour with a fault
@@ -494,15 +637,30 @@ fn the_core_clock_write_passes_the_real_argument_and_lease_code_and_retries_unti
     for h in 0..3 {
         c.inner.at(200 + h, 0, json!({}));
         let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
-        assert_eq!(rep.speed_verdict.as_ref().map(|v| v["code"].clone()), Some(json!("input_busy")), "hour {h}");
-        assert!(rep.faults.iter().any(|f| f.starts_with("speed_unwritten")), "hour {h}: {:?}", rep.faults);
+        assert_eq!(
+            rep.speed_verdict.as_ref().map(|v| v["code"].clone()),
+            Some(json!("input_busy")),
+            "hour {h}"
+        );
+        assert!(
+            rep.faults.iter().any(|f| f.starts_with("speed_unwritten")),
+            "hour {h}: {:?}",
+            rep.faults
+        );
     }
     // the controller frees: the next hour's write is taken and the fault ends
     c.busy.set(0);
     c.inner.at(203, 0, json!({}));
     let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
-    assert_eq!(rep.speed_verdict.as_ref().map(|v| v["ok"].clone()), Some(json!(true)));
-    assert!(!rep.faults.iter().any(|f| f.starts_with("speed_unwritten")), "{:?}", rep.faults);
+    assert_eq!(
+        rep.speed_verdict.as_ref().map(|v| v["ok"].clone()),
+        Some(json!(true))
+    );
+    assert!(
+        !rep.faults.iter().any(|f| f.starts_with("speed_unwritten")),
+        "{:?}",
+        rep.faults
+    );
     c.inner.at(204, 4, json!({}));
     let rep = core.hour(&c, &plan, &lease).unwrap().expect("an hour");
     assert!(rep.speed_verdict.is_none(), "at the top: nothing written");
@@ -520,7 +678,11 @@ fn the_cycle_is_the_cores_work_not_the_game_hour() {
         core.hour(&s, &plan, "L").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(120));
     }
-    assert!(core.speed.cycle_ms < 100.0, "the sleeps between hours are the game's, not the core's: {}", core.speed.cycle_ms);
+    assert!(
+        core.speed.cycle_ms < 100.0,
+        "the sleeps between hours are the game's, not the core's: {}",
+        core.speed.cycle_ms
+    );
 }
 
 /// Live war start: the run call ended while the poster still held a slow post; its answer went to
@@ -539,9 +701,11 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
             let h = self.hour.fetch_add(1, Ordering::Relaxed) as GameHour / 4 + 1_000;
             match name {
-                "hoi4_snapshot" => Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": {
+                "hoi4_snapshot" => Ok(
+                    json!({"date_raw": h, "image": {"generation": h}, "sections": {
                     "clock": {"counter": h, "changed": true, "body": {"speed": 5, "paused": false}},
-                    "research": {"counter": h, "changed": true, "body": {"slots": []}}}})),
+                    "research": {"counter": h, "changed": true, "body": {"slots": []}}}}),
+                ),
                 "hoi4_orders" => {
                     // the old tick holds the game: the post answers only after the call's stop
                     std::thread::sleep(std::time::Duration::from_millis(400));
@@ -568,28 +732,51 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
         fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
             true
         }
-        fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+        fn decide(
+            &mut self,
+            p: &Picture,
+            _: &dyn Memory,
+            _: &Value,
+            out: &[Outcome],
+            _: &[Assumption],
+        ) -> Decision {
             self.seen.lock().unwrap().extend(out.iter().cloned());
             if self.sent {
                 return Decision::default();
             }
             self.sent = true;
-            let mut o = Order::new("research", format!("r{}", p.hour), "hoi4_probe_order", json!({"slot": 0}));
+            let mut o = Order::new(
+                "research",
+                format!("r{}", p.hour),
+                "hoi4_probe_order",
+                json!({"slot": 0}),
+            );
             o.objects = vec!["slot:research:0".into()];
             o.cause = "c".into();
-            Decision { orders: vec![o], ..Default::default() }
+            Decision {
+                orders: vec![o],
+                ..Default::default()
+            }
         }
     }
-    let game = Slow { hour: AtomicUsize::new(0), posted: AtomicUsize::new(0) };
+    let game = Slow {
+        hour: AtomicUsize::new(0),
+        posted: AtomicUsize::new(0),
+    };
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
     let key = std::path::PathBuf::from("/beside/stop.json");
     let cores = Mutex::new(std::collections::HashMap::new());
     let mut core = Core::new("t", None);
-    core.add_lane(Box::new(Once { sent: false, seen: seen.clone() }));
+    core.add_lane(Box::new(Once {
+        sent: false,
+        seen: seen.clone(),
+    }));
     cores.lock().unwrap().insert(key.clone(), core);
     let stop = AtomicBool::new(false);
     let plan = || Some(json!({}));
-    let poll = PollSignal { every: std::time::Duration::from_millis(20) };
+    let poll = PollSignal {
+        every: std::time::Duration::from_millis(20),
+    };
     std::thread::scope(|sc| {
         let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
         // the call ends while the post is in the poster's hands
@@ -597,10 +784,17 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
         stop.store(true, Ordering::Relaxed);
         t.join().unwrap();
     });
-    assert_eq!(game.posted.load(Ordering::Relaxed), 1, "the post in hand finished");
+    assert_eq!(
+        game.posted.load(Ordering::Relaxed),
+        1,
+        "the post in hand finished"
+    );
     let mut guard = cores.lock().unwrap();
     let c = guard.get_mut(&key).unwrap();
-    assert!(c.in_flight.is_empty(), "nothing stays in flight across calls");
+    assert!(
+        c.in_flight.is_empty(),
+        "nothing stays in flight across calls"
+    );
     // the next call's first hour hands the lane the post's answer
     drop(guard);
     let stop = AtomicBool::new(false);
@@ -611,7 +805,11 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
         t.join().unwrap();
     });
     let seen = seen.lock().unwrap();
-    assert!(seen.iter().any(|o| o.tool == "hoi4_probe_order" && matches!(o.result, Result_::Refused(_) | Result_::Diverged(_))), "{seen:?}");
+    assert!(
+        seen.iter().any(|o| o.tool == "hoi4_probe_order"
+            && matches!(o.result, Result_::Refused(_) | Result_::Diverged(_))),
+        "{seen:?}"
+    );
 }
 
 /// The process's one input lane: reentrant on its own thread; a try never waits behind an input
@@ -632,14 +830,26 @@ fn the_input_lane_is_one_lock_reentrant_and_the_writer_never_waits_on_it() {
         })
     });
     rx.recv().unwrap();
-    assert!(try_with_input(|| ()).is_none(), "busy: the writer does not wait");
+    assert!(
+        try_with_input(|| ()).is_none(),
+        "busy: the writer does not wait"
+    );
     go_tx.send(()).unwrap();
     t.join().unwrap();
     assert_eq!(with_input(|| 1), 1, "released");
     assert!(is_input_call("hoi4_train", &json!({"lease_token": "L"})));
-    assert!(!is_input_call("hoi4_orders", &json!({"lease_token": "L"})), "in-process batches never take it");
-    assert!(!is_input_call("hoi4_time", &json!({"lease_token": "L"})), "a clock read never takes it");
-    assert!(!is_input_call("hoi4_time", &json!({"lease_token": "L", "speed": 2})), "a clock write is the module's post, never the input lane");
+    assert!(
+        !is_input_call("hoi4_orders", &json!({"lease_token": "L"})),
+        "in-process batches never take it"
+    );
+    assert!(
+        !is_input_call("hoi4_time", &json!({"lease_token": "L"})),
+        "a clock read never takes it"
+    );
+    assert!(
+        !is_input_call("hoi4_time", &json!({"lease_token": "L", "speed": 2})),
+        "a clock write is the module's post, never the input lane"
+    );
 }
 
 /// THE INVARIANT: no order the core sent is left without an outcome when a run call ends, with
@@ -661,9 +871,11 @@ fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poste
             match name {
                 "hoi4_snapshot" => {
                     let h = self.hour.fetch_add(1, Ordering::Relaxed) as GameHour / 2 + 1_000;
-                    Ok(json!({"date_raw": h, "image": {"generation": h}, "sections": {
+                    Ok(
+                        json!({"date_raw": h, "image": {"generation": h}, "sections": {
                         "clock": {"counter": h, "changed": true, "body": {"speed": 5, "paused": false}},
-                        "research": {"counter": h, "changed": true, "body": {"slots": []}}}}))
+                        "research": {"counter": h, "changed": true, "body": {"slots": []}}}}),
+                    )
                 }
                 "hoi4_orders" => {
                     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -671,12 +883,18 @@ fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poste
                     if self.posts.fetch_add(1, Ordering::Relaxed) % 2 == 1 {
                         return Err(Error::new("post_failed", "the route broke"));
                     }
-                    let rows: Vec<Value> = args["orders"].as_array().unwrap().iter()
-                        .map(|o| if o["tool"] == "hoi4_test_input" {
-                            json!({"id": o["id"], "result": "refused", "code": "ui_route_only"})
-                        } else {
-                            json!({"id": o["id"], "result": "applied", "code": null})
-                        }).collect();
+                    let rows: Vec<Value> = args["orders"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|o| {
+                            if o["tool"] == "hoi4_test_input" {
+                                json!({"id": o["id"], "result": "refused", "code": "ui_route_only"})
+                            } else {
+                                json!({"id": o["id"], "result": "applied", "code": null})
+                            }
+                        })
+                        .collect();
                     Ok(json!({"results": rows}))
                 }
                 "hoi4_test_input" => {
@@ -705,31 +923,56 @@ fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poste
         fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
             true
         }
-        fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+        fn decide(
+            &mut self,
+            p: &Picture,
+            _: &dyn Memory,
+            _: &Value,
+            out: &[Outcome],
+            _: &[Assumption],
+        ) -> Decision {
             self.seen.lock().unwrap().extend(out.iter().cloned());
             let mut orders = Vec::new();
             for tool in ["hoi4_research_start", "hoi4_test_input", "hoi4_test_input"] {
                 self.n += 1;
-                let mut o = Order::new("research", format!("o{}:{}", self.n, p.hour), tool, json!({"slot": self.n}));
+                let mut o = Order::new(
+                    "research",
+                    format!("o{}:{}", self.n, p.hour),
+                    tool,
+                    json!({"slot": self.n}),
+                );
                 o.objects = vec![format!("slot:research:{}", self.n)];
                 o.cause = format!("c{}", self.n);
                 self.sent.lock().unwrap().push(o.id.clone());
                 orders.push(o);
             }
-            Decision { orders, ..Default::default() }
+            Decision {
+                orders,
+                ..Default::default()
+            }
         }
     }
-    let game = Game { hour: AtomicUsize::new(0), posts: AtomicUsize::new(0), inputs: AtomicUsize::new(0) };
+    let game = Game {
+        hour: AtomicUsize::new(0),
+        posts: AtomicUsize::new(0),
+        inputs: AtomicUsize::new(0),
+    };
     let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
     let key = std::path::PathBuf::from("/core/invariant.json");
     let cores = Mutex::new(std::collections::HashMap::new());
     let mut core = Core::new("t", None);
-    core.add_lane(Box::new(Sender { n: 0, sent: sent.clone(), seen: seen.clone() }));
+    core.add_lane(Box::new(Sender {
+        n: 0,
+        sent: sent.clone(),
+        seen: seen.clone(),
+    }));
     cores.lock().unwrap().insert(key.clone(), core);
     let plan = || Some(json!({}));
     let lease = || Some("L".to_string());
-    let poll = PollSignal { every: std::time::Duration::from_millis(15) };
+    let poll = PollSignal {
+        every: std::time::Duration::from_millis(15),
+    };
     // two calls, each ended while posts and input orders are in hand
     for wall in [400, 250] {
         let stop = AtomicBool::new(false);
@@ -741,25 +984,51 @@ fn no_order_is_left_in_flight_without_an_outcome_at_a_stop_a_call_end_or_a_poste
         });
         let guard = cores.lock().unwrap();
         let c = guard.get(&key).unwrap();
-        assert!(c.in_flight.is_empty(), "nothing in flight across calls: {:?}", c.in_flight.keys().collect::<Vec<_>>());
+        assert!(
+            c.in_flight.is_empty(),
+            "nothing in flight across calls: {:?}",
+            c.in_flight.keys().collect::<Vec<_>>()
+        );
         assert!(c.ui_queue.is_empty(), "no input order queued across calls");
-        assert!(c.input_running.is_none(), "no input order running across calls");
+        assert!(
+            c.input_running.is_none(),
+            "no input order running across calls"
+        );
     }
-    assert!(game.inputs.load(Ordering::Relaxed) >= 1, "the worker ran input orders");
+    assert!(
+        game.inputs.load(Ordering::Relaxed) >= 1,
+        "the worker ran input orders"
+    );
     assert!(game.posts.load(Ordering::Relaxed) >= 2, "a post failed");
     let guard = cores.lock().unwrap();
     let c = guard.get(&key).unwrap();
-    let mut answered: std::collections::BTreeSet<String> = seen.lock().unwrap().iter().map(|o| o.id.clone()).collect();
+    let mut answered: std::collections::BTreeSet<String> =
+        seen.lock().unwrap().iter().map(|o| o.id.clone()).collect();
     answered.extend(c.outcomes.values().flatten().map(|o| o.id.clone()));
     // waiting for the next picture's verdict (judged, or never_seen after its pictures)
     answered.extend(c.pending.iter().map(|s| s.order.id.clone()));
     let sent = sent.lock().unwrap();
     let lost: Vec<&String> = sent.iter().filter(|id| !answered.contains(*id)).collect();
-    assert!(lost.is_empty(), "{} of {} orders left without an outcome: {lost:?}", lost.len(), sent.len());
+    assert!(
+        lost.is_empty(),
+        "{} of {} orders left without an outcome: {lost:?}",
+        lost.len(),
+        sent.len()
+    );
     // the stop's never-ran outcomes are there for the lane to decide again
-    let never_ran = seen.lock().unwrap().iter().chain(c.outcomes.values().flatten())
-        .filter(|o| matches!(&o.result, Result_::Diverged(d) if d.starts_with("never_ran"))).count();
-    eprintln!("sent {} never_ran {never_ran} inputs {} posts {}", sent.len(), game.inputs.load(Ordering::Relaxed), game.posts.load(Ordering::Relaxed));
+    let never_ran = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .chain(c.outcomes.values().flatten())
+        .filter(|o| matches!(&o.result, Result_::Diverged(d) if d.starts_with("never_ran")))
+        .count();
+    eprintln!(
+        "sent {} never_ran {never_ran} inputs {} posts {}",
+        sent.len(),
+        game.inputs.load(Ordering::Relaxed),
+        game.posts.load(Ordering::Relaxed)
+    );
 }
 
 /// An hour's length is measured only from an interval that ran wholly at one speed.
@@ -774,7 +1043,11 @@ fn an_interval_that_changed_speed_inside_it_is_not_measured() {
     p.observe(2, Some(1), false, ms(3700));
     p.observe(3, Some(1), false, ms(5050));
     assert_eq!(p.hour_ms_at(0).map(|x| x.round()), Some(2700.0));
-    assert_eq!(p.hour_ms_at(1).map(|x| x.round()), Some(1350.0), "only the whole interval at speed 1");
+    assert_eq!(
+        p.hour_ms_at(1).map(|x| x.round()),
+        Some(1350.0),
+        "only the whole interval at speed 1"
+    );
 }
 
 /// The hours between two reads went at the clock the FIRST read showed (a live war bed counted
@@ -788,7 +1061,12 @@ fn the_speed_counter_gives_the_hours_to_the_clock_they_ran_at() {
     p.count(Some(4), true, 0);
     p.count(Some(0), false, 3);
     p.count(Some(0), false, 5);
-    assert_eq!(p.hours_at.get("paused").copied().unwrap_or(0), 0, "{:?}", p.hours_at);
+    assert_eq!(
+        p.hours_at.get("paused").copied().unwrap_or(0),
+        0,
+        "{:?}",
+        p.hours_at
+    );
     assert_eq!(p.hours_at["speed 5"], 88);
     // after a paused read the game was resumed: its hours went at the clock read then
     assert_eq!(p.hours_at["speed 1"], 3 + 5);
@@ -800,9 +1078,15 @@ fn the_speed_counter_gives_the_hours_to_the_clock_they_ran_at() {
 fn the_clock_write_is_taken_only_if_the_read_back_shows_the_target() {
     let ok = json!({"receipt": {"status": "Verified"}, "route": "module", "clock": {"speed": 3, "paused": false}});
     assert!(clock_read_back(&ok, Some(3)));
-    assert!(!clock_read_back(&ok, Some(4)), "the game shows another speed");
+    assert!(
+        !clock_read_back(&ok, Some(4)),
+        "the game shows another speed"
+    );
     let paused = json!({"receipt": {"status": "Verified"}, "route": "module", "clock": {"speed": 3, "paused": true}});
-    assert!(!clock_read_back(&paused, Some(3)), "a speed write on a paused game is not taken");
+    assert!(
+        !clock_read_back(&paused, Some(3)),
+        "a speed write on a paused game is not taken"
+    );
     assert_eq!(clock_of_answer(&ok), json!({"speed": 3, "paused": false}));
     // the keys' answer without a clock read: the receipt decides, its detail is kept
     let keys = json!({"receipt": {"status": "Verified", "detail": {"speed": 3}}, "route": "keys", "clock": {"speed": null, "paused": null}});
@@ -815,12 +1099,19 @@ fn the_clock_write_is_taken_only_if_the_read_back_shows_the_target() {
 #[test]
 fn an_already_attached_answer_is_applied() {
     let mut core = Core::new("t", None);
-    let o = Order::new("units", "u:1:x", "hoi4_army_offensive", json!({"army": "Army Group 1", "state_id": 10}));
+    let o = Order::new(
+        "units",
+        "u:1:x",
+        "hoi4_army_offensive",
+        json!({"army": "Army Group 1", "state_id": 10}),
+    );
     let row = json!({"id": "u:1:x", "tool": "hoi4_army_offensive", "result": "pending",
         "receipt": {"result": "already_attached", "standing": {"offensive": 10, "front": 7, "divisions": 74, "states": [10]}}});
     assert!(!core.take_result(o, 1, &row, true), "final, not pending");
     assert!(core.pending.is_empty());
-    assert!(core.outcomes["units"].iter().any(|x| matches!(x.result, Result_::Applied)));
+    assert!(core.outcomes["units"]
+        .iter()
+        .any(|x| matches!(x.result, Result_::Applied)));
 }
 
 /// THE PAUSE AN ORDER OF OURS LEFT IS UNDONE AT ONCE; ANOTHER'S IS LEFT ALONE, on one game's
@@ -842,68 +1133,218 @@ fn a_pause_our_order_left_is_undone_and_another_is_left_alone_on_recorded_rows()
         let (mut recs, mut faults, mut acts) = (Vec::new(), Vec::new(), Vec::new());
         for (i, r) in rows.as_array().unwrap().iter().enumerate() {
             let (before, after) = (r[2].as_bool(), r[3].as_bool());
-            let orders: Vec<String> = left_paused(r[0].as_str().unwrap(), r[1].as_bool().unwrap(), before, after).into_iter().collect();
+            let orders: Vec<String> = left_paused(
+                r[0].as_str().unwrap(),
+                r[1].as_bool().unwrap(),
+                before,
+                after,
+            )
+            .into_iter()
+            .collect();
             let now = t0 + std::time::Duration::from_secs(2 * i as u64);
-            acts.push((i, r[0].as_str().unwrap().to_string(), w.look(0, after == Some(true), &orders, None, grace, None, now, &mut recs, &mut faults)));
+            acts.push((
+                i,
+                r[0].as_str().unwrap().to_string(),
+                w.look(
+                    0,
+                    after == Some(true),
+                    &orders,
+                    None,
+                    grace,
+                    None,
+                    now,
+                    &mut recs,
+                    &mut faults,
+                ),
+            ));
         }
         (recs, faults, acts)
     };
     let run = |rows: &Value| run_with(rows, None);
     let (recs, faults, acts) = run(&f["save"]);
-    let save = acts.iter().position(|(_, t, _)| t == "hoi4_save").expect("the save row");
-    assert_eq!(acts[save].2, PauseAct::Unpause(1), "the save's own look unpauses");
-    assert!(acts[..save].iter().all(|a| a.2 == PauseAct::Nothing), "nothing before it");
-    assert_eq!(acts[save + 1].2, PauseAct::Unpause(2), "asked again at the next look while it reads paused");
-    assert!(recs.iter().any(|r| r["kind"] == "pause_ours" && r["cause"] == "hoi4_save"));
-    assert!(faults.iter().any(|f| f == "pause_by_our_order:hoi4_save"), "{faults:?}");
-    assert!(faults.iter().any(|f| f.starts_with("pause_not_undone:hoi4_save")), "{faults:?}");
+    let save = acts
+        .iter()
+        .position(|(_, t, _)| t == "hoi4_save")
+        .expect("the save row");
+    assert_eq!(
+        acts[save].2,
+        PauseAct::Unpause(1),
+        "the save's own look unpauses"
+    );
+    assert!(
+        acts[..save].iter().all(|a| a.2 == PauseAct::Nothing),
+        "nothing before it"
+    );
+    assert_eq!(
+        acts[save + 1].2,
+        PauseAct::Unpause(2),
+        "asked again at the next look while it reads paused"
+    );
+    assert!(recs
+        .iter()
+        .any(|r| r["kind"] == "pause_ours" && r["cause"] == "hoi4_save"));
+    assert!(
+        faults.iter().any(|f| f == "pause_by_our_order:hoi4_save"),
+        "{faults:?}"
+    );
+    assert!(
+        faults
+            .iter()
+            .any(|f| f.starts_with("pause_not_undone:hoi4_save")),
+        "{faults:?}"
+    );
     // (the host's own pause before the save, with no order of ours: left alone, one row)
-    assert!(recs.iter().filter(|r| r["kind"] == "paused_by_someone_else").count() <= 1);
+    assert!(
+        recs.iter()
+            .filter(|r| r["kind"] == "paused_by_someone_else")
+            .count()
+            <= 1
+    );
     let (recs, faults, acts) = run(&f["someone_else"]);
-    assert!(acts.iter().all(|a| a.2 == PauseAct::Nothing), "never unpaused");
-    assert_eq!(recs.iter().filter(|r| r["kind"] == "paused_by_someone_else").count(), 1, "{recs:?}");
+    assert!(
+        acts.iter().all(|a| a.2 == PauseAct::Nothing),
+        "never unpaused"
+    );
+    assert_eq!(
+        recs.iter()
+            .filter(|r| r["kind"] == "paused_by_someone_else")
+            .count(),
+        1,
+        "{recs:?}"
+    );
     assert!(faults.is_empty());
     // UNATTENDED (the plan's speed.alone): the same host pause is undone after the grace, with a
     // fault; never before it
     let (recs, faults, acts) = run_with(&f["save"], Some(45));
     let first = acts.iter().position(|a| a.2 != PauseAct::Nothing).unwrap();
-    assert!(first < acts.iter().position(|(_, t, _)| t == "hoi4_save").unwrap(), "the host pause before the save: undone after the grace");
+    assert!(
+        first < acts.iter().position(|(_, t, _)| t == "hoi4_save").unwrap(),
+        "the host pause before the save: undone after the grace"
+    );
     assert!(first as u64 * 2 >= 45, "not before the grace: look {first}");
     assert!(recs.iter().any(|r| r["kind"] == "pause_unexplained_undone"));
-    assert!(faults.iter().any(|f| f.starts_with("pause_unexplained_undone")), "{faults:?}");
+    assert!(
+        faults
+            .iter()
+            .any(|f| f.starts_with("pause_unexplained_undone")),
+        "{faults:?}"
+    );
     // a window open at the pause: the game's own; unpaused at once with its row
     let mut w = PauseWatch::default();
     let (mut r, mut fl) = (Vec::new(), Vec::new());
     w.look(0, false, &[], None, None, None, t0, &mut r, &mut fl);
-    assert_eq!(w.look(1, true, &[], Some("an event"), Some(45), None, t0, &mut r, &mut fl), PauseAct::Unpause(1));
+    assert_eq!(
+        w.look(
+            1,
+            true,
+            &[],
+            Some("an event"),
+            Some(45),
+            None,
+            t0,
+            &mut r,
+            &mut fl
+        ),
+        PauseAct::Unpause(1)
+    );
     assert!(r.iter().any(|x| x["kind"] == "pause_by_open_window"));
     // attended (no speed.alone): the window's pause is the human's to end, never undone
     let mut w = PauseWatch::default();
     let (mut r, mut fl) = (Vec::new(), Vec::new());
     w.look(0, false, &[], None, None, None, t0, &mut r, &mut fl);
-    assert_eq!(w.look(1, true, &[], Some("an event"), None, None, t0, &mut r, &mut fl), PauseAct::Nothing);
-    assert!(!r.iter().any(|x| x["kind"] == "pause_by_open_window"), "{r:?}");
+    assert_eq!(
+        w.look(
+            1,
+            true,
+            &[],
+            Some("an event"),
+            None,
+            None,
+            t0,
+            &mut r,
+            &mut fl
+        ),
+        PauseAct::Nothing
+    );
+    assert!(
+        !r.iter().any(|x| x["kind"] == "pause_by_open_window"),
+        "{r:?}"
+    );
     // THE CLOCK NOT OURS (a host's session, or speed.owner none): no pause is undone, not even one
     // our own order left (alone, a window, a save); one row a pause with what would have been asked
-    for (orders, window) in [(vec!["hoi4_save".to_string()], None), (vec![], Some("an event"))] {
+    for (orders, window) in [
+        (vec!["hoi4_save".to_string()], None),
+        (vec![], Some("an event")),
+    ] {
         let mut w = PauseWatch::default();
         let (mut r, mut fl) = (Vec::new(), Vec::new());
-        w.look(0, false, &[], None, Some(45), Some("the session is host"), t0, &mut r, &mut fl);
+        w.look(
+            0,
+            false,
+            &[],
+            None,
+            Some(45),
+            Some("the session is host"),
+            t0,
+            &mut r,
+            &mut fl,
+        );
         for k in 1..6u64 {
             let at = t0 + std::time::Duration::from_secs(60 * k);
-            assert_eq!(w.look(k as i64, true, &orders, window, Some(45), Some("the session is host"), at, &mut r, &mut fl), PauseAct::Nothing);
+            assert_eq!(
+                w.look(
+                    k as i64,
+                    true,
+                    &orders,
+                    window,
+                    Some(45),
+                    Some("the session is host"),
+                    at,
+                    &mut r,
+                    &mut fl
+                ),
+                PauseAct::Nothing
+            );
         }
-        assert_eq!(r.iter().filter(|x| x["kind"] == "clock_not_ours").count(), 1, "{r:?}");
+        assert_eq!(
+            r.iter().filter(|x| x["kind"] == "clock_not_ours").count(),
+            1,
+            "{r:?}"
+        );
         assert_eq!(r[0]["would_ask"], json!({"paused": false}));
-        assert_eq!(fl.iter().filter(|f| f.starts_with("pause_by_our_order")).count(), usize::from(!orders.is_empty()), "{fl:?}");
+        assert_eq!(
+            fl.iter()
+                .filter(|f| f.starts_with("pause_by_our_order"))
+                .count(),
+            usize::from(!orders.is_empty()),
+            "{fl:?}"
+        );
     }
     // the clock running again ends either kind with a row
     let mut w = PauseWatch::default();
     let (mut r, mut fl) = (Vec::new(), Vec::new());
     w.look(0, false, &[], None, None, None, t0, &mut r, &mut fl);
-    assert_eq!(w.look(1, true, &["hoi4_save".into()], None, None, None, t0, &mut r, &mut fl), PauseAct::Unpause(1));
-    assert_eq!(w.look(2, false, &[], None, None, None, t0, &mut r, &mut fl), PauseAct::Nothing);
-    assert!(r.iter().any(|x| x["kind"] == "pause_undone" && x["tries"] == 1));
+    assert_eq!(
+        w.look(
+            1,
+            true,
+            &["hoi4_save".into()],
+            None,
+            None,
+            None,
+            t0,
+            &mut r,
+            &mut fl
+        ),
+        PauseAct::Unpause(1)
+    );
+    assert_eq!(
+        w.look(2, false, &[], None, None, None, t0, &mut r, &mut fl),
+        PauseAct::Nothing
+    );
+    assert!(r
+        .iter()
+        .any(|x| x["kind"] == "pause_undone" && x["tries"] == 1));
 }
 
 /// THE SHARED INPUT TAKES UNIT ORDERS AND EVENT ANSWERS FIRST within an hour, the rest in the order
@@ -913,22 +1354,60 @@ fn a_pause_our_order_left_is_undone_and_another_is_left_alone_on_recorded_rows()
 #[test]
 fn the_input_takes_unit_orders_first_and_a_busy_route_is_never_held_for_its_cause() {
     let econ = Order::new("tick", "a", "hoi4_officer_corps_set", json!({}));
-    let front = Order::new("units", "b", "hoi4_army_front", json!({"army": "Army Group 1"}));
+    let front = Order::new(
+        "units",
+        "b",
+        "hoi4_army_front",
+        json!({"army": "Army Group 1"}),
+    );
     let event = Order::new("events", "c", "hoi4_event_choose", json!({}));
     let mut q = [econ.clone(), front.clone(), event.clone()];
     q.sort_by_key(input_rank);
-    assert_eq!(q.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+    assert_eq!(
+        q.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+        ["b", "c", "a"]
+    );
     let mut ledger = crate::exec_rules::Ledger::default();
     let mut f = front.clone();
     f.cause = "op:group_front".into();
-    let pic = Picture { hour: 10, ..Default::default() };
+    let pic = Picture {
+        hour: 10,
+        ..Default::default()
+    };
     let rules: Vec<Box<dyn Rule>> = vec![Box::new(crate::exec_rules::UnchangedCause)];
-    ledger.record(&f, &Outcome { id: "b".into(), lane: "units", tool: f.tool.clone(), hour: 10, result: Result_::Pending });
-    ledger.record(&f, &Outcome { id: "b".into(), lane: "units", tool: f.tool.clone(), hour: 10, result: Result_::Refused("input_busy".into()) });
+    ledger.record(
+        &f,
+        &Outcome {
+            id: "b".into(),
+            lane: "units",
+            tool: f.tool.clone(),
+            hour: 10,
+            result: Result_::Pending,
+        },
+    );
+    ledger.record(
+        &f,
+        &Outcome {
+            id: "b".into(),
+            lane: "units",
+            tool: f.tool.clone(),
+            hour: 10,
+            result: Result_::Refused("input_busy".into()),
+        },
+    );
     let (ok, no) = check_all(vec![f.clone()], &pic, &ledger, &rules);
     assert!(no.is_empty() && ok.len() == 1, "{no:?}");
     // the game's own refusal still holds the cause
-    ledger.record(&f, &Outcome { id: "b".into(), lane: "units", tool: f.tool.clone(), hour: 11, result: Result_::Refused("action_not_applied".into()) });
+    ledger.record(
+        &f,
+        &Outcome {
+            id: "b".into(),
+            lane: "units",
+            tool: f.tool.clone(),
+            hour: 11,
+            result: Result_::Refused("action_not_applied".into()),
+        },
+    );
     let (_, no) = check_all(vec![f], &pic, &ledger, &rules);
     assert!(no[0].1.starts_with("unchanged_cause"));
 }
@@ -958,23 +1437,50 @@ fn an_order_waits_at_the_controller_queue_once_and_is_served() {
         }
     }
     let hold = std::time::Duration::from_millis(300);
-    for (tool, rank) in [("hoi4_army_front", 0u8), ("hoi4_production_add", 1), ("hoi4_time", 1)] {
+    for (tool, rank) in [
+        ("hoi4_army_front", 0u8),
+        ("hoi4_production_add", 1),
+        ("hoi4_time", 1),
+    ] {
         let (tx, rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            let _t = GATE.turn("hoi4_officer_corps_set", Priority::Economy, Instant::now() + std::time::Duration::from_secs(1)).unwrap();
+            let _t = GATE
+                .turn(
+                    "hoi4_officer_corps_set",
+                    Priority::Economy,
+                    Instant::now() + std::time::Duration::from_secs(1),
+                )
+                .unwrap();
             tx.send(()).unwrap();
             std::thread::sleep(hold);
         });
         rx.recv().unwrap();
-        let tools = Queued { calls: AtomicUsize::new(0) };
+        let tools = Queued {
+            calls: AtomicUsize::new(0),
+        };
         let t = Instant::now();
-        let out = if tool == "hoi4_time" { write_clock(&tools, &json!({"speed": 3})) } else { call_waiting_route(&tools, tool, &json!({}), rank) };
+        let out = if tool == "hoi4_time" {
+            write_clock(&tools, &json!({"speed": 3}))
+        } else {
+            call_waiting_route(&tools, tool, &json!({}), rank)
+        };
         let took = t.elapsed();
         holder.join().unwrap();
         assert!(out.is_ok(), "{tool}: {out:?}");
-        assert_eq!(tools.calls.load(Ordering::SeqCst), 1, "{tool}: one call, no retry");
-        let p = if rank == 0 { Priority::Urgent } else { Priority::Economy };
-        assert!(took + std::time::Duration::from_millis(50) >= hold && took < p.default_wait(), "{tool}: served after the holder, inside the deadline: {took:?}");
+        assert_eq!(
+            tools.calls.load(Ordering::SeqCst),
+            1,
+            "{tool}: one call, no retry"
+        );
+        let p = if rank == 0 {
+            Priority::Urgent
+        } else {
+            Priority::Economy
+        };
+        assert!(
+            took + std::time::Duration::from_millis(50) >= hold && took < p.default_wait(),
+            "{tool}: served after the holder, inside the deadline: {took:?}"
+        );
     }
 }
 
@@ -991,7 +1497,9 @@ fn clock_writes(plan: &Value, session: &str) -> (Vec<u64>, Vec<HourReport>) {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
             if name == "hoi4_time" && args.get("speed").is_some() {
                 self.s.calls.borrow_mut().push((name.into(), args.clone()));
-                return Ok(json!({"receipt": {"status": "Verified", "detail": {"speed": args["speed"]}}}));
+                return Ok(
+                    json!({"receipt": {"status": "Verified", "detail": {"speed": args["speed"]}}}),
+                );
             }
             let mut a = self.s.call(name, args)?;
             if name == "hoi4_snapshot" {
@@ -1000,17 +1508,28 @@ fn clock_writes(plan: &Value, session: &str) -> (Vec<u64>, Vec<HourReport>) {
             Ok(a)
         }
     }
-    let c = Clock { s: server(vec![]), session: session.into() };
+    let c = Clock {
+        s: server(vec![]),
+        session: session.into(),
+    };
     let mut core = Core::new("seq", None);
     let mut h = 1_000;
     let mut reps = Vec::new();
-    for (i, speed) in [4u8, 4, 4, 0, 0, 1, 4, 4, 2, 4, 4, 4, 0, 4, 4, 4, 3, 4, 4, 4].iter().enumerate() {
+    for (i, speed) in [4u8, 4, 4, 0, 0, 1, 4, 4, 2, 4, 4, 4, 0, 4, 4, 4, 3, 4, 4, 4]
+        .iter()
+        .enumerate()
+    {
         h += 1 + (i as i64 % 3);
         c.s.at(h, *speed, json!({"wars": {"enemies": ["X"]}}));
         reps.push(core.hour(&c, plan, "L").unwrap().expect("an hour"));
     }
-    let writes = c.s.calls.borrow().iter().filter(|(n, a)| n == "hoi4_time" && a.get("speed").is_some())
-        .filter_map(|(_, a)| a["speed"].as_u64()).collect();
+    let writes =
+        c.s.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_time" && a.get("speed").is_some())
+            .filter_map(|(_, a)| a["speed"].as_u64())
+            .collect();
     (writes, reps)
 }
 
@@ -1020,26 +1539,51 @@ fn clock_writes(plan: &Value, session: &str) -> (Vec<u64>, Vec<HourReport>) {
 /// the clock ours, every write is the plan's top speed: never a step down for work that waits.
 #[test]
 fn the_clock_is_written_only_when_ours_and_only_at_the_top_over_an_hour_sequence() {
-    for (plan, session) in [(json!({"speed": {"owner": "none"}}), "single_player"), (json!({}), "host"), (json!({}), "client"), (json!({}), "")] {
+    for (plan, session) in [
+        (json!({"speed": {"owner": "none"}}), "single_player"),
+        (json!({}), "host"),
+        (json!({}), "client"),
+        (json!({}), ""),
+    ] {
         let (writes, reps) = clock_writes(&plan, session);
         assert!(writes.is_empty(), "{plan} {session}: {writes:?}");
-        assert!(reps.iter().all(|r| r.speed_order.is_none() && r.speed_term.as_deref() == Some("clock_not_ours")));
+        assert!(reps
+            .iter()
+            .all(|r| r.speed_order.is_none() && r.speed_term.as_deref() == Some("clock_not_ours")));
     }
     let (writes, reps) = clock_writes(&json!({}), "single_player");
     assert!(!writes.is_empty());
     assert!(writes.iter().all(|w| *w == 4), "only the top: {writes:?}");
     assert!(reps.iter().all(|r| r.speed_order.is_none_or(|v| v == 4)));
     let (writes, _) = clock_writes(&json!({"speed": {"max": 3}}), "single_player");
-    assert!(!writes.is_empty() && writes.iter().all(|w| *w == 2), "the plan's top (game speed 3): {writes:?}");
+    assert!(
+        !writes.is_empty() && writes.iter().all(|w| *w == 2),
+        "the plan's top (game speed 3): {writes:?}"
+    );
     // the not-ours intent rows: one per intent and reason, not one per hour
-    assert_eq!(clock_ours(&json!({"speed": {"owner": "agent"}}), "single_player"), Ok(()));
-    assert!(clock_ours(&json!({}), "unknown").unwrap_err().contains("unknown"));
+    assert_eq!(
+        clock_ours(&json!({"speed": {"owner": "agent"}}), "single_player"),
+        Ok(())
+    );
+    assert!(clock_ours(&json!({}), "unknown")
+        .unwrap_err()
+        .contains("unknown"));
     let mut core = Core::new("rows", None);
     let w = json!({"speed": 4});
-    assert!(core.clock_intent_row(10, &w, "the session is host").is_some());
-    assert!(core.clock_intent_row(16, &w, "the session is host").is_none());
-    assert!(core.clock_intent_row(16, &w, "the plan's speed.owner is none").is_some());
-    assert!(core.clock_intent_row(16 + DAY, &w, "the plan's speed.owner is none").is_some(), "again a game day later");
+    assert!(core
+        .clock_intent_row(10, &w, "the session is host")
+        .is_some());
+    assert!(core
+        .clock_intent_row(16, &w, "the session is host")
+        .is_none());
+    assert!(core
+        .clock_intent_row(16, &w, "the plan's speed.owner is none")
+        .is_some());
+    assert!(
+        core.clock_intent_row(16 + DAY, &w, "the plan's speed.owner is none")
+            .is_some(),
+        "again a game day later"
+    );
 }
 
 /// The writer's intent is the top whatever waits; a paused game gets none; the same ask waits
@@ -1047,27 +1591,66 @@ fn the_clock_is_written_only_when_ours_and_only_at_the_top_over_an_hour_sequence
 #[test]
 fn the_writer_asks_the_top_and_keeps_it() {
     let mut p = SpeedPolicy::default();
-    assert_eq!(p.want(0, Some(1), false), Some(json!({"speed": 4})), "{}", p.last_reason);
+    assert_eq!(
+        p.want(0, Some(1), false),
+        Some(json!({"speed": 4})),
+        "{}",
+        p.last_reason
+    );
     assert_eq!(p.want(1, Some(1), false), None, "asked: waits its hours");
-    assert_eq!(p.want(SpeedPolicy::ASK_AGAIN_HOURS, Some(1), false), Some(json!({"speed": 4})));
+    assert_eq!(
+        p.want(SpeedPolicy::ASK_AGAIN_HOURS, Some(1), false),
+        Some(json!({"speed": 4}))
+    );
     assert_eq!(p.want(100, Some(4), false), None, "at the top");
-    assert_eq!(p.want(200, Some(0), true), None, "paused: the pause is not the writer's");
+    assert_eq!(
+        p.want(200, Some(0), true),
+        None,
+        "paused: the pause is not the writer's"
+    );
     assert_eq!(p.want(300, None, false), None, "unread");
 }
 
 /// A tick run in progress is work going on, never starvation; the fact sets no speed.
 #[test]
 fn a_tick_run_in_progress_is_not_starvation() {
-    assert!(tick_wait(None, 10, false).is_none(), "no fact: the tick is not hosted");
+    assert!(
+        tick_wait(None, 10, false).is_none(),
+        "no fact: the tick is not hosted"
+    );
     let f = json!({"hour": 0, "waiting": false});
     assert!(tick_wait(Some(&f), 10, false).is_none());
-    assert!(tick_wait(Some(&f), DAY + 32, false).is_some(), "a game day old, none running: no lane had a turn");
-    assert!(tick_wait(Some(&f), DAY + 32, true).is_none(), "a run in progress: work going on");
-    assert!(tick_wait(Some(&json!({"hour": 0, "waiting": true, "order_due": true, "steps": ["research"]})), 1, true).unwrap().contains("research"));
+    assert!(
+        tick_wait(Some(&f), DAY + 32, false).is_some(),
+        "a game day old, none running: no lane had a turn"
+    );
+    assert!(
+        tick_wait(Some(&f), DAY + 32, true).is_none(),
+        "a run in progress: work going on"
+    );
+    assert!(tick_wait(
+        Some(&json!({"hour": 0, "waiting": true, "order_due": true, "steps": ["research"]})),
+        1,
+        true
+    )
+    .unwrap()
+    .contains("research"));
 }
 
-fn load(name: &'static str, index: usize, cost_ms: f64, skipped: GameHour, daily: bool) -> LaneLoad {
-    LaneLoad { name, index, cost_ms, skipped, daily }
+fn load(
+    name: &'static str,
+    index: usize,
+    cost_ms: f64,
+    skipped: GameHour,
+    daily: bool,
+) -> LaneLoad {
+    LaneLoad {
+        name,
+        index,
+        cost_ms,
+        skipped,
+        daily,
+    }
 }
 
 /// THE HOUR'S LOAD SHEDDING: units and events always run; from the first lane that does not
@@ -1075,12 +1658,26 @@ fn load(name: &'static str, index: usize, cost_ms: f64, skipped: GameHour, daily
 /// place a game hour until it runs.
 #[test]
 fn shedding_skips_the_lowest_urgency_first_and_starves_nothing() {
-    let loads = vec![load("units", 0, 400.0, 0, false), load("research", 1, 50.0, 0, false), load("construction", 2, 50.0, 0, false),
-        load("factories", 3, 50.0, 0, false), load("decisions", 4, 50.0, 0, true)];
+    let loads = vec![
+        load("units", 0, 400.0, 0, false),
+        load("research", 1, 50.0, 0, false),
+        load("construction", 2, 50.0, 0, false),
+        load("factories", 3, 50.0, 0, false),
+        load("decisions", 4, 50.0, 0, true),
+    ];
     let names = |v: &[usize]| v.iter().map(|k| loads[*k].name).collect::<Vec<_>>();
     // fits: every lane runs, units first, the daily lane before the hourly owners
     let (run, shed) = shed_plan(&loads, 100.0, Some(1_000.0));
-    assert_eq!(names(&run), ["units", "decisions", "research", "construction", "factories"]);
+    assert_eq!(
+        names(&run),
+        [
+            "units",
+            "decisions",
+            "research",
+            "construction",
+            "factories"
+        ]
+    );
     assert!(shed.is_empty());
     // 100 ms left after units: the daily lane and research fit, the rest wait, lowest first
     let (run, shed) = shed_plan(&loads, 100.0, Some(600.0));
@@ -1101,16 +1698,32 @@ fn shedding_skips_the_lowest_urgency_first_and_starves_nothing() {
     let mut l2 = loads.clone();
     l2[3].skipped = 2;
     let (run, _) = shed_plan(&l2, 100.0, Some(600.0));
-    assert_eq!(run.iter().map(|k| l2[*k].name).collect::<Vec<_>>(), ["units", "decisions", "research"]);
+    assert_eq!(
+        run.iter().map(|k| l2[*k].name).collect::<Vec<_>>(),
+        ["units", "decisions", "research"]
+    );
     l2[3].skipped = 3;
     let (run, shed) = shed_plan(&l2, 100.0, Some(600.0));
-    assert_eq!(run.iter().map(|k| l2[*k].name).collect::<Vec<_>>(), ["units", "decisions", "factories"]);
-    assert_eq!(shed.iter().map(|k| l2[*k].name).collect::<Vec<_>>(), ["research", "construction"]);
+    assert_eq!(
+        run.iter().map(|k| l2[*k].name).collect::<Vec<_>>(),
+        ["units", "decisions", "factories"]
+    );
+    assert_eq!(
+        shed.iter().map(|k| l2[*k].name).collect::<Vec<_>>(),
+        ["research", "construction"]
+    );
 }
 
 fn batch(hour: GameHour, orders: &[(&str, &str)]) -> PostBatch {
-    let list: Vec<Value> = orders.iter().map(|(id, tool)| json!({"id": id, "tool": tool, "args": {}})).collect();
-    PostBatch { args: json!({"orders": list}), ids: orders.iter().map(|(id, _)| id.to_string()).collect(), hour }
+    let list: Vec<Value> = orders
+        .iter()
+        .map(|(id, tool)| json!({"id": id, "tool": tool, "args": {}}))
+        .collect();
+    PostBatch {
+        args: json!({"orders": list}),
+        ids: orders.iter().map(|(id, _)| id.to_string()).collect(),
+        hour,
+    }
 }
 
 /// STALENESS AT POST TIME: a batch the poster takes late loses the orders older than their kind's
@@ -1121,7 +1734,10 @@ fn an_order_older_than_its_kinds_tolerance_is_cut_at_the_post() {
     let unit = crate::plan_run::UNITS_LANE_ORDERS[0];
     let (_, ut, _) = post_tolerance(unit);
     assert_eq!(post_tolerance(unit).0, "army");
-    assert_eq!(post_tolerance("hoi4_research_start").1, POST_TOLERANCE_OTHER.0);
+    assert_eq!(
+        post_tolerance("hoi4_research_start").1,
+        POST_TOLERANCE_OTHER.0
+    );
     let orders = [("u1", unit), ("r1", "hoi4_research_start")];
     let mut b = batch(100, &orders);
     let (stale, lags) = cut_stale(&mut b, 100 + ut);
@@ -1129,8 +1745,14 @@ fn an_order_older_than_its_kinds_tolerance_is_cut_at_the_post() {
     assert_eq!(lags, vec![("army", ut), ("research", ut)]);
     let mut b = batch(100, &orders);
     let (stale, lags) = cut_stale(&mut b, 101 + ut);
-    assert_eq!(stale.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["u1"]);
-    assert_eq!((stale[0].decided, stale[0].now, stale[0].tolerance), (100, 101 + ut, ut));
+    assert_eq!(
+        stale.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["u1"]
+    );
+    assert_eq!(
+        (stale[0].decided, stale[0].now, stale[0].tolerance),
+        (100, 101 + ut, ut)
+    );
     assert_eq!(lags, vec![("research", 1 + ut)]);
     assert_eq!(b.ids, ["r1"]);
     assert_eq!(b.args["orders"].as_array().unwrap().len(), 1);
@@ -1138,7 +1760,10 @@ fn an_order_older_than_its_kinds_tolerance_is_cut_at_the_post() {
     assert_eq!(cut_stale(&mut b, 101 + POST_TOLERANCE_OTHER.0).0.len(), 2);
     assert!(b.ids.is_empty());
     let mut b = batch(100, &orders);
-    assert!(cut_stale(&mut b, 0).0.is_empty(), "the hour unknown: nothing cut");
+    assert!(
+        cut_stale(&mut b, 0).0.is_empty(),
+        "the hour unknown: nothing cut"
+    );
 }
 
 /// The input queue's order decided too long ago is not run: its lane gets Deferred and a
@@ -1153,9 +1778,19 @@ fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
     let o = Order::new("units", "u1", unit, json!({}));
     c.decided.insert("u1".into(), 100);
     assert!(!c.post_check(&o, 120), "20 game hours old: stale");
-    let row = c.judge_records.iter().find(|r| r["kind"] == "stale_at_post").expect("the row").clone();
-    assert_eq!((row["decided_hour"].clone(), row["post_hour"].clone()), (json!(100), json!(120)));
-    assert!(c.outcomes.get("units").is_some_and(|v| v.iter().any(|x| matches!(&x.result, Result_::Deferred(w) if w.starts_with("stale_at_post")))));
+    let row = c
+        .judge_records
+        .iter()
+        .find(|r| r["kind"] == "stale_at_post")
+        .expect("the row")
+        .clone();
+    assert_eq!(
+        (row["decided_hour"].clone(), row["post_hour"].clone()),
+        (json!(100), json!(120))
+    );
+    assert!(c.outcomes.get("units").is_some_and(|v| v
+        .iter()
+        .any(|x| matches!(&x.result, Result_::Deferred(w) if w.starts_with("stale_at_post")))));
     let r = Order::new("research", "r1", "hoi4_research_start", json!({}));
     c.decided.insert("r1".into(), 100);
     assert!(c.post_check(&r, 120), "an economy order 20 hours old runs");
@@ -1169,7 +1804,11 @@ fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
     c.hour(&s, &json!({}), "L").unwrap();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let _ = std::fs::remove_file(&path);
-    let rows: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|r: &Value| r["kind"] == "post_lag").collect();
+    let rows: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|r: &Value| r["kind"] == "post_lag")
+        .collect();
     assert_eq!(rows.len(), 1, "{text}");
     assert_eq!(rows[0]["lag_hours_by_kind"]["research"]["20"], 1);
     assert!(text.contains("stale_at_post"));
@@ -1179,14 +1818,31 @@ fn a_stale_input_order_is_dropped_and_its_lane_decides_again() {
 /// military line passes; a naval line from a lane with no line kind is still refused.
 #[test]
 fn the_dockyards_convoy_line_passes_the_ownership_gate() {
-    let facts = crate::ownership::Facts { core: true, units_hosted: true, production_rows: false };
+    let facts = crate::ownership::Facts {
+        core: true,
+        units_hosted: true,
+        production_rows: false,
+    };
     let orders = vec![
-        Order::new("dockyards", "c", "hoi4_production_add", json!({"equipment": "convoy_1", "factories": 2})),
-        Order::new("factories", "m", "hoi4_production_add", json!({"equipment": "infantry_equipment_1", "factories": 2})),
+        Order::new(
+            "dockyards",
+            "c",
+            "hoi4_production_add",
+            json!({"equipment": "convoy_1", "factories": 2}),
+        ),
+        Order::new(
+            "factories",
+            "m",
+            "hoi4_production_add",
+            json!({"equipment": "infantry_equipment_1", "factories": 2}),
+        ),
         Order::new("construction", "x", "hoi4_production_add", json!({})),
     ];
     let (pass, refused) = ownership_gate(orders, facts);
-    assert_eq!(pass.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["c", "m"]);
+    assert_eq!(
+        pass.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+        ["c", "m"]
+    );
     assert_eq!(refused.len(), 1);
 }
 
@@ -1196,7 +1852,11 @@ fn the_dockyards_convoy_line_passes_the_ownership_gate() {
 #[test]
 fn an_order_of_a_family_another_owns_is_refused_and_a_delegates_passes() {
     use crate::ownership::{delegate_of, owner_of, Facts, DOMAINS};
-    let facts = Facts { core: true, units_hosted: true, production_rows: false };
+    let facts = Facts {
+        core: true,
+        units_hosted: true,
+        production_rows: false,
+    };
     let orders = vec![
         Order::new("research", "a", "hoi4_research_start", json!({})),
         Order::new("construction", "b", "hoi4_research_start", json!({})),
@@ -1204,7 +1864,10 @@ fn an_order_of_a_family_another_owns_is_refused_and_a_delegates_passes() {
         Order::new("research", "d", "hoi4_snapshot", json!({})),
     ];
     let (pass, refused) = ownership_gate(orders, facts);
-    assert_eq!(pass.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["a", "d"]);
+    assert_eq!(
+        pass.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+        ["a", "d"]
+    );
     assert_eq!(refused.len(), 2);
     assert_eq!(refused[0].1["owner"], "core:research");
     assert_eq!(refused[0].1["producer"], "core:construction");
@@ -1212,9 +1875,17 @@ fn an_order_of_a_family_another_owns_is_refused_and_a_delegates_passes() {
     assert_eq!(refused[1].1["owner"], "core:units");
     // every delegate lane's own tools of its owner's family pass under any lane name it has
     let mut checked = 0;
-    for d in DOMAINS.iter().filter(|d| delegate_of(d.lane, facts).is_some()) {
-        for tool in d.sends.iter().filter(|t| owner_of(t, facts).as_deref() == Some(d.owner)) {
-            let (pass, refused) = ownership_gate(vec![Order::new(d.lane, "x", tool, json!({}))], facts);
+    for d in DOMAINS
+        .iter()
+        .filter(|d| delegate_of(d.lane, facts).is_some())
+    {
+        for tool in d
+            .sends
+            .iter()
+            .filter(|t| owner_of(t, facts).as_deref() == Some(d.owner))
+        {
+            let (pass, refused) =
+                ownership_gate(vec![Order::new(d.lane, "x", tool, json!({}))], facts);
             assert_eq!((pass.len(), refused.len()), (1, 0), "{} {tool}", d.lane);
             checked += 1;
         }
@@ -1224,14 +1895,23 @@ fn an_order_of_a_family_another_owns_is_refused_and_a_delegates_passes() {
     let s = server(vec![]);
     let mut core = Core::new("t", None);
     core.units_hosted = Some(true);
-    let mut p = Probe { order: Some(Order::new("probe", "x1", "hoi4_research_start", json!({}))), seen: Vec::new(), request: None };
+    let mut p = Probe {
+        order: Some(Order::new("probe", "x1", "hoi4_research_start", json!({}))),
+        seen: Vec::new(),
+        request: None,
+    };
     p.order.as_mut().unwrap().objects = vec!["slot:research:9".into()];
     core.add_lane(Box::new(p));
     s.at(500, 4, json!({"research": {}}));
-    let rep = core.hour(&s, &json!({"executor": {"core": true}}), "L").unwrap().expect("an hour");
+    let rep = core
+        .hour(&s, &json!({"executor": {"core": true}}), "L")
+        .unwrap()
+        .expect("an hour");
     assert_eq!(rep.refused, 1);
     assert!(s.sent("hoi4_research_start").is_empty(), "never sent");
-    assert!(core.outcomes.get("probe").is_some_and(|v| v.iter().any(|o| matches!(&o.result, Result_::Refused(n) if n == "ownership_violation"))));
+    assert!(core.outcomes.get("probe").is_some_and(|v| v
+        .iter()
+        .any(|o| matches!(&o.result, Result_::Refused(n) if n == "ownership_violation"))));
 }
 
 /// A lane that sends what the test scripted for each hour and keeps what came back.
@@ -1252,28 +1932,49 @@ impl Lane for Script {
     fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
         true
     }
-    fn decide(&mut self, p: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+    fn decide(
+        &mut self,
+        p: &Picture,
+        _: &dyn Memory,
+        _: &Value,
+        out: &[Outcome],
+        _: &[Assumption],
+    ) -> Decision {
         self.seen.lock().unwrap().extend(out.iter().cloned());
         let mut orders = self.at.remove(&p.hour).unwrap_or_default();
         if let Some(f) = self.every {
             orders.push(f(p.hour));
         }
-        Decision { orders, ..Default::default() }
+        Decision {
+            orders,
+            ..Default::default()
+        }
     }
 }
 
 /// The war bed's group order: Army 20 and Army 14 join Army Group 1, decided again every hour by
 /// the units lane under a new id and the same cause.
 fn bed_group(hour: GameHour) -> Order {
-    let mut o = Order::new("units", format!("u:{hour}:1cdffe32a45d0f53"), "hoi4_army_group_create",
-        json!({"armies": ["Army 20", "Army 14"], "group": "Army Group 1"}));
+    let mut o = Order::new(
+        "units",
+        format!("u:{hour}:1cdffe32a45d0f53"),
+        "hoi4_army_group_create",
+        json!({"armies": ["Army 20", "Army 14"], "group": "Army Group 1"}),
+    );
     o.objects = vec!["army:Army 20".into(), "army:Army 14".into()];
-    o.cause = "Army 20, Army 14 without a field marshal joins Army Group 1 (room under its limit)".into();
+    o.cause =
+        "Army 20, Army 14 without a field marshal joins Army Group 1 (room under its limit)".into();
     o
 }
 
 /// A core with a poster the test answers by hand: (core, batches posted, the answer sender).
-fn posted_core(lane: Script) -> (Core, std::sync::mpsc::Receiver<PostBatch>, std::sync::mpsc::Sender<PostAnswer>) {
+fn posted_core(
+    lane: Script,
+) -> (
+    Core,
+    std::sync::mpsc::Receiver<PostBatch>,
+    std::sync::mpsc::Sender<PostAnswer>,
+) {
     let (tx, batches) = std::sync::mpsc::channel::<PostBatch>();
     let (answer, rx) = std::sync::mpsc::channel::<PostAnswer>();
     let mut core = Core::new("run-1828p99406-1", None);
@@ -1285,7 +1986,12 @@ fn posted_core(lane: Script) -> (Core, std::sync::mpsc::Receiver<PostBatch>, std
 }
 
 fn batch_ids(b: &PostBatch) -> Vec<String> {
-    b.args["orders"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap().to_string()).collect()
+    b.args["orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap().to_string())
+        .collect()
 }
 
 /// THE SEND PATH OF A LIVE 1939 WAR BED: one post of 14.8 s held the poster from 60791052 to
@@ -1295,43 +2001,79 @@ fn batch_ids(b: &PostBatch) -> Vec<String> {
 /// the outbox, not pending (no rule refuses the next hour's copy, which replaces it), and goes in
 /// the batch of the hour the poster is free.
 #[test]
-fn war_bed_a_unit_order_decided_behind_a_slow_post_waits_in_the_outbox_and_goes_when_the_poster_is_free() {
+fn war_bed_a_unit_order_decided_behind_a_slow_post_waits_in_the_outbox_and_goes_when_the_poster_is_free(
+) {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut first = bed_group(60791052);
     first.id = "u:60791052:7551fb1cb7755f7b".into();
     first.objects = vec!["army:Army 1".into()];
     first.cause = "3 armies without a field marshal".into();
-    let lane = Script { name: "units", at: BTreeMap::from([(60791052, vec![first])]), every: None, seen: seen.clone() };
+    let lane = Script {
+        name: "units",
+        at: BTreeMap::from([(60791052, vec![first])]),
+        every: None,
+        seen: seen.clone(),
+    };
     let (mut core, batches, answer) = posted_core(lane);
     let plan = json!({"speed": {"max": 5}, "executor": {"core": true}});
     let s = server(vec![]);
     s.at(60791052, 4, json!({"research": {}}));
     let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
     assert_eq!((rep.posted, rep.in_flight), (1, 1));
-    assert_eq!(batch_ids(&batches.try_recv().unwrap()), ["u:60791052:7551fb1cb7755f7b"]);
+    assert_eq!(
+        batch_ids(&batches.try_recv().unwrap()),
+        ["u:60791052:7551fb1cb7755f7b"]
+    );
     // from 60791113 the lane decides the group order every hour; the poster still holds the post
     let core_lane = |core: &mut Core| {
         let i = core.lanes.iter().position(|l| l.name() == "units").unwrap();
         core.lanes.remove(i);
-        core.add_lane(Box::new(Script { name: "units", at: BTreeMap::new(), every: Some(bed_group), seen: seen.clone() }));
+        core.add_lane(Box::new(Script {
+            name: "units",
+            at: BTreeMap::new(),
+            every: Some(bed_group),
+            seen: seen.clone(),
+        }));
     };
     core_lane(&mut core);
     for (n, h) in [60791113, 60791114, 60791116].into_iter().enumerate() {
         s.at(h, 4, json!({"research": {}}));
         let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
-        assert_eq!(rep.refused, 0, "no rule holds a decision that never left the core");
-        assert_eq!((rep.posted, rep.outbox, rep.superseded), (0, 1, usize::from(n > 0)));
-        assert!(batches.try_recv().is_err(), "nothing posted while the poster holds a batch");
+        assert_eq!(
+            rep.refused, 0,
+            "no rule holds a decision that never left the core"
+        );
+        assert_eq!(
+            (rep.posted, rep.outbox, rep.superseded),
+            (0, 1, usize::from(n > 0))
+        );
+        assert!(
+            batches.try_recv().is_err(),
+            "nothing posted while the poster holds a batch"
+        );
     }
     assert!(seen.lock().unwrap().iter().any(|o| o.id == "u:60791113:1cdffe32a45d0f53"
         && matches!(&o.result, Result_::Deferred(w) if w.starts_with("superseded by u:60791114"))));
     // the post of 14.8 s ends: the next hour's decision goes at once
-    answer.send(PostAnswer { ids: vec!["u:60791052:7551fb1cb7755f7b".into()], hour: 60791052,
-        answer: Ok(json!({"results": [{"id": "u:60791052:7551fb1cb7755f7b", "result": "pending"}]})), ms: 14_810.0, stale: vec![], lags: vec![] }).unwrap();
+    answer
+        .send(PostAnswer {
+            ids: vec!["u:60791052:7551fb1cb7755f7b".into()],
+            hour: 60791052,
+            answer: Ok(
+                json!({"results": [{"id": "u:60791052:7551fb1cb7755f7b", "result": "pending"}]}),
+            ),
+            ms: 14_810.0,
+            stale: vec![],
+            lags: vec![],
+        })
+        .unwrap();
     s.at(60791117, 4, json!({"research": {}}));
     let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
     assert_eq!((rep.posted, rep.outbox, rep.refused), (1, 0, 0));
-    assert_eq!(batch_ids(&batches.try_recv().unwrap()), ["u:60791117:1cdffe32a45d0f53"]);
+    assert_eq!(
+        batch_ids(&batches.try_recv().unwrap()),
+        ["u:60791117:1cdffe32a45d0f53"]
+    );
 }
 
 /// An order waiting in the outbox longer than its kind's tolerance (a unit order: 6 game hours)
@@ -1341,8 +2083,16 @@ fn war_bed_a_unit_order_decided_behind_a_slow_post_waits_in_the_outbox_and_goes_
 fn an_outbox_order_older_than_its_tolerance_is_cut_and_its_cause_is_free() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let busy = Order::new("units", "x", "hoi4_army_group_create", json!({}));
-    let lane = Script { name: "units", at: BTreeMap::from([(100, vec![busy]), (101, vec![bed_group(101)]), (109, vec![bed_group(109)])]),
-        every: None, seen: seen.clone() };
+    let lane = Script {
+        name: "units",
+        at: BTreeMap::from([
+            (100, vec![busy]),
+            (101, vec![bed_group(101)]),
+            (109, vec![bed_group(109)]),
+        ]),
+        every: None,
+        seen: seen.clone(),
+    };
     let (mut core, batches, _answer) = posted_core(lane);
     let plan = json!({"speed": {"max": 5}, "executor": {"core": true}});
     let s = server(vec![]);
@@ -1353,13 +2103,21 @@ fn an_outbox_order_older_than_its_tolerance_is_cut_and_its_cause_is_free() {
         cut += rep.stale_cut;
         assert_eq!(rep.refused, 0, "hour {h}");
         if h == 108 {
-            assert_eq!((rep.stale_cut, rep.outbox), (1, 0), "7 game hours old at 108: cut");
+            assert_eq!(
+                (rep.stale_cut, rep.outbox),
+                (1, 0),
+                "7 game hours old at 108: cut"
+            );
         }
     }
     assert_eq!(cut, 1);
     assert_eq!(batch_ids(&batches.try_recv().unwrap()), ["x"]);
-    assert!(seen.lock().unwrap().iter().any(|o| o.id == "u:101:1cdffe32a45d0f53"
-        && matches!(&o.result, Result_::Deferred(w) if w == "stale_at_post:101:108")));
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|o| o.id == "u:101:1cdffe32a45d0f53"
+            && matches!(&o.result, Result_::Deferred(w) if w == "stale_at_post:101:108")));
     assert_eq!(core.outbox.len(), 1, "the new decision waits");
 }
 
@@ -1372,16 +2130,24 @@ fn a_starved_lane_goes_before_a_flooding_lane_of_higher_value() {
         o.value = value;
         o
     };
-    let mut q: Vec<(Order, GameHour)> = (0..8).map(|i| (mk("air", &format!("a{i}"), 5.0), 100)).collect();
+    let mut q: Vec<(Order, GameHour)> = (0..8)
+        .map(|i| (mk("air", &format!("a{i}"), 5.0), 100))
+        .collect();
     q.push((mk("units", "u1", 1.0), 99));
     q.push((mk("research", "r1", 9.0), 100));
     let fresh = BTreeMap::from([("air", 100), ("units", 99)]);
     let (b, rest) = pick_batch(q.clone(), 100, &fresh, Some(4));
-    assert_eq!(b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(), ["r1", "a0", "a1", "a2"]);
+    assert_eq!(
+        b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(),
+        ["r1", "a0", "a1", "a2"]
+    );
     assert_eq!(rest.len(), 6);
     let starved = BTreeMap::from([("air", 100), ("units", 100 - STARVE_HOURS)]);
     let (b, _) = pick_batch(q, 100, &starved, Some(4));
-    assert_eq!(b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(), ["u1", "r1", "a0", "a1"]);
+    assert_eq!(
+        b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(),
+        ["u1", "r1", "a0", "a1"]
+    );
     // the cap: what the poster runs in POST_SPAN_HOURS of wall, never under POST_CAP_MIN
     assert_eq!(post_cap(Some(83.0), 60.0), Some(8));
     assert_eq!(post_cap(Some(10.0), 60.0), Some(POST_CAP_MIN));
@@ -1394,12 +2160,17 @@ fn a_starved_lane_goes_before_a_flooding_lane_of_higher_value() {
 /// stable and distinct; the answer's row maps back to the order.
 #[test]
 fn a_long_order_id_goes_on_the_wire_short_and_its_answer_maps_back() {
-    let long = crate::exec_core::request_id("air:hoi4_air_rebase::763:EJG 2 EKD 'Edelweiß',JG 1 'Oesau',JG 2 'Richthofen',JG 3 'Udet'");
+    let long = crate::exec_core::request_id(
+        "air:hoi4_air_rebase::763:EJG 2 EKD 'Edelweiß',JG 1 'Oesau',JG 2 'Richthofen',JG 3 'Udet'",
+    );
     assert!(long.len() > WIRE_ID_MAX);
     let w = wire_id(&long);
     assert!(w.len() <= WIRE_ID_MAX && w == wire_id(&long) && w != wire_id(&format!("{long}x")));
     assert!(format!("run-1828p99406-1:60791055:{w}").len() <= 96);
-    assert_eq!(wire_id("u:60791052:7551fb1cb7755f7b"), "u:60791052:7551fb1cb7755f7b");
+    assert_eq!(
+        wire_id("u:60791052:7551fb1cb7755f7b"),
+        "u:60791052:7551fb1cb7755f7b"
+    );
     let mut c = Core::new("t", None);
     let mut o = Order::new("air", long.clone(), "hoi4_air_rebase", json!({}));
     o.objects = vec!["wing:JG 1 'Oesau'".into()];
@@ -1407,7 +2178,9 @@ fn a_long_order_id_goes_on_the_wire_short_and_its_answer_maps_back() {
     let ans = json!({"results": [{"id": w, "result": "applied"}]});
     assert!(c.take_batch(vec![o], 100, &ans, &mut rep).is_empty());
     assert_eq!((rep.receipts, rep.missing.len()), (1, 0));
-    assert!(c.outcomes["air"].iter().any(|x| x.id == long && x.result == Result_::Applied));
+    assert!(c.outcomes["air"]
+        .iter()
+        .any(|x| x.id == long && x.result == Result_::Applied));
 }
 
 /// SPEED BY WHAT THE CORE KEEPS UP WITH, replayed on a live war bed's rows (hour, game hours the row
@@ -1417,26 +2190,66 @@ fn a_long_order_id_goes_on_the_wire_short_and_its_answer_maps_back() {
 /// once the next speed's predicted hours a row fit.
 #[test]
 fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_with_slack() {
-    let rows: [(GameHour, GameHour, f64); 22] = [(60791180,1,573.),(60791186,6,1070.),(60791204,18,499.),(60791209,5,267.),(60791212,3,704.),(60791223,11,626.),(60791228,5,468.),(60791231,3,545.),(60791237,6,367.),(60791244,7,249.),(60791249,5,257.),(60791254,5,260.),(60791256,2,153.),(60791257,1,344.),(60791262,5,247.),(60791266,4,277.),(60791271,5,363.),(60791277,6,211.),(60791279,2,676.),(60791285,6,344.),(60791289,4,508.),(60791298,9,671.)];
+    let rows: [(GameHour, GameHour, f64); 22] = [
+        (60791180, 1, 573.),
+        (60791186, 6, 1070.),
+        (60791204, 18, 499.),
+        (60791209, 5, 267.),
+        (60791212, 3, 704.),
+        (60791223, 11, 626.),
+        (60791228, 5, 468.),
+        (60791231, 3, 545.),
+        (60791237, 6, 367.),
+        (60791244, 7, 249.),
+        (60791249, 5, 257.),
+        (60791254, 5, 260.),
+        (60791256, 2, 153.),
+        (60791257, 1, 344.),
+        (60791262, 5, 247.),
+        (60791266, 4, 277.),
+        (60791271, 5, 363.),
+        (60791277, 6, 211.),
+        (60791279, 2, 676.),
+        (60791285, 6, 344.),
+        (60791289, 4, 508.),
+        (60791298, 9, 671.),
+    ];
     let mut p = SpeedPolicy::default();
     let t0 = Instant::now();
     // the bed's top speed: 2.0 s a game day
     p.observe(60791100, Some(4), false, t0);
-    p.observe(60791124, Some(4), false, t0 + std::time::Duration::from_millis(2_000));
+    p.observe(
+        60791124,
+        Some(4),
+        false,
+        t0 + std::time::Duration::from_millis(2_000),
+    );
     let mut avg = 1.0;
     let mut choices = Vec::new();
     for (h, adv, ms) in rows {
         avg = 0.7 * avg + 0.3 * adv as f64;
         p.cycle(ms);
-        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: adv, hours_a_row: avg, hours_allowed: 0.0, queue_age: 0, queue_tolerance: 6, stale_cut: 0,
-            post_age: if h < 60791212 { h - 60791052 } else { 0 } };
+        let k = KeepUp {
+            cycle_ms: p.cycle_ms,
+            advanced: adv,
+            hours_a_row: avg,
+            hours_allowed: 0.0,
+            queue_age: 0,
+            queue_tolerance: 6,
+            stale_cut: 0,
+            post_age: if h < 60791212 { h - 60791052 } else { 0 },
+        };
         if let Some(c) = p.keep_up(h, Some(4), false, &k) {
             choices.push((h, c));
         }
     }
     assert!(!choices.is_empty());
     let (h, first) = &choices[0];
-    assert_eq!((first["from"].clone(), first["to"].clone()), (json!(5), json!(4)), "{first}");
+    assert_eq!(
+        (first["from"].clone(), first["to"].clone()),
+        (json!(5), json!(4)),
+        "{first}"
+    );
     assert!(*h <= 60791223, "a window of rows behind: {h}");
     assert!(first["why"].as_str().unwrap().contains("behind"));
     assert!(p.held.unwrap() < 4, "{:?}", p.held);
@@ -1446,13 +2259,24 @@ fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_wit
     // slack: every hour seen, a light core; the next speed measured at 83 ms: back to the top
     let held = p.held.unwrap();
     p.observe(60791400, Some(held), false, t0);
-    p.observe(60791424, Some(held), false, t0 + std::time::Duration::from_millis(4_000));
+    p.observe(
+        60791424,
+        Some(held),
+        false,
+        t0 + std::time::Duration::from_millis(4_000),
+    );
     for _ in 0..30 {
         p.cycle(40.0);
     }
     let mut up = None;
     for h in 60791430..60791500 {
-        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: 1, hours_a_row: 1.0, queue_tolerance: 6, ..Default::default() };
+        let k = KeepUp {
+            cycle_ms: p.cycle_ms,
+            advanced: 1,
+            hours_a_row: 1.0,
+            queue_tolerance: 6,
+            ..Default::default()
+        };
         if let Some(c) = p.keep_up(h, Some(p.held.unwrap()), false, &k) {
             up = Some((h, c));
             break;
@@ -1462,7 +2286,9 @@ fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_wit
     assert_eq!(c["to"].as_u64(), Some(u64::from(held) + 2), "{c}");
     assert!(h - 60791430 >= SLACK_HOURS);
     // paused: no judgement at all
-    assert!(p.keep_up(60791600, Some(4), true, &KeepUp::default()).is_none());
+    assert!(p
+        .keep_up(60791600, Some(4), true, &KeepUp::default())
+        .is_none());
 }
 
 /// ONE SLOW ROW IS NO TREND, cut from the q81 France bed (MXW-GER40-france, 1.20.2, 1940.05.01):
@@ -1474,34 +2300,126 @@ fn war_bed_the_speed_held_steps_down_while_the_core_falls_behind_and_back_up_wit
 /// speed held never leaves the two fastest speeds on these rows.
 #[test]
 fn france_bed_one_slow_picture_or_post_never_drags_the_speed_down() {
-    let rows: &[(GameHour, GameHour, f64, GameHour, usize)] = &[(60797287,6,321.,0,0),(60797291,4,230.,0,0),(60797294,3,238.,3,0),(60797298,4,150.,7,0),(60797299,1,122.,8,0),(60797300,1,125.,9,0),(60797301,1,143.,10,0),(60797302,1,99.,11,0),(60797303,1,120.,12,0),(60797304,1,167.,10,1),(60797305,1,2025.,11,0),(60797314,9,984.,0,7),(60797318,4,195.,0,0),(60797319,1,182.,1,0),(60797320,1,166.,2,0),(60797321,1,354.,3,0),(60797322,1,146.,0,0),(60797323,1,159.,0,0),(60797324,1,97.,0,0),(60797325,1,92.,0,0),(60797326,1,49.,0,0),(60797327,1,168.,0,0),(60797328,1,163.,0,0),(60797329,1,139.,0,0),(60797330,1,186.,0,0),(60797331,1,150.,0,0),(60797332,1,115.,0,0),(60797353,1,292.,0,0),(60797354,1,173.,0,0),(60797355,1,96.,0,0),(60797356,1,111.,1,0),(60797357,1,70.,2,0),(60797358,1,80.,3,0),(60797359,1,113.,4,0),(60797360,1,134.,5,0),(60797361,1,122.,6,0),(60797362,1,293.,4,2),(60797363,1,70.,5,0),(60797364,1,108.,0,0),(60797365,1,243.,0,0),(60797371,1,489.,0,0),(60797378,1,463.,0,0),(60797380,2,281.,0,0),(60797395,1,449.,0,0),(60797399,4,603.,0,0),(60797404,5,542.,0,0),(60797408,4,259.,0,0),(60797410,2,351.,0,0),(60797413,3,333.,0,0),(60797414,1,299.,0,0),(60797416,2,385.,0,0),(60797417,1,139.,0,0),(60797418,1,314.,0,0),(60797419,1,196.,0,0),(60797450,1,126.,1,0),(60797451,1,93.,2,0),(60797452,1,196.,3,0),(60797453,1,187.,4,0),(60797454,1,89.,5,0),(60797455,1,83.,6,0),(60797456,1,59.,0,1),(60797457,1,187.,0,0)];
+    let rows: &[(GameHour, GameHour, f64, GameHour, usize)] = &[
+        (60797287, 6, 321., 0, 0),
+        (60797291, 4, 230., 0, 0),
+        (60797294, 3, 238., 3, 0),
+        (60797298, 4, 150., 7, 0),
+        (60797299, 1, 122., 8, 0),
+        (60797300, 1, 125., 9, 0),
+        (60797301, 1, 143., 10, 0),
+        (60797302, 1, 99., 11, 0),
+        (60797303, 1, 120., 12, 0),
+        (60797304, 1, 167., 10, 1),
+        (60797305, 1, 2025., 11, 0),
+        (60797314, 9, 984., 0, 7),
+        (60797318, 4, 195., 0, 0),
+        (60797319, 1, 182., 1, 0),
+        (60797320, 1, 166., 2, 0),
+        (60797321, 1, 354., 3, 0),
+        (60797322, 1, 146., 0, 0),
+        (60797323, 1, 159., 0, 0),
+        (60797324, 1, 97., 0, 0),
+        (60797325, 1, 92., 0, 0),
+        (60797326, 1, 49., 0, 0),
+        (60797327, 1, 168., 0, 0),
+        (60797328, 1, 163., 0, 0),
+        (60797329, 1, 139., 0, 0),
+        (60797330, 1, 186., 0, 0),
+        (60797331, 1, 150., 0, 0),
+        (60797332, 1, 115., 0, 0),
+        (60797353, 1, 292., 0, 0),
+        (60797354, 1, 173., 0, 0),
+        (60797355, 1, 96., 0, 0),
+        (60797356, 1, 111., 1, 0),
+        (60797357, 1, 70., 2, 0),
+        (60797358, 1, 80., 3, 0),
+        (60797359, 1, 113., 4, 0),
+        (60797360, 1, 134., 5, 0),
+        (60797361, 1, 122., 6, 0),
+        (60797362, 1, 293., 4, 2),
+        (60797363, 1, 70., 5, 0),
+        (60797364, 1, 108., 0, 0),
+        (60797365, 1, 243., 0, 0),
+        (60797371, 1, 489., 0, 0),
+        (60797378, 1, 463., 0, 0),
+        (60797380, 2, 281., 0, 0),
+        (60797395, 1, 449., 0, 0),
+        (60797399, 4, 603., 0, 0),
+        (60797404, 5, 542., 0, 0),
+        (60797408, 4, 259., 0, 0),
+        (60797410, 2, 351., 0, 0),
+        (60797413, 3, 333., 0, 0),
+        (60797414, 1, 299., 0, 0),
+        (60797416, 2, 385., 0, 0),
+        (60797417, 1, 139., 0, 0),
+        (60797418, 1, 314., 0, 0),
+        (60797419, 1, 196., 0, 0),
+        (60797450, 1, 126., 1, 0),
+        (60797451, 1, 93., 2, 0),
+        (60797452, 1, 196., 3, 0),
+        (60797453, 1, 187., 4, 0),
+        (60797454, 1, 89., 5, 0),
+        (60797455, 1, 83., 6, 0),
+        (60797456, 1, 59., 0, 1),
+        (60797457, 1, 187., 0, 0),
+    ];
     let mut p = SpeedPolicy::default();
     let t0 = Instant::now();
     for (s, ms) in [(4u8, 80u64), (3, 147), (2, 200), (1, 300), (0, 1900)] {
         p.observe(1000, Some(s), false, t0);
-        p.observe(1010, Some(s), false, t0 + std::time::Duration::from_millis(10 * ms));
+        p.observe(
+            1010,
+            Some(s),
+            false,
+            t0 + std::time::Duration::from_millis(10 * ms),
+        );
     }
     let mut lowest = 4;
     for &(h, adv, ms, wait, stale) in rows {
         p.cycle(ms);
         // a war bed: army orders decided every hour (tolerance 6: a row may cover 3 hours)
-        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: adv, hours_a_row: adv as f64, hours_allowed: 3.0, queue_age: wait,
-            queue_tolerance: 6, stale_cut: stale, post_age: 0 };
+        let k = KeepUp {
+            cycle_ms: p.cycle_ms,
+            advanced: adv,
+            hours_a_row: adv as f64,
+            hours_allowed: 3.0,
+            queue_age: wait,
+            queue_tolerance: 6,
+            stale_cut: stale,
+            post_age: 0,
+        };
         let held = p.held.unwrap_or(4);
         if let Some(c) = p.keep_up(h, Some(held), false, &k) {
             assert!(c["why"].as_str().is_some_and(|w| !w.is_empty()), "{c}");
         }
         lowest = lowest.min(p.held.unwrap());
     }
-    assert!(lowest >= 3, "the speed held fell to {} on single slow rows", lowest + 1);
+    assert!(
+        lowest >= 3,
+        "the speed held fell to {} on single slow rows",
+        lowest + 1
+    );
     // a trend is still a trend: rows covering 5 game hours, row after row, step it down
     let mut q = SpeedPolicy::default();
     q.observe(1000, Some(4), false, t0);
-    q.observe(1010, Some(4), false, t0 + std::time::Duration::from_millis(800));
+    q.observe(
+        1010,
+        Some(4),
+        false,
+        t0 + std::time::Duration::from_millis(800),
+    );
     let mut down = None;
     for h in 0..KEEP_UP_WINDOW as GameHour {
         q.cycle(240.0);
-        let k = KeepUp { cycle_ms: q.cycle_ms, advanced: 5, hours_a_row: 5.0, hours_allowed: 3.0, queue_tolerance: 6, ..Default::default() };
+        let k = KeepUp {
+            cycle_ms: q.cycle_ms,
+            advanced: 5,
+            hours_a_row: 5.0,
+            hours_allowed: 3.0,
+            queue_tolerance: 6,
+            ..Default::default()
+        };
         down = down.or(q.keep_up(60797000 + 3 * h, Some(4), false, &k));
     }
     assert_eq!(down.expect("a step down")["to"], json!(4));
@@ -1515,12 +2433,23 @@ fn a_light_core_at_the_slowest_speed_steps_up_after_the_slack_hours() {
     let mut p = SpeedPolicy::default();
     let t0 = Instant::now();
     p.observe(1000, Some(0), false, t0);
-    p.observe(1010, Some(0), false, t0 + std::time::Duration::from_millis(19_000));
+    p.observe(
+        1010,
+        Some(0),
+        false,
+        t0 + std::time::Duration::from_millis(19_000),
+    );
     p.held = Some(0);
     let mut up = None;
     for h in 0..(SLACK_HOURS + CHANGE_DWELL_HOURS + 2) {
         p.cycle(150.0);
-        let k = KeepUp { cycle_ms: p.cycle_ms, advanced: 1, hours_a_row: 1.0, queue_tolerance: 6, ..Default::default() };
+        let k = KeepUp {
+            cycle_ms: p.cycle_ms,
+            advanced: 1,
+            hours_a_row: 1.0,
+            queue_tolerance: 6,
+            ..Default::default()
+        };
         up = up.or(p.keep_up(60797000 + h, Some(0), false, &k));
     }
     assert_eq!(up.expect("a step up")["to"], json!(2));
@@ -1536,7 +2465,11 @@ fn the_hours_a_row_may_cover_follow_the_kinds_decided_within_a_day() {
     assert_eq!(hours_allowed(&kinds, 1000), 12.0);
     kinds.insert("army", 980);
     assert_eq!(hours_allowed(&kinds, 1000), 3.0);
-    assert_eq!(hours_allowed(&kinds, 980 + DAY), 12.0, "the army order is a day old");
+    assert_eq!(
+        hours_allowed(&kinds, 980 + DAY),
+        12.0,
+        "the army order is a day old"
+    );
 }
 
 /// A lane that keeps every outcome it is handed (shared with the test).
@@ -1551,9 +2484,21 @@ impl Lane for Seen {
     fn due(&self, _: &Picture, _: &dyn Memory) -> bool {
         true
     }
-    fn decide(&mut self, _: &Picture, _: &dyn Memory, _: &Value, out: &[Outcome], _: &[Assumption]) -> Decision {
+    fn decide(
+        &mut self,
+        _: &Picture,
+        _: &dyn Memory,
+        _: &Value,
+        out: &[Outcome],
+        _: &[Assumption],
+    ) -> Decision {
         self.0.lock().unwrap().extend(out.iter().cloned());
-        Decision { orders: Vec::new(), writes: Vec::new(), requests: Vec::new(), records: Vec::new() }
+        Decision {
+            orders: Vec::new(),
+            writes: Vec::new(),
+            requests: Vec::new(),
+            records: Vec::new(),
+        }
     }
 }
 
@@ -1564,22 +2509,41 @@ impl Lane for Seen {
 #[test]
 fn a_deferred_or_late_verdict_reaches_its_lane_once() {
     const ID: &str = "u:60791521:cacdbbf9b722ade7";
-    let diverged = || json!({"research": {"slots": [{"tech": null}]},
+    let diverged = || {
+        json!({"research": {"slots": [{"tech": null}]},
         "orders": {"verdicts": [{"id": ID, "result": "diverged", "code": "action_diverged", "tool": "hoi4_probe_order"}],
-                   "deferred_looks": []}});
+                   "deferred_looks": []}})
+    };
     let run = |deferred: bool| {
         let s = server(vec![]);
         let mut core = Core::new("t", None);
-        let mut o = Order::new("probe", ID, "hoi4_probe_order", json!({"army": "Army 21", "pend": true}));
+        let mut o = Order::new(
+            "probe",
+            ID,
+            "hoi4_probe_order",
+            json!({"army": "Army 21", "pend": true}),
+        );
         o.cause = "computed:POL:offensive:97".into();
-        core.add_lane(Box::new(Probe { order: Some(o), seen: vec![], request: None }));
-        s.at(60791521, 4, json!({"research": {"slots": [{"tech": null}]}}));
+        core.add_lane(Box::new(Probe {
+            order: Some(o),
+            seen: vec![],
+            request: None,
+        }));
+        s.at(
+            60791521,
+            4,
+            json!({"research": {"slots": [{"tech": null}]}}),
+        );
         core.hour(&s, &json!({}), "L").unwrap();
         assert_eq!(core.pending(), 1, "posted, in flight");
         core.lanes.clear();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         core.add_lane(Box::new(Seen(seen.clone())));
-        let looks = if deferred { json!([{"request_id": format!("c10b-a-1200p48691-1:60791521:{ID}"), "tool": "hoi4_army_offensive", "since_hour": 60791522}]) } else { json!([]) };
+        let looks = if deferred {
+            json!([{"request_id": format!("c10b-a-1200p48691-1:60791521:{ID}"), "tool": "hoi4_army_offensive", "since_hour": 60791522}])
+        } else {
+            json!([])
+        };
         let mut last = None;
         for h in 60791522..60791537 {
             s.at(h, 4, json!({"research": {"slots": [{"tech": null}]}, "orders": {"verdicts": [], "deferred_looks": looks}}));
@@ -1591,7 +2555,13 @@ fn a_deferred_or_late_verdict_reaches_its_lane_once() {
         // handed over once more by mistake: never applied twice
         s.at(60791538, 4, diverged());
         core.hour(&s, &json!({}), "L").unwrap();
-        let got: Vec<Result_> = seen.lock().unwrap().iter().filter(|x| x.id == ID).map(|x| x.result.clone()).collect();
+        let got: Vec<Result_> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| x.id == ID)
+            .map(|x| x.result.clone())
+            .collect();
         (before, rep, got, core.pending())
     };
     // listed as deferred: never closed unanswered, the verdict judges it
@@ -1600,10 +2570,22 @@ fn a_deferred_or_late_verdict_reaches_its_lane_once() {
     assert!(before.deferred_kept > 0);
     assert_eq!(pending, 0);
     assert_eq!(rep.late_verdicts, 0);
-    assert_eq!(got.iter().filter(|r| matches!(r, Result_::Diverged(c) if c == "action_diverged")).count(), 1, "{got:?}");
+    assert_eq!(
+        got.iter()
+            .filter(|r| matches!(r, Result_::Diverged(c) if c == "action_diverged"))
+            .count(),
+        1,
+        "{got:?}"
+    );
     // not listed: closed unanswered, then the late verdict is applied once and counted
     let (before, rep, got, _) = run(false);
     assert_eq!(before.unanswered_total, 1);
     assert_eq!(rep.late_verdicts, 1);
-    assert_eq!(got.iter().filter(|r| matches!(r, Result_::Diverged(c) if c == "action_diverged")).count(), 1, "{got:?}");
+    assert_eq!(
+        got.iter()
+            .filter(|r| matches!(r, Result_::Diverged(c) if c == "action_diverged"))
+            .count(),
+        1,
+        "{got:?}"
+    );
 }

@@ -374,10 +374,26 @@ mod tests {
 
 /// The script keys of a technology that are not what it grants.
 const TECH_META: &[&str] = &[
-    "path", "research_cost", "start_year", "folder", "ai_will_do", "categories", "dependencies",
-    "xor", "allow", "allow_branch", "show_equipment_icon", "sub_technologies", "doctrine",
-    "desc", "show_effect_as_desc", "is_special_project_tech", "special_project_specialization",
-    "ai_research_weights", "on_research_complete", "on_research_complete_limit",
+    "path",
+    "research_cost",
+    "start_year",
+    "folder",
+    "ai_will_do",
+    "categories",
+    "dependencies",
+    "xor",
+    "allow",
+    "allow_branch",
+    "show_equipment_icon",
+    "sub_technologies",
+    "doctrine",
+    "desc",
+    "show_effect_as_desc",
+    "is_special_project_tech",
+    "special_project_specialization",
+    "ai_research_weights",
+    "on_research_complete",
+    "on_research_complete_limit",
 ];
 
 /// What a technology grants and costs, from its script (pure; the read's `details`):
@@ -466,7 +482,11 @@ pub fn toward(
         for p in prereqs.get(&t).into_iter().flatten() {
             todo.push_back(p.clone());
         }
-        for d in metas.get(&t).map(|m| m.dependencies.clone()).unwrap_or_default() {
+        for d in metas
+            .get(&t)
+            .map(|m| m.dependencies.clone())
+            .unwrap_or_default()
+        {
             todo.push_back(d);
         }
     }
@@ -488,15 +508,30 @@ mod detail_tests {
         );
         let t = &e[0].val.block()[0];
         let d = detail_of(t.val.block());
-        assert_eq!(d["effects"]["production_factory_max_efficiency_factor"], 0.1);
+        assert_eq!(
+            d["effects"]["production_factory_max_efficiency_factor"],
+            0.1
+        );
         assert_eq!(d["effects"]["infantry.soft_attack"], 0.05);
-        assert!(d["effects"].get("research_cost").is_none() && d["effects"].get("ai_will_do.factor").is_none());
-        assert_eq!(d["enables"], serde_json::json!(["eq_a", "eq_b", "radar_station"]));
+        assert!(
+            d["effects"].get("research_cost").is_none()
+                && d["effects"].get("ai_will_do.factor").is_none()
+        );
+        assert_eq!(
+            d["enables"],
+            serde_json::json!(["eq_a", "eq_b", "radar_station"])
+        );
         assert_eq!(d["research_cost"], 1.5);
         assert_eq!(d["categories"], serde_json::json!(["industry"]));
-        let prereqs: HashMap<String, Vec<String>> =
-            [("t3".to_string(), vec!["t2".to_string()]), ("t2".to_string(), vec!["t1".to_string()])].into();
+        let prereqs: HashMap<String, Vec<String>> = [
+            ("t3".to_string(), vec!["t2".to_string()]),
+            ("t2".to_string(), vec!["t1".to_string()]),
+        ]
+        .into();
         let done: HashSet<String> = ["t1".to_string()].into();
-        assert_eq!(toward(&prereqs, &HashMap::new(), &done, "t3"), vec!["t3", "t2"]);
+        assert_eq!(
+            toward(&prereqs, &HashMap::new(), &done, "t3"),
+            vec!["t3", "t2"]
+        );
     }
 }

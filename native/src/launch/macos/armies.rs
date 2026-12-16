@@ -471,7 +471,9 @@ pub(super) fn army_changes(
 
 /// division id -> army (orders group pointer or 0). Inside a batch, read once for the batch.
 fn membership(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
-    crate::image::batch_kept(&format!("armies.membership:{image:x}"), || membership_walk(r, image))
+    crate::image::batch_kept(&format!("armies.membership:{image:x}"), || {
+        membership_walk(r, image)
+    })
 }
 fn membership_walk(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
     let u = ui(r)?;
@@ -1635,12 +1637,26 @@ pub(super) fn plan_assign(
 /// As `plan_assign`, for a named army that stands elsewhere when the order goes by command (the
 /// in-process transfer moves the state's unassigned divisions into any own army; no selection on
 /// the map): the divisions join that army up to its room, never a new army.
-pub(super) fn plan_assign_remote(view: &Value, state: i32, target: &str, cap: usize) -> Result<AssignPlan> {
+pub(super) fn plan_assign_remote(
+    view: &Value,
+    state: i32,
+    target: &str,
+    cap: usize,
+) -> Result<AssignPlan> {
     match plan_assign(view, state, Some(target), cap) {
         Err(e) if e.code == "target_not_in_state" => {
-            let army = view["armies"].as_array().into_iter().flatten().find(|a| a["army"].as_str() == Some(target));
+            let army = view["armies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|a| a["army"].as_str() == Some(target));
             let total = army
-                .and_then(|a| a["division_count"].as_u64().map(|n| n as usize).or_else(|| a["divisions"].as_array().map(Vec::len)))
+                .and_then(|a| {
+                    a["division_count"]
+                        .as_u64()
+                        .map(|n| n as usize)
+                        .or_else(|| a["divisions"].as_array().map(Vec::len))
+                })
                 .unwrap_or(0);
             let unassigned = view["unassigned_by_state"]
                 .as_array()
@@ -1651,12 +1667,19 @@ pub(super) fn plan_assign_remote(view: &Value, state: i32, target: &str, cap: us
                 .sum::<u64>() as usize;
             let room = cap.saturating_sub(total);
             if room == 0 {
-                return Err(Error::new("army_full", format!("{target} already holds {total} divisions (cap {cap}). Nothing was sent.")));
+                return Err(Error::new(
+                    "army_full",
+                    format!(
+                        "{target} already holds {total} divisions (cap {cap}). Nothing was sent."
+                    ),
+                ));
             }
             let take = unassigned.min(room);
             Ok(AssignPlan {
                 state,
-                mode: AssignMode::Absorb { army: target.to_string() },
+                mode: AssignMode::Absorb {
+                    army: target.to_string(),
+                },
                 unassigned,
                 take,
                 overflow: unassigned - take,
@@ -3594,7 +3617,10 @@ pub(super) type GroupRoots = (Vec<i64>, Vec<(i64, Value)>);
 
 /// (pure) the offensive under root `root` that already reaches one of `want` and holds divisions.
 pub(super) fn root_standing(plan: &Value, root: i64, want: &[i32]) -> Option<Value> {
-    let row = plan.as_array()?.iter().find(|r| r["id"].as_i64() == Some(root))?;
+    let row = plan
+        .as_array()?
+        .iter()
+        .find(|r| r["id"].as_i64() == Some(root))?;
     group_offensive_standing(&json!([row]), want)
 }
 
@@ -3617,7 +3643,11 @@ pub(super) fn root_verdicts(
             .collect()
     };
     let old = ids(before);
-    let row_of = |root: i64| after.as_array().and_then(|a| a.iter().find(|r| r["id"].as_i64() == Some(root)));
+    let row_of = |root: i64| {
+        after
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["id"].as_i64() == Some(root)))
+    };
     let mut out = Vec::new();
     for (root, s) in standing {
         let mut v = s.clone();
@@ -3628,7 +3658,8 @@ pub(super) fn root_verdicts(
     for (root, post) in posts {
         let divisions_on_root = row_of(*root).and_then(|r| r["divisions"].as_i64());
         match post {
-            Err((code, reason)) => out.push(json!({"front": root, "verdict": "refused", "code": code,
+            Err((code, reason)) => out
+                .push(json!({"front": root, "verdict": "refused", "code": code,
                 "reason": reason, "divisions_on_root": divisions_on_root})),
             Ok(reply) => {
                 let new: Vec<&Value> = row_of(*root)
@@ -3637,10 +3668,14 @@ pub(super) fn root_verdicts(
                     .flatten()
                     .filter(|o| o["id"].as_i64().is_some_and(|i| !old.contains(&i)))
                     .collect();
-                let held = new.iter().find(|o| o["divisions"].as_i64().unwrap_or(0) > 0);
+                let held = new
+                    .iter()
+                    .find(|o| o["divisions"].as_i64().unwrap_or(0) > 0);
                 let mut v = match (held, new.first()) {
-                    (Some(o), _) => json!({"front": root, "offensive": o["id"], "divisions": o["divisions"],
-                        "target_states": o["target"]["states"], "verdict": "attached"}),
+                    (Some(o), _) => {
+                        json!({"front": root, "offensive": o["id"], "divisions": o["divisions"],
+                        "target_states": o["target"]["states"], "verdict": "attached"})
+                    }
                     (None, Some(o)) => json!({"front": root, "offensive": o["id"], "divisions": 0,
                         "target_states": o["target"]["states"], "verdict": "no_divisions",
                         "reason": "the game made the offensive but handed it no divisions"}),
@@ -3660,8 +3695,15 @@ pub(super) fn root_verdicts(
 /// NewFront draws an arrow by its own path search from the root's front to the target and makes nothing when there is
 /// no way to go (1.20.2 0x100945f30: no candidate front with a path -> the new orders are destroyed). An ended
 /// offensive's objective re-sent to its root made nothing 24 times in a row.
-pub(super) fn root_objective_on_front(plan: &Value, root: i64, line: &[i32]) -> Option<(String, String)> {
-    let row = plan.as_array()?.iter().find(|r| r["id"].as_i64() == Some(root))?;
+pub(super) fn root_objective_on_front(
+    plan: &Value,
+    root: i64,
+    line: &[i32],
+) -> Option<(String, String)> {
+    let row = plan
+        .as_array()?
+        .iter()
+        .find(|r| r["id"].as_i64() == Some(root))?;
     let on: Vec<i32> = row["line"]["ids"]
         .as_array()?
         .iter()
@@ -3709,7 +3751,10 @@ pub(super) fn root_contact(
     controller: &dyn Fn(i32) -> Option<String>,
     player: &str,
 ) -> Value {
-    let Some(row) = plan.as_array().and_then(|a| a.iter().find(|r| r["id"].as_i64() == Some(root))) else {
+    let Some(row) = plan
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"].as_i64() == Some(root)))
+    else {
         return Value::Null;
     };
     let line: Vec<i32> = row["line"]["ids"]
@@ -5252,7 +5297,9 @@ pub(super) fn front_reason(
 /// widget that may be hidden while the plan runs: a look never depends on the bar).
 pub(super) fn orders_executing(r: &Reader<'_>, image: u64, army: &str) -> Result<bool> {
     let group = group_named(r, image, army)?;
-    Ok(attack_orders_executing(&orders::group_orders(r, image, group)?))
+    Ok(attack_orders_executing(&orders::group_orders(
+        r, image, group,
+    )?))
 }
 
 pub(super) fn executing(r: &Reader<'_>, image: u64, army: &str) -> Result<bool> {
@@ -7301,7 +7348,11 @@ mod tests {
     fn a_fallback_line_from_states_is_the_chain_of_their_provinces_across_the_army_side() {
         // a 3x3 grid of provinces (ids 1..9, row by row, 10 apart); the army stands south of it, so the stroke runs
         // west to east and the line is a connected chain from the west column to the east column
-        let pos = |p: i32| (1..=9).contains(&p).then(|| (((p - 1) % 3) as f64 * 10.0, ((p - 1) / 3) as f64 * 10.0));
+        let pos = |p: i32| {
+            (1..=9)
+                .contains(&p)
+                .then(|| (((p - 1) % 3) as f64 * 10.0, ((p - 1) / 3) as f64 * 10.0))
+        };
         let adj = |p: i32| {
             let (x, y) = ((p - 1) % 3, (p - 1) / 3);
             let mut out = Vec::new();
@@ -7325,7 +7376,10 @@ mod tests {
         }
         // provinces of other states are never on the line; a gap in the chain gives no line (the mouse path stays)
         let split = [1, 3, 4, 6];
-        assert_eq!(super::fallback_province_line(&split, &pos, &adj, &[(10.0, 60.0)]), None);
+        assert_eq!(
+            super::fallback_province_line(&split, &pos, &adj, &[(10.0, 60.0)]),
+            None
+        );
         assert_eq!(super::fallback_province_line(&[5], &pos, &adj, &[]), None);
     }
 
@@ -7342,10 +7396,17 @@ mod tests {
             {"id": 9, "kind": "area_defense", "divisions": 5, "offensives": null}]);
         assert_eq!(group_roots(&before), vec![(1, 3), (2, 30), (3, 13), (4, 2)]);
         let empty_root = json!([{"id": 5, "kind": "front", "divisions": 0, "offensives": null}]);
-        assert!(group_roots(&empty_root).is_empty(), "a root without divisions draws nothing");
+        assert!(
+            group_roots(&empty_root).is_empty(),
+            "a root without divisions draws nothing"
+        );
         assert_eq!(root_standing(&before, 3, &[10]).unwrap()["offensive"], 7);
         assert_eq!(root_standing(&before, 2, &[10]), None);
-        assert_eq!(root_standing(&before, 3, &[11]), None, "another objective is no standing offensive");
+        assert_eq!(
+            root_standing(&before, 3, &[11]),
+            None,
+            "another objective is no standing offensive"
+        );
         let after = json!([
             {"id": 1, "kind": "front", "divisions": 3, "offensives": [
                 {"id": 8, "divisions": 3, "target": {"states": [10]}}]},
@@ -7359,28 +7420,55 @@ mod tests {
             (1, Ok(json!({"line_source": ls}))),
             (2, Ok(json!({"line_source": ls}))),
             (4, Ok(json!({"line_source": ls}))),
-            (5, Err(("group_front_divided".to_string(), "draw the group's own undivided front first".to_string()))),
+            (
+                5,
+                Err((
+                    "group_front_divided".to_string(),
+                    "draw the group's own undivided front first".to_string(),
+                )),
+            ),
         ];
         let standing = vec![(3, root_standing(&before, 3, &[10]).unwrap())];
         let v = root_verdicts(&before, &after, &posts, &standing);
-        let by: BTreeMap<i64, &Value> = v.iter().map(|r| (r["front"].as_i64().unwrap(), r)).collect();
+        let by: BTreeMap<i64, &Value> = v
+            .iter()
+            .map(|r| (r["front"].as_i64().unwrap(), r))
+            .collect();
         assert_eq!(v.len(), 5, "every root is named, none skipped");
         assert_eq!(by[&3]["verdict"], "already_attached");
-        assert_eq!((by[&1]["verdict"].clone(), by[&1]["offensive"].clone(), by[&1]["divisions"].clone()), (json!("attached"), json!(8), json!(3)));
+        assert_eq!(
+            (
+                by[&1]["verdict"].clone(),
+                by[&1]["offensive"].clone(),
+                by[&1]["divisions"].clone()
+            ),
+            (json!("attached"), json!(8), json!(3))
+        );
         assert_eq!(by[&1]["target_states"], json!([10]));
         assert_eq!(by[&1]["line_source"], ls);
         assert_eq!(by[&2]["verdict"], "no_divisions");
         assert_eq!(by[&4]["verdict"], "no_order");
-        assert_eq!((by[&5]["verdict"].clone(), by[&5]["code"].clone()), (json!("refused"), json!("group_front_divided")));
+        assert_eq!(
+            (by[&5]["verdict"].clone(), by[&5]["code"].clone()),
+            (json!("refused"), json!("group_front_divided"))
+        );
         // execute per root
         let ex = roots_executing(&before);
         assert_eq!(ex.len(), 4, "area defence is no root front");
-        assert_eq!((ex[2]["front"].clone(), ex[2]["executing"].clone(), ex[2]["offensives"][0]["executing"].clone()), (json!(3), json!(true), json!(true)));
+        assert_eq!(
+            (
+                ex[2]["front"].clone(),
+                ex[2]["executing"].clone(),
+                ex[2]["offensives"][0]["executing"].clone()
+            ),
+            (json!(3), json!(true), json!(true))
+        );
         assert_eq!(ex[0]["executing"], json!(false));
     }
 
     #[test]
-    fn a_root_standing_on_its_objective_is_refused_before_posting_and_a_root_given_nothing_names_its_contact() {
+    fn a_root_standing_on_its_objective_is_refused_before_posting_and_a_root_given_nothing_names_its_contact(
+    ) {
         // recorded plan read after a group offensive reached its objective (lines as read; divisions trimmed): the
         // objective 3544 is on roots 2 and 3's own lines; roots 1 and 4 are one-province fronts the game never drew
         // an offensive from in any form
@@ -7396,17 +7484,39 @@ mod tests {
         assert_eq!(root_objective_on_front(&plan, 1, &[3544]), None);
         assert_eq!(root_line(&plan, 4), vec![3384]);
         // contact: a one-province root whose neighbours we all control touches no other country
-        let nb = |p: i32| match p { 3384 => vec![1, 2], 3583 => vec![3, 4], _ => vec![] };
+        let nb = |p: i32| match p {
+            3384 => vec![1, 2],
+            3583 => vec![3, 4],
+            _ => vec![],
+        };
         let ctl = |p: i32| Some(if p == 4 { "BBB" } else { "AAA" }.to_string());
         let c4 = root_contact(&plan, 4, &nb, &ctl, "AAA");
-        assert_eq!((c4["line_provinces"].clone(), c4["touching_other_controller"].clone()), (json!(1), json!(0)));
+        assert_eq!(
+            (
+                c4["line_provinces"].clone(),
+                c4["touching_other_controller"].clone()
+            ),
+            (json!(1), json!(0))
+        );
         let c1 = root_contact(&plan, 1, &nb, &ctl, "AAA");
-        assert_eq!((c1["touching_other_controller"].clone(), c1["other_controllers"].clone()), (json!(1), json!(["BBB"])));
-        let mut roots = vec![json!({"front": 4, "verdict": "no_order"}), json!({"front": 2, "verdict": "attached"})];
+        assert_eq!(
+            (
+                c1["touching_other_controller"].clone(),
+                c1["other_controllers"].clone()
+            ),
+            (json!(1), json!(["BBB"]))
+        );
+        let mut roots = vec![
+            json!({"front": 4, "verdict": "no_order"}),
+            json!({"front": 2, "verdict": "attached"}),
+        ];
         let contacts: BTreeMap<i64, Value> = [(4, c4.clone()), (2, c1)].into_iter().collect();
         with_contact(&mut roots, &contacts);
         assert_eq!(roots[0]["contact"], c4);
-        assert!(roots[1].get("contact").is_none(), "only a root the game gave nothing carries contact");
+        assert!(
+            roots[1].get("contact").is_none(),
+            "only a root the game gave nothing carries contact"
+        );
     }
 
     #[test]
@@ -7573,8 +7683,15 @@ mod tests {
         // an offensive already standing toward the asked state (with divisions) is not sent again
         let plan = json!([{"id": 7, "offensives": [{"id": 10, "divisions": 74, "target": {"states": [28, 29]}}]},
                           {"id": 8, "offensives": [{"id": 11, "divisions": 0, "target": {"states": [72]}}]}]);
-        assert_eq!(group_offensive_standing(&plan, &[28]), Some(json!({"offensive": 10, "front": 7, "divisions": 74, "states": [28, 29]})));
-        assert_eq!(group_offensive_standing(&plan, &[72]), None, "an arrow without divisions is no attached offensive");
+        assert_eq!(
+            group_offensive_standing(&plan, &[28]),
+            Some(json!({"offensive": 10, "front": 7, "divisions": 74, "states": [28, 29]}))
+        );
+        assert_eq!(
+            group_offensive_standing(&plan, &[72]),
+            None,
+            "an arrow without divisions is no attached offensive"
+        );
         assert_eq!(group_offensive_standing(&plan, &[5]), None);
         assert_eq!(group_offensive_standing(&json!(null), &[28]), None);
         // w25g: the group front emptied Armee Pommern's front and removed Armee Mitte's area defence

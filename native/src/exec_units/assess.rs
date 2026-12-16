@@ -33,13 +33,20 @@ pub struct EnemyRead {
 }
 
 /// Per-enemy reads from the wars body (`wars.wars[]`) and `hoi4_war_stats {}` (relations).
-pub fn enemy_reads(wars: Option<&Value>, stats: Option<&Value>, me: &str, tags: &[String]) -> Vec<EnemyRead> {
-    let rows = wars.and_then(|w| w["wars"]["wars"].as_array().cloned()).unwrap_or_default();
+pub fn enemy_reads(
+    wars: Option<&Value>,
+    stats: Option<&Value>,
+    me: &str,
+    tags: &[String],
+) -> Vec<EnemyRead> {
+    let rows = wars
+        .and_then(|w| w["wars"]["wars"].as_array().cloned())
+        .unwrap_or_default();
     tags.iter()
         .map(|tag| {
-            let row = rows
-                .iter()
-                .find(|w| w["enemy"]["tag"].as_str().or_else(|| w["enemy"].as_str()) == Some(tag.as_str()));
+            let row = rows.iter().find(|w| {
+                w["enemy"]["tag"].as_str().or_else(|| w["enemy"].as_str()) == Some(tag.as_str())
+            });
             let pct = |v: &Value| v.as_f64().map(|x| if x > 1.0 { x / 100.0 } else { x });
             let losses = |who: &str| -> Option<f64> {
                 let v: Vec<f64> = stats
@@ -48,7 +55,12 @@ pub fn enemy_reads(wars: Option<&Value>, stats: Option<&Value>, me: &str, tags: 
                     .flatten()
                     .flat_map(|w| w["relations"].as_array().into_iter().flatten())
                     .filter(|r| {
-                        let ts: Vec<&str> = r["countries"].as_array().into_iter().flatten().filter_map(|c| c["tag"].as_str()).collect();
+                        let ts: Vec<&str> = r["countries"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|c| c["tag"].as_str())
+                            .collect();
                         ts.contains(&me) && ts.contains(&tag.as_str())
                     })
                     .flat_map(|r| r["countries"].as_array().into_iter().flatten())
@@ -81,7 +93,11 @@ pub struct AssessParams {
 
 impl Default for AssessParams {
     fn default() -> Self {
-        AssessParams { casualty_ratio_max: 2.0, min_losses: 1000.0, deadline_days: 60 }
+        AssessParams {
+            casualty_ratio_max: 2.0,
+            min_losses: 1000.0,
+            deadline_days: 60,
+        }
     }
 }
 
@@ -125,7 +141,11 @@ impl Assessment {
 }
 
 /// War value for these enemies (war_value.py's components that the picture carries).
-pub fn war_value(w: &World, reads: &[EnemyRead], base: &BTreeMap<String, (f64, f64)>) -> (Option<f64>, Value) {
+pub fn war_value(
+    w: &World,
+    reads: &[EnemyRead],
+    base: &BTreeMap<String, (f64, f64)>,
+) -> (Option<f64>, Value) {
     let mut comp: BTreeMap<&str, f64> = BTreeMap::new();
     let tags: Vec<&str> = reads.iter().map(|r| r.tag.as_str()).collect();
     // ground: enemy states we control over the enemy's states seen, minus own states they hold
@@ -145,9 +165,26 @@ pub fn war_value(w: &World, reads: &[EnemyRead], base: &BTreeMap<String, (f64, f
         }
     }
     if owned > 0.0 {
-        comp.insert("ground", taken / owned - if own_total > 0.0 { lost / own_total } else { 0.0 });
+        comp.insert(
+            "ground",
+            taken / owned
+                - if own_total > 0.0 {
+                    lost / own_total
+                } else {
+                    0.0
+                },
+        );
     }
-    let sur: Vec<f64> = reads.iter().filter_map(|r| if r.capitulated { Some(1.0) } else { r.surrender }).collect();
+    let sur: Vec<f64> = reads
+        .iter()
+        .filter_map(|r| {
+            if r.capitulated {
+                Some(1.0)
+            } else {
+                r.surrender
+            }
+        })
+        .collect();
     if !sur.is_empty() {
         comp.insert("surrender", sur.iter().sum::<f64>() / sur.len() as f64);
     }
@@ -176,7 +213,10 @@ pub fn war_value(w: &World, reads: &[EnemyRead], base: &BTreeMap<String, (f64, f
     if o + e > 0.0 {
         comp.insert("losses", (e - o) / (e + o));
     }
-    if !comp.contains_key("ground") && !comp.contains_key("surrender") && !comp.contains_key("losses") {
+    if !comp.contains_key("ground")
+        && !comp.contains_key("surrender")
+        && !comp.contains_key("losses")
+    {
         return (None, json!({"missing": "ground, surrender and losses"}));
     }
     let v = comp.values().sum::<f64>() / comp.len() as f64;
@@ -194,21 +234,47 @@ pub fn check(
 ) -> Assessment {
     let now = w.hour;
     if mem.start != Some(start) {
-        *mem = AssessMemory { start: Some(start), ..Default::default() };
+        *mem = AssessMemory {
+            start: Some(start),
+            ..Default::default()
+        };
         for r in reads {
-            mem.base.insert(r.tag.clone(), (r.cas_own.unwrap_or(0.0), r.cas_enemy.unwrap_or(0.0)));
+            mem.base.insert(
+                r.tag.clone(),
+                (r.cas_own.unwrap_or(0.0), r.cas_enemy.unwrap_or(0.0)),
+            );
         }
     }
     for r in reads {
-        mem.base.entry(r.tag.clone()).or_insert((r.cas_own.unwrap_or(0.0), r.cas_enemy.unwrap_or(0.0)));
+        mem.base
+            .entry(r.tag.clone())
+            .or_insert((r.cas_own.unwrap_or(0.0), r.cas_enemy.unwrap_or(0.0)));
     }
     mem.last_check = Some(now);
-    let prog: Vec<f64> = reads.iter().map(|r| if r.capitulated { 1.0 } else { r.surrender.unwrap_or(0.0) }).collect();
-    let progress = if prog.is_empty() { 0.0 } else { prog.iter().sum::<f64>() / prog.len() as f64 };
+    let prog: Vec<f64> = reads
+        .iter()
+        .map(|r| {
+            if r.capitulated {
+                1.0
+            } else {
+                r.surrender.unwrap_or(0.0)
+            }
+        })
+        .collect();
+    let progress = if prog.is_empty() {
+        0.0
+    } else {
+        prog.iter().sum::<f64>() / prog.len() as f64
+    };
     let taken = w
         .states
         .values()
-        .filter(|s| s.owner.as_deref().is_some_and(|o| reads.iter().any(|r| r.tag == o)) && w.is_own(s.id))
+        .filter(|s| {
+            s.owner
+                .as_deref()
+                .is_some_and(|o| reads.iter().any(|r| r.tag == o))
+                && w.is_own(s.id)
+        })
         .count();
     if progress > mem.progress + 1e-6 || taken > mem.own_states_taken {
         mem.last_gain = Some(now);
@@ -233,11 +299,18 @@ pub fn check(
     let no_gain = mem.last_gain.is_none_or(|g| now - g >= DAY);
     let mut reasons = Vec::new();
     if lag > 0.0 && lag > left && no_gain {
-        reasons.push(format!("behind the schedule by {:.1} days with {:.1} days left", lag / DAY as f64, left.max(0.0) / DAY as f64));
+        reasons.push(format!(
+            "behind the schedule by {:.1} days with {:.1} days left",
+            lag / DAY as f64,
+            left.max(0.0) / DAY as f64
+        ));
     }
     if let Some(x) = exchange.filter(|x| *x > p.casualty_ratio_max) {
         if no_gain {
-            reasons.push(format!("losing {x:.2} own per enemy casualty, above {:.2}", p.casualty_ratio_max));
+            reasons.push(format!(
+                "losing {x:.2} own per enemy casualty, above {:.2}",
+                p.casualty_ratio_max
+            ));
         }
     }
     if let Some(v) = value.filter(|v| *v < 0.0) {
@@ -252,7 +325,11 @@ pub fn check(
     } else {
         Verdict::OnTrack
     };
-    mem.failing_run = if verdict == Verdict::Failing { mem.failing_run + 1 } else { 0 };
+    mem.failing_run = if verdict == Verdict::Failing {
+        mem.failing_run + 1
+    } else {
+        0
+    };
     mem.value_prev = value;
     Assessment {
         verdict,
@@ -273,7 +350,13 @@ mod tests {
     use crate::exec_units::synth;
 
     fn reads(sur: f64, own: f64, enemy: f64) -> Vec<EnemyRead> {
-        vec![EnemyRead { tag: "E".into(), capitulated: false, surrender: Some(sur), cas_own: Some(own), cas_enemy: Some(enemy) }]
+        vec![EnemyRead {
+            tag: "E".into(),
+            capitulated: false,
+            surrender: Some(sur),
+            cas_own: Some(own),
+            cas_enemy: Some(enemy),
+        }]
     }
 
     #[test]
@@ -281,9 +364,23 @@ mod tests {
         let mut w = synth::line(3, 72, 2.0);
         let mut m = AssessMemory::default();
         w.hour = 0;
-        check(&w, &reads(0.0, 0.0, 0.0), 0, 30 * DAY, &AssessParams::default(), &mut m);
+        check(
+            &w,
+            &reads(0.0, 0.0, 0.0),
+            0,
+            30 * DAY,
+            &AssessParams::default(),
+            &mut m,
+        );
         w.hour = 10 * DAY;
-        let a = check(&w, &reads(0.4, 5000.0, 9000.0), 0, 30 * DAY, &AssessParams::default(), &mut m);
+        let a = check(
+            &w,
+            &reads(0.4, 5000.0, 9000.0),
+            0,
+            30 * DAY,
+            &AssessParams::default(),
+            &mut m,
+        );
         assert_eq!(a.verdict, Verdict::OnTrack, "{}", a.evidence);
         assert!(!a.abort());
     }
@@ -322,7 +419,8 @@ mod tests {
 
     #[test]
     fn war_stats_relations_give_losses_per_enemy() {
-        let wars = json!({"wars": {"wars": [{"enemy": {"tag": "E"}, "enemy_surrender_progress": 25.0}]}});
+        let wars =
+            json!({"wars": {"wars": [{"enemy": {"tag": "E"}, "enemy_surrender_progress": 25.0}]}});
         let stats = json!({"wars": [{"relations": [{"countries": [{"tag": "P", "casualties": 100.0}, {"tag": "E", "casualties": 300.0}]}]}]});
         let r = enemy_reads(Some(&wars), Some(&stats), "P", &["E".to_string()]);
         assert_eq!(r[0].surrender, Some(0.25));

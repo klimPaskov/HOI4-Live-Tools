@@ -81,7 +81,11 @@ impl Ctx {
     pub(crate) fn with_states(mut self, rows: &[Value]) -> Ctx {
         if !rows.is_empty() {
             self.states = Some(rows.len() as f64);
-            self.free_slots = Some(rows.iter().filter_map(|r| r["slots"]["free"].as_f64()).sum());
+            self.free_slots = Some(
+                rows.iter()
+                    .filter_map(|r| r["slots"]["free"].as_f64())
+                    .sum(),
+            );
         }
         self
     }
@@ -370,15 +374,13 @@ fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
                     remove_idea(&i.key, ideas, item);
                 }
             }
-            ("swap_ideas", Val::Block(b)) => {
-                match (b.text("remove_idea"), b.text("add_idea")) {
-                    (Some(old), Some(new)) => {
-                        remove_idea(old, ideas, item);
-                        add_idea(new, b.number("days"), ideas, item);
-                    }
-                    _ => item.unread.push("swap_ideas".to_string()),
+            ("swap_ideas", Val::Block(b)) => match (b.text("remove_idea"), b.text("add_idea")) {
+                (Some(old), Some(new)) => {
+                    remove_idea(old, ideas, item);
+                    add_idea(new, b.number("days"), ideas, item);
                 }
-            }
+                _ => item.unread.push("swap_ideas".to_string()),
+            },
             // a dynamic modifier (common/dynamic_modifiers) held for its days, else while set;
             // a modifier whose value is a variable reads as no number and stays named
             ("add_dynamic_modifier", Val::Block(b)) => {
@@ -424,7 +426,16 @@ fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
                     part.modifiers = part
                         .modifiers
                         .into_iter()
-                        .map(|(m, v)| (if m.starts_with("state:") { m } else { format!("state:{m}") }, v * n))
+                        .map(|(m, v)| {
+                            (
+                                if m.starts_with("state:") {
+                                    m
+                                } else {
+                                    format!("state:{m}")
+                                },
+                                v * n,
+                            )
+                        })
                         .collect();
                     item.parts.push(part);
                 }
@@ -447,15 +458,29 @@ fn effects_at(block: &[Entry], lk: &Lookup, item: &mut Item, depth: usize) {
                 effects_at(b, lk, item, depth)
             }
             // a scripted effect: its body counts (to a bounded depth)
-            (k, Val::Scalar(s)) if s == "yes" && lk.scripted.contains_key(k) && depth < SCRIPTED_DEPTH => {
+            (k, Val::Scalar(s))
+                if s == "yes" && lk.scripted.contains_key(k) && depth < SCRIPTED_DEPTH =>
+            {
                 effects_at(lk.scripted[k], lk, item, depth + 1)
             }
             // a variable a dynamic modifier reads: the modifier moves while it is held
-            ("add_to_variable" | "subtract_from_variable", Val::Block(b)) if b.iter().any(|v| lk.vars.contains_key(&v.key)) => {
-                let sign = if key == "subtract_from_variable" { -1.0 } else { 1.0 };
+            ("add_to_variable" | "subtract_from_variable", Val::Block(b))
+                if b.iter().any(|v| lk.vars.contains_key(&v.key)) =>
+            {
+                let sign = if key == "subtract_from_variable" {
+                    -1.0
+                } else {
+                    1.0
+                };
                 for v in b {
-                    if let (Some(m), Some(x)) = (lk.vars.get(&v.key), v.val.scalar().and_then(|s| s.trim().parse::<f64>().ok())) {
-                        item.parts.push(Part { modifiers: BTreeMap::from([(m.clone(), sign * x)]), days: None });
+                    if let (Some(m), Some(x)) = (
+                        lk.vars.get(&v.key),
+                        v.val.scalar().and_then(|s| s.trim().parse::<f64>().ok()),
+                    ) {
+                        item.parts.push(Part {
+                            modifiers: BTreeMap::from([(m.clone(), sign * x)]),
+                            days: None,
+                        });
                     }
                 }
             }
@@ -596,8 +621,13 @@ pub(crate) fn catalog_of(
         for m in d.val.block() {
             if let Some(s) = m.val.scalar() {
                 let s = s.trim();
-                if s.parse::<f64>().is_err() && !NOT_MODIFIERS.contains(&m.key.as_str()) && !["icon", "enable", "remove_trigger", "attacker_modifier"].contains(&m.key.as_str())
-                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && s.contains('_') {
+                if s.parse::<f64>().is_err()
+                    && !NOT_MODIFIERS.contains(&m.key.as_str())
+                    && !["icon", "enable", "remove_trigger", "attacker_modifier"]
+                        .contains(&m.key.as_str())
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && s.contains('_')
+                {
                     vars.entry(s.to_string()).or_insert_with(|| m.key.clone());
                 }
             }
@@ -607,13 +637,23 @@ pub(crate) fn catalog_of(
     for e in events.iter().filter(|e| e.key.ends_with("_event")) {
         let b = e.val.block();
         if let Some(id) = b.text("id") {
-            ev.insert(id.to_string(), b.iter().filter(|o| o.key == "option").map(|o| o.val.block()).collect());
+            ev.insert(
+                id.to_string(),
+                b.iter()
+                    .filter(|o| o.key == "option")
+                    .map(|o| o.val.block())
+                    .collect(),
+            );
         }
     }
     let lk = Lookup {
         events: ev,
         ideas: &effect_mods,
-        scripted: scripted.iter().filter(|e| !e.val.block().is_empty()).map(|e| (e.key.as_str(), e.val.block())).collect(),
+        scripted: scripted
+            .iter()
+            .filter(|e| !e.val.block().is_empty())
+            .map(|e| (e.key.as_str(), e.val.block()))
+            .collect(),
         vars,
     };
     let trait_mods = traits_of(traits);
@@ -721,7 +761,11 @@ pub(crate) fn item_json(item: &Item) -> Value {
         "unread": item.unread,
     });
     if !item.choices.is_empty() {
-        v["choices"] = json!(item.choices.iter().map(|alts| alts.iter().map(item_json).collect::<Vec<_>>()).collect::<Vec<_>>());
+        v["choices"] = json!(item
+            .choices
+            .iter()
+            .map(|alts| alts.iter().map(item_json).collect::<Vec<_>>())
+            .collect::<Vec<_>>());
     }
     v
 }
@@ -830,7 +874,10 @@ pub(crate) fn value(
             // a state modifier is the country one in that state (state_production_speed_* is
             // production_speed_* where it is held)
             let w = weight(key, ctx, plan).or_else(|| {
-                (share < 1.0).then(|| key.strip_prefix("state_")).flatten().and_then(|c| weight(c, ctx, plan))
+                (share < 1.0)
+                    .then(|| key.strip_prefix("state_"))
+                    .flatten()
+                    .and_then(|c| weight(c, ctx, plan))
             });
             match w {
                 Some(w) => {
@@ -948,7 +995,15 @@ mod tests {
 
     fn cat() -> Catalog {
         let p = crate::script::parse;
-        catalog_of(&p(DECISIONS), &p(IDEAS), &p(CHARS), &p(TRAITS), &[], &[], &[])
+        catalog_of(
+            &p(DECISIONS),
+            &p(IDEAS),
+            &p(CHARS),
+            &p(TRAITS),
+            &[],
+            &[],
+            &[],
+        )
     }
 
     #[test]
@@ -984,7 +1039,8 @@ mod tests {
     /// numbers are read; a state-scoped factor and the slots stay named, never guessed).
     #[test]
     fn occupied_factories_are_a_cost_and_dynamic_modifiers_are_read() {
-        let dec = crate::script::parse(r#"
+        let dec = crate::script::parse(
+            r#"
         cat = {
             dev_north = {
                 cost = 50
@@ -998,14 +1054,17 @@ mod tests {
                     }
                 }
             }
-        }"#);
-        let dynamic = crate::script::parse(r#"
+        }"#,
+        );
+        let dynamic = crate::script::parse(
+            r#"
         labour_drive = {
             enable = { always = yes }
             icon = GFX_x
             remove_trigger = { always = no }
             state_production_speed_buildings_factor = 0.1
-        }"#);
+        }"#,
+        );
         let c = catalog_of(&dec, &[], &[], &[], &dynamic, &[], &[]);
         let item = &c.items["dev_north"];
         let json = item_json(item);
@@ -1014,25 +1073,49 @@ mod tests {
         let (v, terms, unvalued) = value(&json, &ctx(), &json!({})).unwrap();
         // without the own states read: 3 factories for 30 days only (-3 x 30/365), the rest named
         assert!((v + 3.0 * 30.0 / 365.0).abs() < 1e-9, "{v} {terms:?}");
-        assert!(unvalued.iter().any(|u| u.starts_with("state:state_production_speed_buildings_factor") && u.contains("not read")), "{unvalued:?}");
-        assert!(unvalued.iter().any(|u| u.starts_with("state_shared_slots")), "{unvalued:?}");
+        assert!(
+            unvalued.iter().any(
+                |u| u.starts_with("state:state_production_speed_buildings_factor")
+                    && u.contains("not read")
+            ),
+            "{unvalued:?}"
+        );
+        assert!(
+            unvalued.iter().any(|u| u.starts_with("state_shared_slots")),
+            "{unvalued:?}"
+        );
         // 20 own states with 1 free slot in all: the year's construction (35 x 5 x 365 / 10800 =
         // 5.9 factories) needs the two slots (half a year after building); the speed counts for
         // 2 of 20 states: 0.9 x 35 x 0.2 / 20 for the year
-        let rows: Vec<Value> = (0..20).map(|i| json!({"state_id": i, "slots": {"free": if i == 0 { 1 } else { 0 }}})).collect();
+        let rows: Vec<Value> = (0..20)
+            .map(|i| json!({"state_id": i, "slots": {"free": if i == 0 { 1 } else { 0 }}}))
+            .collect();
         let c2 = ctx().with_states(&rows);
         let (v, terms, unvalued) = value(&json, &c2, &json!({})).unwrap();
         let want = -3.0 * 30.0 / 365.0 + 2.0 * (185.0 / 365.0) + 0.9 * 35.0 * 0.2 / 20.0;
         assert!((v - want).abs() < 1e-9, "{v} {want} {terms:?}");
         assert!(unvalued.is_empty(), "{unvalued:?}");
         // slots to spare: an extra slot is worth nothing, and it is priced (not unvalued)
-        let rows: Vec<Value> = (0..20).map(|i| json!({"state_id": i, "slots": {"free": 3}})).collect();
+        let rows: Vec<Value> = (0..20)
+            .map(|i| json!({"state_id": i, "slots": {"free": 3}}))
+            .collect();
         let (v, _, unvalued) = value(&json, &ctx().with_states(&rows), &json!({})).unwrap();
-        assert!((v - (-3.0 * 30.0 / 365.0 + 0.9 * 35.0 * 0.2 / 20.0)).abs() < 1e-9, "{v}");
+        assert!(
+            (v - (-3.0 * 30.0 / 365.0 + 0.9 * 35.0 * 0.2 / 20.0)).abs() < 1e-9,
+            "{v}"
+        );
         assert!(unvalued.is_empty(), "{unvalued:?}");
         let names = named(&json);
-        assert!(names.iter().any(|n| n.starts_with("civilian_factory_use 3") && n.ends_with("for 30 days")), "{names:?}");
-        assert!(names.iter().any(|n| n.contains("for 545 days")), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .any(|n| n.starts_with("civilian_factory_use 3") && n.ends_with("for 30 days")),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n.contains("for 545 days")),
+            "{names:?}"
+        );
     }
 
     /// Diagnostic over an installed game (HOI4_GAME_DIR): the effect kinds that keep decisions
@@ -1040,7 +1123,9 @@ mod tests {
     #[test]
     #[ignore]
     fn unpriced_effect_kinds_of_an_installed_game() {
-        let Ok(dir) = std::env::var("HOI4_GAME_DIR") else { return };
+        let Ok(dir) = std::env::var("HOI4_GAME_DIR") else {
+            return;
+        };
         let c = load(Path::new(&dir));
         let mut count: BTreeMap<String, usize> = BTreeMap::new();
         let mut unpriced = 0;
@@ -1050,12 +1135,18 @@ mod tests {
             }
             unpriced += 1;
             for u in &item.unread {
-                *count.entry(u.split_whitespace().next().unwrap_or("").to_string()).or_default() += 1;
+                *count
+                    .entry(u.split_whitespace().next().unwrap_or("").to_string())
+                    .or_default() += 1;
             }
         }
         let mut v: Vec<_> = count.into_iter().collect();
         v.sort_by_key(|a| std::cmp::Reverse(a.1));
-        eprintln!("[unpriced] {unpriced} of {} items; kinds: {:?}", c.items.len(), &v[..v.len().min(40)]);
+        eprintln!(
+            "[unpriced] {unpriced} of {} items; kinds: {:?}",
+            c.items.len(),
+            &v[..v.len().min(40)]
+        );
         if let Ok(keys) = std::env::var("HOI4_SHOW") {
             for k in keys.split(',') {
                 if let Some(i) = c.items.get(k) {
@@ -1069,16 +1160,22 @@ mod tests {
     /// own effects and the best by value counts (the AI's weights are no guide).
     #[test]
     fn an_events_options_are_followed_and_the_best_by_value_counts() {
-        let dec = crate::script::parse(r#"
-        cat = { d_ev = { cost = 25 complete_effect = { country_event = { id = ns.7 days = 3 } subtract_from_variable = { cg_var = 0.05 } } } }"#);
-        let dynamic = crate::script::parse(r#"m = { enable = { always = yes } consumer_goods_factor = cg_var }"#);
-        let events = crate::script::parse(r#"
+        let dec = crate::script::parse(
+            r#"
+        cat = { d_ev = { cost = 25 complete_effect = { country_event = { id = ns.7 days = 3 } subtract_from_variable = { cg_var = 0.05 } } } }"#,
+        );
+        let dynamic = crate::script::parse(
+            r#"m = { enable = { always = yes } consumer_goods_factor = cg_var }"#,
+        );
+        let events = crate::script::parse(
+            r#"
         add_namespace = ns
         country_event = {
             id = ns.7
             option = { name = a ai_chance = { factor = 100 } add_political_power = 50 }
             option = { name = b add_building_construction = { type = arms_factory level = 2 instant_build = yes } }
-        }"#);
+        }"#,
+        );
         let c = catalog_of(&dec, &[], &[], &[], &dynamic, &[], &events);
         let item = &c.items["d_ev"];
         assert!(item.unread.is_empty(), "{item:?}");
@@ -1094,16 +1191,20 @@ mod tests {
     /// and an addition, a temporary variable is the script's arithmetic and no effect.
     #[test]
     fn removed_and_swapped_ideas_are_priced_and_temporary_variables_are_no_effects() {
-        let dec = crate::script::parse(r#"
+        let dec = crate::script::parse(
+            r#"
         cat = {
             d_swap = { cost = 25 complete_effect = { swap_ideas = { remove_idea = bad add_idea = good } } }
             d_rm = { cost = 25 complete_effect = { set_temp_variable = { t = 0.1 } multiply_temp_variable = { t = 2 } remove_ideas = bad } }
-        }"#);
-        let ideas = crate::script::parse(r#"
+        }"#,
+        );
+        let ideas = crate::script::parse(
+            r#"
         ideas = { country = {
             bad = { modifier = { consumer_goods_factor = 0.1 } }
             good = { modifier = { production_speed_buildings_factor = 0.05 } }
-        } }"#);
+        } }"#,
+        );
         let c = catalog_of(&dec, &ideas, &[], &[], &[], &[], &[]);
         let rm = &c.items["d_rm"];
         assert!(rm.unread.is_empty(), "{rm:?}");
@@ -1112,7 +1213,10 @@ mod tests {
         let sw = &c.items["d_swap"];
         assert!(sw.unread.is_empty(), "{sw:?}");
         let (v_sw, _, _) = value(&item_json(sw), &ctx(), &json!({})).unwrap();
-        assert!(v_sw > v_rm, "the swap adds the good idea too: {v_sw} {v_rm}");
+        assert!(
+            v_sw > v_rm,
+            "the swap adds the good idea too: {v_sw} {v_rm}"
+        );
     }
 
     /// A decision whose worth is in a scripted effect that moves the variables a dynamic modifier
@@ -1120,26 +1224,32 @@ mod tests {
     /// are no effects.
     #[test]
     fn scripted_effects_and_the_variables_a_dynamic_modifier_reads_are_priced() {
-        let dec = crate::script::parse(r#"
+        let dec = crate::script::parse(
+            r#"
         cat = {
             plan_b = {
                 cost = 25
                 complete_effect = { boost_arms = yes custom_effect_tooltip = x_tt set_country_flag = done
                     effect_tooltip = { add_stability = 0.5 } }
             }
-        }"#);
-        let dynamic = crate::script::parse(r#"
+        }"#,
+        );
+        let dynamic = crate::script::parse(
+            r#"
         econ_mod = {
             enable = { always = yes }
             icon = GFX_x
             production_speed_arms_factory_factor = econ_arms_speed
             consumer_goods_factor = econ_cg
-        }"#);
-        let scripted = crate::script::parse(r#"
+        }"#,
+        );
+        let scripted = crate::script::parse(
+            r#"
         boost_arms = {
             add_to_variable = { econ_arms_speed = 0.1 tooltip = arms_tt }
             add_to_variable = { econ_cg = -0.05 }
-        }"#);
+        }"#,
+        );
         let c = catalog_of(&dec, &[], &[], &[], &dynamic, &scripted, &[]);
         let item = &c.items["plan_b"];
         assert!(item.unread.is_empty(), "{item:?}");

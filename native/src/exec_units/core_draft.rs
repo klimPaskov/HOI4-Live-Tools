@@ -99,7 +99,11 @@ impl Picture {
     }
 
     /// A picture from plain bodies (tests, replays, the fallback builder).
-    pub fn from_bodies(hour: GameHour, sections: &[(&'static str, Value)], extra: &[(&str, Value, Value)]) -> Picture {
+    pub fn from_bodies(
+        hour: GameHour,
+        sections: &[(&'static str, Value)],
+        extra: &[(&str, Value, Value)],
+    ) -> Picture {
         let mut p = Picture {
             hour,
             ..Default::default()
@@ -116,7 +120,8 @@ impl Picture {
             p.changed.insert(n.to_string());
         }
         for (tool, args, body) in extra {
-            p.extra.insert(extra_key(tool, args), Arc::new(body.clone()));
+            p.extra
+                .insert(extra_key(tool, args), Arc::new(body.clone()));
         }
         p
     }

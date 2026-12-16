@@ -45,7 +45,16 @@ pub fn picture(p: &exec_core::Picture) -> Picture {
         sections: p
             .sections
             .iter()
-            .map(|(k, s)| (k.clone(), Section { counter: s.counter, body: s.body.clone(), error: s.error.clone() }))
+            .map(|(k, s)| {
+                (
+                    k.clone(),
+                    Section {
+                        counter: s.counter,
+                        body: s.body.clone(),
+                        error: s.error.clone(),
+                    },
+                )
+            })
             .collect(),
         changed: p.changed.clone(),
         extra: p.extra.clone(),
@@ -78,7 +87,12 @@ pub fn order(o: &core_draft::Order) -> exec_core::Order {
         // key the core holds pending (a live bed: two group creations with no objects shared the
         // core's unchanged-cause key; the first was refused army_unknown and every later one was
         // refused "pending since" for 30 game days: no group formed)
-        for a in o.args["armies"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for a in o.args["armies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             c.objects.push(format!("army:{a}"));
         }
     }
@@ -98,7 +112,11 @@ fn guards(mem: &dyn Memory, keys: &[String]) -> std::collections::BTreeSet<Strin
 
 impl UnitsCoreLane {
     /// The picture with the enemy estimate attached (unless one is there already or it is off).
-    fn with_estimate(&mut self, p: &exec_core::Picture, plan: &Value) -> Option<exec_core::Picture> {
+    fn with_estimate(
+        &mut self,
+        p: &exec_core::Picture,
+        plan: &Value,
+    ) -> Option<exec_core::Picture> {
         if self.enemy_off || plan["units"]["enemy_reader"] == serde_json::json!(false) {
             self.enemy_off = true;
             return None;
@@ -119,7 +137,13 @@ impl UnitsCoreLane {
     }
 
     /// One hour with the guard set already known (tests and the trait call share it).
-    pub fn decide_with(&mut self, p: &exec_core::Picture, guard_tags: std::collections::BTreeSet<String>, plan: &Value, outcomes: &[exec_core::Outcome]) -> Decision {
+    pub fn decide_with(
+        &mut self,
+        p: &exec_core::Picture,
+        guard_tags: std::collections::BTreeSet<String>,
+        plan: &Value,
+        outcomes: &[exec_core::Outcome],
+    ) -> Decision {
         self.inner.guards = guard_tags;
         let with = self.with_estimate(p, plan);
         let pic = picture(with.as_ref().unwrap_or(p));
@@ -128,7 +152,11 @@ impl UnitsCoreLane {
         self.last = Some(rep.json.clone());
         Decision {
             orders: rep.orders.iter().map(order).collect(),
-            writes: rep.writes.into_iter().map(|(key, value)| MemoryWrite { key, value }).collect(),
+            writes: rep
+                .writes
+                .into_iter()
+                .map(|(key, value)| MemoryWrite { key, value })
+                .collect(),
             requests: Vec::new(),
             records: rep.records,
         }
@@ -153,14 +181,30 @@ impl exec_core::Lane for UnitsCoreLane {
     /// the guard rows changed, an order of its own still waits, or a game day passed since the
     /// last decision (the daily reads and the operations' clocks).
     fn due(&self, pic: &exec_core::Picture, mem: &dyn Memory) -> bool {
-        let Some(last) = self.decided else { return true };
-        if pic.hour - last >= 24 || !self.inner.mem.ledger.sent.values().all(|s| s.state != super::control::SentState::Pending) {
+        let Some(last) = self.decided else {
+            return true;
+        };
+        if pic.hour - last >= 24
+            || !self
+                .inner
+                .mem
+                .ledger
+                .sent
+                .values()
+                .all(|s| s.state != super::control::SentState::Pending)
+        {
             return true;
         }
-        if SECTIONS.iter().any(|s| *s != "clock" && pic.changed.contains(*s)) {
+        if SECTIONS
+            .iter()
+            .any(|s| *s != "clock" && pic.changed.contains(*s))
+        {
             return true;
         }
-        if pic.get("orders").is_some_and(|b| b["verdicts"].as_array().is_some_and(|v| !v.is_empty())) {
+        if pic
+            .get("orders")
+            .is_some_and(|b| b["verdicts"].as_array().is_some_and(|v| !v.is_empty()))
+        {
             return true;
         }
         guards(mem, &guard_keys(pic, &Value::Null)) != self.guards_seen
@@ -199,7 +243,12 @@ fn guard_keys(pic: &exec_core::Picture, plan: &Value) -> Vec<String> {
                 }
             }
         }
-        for t in plan["war"]["enemies"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for t in plan["war"]["enemies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             keys.push(format!("intent:guard:{t}"));
         }
         keys

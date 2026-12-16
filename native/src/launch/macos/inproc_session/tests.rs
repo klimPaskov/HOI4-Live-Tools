@@ -415,7 +415,9 @@ fn a_verdict_look_never_waits_for_the_lease() {
     let path = f.path.clone();
     let t = Instant::now();
     let r = std::thread::spawn(move || {
-        crate::image::with_verdict_mode(crate::image::VerdictMode::Judge, || s.lease(&path).map(|_| ()).map_err(|e| e.code))
+        crate::image::with_verdict_mode(crate::image::VerdictMode::Judge, || {
+            s.lease(&path).map(|_| ()).map_err(|e| e.code)
+        })
     })
     .join()
     .unwrap();

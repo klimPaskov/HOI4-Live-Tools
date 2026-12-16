@@ -171,7 +171,10 @@ impl Drop for Order {
 pub(crate) fn thread_cpu_us() -> u64 {
     #[cfg(unix)]
     {
-        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         // SAFETY: a valid out-pointer to a timespec owned by this frame.
         let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
         assert_eq!(rc, 0, "thread CPU clock");

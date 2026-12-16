@@ -30,12 +30,27 @@ pub struct Broken {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pred {
-    ForceAtMost { tag: Option<String>, place: String, n: f64 },
-    TotalAtMost { tag: String, n: f64 },
-    NoLanding { state: Option<u32> },
-    StaysOut { tag: String },
-    AirAbsent { region: String },
-    NotAttacking { segment: String },
+    ForceAtMost {
+        tag: Option<String>,
+        place: String,
+        n: f64,
+    },
+    TotalAtMost {
+        tag: String,
+        n: f64,
+    },
+    NoLanding {
+        state: Option<u32>,
+    },
+    StaysOut {
+        tag: String,
+    },
+    AirAbsent {
+        region: String,
+    },
+    NotAttacking {
+        segment: String,
+    },
 }
 
 pub fn parse(pred: &str) -> Option<Pred> {
@@ -47,11 +62,24 @@ pub fn parse(pred: &str) -> Option<Pred> {
             place: rest.join(":"),
             n: n.parse().ok()?,
         }),
-        ["enemy_total_at_most", tag, n] => Some(Pred::TotalAtMost { tag: tag.to_string(), n: n.parse().ok()? }),
-        ["enemy_no_landing", s] => Some(Pred::NoLanding { state: if *s == "*" { None } else { Some(s.parse().ok()?) } }),
+        ["enemy_total_at_most", tag, n] => Some(Pred::TotalAtMost {
+            tag: tag.to_string(),
+            n: n.parse().ok()?,
+        }),
+        ["enemy_no_landing", s] => Some(Pred::NoLanding {
+            state: if *s == "*" {
+                None
+            } else {
+                Some(s.parse().ok()?)
+            },
+        }),
         ["enemy_stays_out", t] => Some(Pred::StaysOut { tag: t.to_string() }),
-        ["enemy_air_absent", r @ ..] if !r.is_empty() => Some(Pred::AirAbsent { region: r.join(":") }),
-        ["enemy_not_attacking", seg @ ..] if !seg.is_empty() => Some(Pred::NotAttacking { segment: seg.join(":") }),
+        ["enemy_air_absent", r @ ..] if !r.is_empty() => Some(Pred::AirAbsent {
+            region: r.join(":"),
+        }),
+        ["enemy_not_attacking", seg @ ..] if !seg.is_empty() => Some(Pred::NotAttacking {
+            segment: seg.join(":"),
+        }),
         _ => None,
     }
 }
@@ -64,9 +92,17 @@ fn r1(x: f64) -> f64 {
 pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) -> Vec<Broken> {
     let mut out = Vec::new();
     for a in assumptions {
-        let Some(pred) = parse(&a.predicate) else { continue };
+        let Some(pred) = parse(&a.predicate) else {
+            continue;
+        };
         let mut hit = |certainty: &'static str, evidence: Vec<String>| {
-            out.push(Broken { id: a.id.clone(), owner: a.owner.clone(), predicate: a.predicate.clone(), certainty, evidence });
+            out.push(Broken {
+                id: a.id.clone(),
+                owner: a.owner.clone(),
+                predicate: a.predicate.clone(),
+                certainty,
+                evidence,
+            });
         };
         match pred {
             Pred::ForceAtMost { tag, place, n } => {
@@ -78,7 +114,13 @@ pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) ->
                     .fold((0.0, 0.0, Vec::new()), |mut acc, s| {
                         acc.0 += s.band.lo;
                         acc.1 += s.band.mean;
-                        acc.2.push(format!("{}: seen {} remembered {} mean {}", s.key, r1(s.seen), r1(s.remembered), r1(s.band.mean)));
+                        acc.2.push(format!(
+                            "{}: seen {} remembered {} mean {}",
+                            s.key,
+                            r1(s.seen),
+                            r1(s.remembered),
+                            r1(s.band.mean)
+                        ));
                         acc
                     });
                 if lo > n {
@@ -89,7 +131,12 @@ pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) ->
             }
             Pred::TotalAtMost { tag, n } => {
                 if let Some(f) = est.forces.iter().find(|f| f.tag == tag) {
-                    let ev = vec![format!("{tag}: total lo {} mean {} hi {}", r1(f.total.lo), r1(f.total.mean), r1(f.total.hi))];
+                    let ev = vec![format!(
+                        "{tag}: total lo {} mean {} hi {}",
+                        r1(f.total.lo),
+                        r1(f.total.mean),
+                        r1(f.total.hi)
+                    )];
                     if f.total.lo > n {
                         hit("certain", ev);
                     } else if f.total.mean > n {
@@ -116,8 +163,15 @@ pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) ->
                     let bad: Vec<String> = est
                         .intents
                         .iter()
-                        .filter(|i| matches!(i.kind, IntentKind::Join | IntentKind::Declare | IntentKind::ThroughNeutral))
-                        .filter(|i| i.p >= 0.5 && (i.actor == tag || i.target == format!("country:{tag}")))
+                        .filter(|i| {
+                            matches!(
+                                i.kind,
+                                IntentKind::Join | IntentKind::Declare | IntentKind::ThroughNeutral
+                            )
+                        })
+                        .filter(|i| {
+                            i.p >= 0.5 && (i.actor == tag || i.target == format!("country:{tag}"))
+                        })
                         .map(|i| format!("{} p={:.2}", i.id, i.p))
                         .collect();
                     if !bad.is_empty() {
@@ -127,18 +181,35 @@ pub fn check(assumptions: &[Assumption], est: &Estimate, view: Option<&View>) ->
             }
             Pred::AirAbsent { region } => {
                 if let Some(v) = view {
-                    for r in v.air.iter().filter(|r| r.id.to_string() == region || r.name == region) {
+                    for r in v
+                        .air
+                        .iter()
+                        .filter(|r| r.id.to_string() == region || r.name == region)
+                    {
                         if r.enemy > 0.0 {
-                            hit("certain", vec![format!("enemy air power {} over {}", r1(r.enemy), r.name)]);
+                            hit(
+                                "certain",
+                                vec![format!("enemy air power {} over {}", r1(r.enemy), r.name)],
+                            );
                         }
                     }
                 }
             }
             Pred::NotAttacking { segment } => {
-                if let Some(i) = est.intents.iter().find(|i| i.kind == IntentKind::Attack && i.target == segment) {
-                    let attacking = i.evidence.iter().any(|e| e.fact == "enemy_attacking_here_72h");
+                if let Some(i) = est
+                    .intents
+                    .iter()
+                    .find(|i| i.kind == IntentKind::Attack && i.target == segment)
+                {
+                    let attacking = i
+                        .evidence
+                        .iter()
+                        .any(|e| e.fact == "enemy_attacking_here_72h");
                     if attacking {
-                        hit("certain", vec![format!("{} enemy attacking (battles in 72 h)", i.id)]);
+                        hit(
+                            "certain",
+                            vec![format!("{} enemy attacking (battles in 72 h)", i.id)],
+                        );
                     } else if i.p >= 0.5 {
                         hit("likely", vec![format!("{} p={:.2}", i.id, i.p)]);
                     }

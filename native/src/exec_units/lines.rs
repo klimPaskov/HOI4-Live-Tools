@@ -41,7 +41,11 @@ fn army_at(w: &World, a: &super::world::Army) -> Option<(f64, f64)> {
 
 /// Every own state on a hostile border at war (any enemy at war, not only an operation's target).
 pub fn hostile_border(m: &FrontModel) -> BTreeSet<StateId> {
-    m.segments.iter().filter(|s| s.relation == Relation::War).map(|s| s.own_state).collect()
+    m.segments
+        .iter()
+        .filter(|s| s.relation == Relation::War)
+        .map(|s| s.own_state)
+        .collect()
 }
 
 /// THE SHARES: every hostile border state at war in exactly one army's share (asserted by the
@@ -52,9 +56,17 @@ pub fn hostile_border(m: &FrontModel) -> BTreeSet<StateId> {
 /// the army with the fewest states); an army on no border state then relieves the largest share
 /// of the state nearest to it. An exclave (East Prussia) is held by the army standing there.
 /// `out` are armies that cannot hold anything this hour (merged away).
-pub fn border_shares(w: &World, m: &FrontModel, out: &BTreeSet<String>) -> (BTreeMap<String, BTreeSet<StateId>>, Vec<StateId>) {
+pub fn border_shares(
+    w: &World,
+    m: &FrontModel,
+    out: &BTreeSet<String>,
+) -> (BTreeMap<String, BTreeSet<StateId>>, Vec<StateId>) {
     let border = hostile_border(m);
-    let armies: Vec<&super::world::Army> = w.armies.iter().filter(|a| !a.divs.is_empty() && !out.contains(&a.name)).collect();
+    let armies: Vec<&super::world::Army> = w
+        .armies
+        .iter()
+        .filter(|a| !a.divs.is_empty() && !out.contains(&a.name))
+        .collect();
     let mut share: BTreeMap<String, BTreeSet<StateId>> = BTreeMap::new();
     if armies.is_empty() {
         return (share, border.into_iter().collect());
@@ -71,9 +83,13 @@ pub fn border_shares(w: &World, m: &FrontModel, out: &BTreeSet<String>) -> (BTre
         }
     }
     for &st in &border {
-        let standing = armies.iter().filter(|a| a.states.get(&st).copied().unwrap_or(0) > 0).max_by(|x, y| {
-            (x.states[&st], std::cmp::Reverse(&x.name)).cmp(&(y.states[&st], std::cmp::Reverse(&y.name)))
-        });
+        let standing = armies
+            .iter()
+            .filter(|a| a.states.get(&st).copied().unwrap_or(0) > 0)
+            .max_by(|x, y| {
+                (x.states[&st], std::cmp::Reverse(&x.name))
+                    .cmp(&(y.states[&st], std::cmp::Reverse(&y.name)))
+            });
         let pick = standing.copied().or_else(|| {
             let c = at(w, st)?;
             armies
@@ -86,8 +102,19 @@ pub fn border_shares(w: &World, m: &FrontModel, out: &BTreeSet<String>) -> (BTre
                 .map(|x| x.0)
         });
         let pick = pick
-            .or_else(|| armies.iter().copied().find(|a| a.states.keys().any(|s| touches.get(&st).is_some_and(|t| t.contains(s)))))
-            .or_else(|| armies.iter().copied().min_by_key(|a| (share.get(&a.name).map_or(0, BTreeSet::len), a.name.clone())));
+            .or_else(|| {
+                armies.iter().copied().find(|a| {
+                    a.states
+                        .keys()
+                        .any(|s| touches.get(&st).is_some_and(|t| t.contains(s)))
+                })
+            })
+            .or_else(|| {
+                armies
+                    .iter()
+                    .copied()
+                    .min_by_key(|a| (share.get(&a.name).map_or(0, BTreeSet::len), a.name.clone()))
+            });
         if let Some(a) = pick {
             share.entry(a.name.clone()).or_default().insert(st);
         }
@@ -97,7 +124,14 @@ pub fn border_shares(w: &World, m: &FrontModel, out: &BTreeSet<String>) -> (BTre
         if share.get(&a.name).is_some_and(|s| !s.is_empty()) {
             continue;
         }
-        let Some(big) = share.iter().filter(|(_, s)| s.len() >= 2).max_by_key(|(n, s)| (s.len(), std::cmp::Reverse((*n).clone()))).map(|(n, _)| n.clone()) else { continue };
+        let Some(big) = share
+            .iter()
+            .filter(|(_, s)| s.len() >= 2)
+            .max_by_key(|(n, s)| (s.len(), std::cmp::Reverse((*n).clone())))
+            .map(|(n, _)| n.clone())
+        else {
+            continue;
+        };
         let me = army_at(w, a);
         let give = share[&big]
             .iter()
@@ -114,7 +148,11 @@ pub fn border_shares(w: &World, m: &FrontModel, out: &BTreeSet<String>) -> (BTre
         share.entry(a.name.clone()).or_default().insert(give);
     }
     let covered: BTreeSet<StateId> = share.values().flatten().copied().collect();
-    let uncovered = border.iter().copied().filter(|s| !covered.contains(s)).collect();
+    let uncovered = border
+        .iter()
+        .copied()
+        .filter(|s| !covered.contains(s))
+        .collect();
     (share, uncovered)
 }
 
@@ -131,7 +169,9 @@ fn objective_value(w: &World, s: StateId, capital: Option<StateId>) -> f64 {
     let vp = w.states.get(&s).map_or(0.0, |x| x.vp);
     let pull = match (capital, at(w, s), capital.and_then(|c| at(w, c))) {
         (Some(c), _, _) if c == s => 50.0,
-        (Some(_), Some(p), Some(q)) => 20.0 / (1.0 + ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt() / 100.0),
+        (Some(_), Some(p), Some(q)) => {
+            20.0 / (1.0 + ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt() / 100.0)
+        }
         _ => 0.0,
     };
     vp + pull
@@ -148,15 +188,26 @@ pub fn depth_rows(segs: &[&super::front::Segment]) -> usize {
     }
     let n = segs.len() as f64;
     let p = segs.iter().map(|g| g.attack.p).sum::<f64>() / n;
-    let short = segs.iter().any(|g| matches!((g.own_supply, g.enemy_supply), (Some(o), Some(e)) if o < e));
+    let short = segs
+        .iter()
+        .any(|g| matches!((g.own_supply, g.enemy_supply), (Some(o), Some(e)) if o < e));
     // p in [0.5, 1): one more row per sixth above even (odds of 2:1 reach the third row)
-    let extra = if p > 0.5 { ((p - 0.5) * 6.0).floor() as usize } else { 0 };
+    let extra = if p > 0.5 {
+        ((p - 0.5) * 6.0).floor() as usize
+    } else {
+        0
+    };
     (1 + extra).saturating_sub(usize::from(short)).max(1)
 }
 
 /// Enemy states by row from the first row, through the province graph's neighbours (row 0 is
 /// the first row); without the graph the first row only.
-fn rows_from(w: &World, first: &BTreeSet<StateId>, reach: usize, enemy: impl Fn(StateId) -> bool) -> BTreeMap<StateId, usize> {
+fn rows_from(
+    w: &World,
+    first: &BTreeSet<StateId>,
+    reach: usize,
+    enemy: impl Fn(StateId) -> bool,
+) -> BTreeMap<StateId, usize> {
     let mut adj: BTreeMap<StateId, BTreeSet<StateId>> = BTreeMap::new();
     for p in w.provs.values() {
         for (n, _) in &p.neighbours {
@@ -194,8 +245,14 @@ pub fn draw(
     plans: &[GroupPlan],
 ) -> (Vec<Order>, Vec<Value>) {
     // the armies of a group plan fight by the group's lines, not by their own
-    let in_group: BTreeSet<String> = plans.iter().flat_map(|p| p.armies.iter().cloned()).collect();
-    let group_border: BTreeSet<StateId> = plans.iter().flat_map(|p| p.border.iter().copied()).collect();
+    let in_group: BTreeSet<String> = plans
+        .iter()
+        .flat_map(|p| p.armies.iter().cloned())
+        .collect();
+    let group_border: BTreeSet<StateId> = plans
+        .iter()
+        .flat_map(|p| p.border.iter().copied())
+        .collect();
     let mut orders = Vec::new();
     let mut records = Vec::new();
     let day = hour.div_euclid(DAY);
@@ -211,13 +268,21 @@ pub fn draw(
     // by an hour multiple: the read may skip that hour)
     if ledger.gate.get("shares").is_none_or(|d| d.0 != day) {
         ledger.gate.insert("shares".into(), (day, 0, 0));
-        records.push(json!({"kind": "shares", "hour": hour, "shares": share, "uncovered": uncovered}));
+        records
+            .push(json!({"kind": "shares", "hour": hour, "shares": share, "uncovered": uncovered}));
     }
     for st in &uncovered {
-        records.push(json!({"kind": "fault", "fault": "hostile_border_uncovered", "state": st, "hour": hour,
-            "reason": "a hostile border state at war with no army to hold it"}));
+        records.push(
+            json!({"kind": "fault", "fault": "hostile_border_uncovered", "state": st, "hour": hour,
+            "reason": "a hostile border state at war with no army to hold it"}),
+        );
     }
-    let at_war: BTreeSet<&String> = m.segments.iter().filter(|g| g.relation == Relation::War).map(|g| &g.tag).collect();
+    let at_war: BTreeSet<&String> = m
+        .segments
+        .iter()
+        .filter(|g| g.relation == Relation::War)
+        .map(|g| &g.tag)
+        .collect();
     let mut drawn: BTreeSet<String> = BTreeSet::new();
     for op in ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
         // EVERY ARMY ON THE ATTACKING SIDE ATTACKS (a live war bed: a 20-division army on the
@@ -230,27 +295,54 @@ pub fn draw(
         let attackers: BTreeSet<String> = w
             .armies
             .iter()
-            .filter(|a| !a.divs.is_empty() && !in_group.contains(&a.name) && share.get(&a.name).is_some_and(|f| !f.is_empty()))
-            .filter(|a| !a.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))))
+            .filter(|a| {
+                !a.divs.is_empty()
+                    && !in_group.contains(&a.name)
+                    && share.get(&a.name).is_some_and(|f| !f.is_empty())
+            })
+            .filter(|a| {
+                !a.group.as_ref().is_some_and(|g| {
+                    w.groups
+                        .iter()
+                        .any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))
+                })
+            })
             .filter(|a| super::alloc::army_side(w, a, &sides) == super::alloc::Side::Attack)
             .map(|a| a.name.clone())
             .collect();
         let capital = w
             .states
             .values()
-            .filter(|s| s.owner.as_deref().is_some_and(|o| op.enemies.iter().any(|e| e == o)))
+            .filter(|s| {
+                s.owner
+                    .as_deref()
+                    .is_some_and(|o| op.enemies.iter().any(|e| e == o))
+            })
             .max_by(|a, b| a.vp.total_cmp(&b.vp))
             .filter(|s| s.vp > 0.0)
             .map(|s| s.id);
         // each axis its own objective: a state another army already aims at is taken last
         let mut claimed: BTreeSet<StateId> = BTreeSet::new();
         let mut armies: Vec<String> = op.armies().into_iter().collect();
-        armies.extend(attackers.iter().filter(|a| !op.armies().contains(*a)).cloned());
+        armies.extend(
+            attackers
+                .iter()
+                .filter(|a| !op.armies().contains(*a))
+                .cloned(),
+        );
         for army in armies {
-            let Some(&ai) = w.army_index.get(&army) else { continue };
+            let Some(&ai) = w.army_index.get(&army) else {
+                continue;
+            };
             let a = &w.armies[ai];
-            let Some(facing) = share.get(&army).filter(|f| !f.is_empty()).cloned() else { continue };
-            if a.divs.is_empty() || reshaped.contains(&army) || drawn.contains(&army) || in_group.contains(&army) {
+            let Some(facing) = share.get(&army).filter(|f| !f.is_empty()).cloned() else {
+                continue;
+            };
+            if a.divs.is_empty()
+                || reshaped.contains(&army)
+                || drawn.contains(&army)
+                || in_group.contains(&army)
+            {
                 continue;
             }
             // the front holds its whole share against every enemy at war there; the offensive
@@ -258,7 +350,11 @@ pub fn draw(
             let enemies: Vec<&String> = at_war
                 .iter()
                 .copied()
-                .filter(|e| m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *e && facing.contains(&s.own_state)))
+                .filter(|e| {
+                    m.segments.iter().any(|s| {
+                        s.relation == Relation::War && &s.tag == *e && facing.contains(&s.own_state)
+                    })
+                })
                 .collect();
             if enemies.is_empty() || !enemies.iter().any(|e| op.enemies.contains(e)) {
                 continue;
@@ -269,24 +365,44 @@ pub fn draw(
                 continue;
             }
             drawn.insert(army.clone());
-            let front_here = a
-                .orders
-                .iter()
-                .filter(|o| o.kind == "front")
-                .find(|o| o.states.is_empty() || o.states.iter().any(|s| facing.contains(s) || m.segments.iter().any(|g| g.own_state == *s && op.enemies.contains(&g.tag))));
+            let front_here = a.orders.iter().filter(|o| o.kind == "front").find(|o| {
+                o.states.is_empty()
+                    || o.states.iter().any(|s| {
+                        facing.contains(s)
+                            || m.segments
+                                .iter()
+                                .any(|g| g.own_state == *s && op.enemies.contains(&g.tag))
+                    })
+            });
             // an offensive still has work while a state it aims at is not ours
-            let live = |o: &super::world::PlanOrder| o.states.is_empty() || o.states.iter().any(|s| !w.is_own(*s));
+            let live = |o: &super::world::PlanOrder| {
+                o.states.is_empty() || o.states.iter().any(|s| !w.is_own(*s))
+            };
             // AN OFFENSIVE THE READ NEVER SHOWS IS NOT STANDING: one counted applied a game day ago
             // and still not in the armies read was not drawn (a live bed: the stretch holder's
             // offensive answered Diverged and was held as standing while the army executed a bare
             // front for twenty days); its objective is refused for the army and the next is drawn
             let okey_sent = format!("army:{army}|offensive");
-            let shown = a.orders.iter().any(|o| o.kind == "offensive" && live(o)) || front_here.is_some_and(|f| f.children.iter().any(live));
+            let shown = a.orders.iter().any(|o| o.kind == "offensive" && live(o))
+                || front_here.is_some_and(|f| f.children.iter().any(live));
             if !shown {
-                if let Some(s) = ledger.sent.get(&okey_sent).filter(|s| s.state == SentState::Applied && hour - s.hour >= SETTLE).cloned() {
-                    let st = s.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok());
+                if let Some(s) = ledger
+                    .sent
+                    .get(&okey_sent)
+                    .filter(|s| s.state == SentState::Applied && hour - s.hour >= SETTLE)
+                    .cloned()
+                {
+                    let st = s
+                        .cause
+                        .rsplit(':')
+                        .next()
+                        .and_then(|x| x.parse::<StateId>().ok());
                     if let Some(st) = st {
-                        ledger.refused_objectives.entry(army.clone()).or_default().insert(st);
+                        ledger
+                            .refused_objectives
+                            .entry(army.clone())
+                            .or_default()
+                            .insert(st);
                     }
                     ledger.sent.remove(&okey_sent);
                     records.push(json!({"kind": "fault", "fault": "offensive_not_drawn", "code": "offensive_not_drawn", "army": army, "operation": op.id,
@@ -296,17 +412,34 @@ pub fn draw(
             }
             // (an attacker's offensive read back counts as standing, as a group's does, while the
             // read may still lag the answer: a game day)
-            let applied_off = attackers.contains(&army) && ledger.sent.get(&okey_sent).is_some_and(|s| {
-                s.state == SentState::Applied && hour - s.hour < SETTLE && s.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok()).is_some_and(|o| !w.is_own(o))
-            });
+            let applied_off = attackers.contains(&army)
+                && ledger.sent.get(&okey_sent).is_some_and(|s| {
+                    s.state == SentState::Applied
+                        && hour - s.hour < SETTLE
+                        && s.cause
+                            .rsplit(':')
+                            .next()
+                            .and_then(|x| x.parse::<StateId>().ok())
+                            .is_some_and(|o| !w.is_own(o))
+                });
             let mut offensive = a.orders.iter().any(|o| o.kind == "offensive" && live(o))
-                || front_here.is_some_and(|f| f.children.iter().any(live)) || applied_off;
+                || front_here.is_some_and(|f| f.children.iter().any(live))
+                || applied_off;
             // a stalled axis: its objective not taken in the days the odds give it (one day per
             // even chance: 1/p days at the attacker's share p on the army's segments, at least
             // two); its objective is handed on (the neighbour may take it) and it draws the next
             let p_here = {
-                let g: Vec<f64> = m.segments.iter().filter(|g| g.relation == Relation::War && facing.contains(&g.own_state)).map(|g| g.attack.p).collect();
-                if g.is_empty() { 0.5 } else { g.iter().sum::<f64>() / g.len() as f64 }
+                let g: Vec<f64> = m
+                    .segments
+                    .iter()
+                    .filter(|g| g.relation == Relation::War && facing.contains(&g.own_state))
+                    .map(|g| g.attack.p)
+                    .collect();
+                if g.is_empty() {
+                    0.5
+                } else {
+                    g.iter().sum::<f64>() / g.len() as f64
+                }
             };
             let allowed_h = ((1.0 / p_here.max(0.05)).ceil().max(2.0) * DAY as f64) as GameHour;
             let mut stalled: Option<StateId> = None;
@@ -323,8 +456,17 @@ pub fn draw(
             }
             if offensive && a.executing {
                 if let Some(sent) = ledger.sent.get(&format!("army:{army}|offensive")) {
-                    let obj = sent.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok());
-                    let ran_from = ledger.executing_since.get(&army).copied().unwrap_or(hour).max(sent.hour);
+                    let obj = sent
+                        .cause
+                        .rsplit(':')
+                        .next()
+                        .and_then(|x| x.parse::<StateId>().ok());
+                    let ran_from = ledger
+                        .executing_since
+                        .get(&army)
+                        .copied()
+                        .unwrap_or(hour)
+                        .max(sent.hour);
                     if let Some(o) = obj.filter(|o| !w.is_own(*o)) {
                         if hour - ran_from >= allowed_h && sent.state != SentState::Pending {
                             stalled = Some(o);
@@ -341,29 +483,66 @@ pub fn draw(
             let segs: BTreeSet<StateId> = m
                 .segments
                 .iter()
-                .filter(|s| s.relation == Relation::War && op.enemies.contains(&s.tag) && facing.contains(&s.own_state))
+                .filter(|s| {
+                    s.relation == Relation::War
+                        && op.enemies.contains(&s.tag)
+                        && facing.contains(&s.own_state)
+                })
                 .flat_map(|s| s.enemy_states.iter().copied())
                 .filter(|s| !w.is_own(*s))
                 .collect();
-            let touching: BTreeSet<StateId> =
-                segs.iter().copied().filter(|e| w.touch.get(e).is_some_and(|t| t.iter().any(|o| facing.contains(o)))).collect();
+            let touching: BTreeSet<StateId> = segs
+                .iter()
+                .copied()
+                .filter(|e| {
+                    w.touch
+                        .get(e)
+                        .is_some_and(|t| t.iter().any(|o| facing.contains(o)))
+                })
+                .collect();
             let mut first: BTreeSet<StateId> = if touching.is_empty() { segs } else { touching };
             // our own states the enemy holds next to the piece: retakes
             for (st, t) in &w.touch {
-                let ours = w.player.is_some() && w.states.get(st).and_then(|x| x.owner.as_deref()) == w.player.as_deref();
+                let ours = w.player.is_some()
+                    && w.states.get(st).and_then(|x| x.owner.as_deref()) == w.player.as_deref();
                 if ours && !w.is_own(*st) && t.iter().any(|o| facing.contains(o)) {
                     first.insert(*st);
                 }
             }
             // deeper rows through the enemy's own map (province graph), as far as the army can
             // carry the attack: its odds and supply on its piece decide the reach
-            let segs_here: Vec<&super::front::Segment> =
-                m.segments.iter().filter(|g| g.relation == Relation::War && facing.contains(&g.own_state)).collect();
+            let segs_here: Vec<&super::front::Segment> = m
+                .segments
+                .iter()
+                .filter(|g| g.relation == Relation::War && facing.contains(&g.own_state))
+                .collect();
             let reach = depth_rows(&segs_here);
-            let rows = rows_from(w, &first, reach, |s| !w.is_own(s) && w.states.get(&s).is_none_or(|x| x.owner.as_deref().is_none_or(|o| op.enemies.iter().any(|e| e == o))));
-            let prior: BTreeSet<StateId> = op.axes.iter().filter(|x| x.armies.contains(&army)).flat_map(|x| x.objectives.iter().copied()).collect();
-            let pocket: BTreeSet<StateId> = op.pocket.as_ref().map(|p| p.neck.iter().copied().collect()).unwrap_or_default();
-            let pocket_vp: f64 = op.pocket.as_ref().map_or(0.0, |p| p.states.iter().filter_map(|s| w.states.get(s)).map(|x| x.vp).sum());
+            let rows = rows_from(w, &first, reach, |s| {
+                !w.is_own(s)
+                    && w.states.get(&s).is_none_or(|x| {
+                        x.owner
+                            .as_deref()
+                            .is_none_or(|o| op.enemies.iter().any(|e| e == o))
+                    })
+            });
+            let prior: BTreeSet<StateId> = op
+                .axes
+                .iter()
+                .filter(|x| x.armies.contains(&army))
+                .flat_map(|x| x.objectives.iter().copied())
+                .collect();
+            let pocket: BTreeSet<StateId> = op
+                .pocket
+                .as_ref()
+                .map(|p| p.neck.iter().copied().collect())
+                .unwrap_or_default();
+            let pocket_vp: f64 = op.pocket.as_ref().map_or(0.0, |p| {
+                p.states
+                    .iter()
+                    .filter_map(|s| w.states.get(s))
+                    .map(|x| x.vp)
+                    .sum()
+            });
             // value toward the war's end: victory points and the capital's pull, the neck that
             // closes the operation's pocket (the pocket's points), the route's objectives as a
             // prior; a state farther away counts less (one row nearer is worth the reach)
@@ -387,21 +566,45 @@ pub fn draw(
             let okey = format!("army:{army}|offensive");
             if let Some(sv) = ledger.sent.get(&okey) {
                 if let SentState::Refused(c) = &sv.state {
-                    let game = c.contains("not_applied") || c.starts_with("diverged") || c == "action_diverged" || c.contains("invalid_target");
-                    if let (true, Some(st)) = (game, sv.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok())) {
-                        ledger.refused_objectives.entry(army.clone()).or_default().insert(st);
+                    let game = c.contains("not_applied")
+                        || c.starts_with("diverged")
+                        || c == "action_diverged"
+                        || c.contains("invalid_target");
+                    if let (true, Some(st)) = (
+                        game,
+                        sv.cause
+                            .rsplit(':')
+                            .next()
+                            .and_then(|x| x.parse::<StateId>().ok()),
+                    ) {
+                        ledger
+                            .refused_objectives
+                            .entry(army.clone())
+                            .or_default()
+                            .insert(st);
                     }
                 }
             }
-            let refused: BTreeSet<StateId> = ledger.refused_objectives.get(&army).cloned().unwrap_or_default();
-            let mut cands: Vec<(StateId, usize)> =
-                rows.iter().map(|(s, r)| (*s, *r)).filter(|(s, _)| Some(*s) != stalled && !refused.contains(s)).collect();
+            let refused: BTreeSet<StateId> = ledger
+                .refused_objectives
+                .get(&army)
+                .cloned()
+                .unwrap_or_default();
+            let mut cands: Vec<(StateId, usize)> = rows
+                .iter()
+                .map(|(s, r)| (*s, *r))
+                .filter(|(s, _)| Some(*s) != stalled && !refused.contains(s))
+                .collect();
             // dropping a stalled objective never leaves the army without one: the war's
             // objective (the capital), else the stalled one again
             let mut fallback_why = None;
             if cands.is_empty() {
                 if let Some(o) = war_objective(w, m, &op.enemies).or(stalled) {
-                    fallback_why = Some(if stalled.is_some() { "its only objective was marked stalled: the war's objective instead" } else { "no state across its piece: the war's objective" });
+                    fallback_why = Some(if stalled.is_some() {
+                        "its only objective was marked stalled: the war's objective instead"
+                    } else {
+                        "no state across its piece: the war's objective"
+                    });
                     cands.push((o, rows.get(&o).copied().unwrap_or(0)));
                 }
             }
@@ -411,17 +614,42 @@ pub fn draw(
             // capital first sent every offensive at one state, and the other states of points
             // stood untaken at the end)
             cands.sort_by(|x, y| {
-                (claimed.contains(&x.0), score(x.0, x.1) < 1e5, -score(x.0, x.1), x.1, x.0)
-                    .partial_cmp(&(claimed.contains(&y.0), score(y.0, y.1) < 1e5, -score(y.0, y.1), y.1, y.0))
+                (
+                    claimed.contains(&x.0),
+                    score(x.0, x.1) < 1e5,
+                    -score(x.0, x.1),
+                    x.1,
+                    x.0,
+                )
+                    .partial_cmp(&(
+                        claimed.contains(&y.0),
+                        score(y.0, y.1) < 1e5,
+                        -score(y.0, y.1),
+                        y.1,
+                        y.0,
+                    ))
                     .unwrap()
             });
             let (tool, args, kind, why) = if front_here.is_none() {
-                let against: Value = if enemies.len() == 1 { json!(enemies[0]) } else { json!(enemies) };
+                let against: Value = if enemies.len() == 1 {
+                    json!(enemies[0])
+                } else {
+                    json!(enemies)
+                };
                 (
                     "hoi4_army_front",
                     json!({"army": army, "against": against, "own_states": facing.iter().take(64).collect::<Vec<_>>()}),
                     "front".to_string(),
-                    format!("{}: a front on its share of the border with {} ({} own states)", op.id, enemies.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(","), facing.len()),
+                    format!(
+                        "{}: a front on its share of the border with {} ({} own states)",
+                        op.id,
+                        enemies
+                            .iter()
+                            .map(|e| e.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        facing.len()
+                    ),
                 )
             } else if !offensive {
                 let Some(&(obj, row)) = cands.first() else {
@@ -459,7 +687,12 @@ pub fn draw(
                 )
             } else {
                 // its live line's targets are its own: no other army aims there
-                for o in a.orders.iter().filter(|o| o.kind == "offensive").chain(front_here.iter().flat_map(|f| f.children.iter())) {
+                for o in a
+                    .orders
+                    .iter()
+                    .filter(|o| o.kind == "offensive")
+                    .chain(front_here.iter().flat_map(|f| f.children.iter()))
+                {
                     claimed.extend(o.states.iter().copied());
                 }
                 // an attacker outside the group plans executes its own offensive at once (the
@@ -470,11 +703,29 @@ pub fn draw(
                     let cause = format!("{}:attacker_execute", op.id);
                     if ledger.may_send_judged_by_world(&key, &cause, hour, EXECUTE_SETTLE) {
                         let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
-                        ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
+                        ledger.sent.insert(
+                            key,
+                            Sent {
+                                hour,
+                                cause: cause.clone(),
+                                state: SentState::Pending,
+                                order_id: id.clone(),
+                            },
+                        );
                         let args = json!({"army": army, "execute": true});
                         records.push(json!({"kind": "battle_line", "operation": op.id, "hour": hour, "chosen": "hoi4_army_plan", "args": args, "attacker": true,
                             "reason": format!("{}: {army} stands on the attacking side outside every group plan: it executes its own offensive", op.id)}));
-                        orders.push(Order { id, lane: LANE, tool: "hoi4_army_plan".into(), args, objects: vec![format!("army:{army}")], cause, value: 4.0, expect: None, undoes: vec![] });
+                        orders.push(Order {
+                            id,
+                            lane: LANE,
+                            tool: "hoi4_army_plan".into(),
+                            args,
+                            objects: vec![format!("army:{army}")],
+                            cause,
+                            value: 4.0,
+                            expect: None,
+                            undoes: vec![],
+                        });
                     }
                 }
                 continue;
@@ -482,14 +733,27 @@ pub fn draw(
             let key = format!("army:{army}|{kind}");
             // an offensive's cause is its objective: a taken objective's next one goes out in
             // the same hour (a different cause), never the same one twice within its settle
-            let cause = if kind == "offensive" { format!("{}:offensive:{}", op.id, args["state_id"]) } else { format!("{}:{kind}:day{day}", op.id) };
+            let cause = if kind == "offensive" {
+                format!("{}:offensive:{}", op.id, args["state_id"])
+            } else {
+                format!("{}:{kind}:day{day}", op.id)
+            };
             let last = ledger.sent.get(&key).map(|s| format!("{:?}", s.state));
-            let next_objective = kind == "offensive" && ledger.sent.get(&key).is_some_and(|s| s.cause != cause);
+            let next_objective =
+                kind == "offensive" && ledger.sent.get(&key).is_some_and(|s| s.cause != cause);
             if !next_objective && !ledger.may_send_judged_by_world(&key, &cause, hour, SETTLE) {
                 continue;
             }
             let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
-            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
+            ledger.sent.insert(
+                key,
+                Sent {
+                    hour,
+                    cause: cause.clone(),
+                    state: SentState::Pending,
+                    order_id: id.clone(),
+                },
+            );
             records.push(json!({"kind": "battle_line", "operation": op.id, "hour": hour, "chosen": tool, "args": args,
                 "reason": why, "last": last, "share": facing, "candidates": cands, "reach": reach}));
             orders.push(Order {
@@ -516,30 +780,50 @@ pub fn draw(
         // six group armies took their own fronts and left the roots with all their divisions;
         // the roots carrying the offensive fell to 0): an army in a group with a front holds by
         // that front, wherever its share lies
-        let grouped = w.army_index.get(army).and_then(|i| w.armies[*i].group.as_ref())
-            .is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front")));
+        let grouped = w
+            .army_index
+            .get(army)
+            .and_then(|i| w.armies[*i].group.as_ref())
+            .is_some_and(|g| {
+                w.groups
+                    .iter()
+                    .any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))
+            });
         if grouped || (in_group.contains(army) && facing.is_subset(&group_border)) {
             continue;
         }
         // ... and that hold covers only the other border: one form per state, never the group's
         let rest: BTreeSet<StateId>;
         let facing = if in_group.contains(army) {
-            rest = facing.iter().copied().filter(|s| !group_border.contains(s)).collect();
+            rest = facing
+                .iter()
+                .copied()
+                .filter(|s| !group_border.contains(s))
+                .collect();
             &rest
         } else {
             facing
         };
-        let Some(&ai) = w.army_index.get(army) else { continue };
+        let Some(&ai) = w.army_index.get(army) else {
+            continue;
+        };
         let a = &w.armies[ai];
         let enemies: Vec<&String> = at_war
             .iter()
             .copied()
-            .filter(|e| m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *e && facing.contains(&s.own_state)))
+            .filter(|e| {
+                m.segments.iter().any(|s| {
+                    s.relation == Relation::War && &s.tag == *e && facing.contains(&s.own_state)
+                })
+            })
             .collect();
         if a.divs.is_empty() || enemies.is_empty() {
             continue;
         }
-        if a.orders.iter().any(|o| o.kind == "front" && (o.states.is_empty() || o.states.iter().any(|s| facing.contains(s)))) {
+        if a.orders.iter().any(|o| {
+            o.kind == "front"
+                && (o.states.is_empty() || o.states.iter().any(|s| facing.contains(s)))
+        }) {
             continue;
         }
         let key = format!("army:{army}|front");
@@ -549,18 +833,45 @@ pub fn draw(
                 "reason": "at war with divisions and a share of the border, no front yet (its order waits for the read)"}));
             continue;
         }
-        let against: Value = if enemies.len() == 1 { json!(enemies[0]) } else { json!(enemies) };
+        let against: Value = if enemies.len() == 1 {
+            json!(enemies[0])
+        } else {
+            json!(enemies)
+        };
         let args = json!({"army": army, "against": against, "own_states": facing.iter().take(64).collect::<Vec<_>>()});
         let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
-        ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
+        ledger.sent.insert(
+            key,
+            Sent {
+                hour,
+                cause: cause.clone(),
+                state: SentState::Pending,
+                order_id: id.clone(),
+            },
+        );
         records.push(json!({"kind": "battle_line", "hour": hour, "chosen": "hoi4_army_front", "args": args, "hold": true,
             "reason": format!("a hold: {army} holds its share of the border ({} states) against {}", facing.len(),
                 enemies.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(","))}));
-        orders.push(Order { id, lane: LANE, tool: "hoi4_army_front".into(), args, objects: vec![format!("army:{army}")], cause, value: 3.0, expect: None, undoes: vec![] });
+        orders.push(Order {
+            id,
+            lane: LANE,
+            tool: "hoi4_army_front".into(),
+            args,
+            objects: vec![format!("army:{army}")],
+            cause,
+            value: 3.0,
+            expect: None,
+            undoes: vec![],
+        });
     }
     // an army with divisions and no share at war (a reserve no plan names): a fault row
     if !at_war.is_empty() {
-        for a in w.armies.iter().filter(|a| !a.divs.is_empty() && !share.contains_key(&a.name) && !reshaped.contains(&a.name) && !in_group.contains(&a.name)) {
+        for a in w.armies.iter().filter(|a| {
+            !a.divs.is_empty()
+                && !share.contains_key(&a.name)
+                && !reshaped.contains(&a.name)
+                && !in_group.contains(&a.name)
+        }) {
             if !a.orders.iter().any(|o| o.kind == "front") {
                 records.push(json!({"kind": "fault", "fault": "army_without_front", "army": a.name, "hour": hour,
                     "reason": "at war with divisions and no piece of the border"}));
@@ -631,12 +942,29 @@ pub(super) fn war_objective(w: &World, m: &FrontModel, enemies: &[String]) -> Op
     // and the capital's state was still the enemy's by the state read), nearest the border
     // first among equals (lowest id as the last tie)
     let us = w.player.as_deref();
-    let theirs = |s: &&super::world::StateInfo| s.owner.as_deref().is_some_and(|o| enemies.iter().any(|e| e == o)) && s.vp_to_take(us) > 0.0;
-    let near = |s: StateId| -> f64 {
-        let Some((x, z)) = at(w, s) else { return f64::MAX };
-        m.segments.iter().filter(|g| g.relation == Relation::War).filter_map(|g| at(w, g.own_state)).map(|(a, b)| (a - x).hypot(b - z)).fold(f64::MAX, f64::min)
+    let theirs = |s: &&super::world::StateInfo| {
+        s.owner
+            .as_deref()
+            .is_some_and(|o| enemies.iter().any(|e| e == o))
+            && s.vp_to_take(us) > 0.0
     };
-    if let Some(s) = w.states.values().filter(theirs).max_by(|a, b| a.vp_to_take(us).total_cmp(&b.vp_to_take(us)).then(near(b.id).total_cmp(&near(a.id))).then(b.id.cmp(&a.id))) {
+    let near = |s: StateId| -> f64 {
+        let Some((x, z)) = at(w, s) else {
+            return f64::MAX;
+        };
+        m.segments
+            .iter()
+            .filter(|g| g.relation == Relation::War)
+            .filter_map(|g| at(w, g.own_state))
+            .map(|(a, b)| (a - x).hypot(b - z))
+            .fold(f64::MAX, f64::min)
+    };
+    if let Some(s) = w.states.values().filter(theirs).max_by(|a, b| {
+        a.vp_to_take(us)
+            .total_cmp(&b.vp_to_take(us))
+            .then(near(b.id).total_cmp(&near(a.id)))
+            .then(b.id.cmp(&a.id))
+    }) {
         return Some(s.id);
     }
     m.segments
@@ -644,7 +972,11 @@ pub(super) fn war_objective(w: &World, m: &FrontModel, enemies: &[String]) -> Op
         .filter(|g| g.relation == Relation::War && enemies.contains(&g.tag))
         .flat_map(|g| g.enemy_states.iter().copied())
         .filter(|s| !w.is_own(*s))
-        .max_by(|a, b| objective_value(w, *a, None).total_cmp(&objective_value(w, *b, None)).then(b.cmp(a)))
+        .max_by(|a, b| {
+            objective_value(w, *a, None)
+                .total_cmp(&objective_value(w, *b, None))
+                .then(b.cmp(a))
+        })
 }
 
 /// The map's own step between the enemies' states: the median distance from each of their states
@@ -653,13 +985,24 @@ fn hop_unit(w: &World, enemies: &[String]) -> Option<f64> {
     let pts: Vec<(f64, f64)> = w
         .states
         .values()
-        .filter(|s| s.owner.as_deref().is_some_and(|o| enemies.iter().any(|e| e == o)))
+        .filter(|s| {
+            s.owner
+                .as_deref()
+                .is_some_and(|o| enemies.iter().any(|e| e == o))
+        })
         .filter_map(|s| at(w, s.id))
         .collect();
     let mut nn: Vec<f64> = pts
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| pts.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, q)| (p.0 - q.0).hypot(p.1 - q.1)).filter(|d| *d > 0.0).min_by(f64::total_cmp))
+        .filter_map(|(i, p)| {
+            pts.iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, q)| (p.0 - q.0).hypot(p.1 - q.1))
+                .filter(|d| *d > 0.0)
+                .min_by(f64::total_cmp)
+        })
         .collect();
     if nn.is_empty() {
         return None;
@@ -671,11 +1014,23 @@ fn hop_unit(w: &World, enemies: &[String]) -> Option<f64> {
 /// AN OBJECTIVE'S VALUE PER EXPECTED COST: its victory points still to take over one plus the hops
 /// from the nearest of `from` (the group's own border states). Without a place for the group or
 /// a step for the map, the points alone; a state the reads place nowhere is worth nothing here.
-fn value_per_cost(w: &World, s: &super::world::StateInfo, from: &[(f64, f64)], unit: Option<f64>) -> f64 {
+fn value_per_cost(
+    w: &World,
+    s: &super::world::StateInfo,
+    from: &[(f64, f64)],
+    unit: Option<f64>,
+) -> f64 {
     let v = s.vp_to_take(w.player.as_deref());
-    let (Some(u), false) = (unit.filter(|u| *u > 0.0), from.is_empty()) else { return v };
-    let Some((x, z)) = at(w, s.id) else { return 0.0 };
-    let d = from.iter().map(|(a, b)| (a - x).hypot(b - z)).fold(f64::MAX, f64::min);
+    let (Some(u), false) = (unit.filter(|u| *u > 0.0), from.is_empty()) else {
+        return v;
+    };
+    let Some((x, z)) = at(w, s.id) else {
+        return 0.0;
+    };
+    let d = from
+        .iter()
+        .map(|(a, b)| (a - x).hypot(b - z))
+        .fold(f64::MAX, f64::min);
     v / (1.0 + d / u)
 }
 
@@ -687,36 +1042,79 @@ fn value_per_cost(w: &World, s: &super::world::StateInfo, from: &[(f64, f64)], u
 /// stood on it for eleven days), the objective is the enemy state BEHIND it, farther from our
 /// border, which takes it in passing. A group's offensive carries this one objective (the game
 /// refuses a group's offensive with a states list). Returns (state_id, why).
-pub(super) fn next_objective(w: &World, p: &GroupPlan, line: &BTreeSet<super::world::ProvId>, out: Option<&BTreeMap<StateId, String>>, others: &BTreeSet<StateId>) -> Option<(StateId, String)> {
+pub(super) fn next_objective(
+    w: &World,
+    p: &GroupPlan,
+    line: &BTreeSet<super::world::ProvId>,
+    out: Option<&BTreeMap<StateId, String>>,
+    others: &BTreeSet<StateId>,
+) -> Option<(StateId, String)> {
     let us = w.player.as_deref();
-    let enemy = |s: StateId| !w.is_own(s) && w.states.get(&s).and_then(|x| x.owner.as_deref()).is_some_and(|o| p.enemies.iter().any(|e| e == o));
+    let enemy = |s: StateId| {
+        !w.is_own(s)
+            && w.states
+                .get(&s)
+                .and_then(|x| x.owner.as_deref())
+                .is_some_and(|o| p.enemies.iter().any(|e| e == o))
+    };
     let taken_out = |s: StateId| out.is_some_and(|o| o.contains_key(&s));
     let pts: Vec<(f64, f64)> = p.border.iter().filter_map(|s| at(w, *s)).collect();
     let dist = |s: StateId| -> f64 {
-        let Some((x, z)) = at(w, s) else { return f64::MAX };
-        pts.iter().map(|(a, b)| (a - x).hypot(b - z)).fold(f64::MAX, f64::min)
+        let Some((x, z)) = at(w, s) else {
+            return f64::MAX;
+        };
+        pts.iter()
+            .map(|(a, b)| (a - x).hypot(b - z))
+            .fold(f64::MAX, f64::min)
     };
     let unit = hop_unit(w, &p.enemies);
     let mut cands: Vec<(bool, bool, f64, &super::world::StateInfo)> = w
         .states
         .values()
         .filter(|s| enemy(s.id) && !taken_out(s.id) && s.vp_to_take(us) > 0.0)
-        .map(|s| (Some(s.id) != p.objective, others.contains(&s.id), value_per_cost(w, s, &pts, unit), s))
+        .map(|s| {
+            (
+                Some(s.id) != p.objective,
+                others.contains(&s.id),
+                value_per_cost(w, s, &pts, unit),
+                s,
+            )
+        })
         .collect();
-    cands.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(b.2.total_cmp(&a.2)).then(a.3.id.cmp(&b.3.id)));
+    cands.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.cmp(&b.1))
+            .then(b.2.total_cmp(&a.2))
+            .then(a.3.id.cmp(&b.3.id))
+    });
     for (_, _, value, c) in cands {
         if c.vp_beyond(us, line) > 0.0 {
-            return Some((c.id, format!("state {} with {} victory points still to take ({value:.2} per hop of cost)", c.id, c.vp_to_take(us))));
+            return Some((
+                c.id,
+                format!(
+                    "state {} with {} victory points still to take ({value:.2} per hop of cost)",
+                    c.id,
+                    c.vp_to_take(us)
+                ),
+            ));
         }
         let d0 = dist(c.id);
-        let mut behind: Vec<StateId> = w.adj.get(&c.id).into_iter().flatten().copied()
-            .filter(|s| enemy(*s) && !taken_out(*s) && dist(*s) > d0 && dist(*s) < f64::MAX).collect();
+        let mut behind: Vec<StateId> = w
+            .adj
+            .get(&c.id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|s| enemy(*s) && !taken_out(*s) && dist(*s) > d0 && dist(*s) < f64::MAX)
+            .collect();
         if behind.is_empty() {
             continue;
         }
         behind.sort_by(|a, b| {
             let v = |s: &StateId| w.states.get(s).map_or(0.0, |x| x.vp_to_take(us));
-            v(b).total_cmp(&v(a)).then(dist(*b).total_cmp(&dist(*a))).then(a.cmp(b))
+            v(b).total_cmp(&v(a))
+                .then(dist(*b).total_cmp(&dist(*a)))
+                .then(a.cmp(b))
         });
         let head = behind[0];
         return Some((head,
@@ -730,21 +1128,44 @@ pub(super) fn next_objective(w: &World, p: &GroupPlan, line: &BTreeSet<super::wo
 /// operation with the most own divisions on its border chooses first). An operation with no
 /// group left waits (its armies hold their borders). `prev`: each group's objective as last
 /// chosen (kept while still enemy-held).
-pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap<String, StateId>) -> Vec<GroupPlan> {
+pub fn group_plans(
+    ops: &[Operation],
+    w: &World,
+    m: &FrontModel,
+    prev: &BTreeMap<String, StateId>,
+) -> Vec<GroupPlan> {
     let mut cand: Vec<(u32, &Operation, Vec<String>, BTreeSet<StateId>)> = Vec::new();
     for op in ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
         let enemies: Vec<String> = op
             .enemies
             .iter()
-            .filter(|e| m.segments.iter().any(|g| (op.ahead || g.relation == Relation::War) && &g.tag == *e))
+            .filter(|e| {
+                m.segments
+                    .iter()
+                    .any(|g| (op.ahead || g.relation == Relation::War) && &g.tag == *e)
+            })
             .cloned()
             .collect();
         if enemies.is_empty() {
             continue;
         }
-        let border: BTreeSet<StateId> =
-            m.segments.iter().filter(|g| (op.ahead || g.relation == Relation::War) && enemies.contains(&g.tag)).map(|g| g.own_state).collect();
-        let on: u32 = w.armies.iter().map(|a| a.states.iter().filter(|(s, _)| border.contains(s)).map(|(_, k)| *k).sum::<u32>()).sum();
+        let border: BTreeSet<StateId> = m
+            .segments
+            .iter()
+            .filter(|g| (op.ahead || g.relation == Relation::War) && enemies.contains(&g.tag))
+            .map(|g| g.own_state)
+            .collect();
+        let on: u32 = w
+            .armies
+            .iter()
+            .map(|a| {
+                a.states
+                    .iter()
+                    .filter(|(s, _)| border.contains(s))
+                    .map(|(_, k)| *k)
+                    .sum::<u32>()
+            })
+            .sum();
         cand.push((on, op, enemies, border));
     }
     cand.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
@@ -754,7 +1175,13 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
         g.armies
             .iter()
             .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
-            .map(|a| a.states.iter().filter(|(s, _)| border.contains(s)).map(|(_, k)| *k).sum::<u32>())
+            .map(|a| {
+                a.states
+                    .iter()
+                    .filter(|(s, _)| border.contains(s))
+                    .map(|(_, k)| *k)
+                    .sum::<u32>()
+            })
             .sum()
     };
     let home: BTreeMap<String, String> = w
@@ -784,7 +1211,8 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
                 .map(|a| a.name.clone())
                 .collect()
         };
-        let screen = |g: &super::world::Group| side_armies(g, super::alloc::Side::Attack).is_empty();
+        let screen =
+            |g: &super::world::Group| side_armies(g, super::alloc::Side::Attack).is_empty();
         // the covers that hold the group's front: armies standing mostly on another neighbour's
         // border with divisions across, war or not (a live bed: at the war's first read the
         // second enemy had not declared yet; a front then would have taken its cover)
@@ -793,7 +1221,10 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
             g.armies
                 .iter()
                 .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
-                .filter(|a| !a.divs.is_empty() && super::alloc::army_side(w, a, hot) == super::alloc::Side::Screen)
+                .filter(|a| {
+                    !a.divs.is_empty()
+                        && super::alloc::army_side(w, a, hot) == super::alloc::Side::Screen
+                })
                 .map(|a| a.name.clone())
                 .collect()
         };
@@ -813,7 +1244,11 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
             .collect();
         mine.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
         let on_state = |g: &super::world::Group, s: StateId| -> u32 {
-            g.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).map(|a| a.states.get(&s).copied().unwrap_or(0)).sum()
+            g.armies
+                .iter()
+                .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                .map(|a| a.states.get(&s).copied().unwrap_or(0))
+                .sum()
         };
         let mut share: BTreeMap<String, BTreeSet<StateId>> = BTreeMap::new();
         for s in &border {
@@ -836,7 +1271,10 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
             }
             let mut got = BTreeSet::new();
             for s in border.iter().copied().filter(|s| on_state(g, *s) > 0) {
-                if let Some((_, from)) = share.iter_mut().find(|(_, v)| v.contains(&s) && v.len() > 1) {
+                if let Some((_, from)) = share
+                    .iter_mut()
+                    .find(|(_, v)| v.contains(&s) && v.len() > 1)
+                {
                     from.remove(&s);
                     got.insert(s);
                 }
@@ -853,13 +1291,22 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
         // group goes for yet; with none left, the war's objective
         let us = w.player.as_deref();
         let open = |s: StateId| {
-            w.states.get(&s).is_some_and(|x| x.owner.as_deref().is_some_and(|o| enemies.iter().any(|e| e == o)) && x.vp_to_take(us) > 0.0)
+            w.states.get(&s).is_some_and(|x| {
+                x.owner
+                    .as_deref()
+                    .is_some_and(|o| enemies.iter().any(|e| e == o))
+                    && x.vp_to_take(us) > 0.0
+            })
         };
         let unit = hop_unit(w, &enemies);
         let mut claimed: BTreeSet<StateId> = BTreeSet::new();
         let mut chosen: BTreeMap<String, StateId> = BTreeMap::new();
         for (_, g) in &mine {
-            if let Some(s) = prev.get(&g.name).copied().filter(|s| open(*s) && !claimed.contains(s)) {
+            if let Some(s) = prev
+                .get(&g.name)
+                .copied()
+                .filter(|s| open(*s) && !claimed.contains(s))
+            {
                 claimed.insert(s);
                 chosen.insert(g.name.clone(), s);
             }
@@ -868,7 +1315,12 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
             if chosen.contains_key(&g.name) {
                 continue;
             }
-            let from: Vec<(f64, f64)> = share.get(&g.name).into_iter().flatten().filter_map(|s| at(w, *s)).collect();
+            let from: Vec<(f64, f64)> = share
+                .get(&g.name)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| at(w, *s))
+                .collect();
             let best = w
                 .states
                 .values()
@@ -881,17 +1333,43 @@ pub fn group_plans(ops: &[Operation], w: &World, m: &FrontModel, prev: &BTreeMap
             }
         }
         let war_obj = war_objective(w, m, &enemies);
-        let deadline = Some(op.attack_start.unwrap_or(op.started) + op.deadline_days.unwrap_or(super::assess::AssessParams::default().deadline_days) * DAY);
+        let deadline = Some(
+            op.attack_start.unwrap_or(op.started)
+                + op.deadline_days
+                    .unwrap_or(super::assess::AssessParams::default().deadline_days)
+                    * DAY,
+        );
         for (_, g) in mine {
             taken.insert(g.name.clone());
-            let armies: BTreeSet<String> =
-                g.armies.iter().filter(|a| w.army_index.get(*a).is_some_and(|i| !w.armies[*i].divs.is_empty())).cloned().collect();
-            let Some(own) = share.remove(&g.name) else { continue };
+            let armies: BTreeSet<String> = g
+                .armies
+                .iter()
+                .filter(|a| {
+                    w.army_index
+                        .get(*a)
+                        .is_some_and(|i| !w.armies[*i].divs.is_empty())
+                })
+                .cloned()
+                .collect();
+            let Some(own) = share.remove(&g.name) else {
+                continue;
+            };
             if armies.is_empty() {
                 continue;
             }
             let objective = chosen.get(&g.name).copied().or(war_obj);
-            out.push(GroupPlan { op: op.id.clone(), group: g.name.clone(), objective, enemies: enemies.clone(), armies, border: own, deadline, ahead: op.ahead, covers: covers_of(g), execute_ahead: None });
+            out.push(GroupPlan {
+                op: op.id.clone(),
+                group: g.name.clone(),
+                objective,
+                enemies: enemies.clone(),
+                armies,
+                border: own,
+                deadline,
+                ahead: op.ahead,
+                covers: covers_of(g),
+                execute_ahead: None,
+            });
         }
     }
     out
@@ -904,68 +1382,353 @@ pub fn group_executing(w: &World, p: &GroupPlan) -> bool {
     // offensive never executed while each of its armies read executing its own front; the group
     // was taken as executing and no execute was sent for 30 days): the roots that carry an
     // offensive all execute, else (none carries one) any root executes
-    let roots: Vec<&super::world::PlanOrder> =
-        w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).filter(|o| o.kind == "front").collect();
+    let roots: Vec<&super::world::PlanOrder> = w
+        .groups
+        .iter()
+        .filter(|g| g.name == p.group)
+        .flat_map(|g| g.orders.iter())
+        .filter(|o| o.kind == "front")
+        .collect();
     if !roots.is_empty() {
-        let with_off: Vec<&&super::world::PlanOrder> = roots.iter().filter(|o| o.children.iter().any(|c| c.kind == "offensive")).collect();
-        return if with_off.is_empty() { roots.iter().any(|o| o.executing) } else { with_off.iter().all(|o| o.executing) };
+        let with_off: Vec<&&super::world::PlanOrder> = roots
+            .iter()
+            .filter(|o| o.children.iter().any(|c| c.kind == "offensive"))
+            .collect();
+        // ... and every arrow under them that holds divisions executes too (two live Poland beds:
+        // a new arrow under the executing front read executing false with 39 and 44 divisions for
+        // days; the group was taken as executing and its execute, which restarts the card for
+        // unexecuted arrows, never went)
+        let arrows_run = with_off
+            .iter()
+            .flat_map(|o| o.children.iter())
+            .filter(|c| c.kind == "offensive" && c.divisions > 0)
+            .all(|c| c.executing);
+        return if with_off.is_empty() {
+            roots.iter().any(|o| o.executing)
+        } else {
+            arrows_run && with_off.iter().all(|o| o.executing)
+        };
     }
-    p.armies.iter().all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
+    p.armies
+        .iter()
+        .all(|a| w.army_index.get(a).is_some_and(|i| w.armies[*i].executing))
 }
 
 /// Whether the group holds a front on the target's border.
 pub fn group_front(w: &World, p: &GroupPlan) -> bool {
-    w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).any(|o| o.kind == "front")
+    w.groups
+        .iter()
+        .filter(|g| g.name == p.group)
+        .flat_map(|g| g.orders.iter())
+        .any(|o| o.kind == "front")
+}
+
+/// Whether a group arrow is live for this operation: an offensive with target states, not all
+/// ours, and not all known to belong to another country than the operation's enemies.
+/// (only an offensive into this operation's enemies: a live bed's group kept an offensive into
+/// another enemy from an earlier operation, and it counted as this war's) An owner the World has
+/// not read counts as the enemy's (a live Poland bed, war day 1: the group's executing
+/// 44-division arrow at Warsaw was judged ended, removed and replaced; the arrow into another
+/// enemy is told apart only by an owner read, the same test the removal of such arrows uses).
+fn arrow_live(w: &World, p: &GroupPlan, o: &super::world::PlanOrder) -> bool {
+    let other = |s: &StateId| {
+        w.states
+            .get(s)
+            .and_then(|x| x.owner.as_deref())
+            .is_some_and(|ow| !p.enemies.iter().any(|e| e == ow))
+    };
+    o.kind == "offensive"
+        && !o.states.is_empty()
+        && o.states.iter().any(|s| !w.is_own(*s))
+        && !o.states.iter().all(other)
 }
 
 /// The group's live offensive targets (an offensive whose states are not all ours).
 pub fn group_offensive(w: &World, p: &GroupPlan) -> Option<Vec<StateId>> {
-    // (only an offensive into this operation's enemies: a live bed's group kept an offensive into
-    // another enemy from an earlier operation, and it counted as this war's)
-    let theirs = |s: &StateId| w.states.get(s).and_then(|x| x.owner.as_deref()).is_some_and(|o| p.enemies.iter().any(|e| e == o));
-    let live = |o: &super::world::PlanOrder| o.kind == "offensive" && !o.states.is_empty() && o.states.iter().any(|s| !w.is_own(*s)) && o.states.iter().any(theirs);
-    let g: Vec<&super::world::PlanOrder> = w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter()).collect();
-    g.iter()
-        .flat_map(|o| std::iter::once(*o).chain(o.children.iter()))
-        .find(|o| live(o))
+    group_arrows(w, &p.group)
+        .into_iter()
+        .find(|o| arrow_live(w, p, o))
         .map(|o| o.states.clone())
+}
+
+/// What the group's arrows read and what `arrow_live` judged of each: the record of a decision
+/// that a group has no live offensive (its target states' owner, controller and ours).
+fn arrows_read(w: &World, p: &GroupPlan) -> Value {
+    Value::Array(
+        group_arrows(w, &p.group)
+            .into_iter()
+            .map(|o| {
+                let states: Vec<Value> = o.states.iter().map(|s| {
+                    let st = w.states.get(s);
+                    json!({"state": s, "owner": st.and_then(|x| x.owner.clone()), "controller": st.and_then(|x| x.controller.clone()), "own": w.is_own(*s)})
+                }).collect();
+                json!({"id": o.id, "divisions": o.divisions, "executing": o.executing, "states": states, "live": arrow_live(w, p, o)})
+            })
+            .collect(),
+    )
+}
+
+/// Hours after a group's arrow was drawn before its divisions are judged (the read that carries
+/// the new arrow comes a pass or two after the post).
+const ARROW_READ: GameHour = 2;
+
+/// Every offensive arrow of the group's plan, top level or under its fronts.
+fn group_arrows<'a>(w: &'a World, g: &str) -> Vec<&'a super::world::PlanOrder> {
+    w.groups
+        .iter()
+        .filter(|x| x.name == g)
+        .flat_map(|x| x.orders.iter())
+        .flat_map(|o| std::iter::once(o).chain(o.children.iter()))
+        .filter(|o| o.kind == "offensive")
+        .collect()
+}
+
+/// BREAK BEFORE MAKE (a live bed: 55 of 56 group offensives came back without divisions: each
+/// new arrow went onto a front whose divisions an older arrow still held, the game made the new
+/// one empty and the older one, to go "once it stands", never went). Every arrow of the group goes
+/// in the one pass, its removals ordered ahead of the new arrow: when `all` (a new arrow is about
+/// to be drawn) the empty ones and those no longer live, else only the empty ones. The orders of a pass run in sequence, so the
+/// new arrow follows on a clear field in the same pass and the next objective loses no game hour
+/// to the clearing. True when no arrow is left that blocks a drawing (a removal from an earlier
+/// pass not yet answered, or one the game refused while the arrow holds divisions); nothing is
+/// judged while the group's last arrow is still fresh.
+fn arrow_clear(
+    w: &World,
+    ledger: &mut Ledger,
+    p: &GroupPlan,
+    hour: GameHour,
+    all: bool,
+    orders: &mut Vec<Order>,
+    records: &mut Vec<Value>,
+) -> bool {
+    let g = &p.group;
+    let gobj = format!("group:{g}");
+    if ledger
+        .sent
+        .get(&format!("{gobj}|offensive"))
+        .is_some_and(|s| s.state == SentState::Pending || hour - s.hour < ARROW_READ)
+    {
+        return false;
+    }
+    // A MANNED ARROW INTO THE ENEMY STAYS (a live Poland bed: the group's executing 44-division
+    // arrow at Warsaw was removed on war day 1 before the next arrow was drawn, and each stall
+    // re-plan removed the next one: attacks fell from 6 a day to 1, 6 provinces taken against 25):
+    // with `all` only the empty arrows and those whose targets are ours or another country's go;
+    // a manned live arrow is replaced by the re-plan only once its successor stands in the read
+    let arrows: Vec<(i64, u32)> = group_arrows(w, g)
+        .iter()
+        .filter(|a| a.divisions == 0 || (all && !arrow_live(w, p, a)))
+        .map(|a| (a.id, a.divisions))
+        .collect();
+    let mut blocked = false;
+    for (id, divisions) in &arrows {
+        let key = format!("{gobj}|delete:{id}");
+        match ledger.sent.get(&key) {
+            // sent in this pass (ahead of any drawing in the same orders); an earlier pass's
+            // removal not yet answered holds the drawing
+            Some(s) if s.state == SentState::Pending => blocked |= s.hour != hour,
+            None => {
+                let cause = format!("{}:arrow:remove:{id}", p.op);
+                let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
+                ledger.sent.insert(
+                    key,
+                    Sent {
+                        hour,
+                        cause: cause.clone(),
+                        state: SentState::Pending,
+                        order_id: oid.clone(),
+                    },
+                );
+                records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
+                    "args": {"army": g, "delete_order": id}, "divisions": divisions,
+                    "reason": if *divisions == 0 { format!("{}: the arrow {id} holds no division: removed", p.op) }
+                        else { format!("{}: the arrow {id} holds {divisions} divisions and its targets are ours or no enemy's: removed before the group's new arrow is drawn (a new arrow beside it is made empty)", p.op) }}));
+                orders.push(Order {
+                    id: oid,
+                    lane: LANE,
+                    tool: "hoi4_army_plan".into(),
+                    args: json!({"army": g, "delete_order": id}),
+                    objects: vec![format!("army_group:{g}")],
+                    cause,
+                    value: 3.5,
+                    expect: None,
+                    undoes: vec![],
+                });
+            }
+            Some(s) => {
+                // a removal the game took counts as done (the read follows); one it refused, or
+                // one still shown a game day after, is a fault row once
+                let refused = matches!(s.state, SentState::Refused(_));
+                if refused || hour - s.hour >= SETTLE {
+                    if let std::collections::btree_map::Entry::Vacant(e) =
+                        ledger.sent.entry(format!("{gobj}|delete_fault:{id}"))
+                    {
+                        e.insert(Sent {
+                            hour,
+                            cause: "fault".into(),
+                            state: SentState::Refused("fault".into()),
+                            order_id: String::new(),
+                        });
+                        records.push(json!({"kind": "fault", "fault": "arrow_not_removed", "code": "arrow_not_removed", "operation": p.op, "group": g,
+                            "hour": hour, "order": id, "reason": "the arrow's removal was refused or the read still shows it a game day later"}));
+                    }
+                }
+                if refused && *divisions > 0 {
+                    blocked = true;
+                }
+            }
+        }
+    }
+    !blocked
+}
+
+/// The cause a group's new arrow is drawn under, once the field is clear: the cause itself the
+/// first time, `:redraw` the second (the first came back empty or went), then a fault row
+/// offensive_no_divisions and no further arrow from that front, for any objective, until the
+/// group's front line changes (`front`: its provinces).
+fn arrow_cause(
+    ledger: &mut Ledger,
+    p: &GroupPlan,
+    hour: GameHour,
+    base: &str,
+    front: &BTreeSet<super::world::ProvId>,
+    manned: bool,
+    records: &mut Vec<Value>,
+) -> Option<String> {
+    // the drawing not yet judged (pending, or taken less than a game day ago): its own cause,
+    // which the send rule holds
+    let okey = format!("group:{}|offensive", p.group);
+    if ledger.sent.get(&okey).is_some_and(|s| {
+        s.cause.starts_with(base)
+            && (s.state == SentState::Pending
+                || (s.state == SentState::Applied && hour - s.hour < SETTLE))
+    }) {
+        return ledger.sent.get(&okey).map(|s| s.cause.clone());
+    }
+    // HELD PER GROUP AND FRONT (a live Poland bed: a group on a one-province front re-sent its
+    // offensive 53 times, every answer "its own path search found no way", because the stop was
+    // per cause and the objective rotated between three states): after the fault row nothing is
+    // drawn from the same front line; a changed line is a new situation and the count restarts
+    let sig = control::fxhash(&format!("{front:?}"));
+    // an arrow of the group holds divisions (the last drawing took): the count starts afresh
+    if manned {
+        ledger.arrow_held.remove(&p.group);
+        ledger
+            .arrow_draws
+            .insert(p.group.clone(), (base.to_string(), 0, sig));
+    }
+    match ledger.arrow_held.get(&p.group) {
+        Some(h) if *h == sig => return None,
+        Some(_) => {
+            ledger.arrow_held.remove(&p.group);
+            ledger.arrow_draws.remove(&p.group);
+            records.push(json!({"kind": "arrow_hold_ended", "operation": p.op, "group": p.group, "hour": hour, "cause": base,
+                "reason": "the group's front line changed since the game left its drawings empty: arrows are drawn again"}));
+        }
+        None => {}
+    }
+    // the count runs per front line, not per cause: a new objective from the same line counts on,
+    // unless the game's answer took the last objective out (it is on our line or ours: an answer
+    // about the objective, not the front)
+    let objective_answer = ledger.sent.get(&okey).is_some_and(|s| matches!(&s.state, SentState::Refused(c) if c == "objective_on_front" || c == "objective_held"));
+    let e = ledger
+        .arrow_draws
+        .entry(p.group.clone())
+        .or_insert_with(|| (base.to_string(), 0, sig));
+    if e.2 != sig || (e.0 != base && objective_answer) {
+        *e = (base.to_string(), 0, sig);
+    }
+    e.0 = base.to_string();
+    match e.1 {
+        0 => Some(base.to_string()),
+        1 => Some(format!("{base}:redraw")),
+        2 => {
+            e.1 = 3;
+            ledger.arrow_held.insert(p.group.clone(), sig);
+            records.push(json!({"kind": "fault", "fault": "offensive_no_divisions", "code": "offensive_no_divisions", "operation": p.op,
+                "group": p.group, "hour": hour, "cause": base, "front_provinces": front.len(),
+                "reason": "the arrow was drawn on a clear field and redrawn once and the game handed it no arrow with divisions: no further arrow from this front, for any objective, until its line changes"}));
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The simple plan's orders for this hour: the group front, the group offensive at the
 /// objective, the execute; a group not executing for a game day is a fault (it is re-executed
 /// at once whenever the lapse is seen).
-pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: GameHour) -> (Vec<Order>, Vec<Value>) {
+pub fn simple_war(
+    plans: &[GroupPlan],
+    w: &World,
+    ledger: &mut Ledger,
+    hour: GameHour,
+) -> (Vec<Order>, Vec<Value>) {
     let mut orders = Vec::new();
     let mut records = Vec::new();
     for p in plans {
         let g = &p.group;
         // the objectives the operation's other groups go for (this group's go last)
-        let others: BTreeSet<StateId> = plans.iter().filter(|q| q.op == p.op && q.group != p.group).filter_map(|q| q.objective).collect();
+        let others: BTreeSet<StateId> = plans
+            .iter()
+            .filter(|q| q.op == p.op && q.group != p.group)
+            .filter_map(|q| q.objective)
+            .collect();
         let gobj = format!("group:{g}");
         // the group's ROOT front: our group front read back (Verified), or a group front in the
         // read with no army of the group on a front of its own (a live bed: the group offensive
         // failed on a group that had only per-army fronts and no root yet)
-        let root_read_back = ledger.sent.get(&format!("{gobj}|front")).is_some_and(|s| s.state == SentState::Applied);
-        let own_fronts = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).any(|a| a.orders.iter().any(|o| o.kind == "front"));
+        let root_read_back = ledger
+            .sent
+            .get(&format!("{gobj}|front"))
+            .is_some_and(|s| s.state == SentState::Applied);
+        let own_fronts = p
+            .armies
+            .iter()
+            .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+            .any(|a| a.orders.iter().any(|o| o.kind == "front"));
         // (a group front in the read after our own group front was sent is that root)
-        let ours = ledger.sent.get(&format!("{gobj}|front")).is_some_and(|s| !matches!(s.state, SentState::Refused(_)));
+        let ours = ledger
+            .sent
+            .get(&format!("{gobj}|front"))
+            .is_some_and(|s| !matches!(s.state, SentState::Refused(_)));
         // A ROOT THAT ATTACKS IS NEVER REDRAWN (a live war bed: the group's root executed its
         // offensive with 31 divisions from the declaring hour; on the second day an army with a
         // front of its own joined the group, our first front's answer had been judged unseen, so
         // the read no longer counted as our root and a new group front went: two new roots with
         // 16 divisions, no offensive and no execute for the rest of the war): a group front in
         // the read that executes or carries an offensive stands, whoever drew it
-        let attacking_root = w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter())
-            .any(|o| o.kind == "front" && o.divisions > 0 && (o.executing || o.children.iter().any(|c| c.kind == "offensive")));
-        let front = root_read_back || attacking_root || (group_front(w, p) && (ours || !own_fronts));
+        let attacking_root = w
+            .groups
+            .iter()
+            .filter(|x| &x.name == g)
+            .flat_map(|x| x.orders.iter())
+            .any(|o| {
+                o.kind == "front"
+                    && o.divisions > 0
+                    && (o.executing || o.children.iter().any(|c| c.kind == "offensive"))
+            });
+        let front =
+            root_read_back || attacking_root || (group_front(w, p) && (ours || !own_fronts));
         let off = group_offensive(w, p);
         let executing = group_executing(w, p);
         // AN OFFENSIVE OF THE GROUP INTO ANOTHER ENEMY IS REMOVED (two live beds: the group's
         // offensive went west while the declared enemy took our border states): one group order
         // per such offensive, read back by the armies read
-        for o in w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter()).flat_map(|o| std::iter::once(o).chain(o.children.iter())) {
-            let other = o.kind == "offensive" && !o.states.is_empty()
-                && o.states.iter().all(|s| w.states.get(s).and_then(|x| x.owner.as_deref()).is_some_and(|ow| !p.enemies.iter().any(|e| e == ow)));
+        for o in w
+            .groups
+            .iter()
+            .filter(|x| &x.name == g)
+            .flat_map(|x| x.orders.iter())
+            .flat_map(|o| std::iter::once(o).chain(o.children.iter()))
+        {
+            let other = o.kind == "offensive"
+                && !o.states.is_empty()
+                && o.states.iter().all(|s| {
+                    w.states
+                        .get(s)
+                        .and_then(|x| x.owner.as_deref())
+                        .is_some_and(|ow| !p.enemies.iter().any(|e| e == ow))
+                });
             if !other {
                 continue;
             }
@@ -975,45 +1738,107 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                 continue;
             }
             let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
-            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
+            ledger.sent.insert(
+                key,
+                Sent {
+                    hour,
+                    cause: cause.clone(),
+                    state: SentState::Pending,
+                    order_id: id.clone(),
+                },
+            );
             records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
                 "args": {"army": g, "delete_order": o.id}, "states": o.states,
                 "reason": format!("{}: the group's offensive {} aims at {:?}, no state of {}: removed; the group attacks this operation's enemy", p.op, o.id, o.states, p.enemies.join(","))}));
-            orders.push(Order { id, lane: LANE, tool: "hoi4_army_plan".into(), args: json!({"army": g, "delete_order": o.id}),
-                objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
+            orders.push(Order {
+                id,
+                lane: LANE,
+                tool: "hoi4_army_plan".into(),
+                args: json!({"army": g, "delete_order": o.id}),
+                objects: vec![format!("army_group:{g}")],
+                cause,
+                value: 3.5,
+                expect: None,
+                undoes: vec![],
+            });
         }
         // one order under a ledger key `{obj}|{kind}` (obj `group:<g>` or `army:<a>`)
         #[allow(clippy::too_many_arguments)]
-        let push = |ledger: &mut Ledger, obj: &str, kind: &str, tool: &str, args: Value, cause: String, value: f64, settle: GameHour, why: String| -> Option<(Order, Value)> {
+        let push = |ledger: &mut Ledger,
+                    obj: &str,
+                    kind: &str,
+                    tool: &str,
+                    args: Value,
+                    cause: String,
+                    value: f64,
+                    settle: GameHour,
+                    why: String|
+         -> Option<(Order, Value)> {
             let key = format!("{obj}|{kind}");
             let changed = ledger.sent.get(&key).is_some_and(|s| s.cause != cause);
             if !changed && !ledger.may_send_after(&key, &cause, hour, settle) {
                 return None;
             }
             let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
-            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: id.clone() });
+            ledger.sent.insert(
+                key,
+                Sent {
+                    hour,
+                    cause: cause.clone(),
+                    state: SentState::Pending,
+                    order_id: id.clone(),
+                },
+            );
             let rec = json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": tool, "args": args, "group_plan": true, "reason": why});
             let object = match obj.split_once(':') {
                 Some(("group", n)) => format!("army_group:{n}"),
                 _ => obj.to_string(),
             };
-            Some((Order { id, lane: LANE, tool: tool.into(), args, objects: vec![object], cause, value, expect: None, undoes: vec![] }, rec))
+            Some((
+                Order {
+                    id,
+                    lane: LANE,
+                    tool: tool.into(),
+                    args,
+                    objects: vec![object],
+                    cause,
+                    value,
+                    expect: None,
+                    undoes: vec![],
+                },
+                rec,
+            ))
         };
-        let against: Value = if p.enemies.len() == 1 { json!(p.enemies[0]) } else { json!(p.enemies) };
-        let ahead_due = if p.ahead { execute_ahead_due(p, hour) } else { None };
+        let against: Value = if p.enemies.len() == 1 {
+            json!(p.enemies[0])
+        } else {
+            json!(p.enemies)
+        };
+        let ahead_due = if p.ahead {
+            execute_ahead_due(p, hour)
+        } else {
+            None
+        };
         // a group root front already standing in the read on a group with a cover (drawn before the
         // split, or by another hand) is never redrawn by us: the group plan goes on over it (its
         // armies are the guard's), one fault row a day names the covers it holds
-        let front = front || (!p.covers.is_empty() && group_front(w, p) && {
-            let day = hour.div_euclid(DAY);
-            if ledger.gate.get(&format!("covers_root:{g}")).is_none_or(|d| d.0 != day) {
-                ledger.gate.insert(format!("covers_root:{g}"), (day, 0, 0));
-                records.push(json!({"kind": "fault", "fault": "group_root_holds_cover", "code": "group_root_holds_cover", "operation": p.op, "group": g,
+        let front = front
+            || (!p.covers.is_empty()
+                && group_front(w, p)
+                && {
+                    let day = hour.div_euclid(DAY);
+                    if ledger
+                        .gate
+                        .get(&format!("covers_root:{g}"))
+                        .is_none_or(|d| d.0 != day)
+                    {
+                        ledger.gate.insert(format!("covers_root:{g}"), (day, 0, 0));
+                        records.push(json!({"kind": "fault", "fault": "group_root_holds_cover", "code": "group_root_holds_cover", "operation": p.op, "group": g,
                     "hour": hour, "covers": p.covers,
                     "reason": "a group root front stands on a group holding the cover of another border: never redrawn by us; the structure splits the group"}));
-            }
-            true
-        });
+                    }
+                    true
+                });
         if !front {
             // A GROUP FRONT TAKES EVERY ARMY OF THE GROUP: never posted while an army of the group
             // covers another border (a live war bed: the front drawn on the target's border took
@@ -1021,7 +1846,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             if !p.covers.is_empty() {
                 let day = hour.div_euclid(DAY);
                 // the hour the hold began (kept while the group stays mixed in the reads)
-                let since = ledger.gate.entry(format!("covers_since:{g}")).or_insert((hour, 0, 0)).0;
+                let since = ledger
+                    .gate
+                    .entry(format!("covers_since:{g}"))
+                    .or_insert((hour, 0, 0))
+                    .0;
                 let attackers: Vec<&super::world::Army> = p
                     .armies
                     .iter()
@@ -1033,7 +1862,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                 // be had): the attackers attack by fronts of their own under the same operation,
                 // the covers keep standing; the group front stays held
                 let by_army = hour - since >= SETTLE;
-                if ledger.gate.get(&format!("covers:{g}")).is_none_or(|d| d.0 != day) {
+                if ledger
+                    .gate
+                    .get(&format!("covers:{g}"))
+                    .is_none_or(|d| d.0 != day)
+                {
                     ledger.gate.insert(format!("covers:{g}"), (day, 0, 0));
                     records.push(json!({"kind": "group_front_held", "operation": p.op, "group": g, "hour": hour, "covers": p.covers, "since": since,
                         "attackers": attackers.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), "by_army_fronts": by_army,
@@ -1045,9 +1878,18 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                         let aobj = format!("army:{}", a.name);
                         // (an order of this hold read back counts as the read showing it, as the
                         // group's root does)
-                        let applied = |k: &str| ledger.sent.get(&format!("{aobj}|{k}")).is_some_and(|s| s.state == SentState::Applied && s.cause.contains(":held_group_"));
+                        let applied = |k: &str| {
+                            ledger.sent.get(&format!("{aobj}|{k}")).is_some_and(|s| {
+                                s.state == SentState::Applied && s.cause.contains(":held_group_")
+                            })
+                        };
                         if !a.orders.iter().any(|o| o.kind == "front") && !applied("front") {
-                            let own: Vec<StateId> = a.states.keys().copied().filter(|s| p.border.contains(s)).collect();
+                            let own: Vec<StateId> = a
+                                .states
+                                .keys()
+                                .copied()
+                                .filter(|s| p.border.contains(s))
+                                .collect();
                             if own.is_empty() {
                                 continue;
                             }
@@ -1070,8 +1912,17 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                                 Some(why) => (format!("{}:held_group_execute_ahead", p.op), format!("{}: {g} holds the cover of another border: {} executes its own offensive ahead of the declaration: {why}", p.op, a.name)),
                                 None => (format!("{}:held_group_execute", p.op), format!("{}: {g} holds the cover of another border: {} executes its own offensive", p.op, a.name)),
                             };
-                            if let Some((o, r)) = push(ledger, &aobj, "execute", "hoi4_army_plan", json!({"army": a.name, "execute": true}),
-                                cause, 4.0, EXECUTE_SETTLE, why) {
+                            if let Some((o, r)) = push(
+                                ledger,
+                                &aobj,
+                                "execute",
+                                "hoi4_army_plan",
+                                json!({"army": a.name, "execute": true}),
+                                cause,
+                                4.0,
+                                EXECUTE_SETTLE,
+                                why,
+                            ) {
                                 orders.push(o);
                                 records.push(r);
                             }
@@ -1090,7 +1941,12 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                 format!("{}:group_front", p.op),
                 3.0,
                 SETTLE,
-                format!("{}: one army-group front along the whole border with {} ({} own states)", p.op, p.enemies.join(","), p.border.len()),
+                format!(
+                    "{}: one army-group front along the whole border with {} ({} own states)",
+                    p.op,
+                    p.enemies.join(","),
+                    p.border.len()
+                ),
             ) {
                 orders.push(o);
                 records.push(r);
@@ -1106,17 +1962,35 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // fronts drawn later on the same border): a root front that loses divisions, and one
         // at 0, is a fault row in the same hour naming our orders on the group's armies since
         // the last read (none: the game's losses or another hand)
-        for o in w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter()).filter(|o| o.kind == "front") {
+        for o in w
+            .groups
+            .iter()
+            .filter(|x| &x.name == g)
+            .flat_map(|x| x.orders.iter())
+            .filter(|o| o.kind == "front")
+        {
             let k = format!("{g}|{}", o.id);
             let before = ledger.root_divs.insert(k.clone(), (o.divisions, hour));
             if let Some((n0, h0)) = before {
                 if o.divisions < n0 {
-                    let by: Vec<String> = ledger.sent.iter()
-                        .filter(|(key, s)| s.hour >= h0 && p.armies.iter().any(|a| key.starts_with(&format!("army:{a}|")) || key.contains(&format!("+{a}")))
-                            && !key.ends_with("|execute"))
+                    let by: Vec<String> = ledger
+                        .sent
+                        .iter()
+                        .filter(|(key, s)| {
+                            s.hour >= h0
+                                && p.armies.iter().any(|a| {
+                                    key.starts_with(&format!("army:{a}|"))
+                                        || key.contains(&format!("+{a}"))
+                                })
+                                && !key.ends_with("|execute")
+                        })
                         .map(|(key, s)| format!("{key} ({})", s.order_id))
                         .collect();
-                    let fault = if o.divisions == 0 { "group_root_emptied" } else { "group_root_shrank" };
+                    let fault = if o.divisions == 0 {
+                        "group_root_emptied"
+                    } else {
+                        "group_root_shrank"
+                    };
                     if o.divisions == 0 || !by.is_empty() {
                         records.push(json!({"kind": "fault", "fault": fault, "code": fault, "operation": p.op, "group": g, "front": o.id,
                             "hour": hour, "divisions": o.divisions, "was": n0, "since": h0, "orders": by,
@@ -1132,7 +2006,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // the offensive's current form (the ladder moves on)
         let bare_off = group_offensive(w, p).is_none();
         let mut bare: Vec<(String, GameHour)> = Vec::new();
-        for a in p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])) {
+        for a in p
+            .armies
+            .iter()
+            .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+        {
             if bare_off && a.executing && !army_offensive(w, a) {
                 // whole game days bare, each counted once in the first read that shows it (never
                 // by an hour multiple: a read may skip that hour)
@@ -1150,7 +2028,10 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         }
         if !bare.is_empty() {
             // once per group and game day, whatever the number of armies
-            let f = ledger.form_fails.entry(format!("{gobj}|offensive")).or_insert((0, String::new()));
+            let f = ledger
+                .form_fails
+                .entry(format!("{gobj}|offensive"))
+                .or_insert((0, String::new()));
             f.0 += 1;
             f.1 = "executing_without_offensive".into();
             records.push(json!({"kind": "fault", "fault": "executing_without_offensive", "code": "executing_without_offensive",
@@ -1159,7 +2040,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         }
         let (off_fails, off_code) = ledger.form_failures(&format!("{gobj}|offensive"));
         let (ex_fails, ex_code) = ledger.form_failures(&format!("{gobj}|execute"));
-        let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+        let armies: Vec<&super::world::Army> = p
+            .armies
+            .iter()
+            .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+            .collect();
         // the group offensive stands when the read shows it OR its own read-back attached it (a
         // live bed: Verified with group_attached while the group's read lists no offensive; the
         // re-send answered inproc_channel): what the read-back shows attached is never re-sent
@@ -1168,8 +2053,14 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // not won, and the group stood executing with none for eleven days; an answer from weeks
         // before must not stand for an offensive the read no longer shows)
         let attached = p.objective.is_some_and(|obj| {
-            ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied && hour - s.hour < SETTLE
-                && s.cause.starts_with(&format!("{}:offensive:{obj}", p.op)))
+            ledger
+                .sent
+                .get(&format!("{gobj}|offensive"))
+                .is_some_and(|s| {
+                    s.state == SentState::Applied
+                        && hour - s.hour < SETTLE
+                        && s.cause.starts_with(&format!("{}:offensive:{obj}", p.op))
+                })
         });
         let off = off.or_else(|| attached.then(|| p.objective.into_iter().collect()));
         // the per-army form exists only when no group can be formed, never beside a standing
@@ -1179,29 +2070,46 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         let per_army_off = false;
         // the group's root fronts with divisions, and those the read shows without an offensive
         // once the group's offensive stands, with the armies standing on them
-        let all_roots: Vec<&super::world::PlanOrder> =
-            w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter()).filter(|o| o.kind == "front" && o.divisions > 0).collect();
+        let all_roots: Vec<&super::world::PlanOrder> = w
+            .groups
+            .iter()
+            .filter(|x| &x.name == g)
+            .flat_map(|x| x.orders.iter())
+            .filter(|o| o.kind == "front" && o.divisions > 0)
+            .collect();
         // A REAR ROOT IS NO ATTACKING FRONT: a root none of whose line states lies on the war
         // border (no state of the operation's border, none another controller holds, none an
         // enemy-held state touches) faces nobody: the game draws it no offensive, so it gets
         // none, no fault, and waits for nothing (not in root_held, the roots waiting, the
         // execute gate or the attack share); one row names it
-        let rear: BTreeSet<i64> = all_roots.iter().filter(|r| rear_root(w, p, r)).map(|r| r.id).collect();
+        let rear: BTreeSet<i64> = all_roots
+            .iter()
+            .filter(|r| rear_root(w, p, r))
+            .map(|r| r.id)
+            .collect();
         for r in all_roots.iter().filter(|r| rear.contains(&r.id)) {
-            if let std::collections::btree_map::Entry::Vacant(e) = ledger.root_answers.entry(format!("{g}|{}|rear", r.id)) {
+            if let std::collections::btree_map::Entry::Vacant(e) =
+                ledger.root_answers.entry(format!("{g}|{}|rear", r.id))
+            {
                 e.insert((0, hour));
                 records.push(json!({"kind": "rear_root", "operation": p.op, "group": g, "hour": hour, "root": r.id, "divisions": r.divisions, "states": r.states,
                     "reason": "none of this root's line states is on the war border: it faces no enemy, takes no offensive and holds the group's plan for nothing"}));
             }
         }
-        let roots: Vec<&super::world::PlanOrder> = all_roots.into_iter().filter(|r| !rear.contains(&r.id)).collect();
+        let roots: Vec<&super::world::PlanOrder> = all_roots
+            .into_iter()
+            .filter(|r| !rear.contains(&r.id))
+            .collect();
         // (an army with divisions on a root that attacks stays on the group's form: its own
         // front would take them off that attack; an army on two roots without one is taken once,
         // on the larger)
         // (the bridge draws the group's offensive from every root that holds divisions and
         // answers per root: a root is judged by a read taken after that answer, never by one
         // from before it)
-        let answered = ledger.sent.get(&format!("{gobj}|offensive")).is_none_or(|sv| sv.state != SentState::Pending && hour > sv.hour);
+        let answered = ledger
+            .sent
+            .get(&format!("{gobj}|offensive"))
+            .is_none_or(|sv| sv.state != SentState::Pending && hour > sv.hour);
         // A ROOT IS ANSWERED BY THE GROUP'S OWN OFFENSIVE FIRST (a live probe: the bridge draws
         // from every root and answers per root; a root split off on day 8 stood bare; two small
         // roots answered no_order): a root the read shows holding divisions and no offensive
@@ -1211,9 +2119,15 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         let mut resend_roots: Vec<i64> = Vec::new();
         let mut ladder_roots: BTreeSet<i64> = BTreeSet::new();
         if !per_army_off && off.is_some() && answered {
-            let sent_at = ledger.sent.get(&format!("{gobj}|offensive")).map(|sv| sv.hour);
+            let sent_at = ledger
+                .sent
+                .get(&format!("{gobj}|offensive"))
+                .map(|sv| sv.hour);
             for r in roots.iter().filter(|r| !root_covered(w, r)) {
-                let e = ledger.root_answers.entry(format!("{g}|{}", r.id)).or_insert((0, GameHour::MIN));
+                let e = ledger
+                    .root_answers
+                    .entry(format!("{g}|{}", r.id))
+                    .or_insert((0, GameHour::MIN));
                 if let Some(h) = sent_at.filter(|h| *h > e.1) {
                     e.0 += 1;
                     e.1 = h;
@@ -1242,13 +2156,29 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // and offensive carry its divisions)
         let _ = root_read_back;
         let after_ended = ledger.attack_day.contains_key(g);
+        // an arrow the game left without divisions is removed when seen (a live bed's group front
+        // carried 30 of them)
+        if !ledger.replan.contains_key(g) {
+            arrow_clear(w, ledger, p, hour, false, &mut orders, &mut records);
+        }
         // the game's answer to our last offensive: objective_on_front / objective_held take that
         // state out for this group and the next candidate goes in the same hour (not a failure)
         if let Some(sv) = ledger.sent.get(&format!("{gobj}|offensive")) {
             if let SentState::Refused(code) = &sv.state {
                 if code == "objective_on_front" || code == "objective_held" {
-                    if let Some(st) = sv.cause.rsplit(':').next().and_then(|x| x.parse::<StateId>().ok()) {
-                        if ledger.objective_out.entry(g.clone()).or_default().insert(st, code.clone()).is_none() {
+                    if let Some(st) = sv
+                        .cause
+                        .rsplit(':')
+                        .next()
+                        .and_then(|x| x.parse::<StateId>().ok())
+                    {
+                        if ledger
+                            .objective_out
+                            .entry(g.clone())
+                            .or_default()
+                            .insert(st, code.clone())
+                            .is_none()
+                        {
                             records.push(json!({"kind": "objective_out", "operation": p.op, "group": g, "hour": hour, "state": st, "answer": code,
                                 "reason": "the game's answer took this objective out for the group: the next candidate this hour"}));
                         }
@@ -1256,12 +2186,22 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                 }
             }
         }
-        let line: BTreeSet<super::world::ProvId> = w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter())
-            .filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect();
+        let line: BTreeSet<super::world::ProvId> = w
+            .groups
+            .iter()
+            .filter(|x| &x.name == g)
+            .flat_map(|x| x.orders.iter())
+            .filter(|o| o.kind == "front")
+            .flat_map(|o| o.provinces.iter().copied())
+            .collect();
         // (while a re-plan is under way it owns the group's offensive: the objective path and the
         // re-plan sending in turn made each other's cause new and both went every hour on a bed)
         let replanning = ledger.replan.contains_key(g);
-        let next = if off.is_none() && !replanning { next_objective(w, p, &line, ledger.objective_out.get(g), &others) } else { None };
+        let next = if off.is_none() && !replanning {
+            next_objective(w, p, &line, ledger.objective_out.get(g), &others)
+        } else {
+            None
+        };
         if off.is_none() && !replanning {
             let Some(obj) = next.as_ref().map(|n| n.0).or(p.objective) else {
                 records.push(json!({"kind": "fault", "fault": "group_without_objective", "code": "group_without_objective", "operation": p.op,
@@ -1270,27 +2210,50 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             };
             // an offensive answered applied a game day ago and still not in the read did not
             // attach: a fault row each time it goes again (once a game day at most)
-            if let Some(sv) = ledger.sent.get(&format!("{gobj}|offensive")).filter(|sv| sv.state == SentState::Applied && hour - sv.hour >= SETTLE && sv.cause == format!("{}:offensive:{obj}", p.op)) {
+            if let Some(sv) = ledger.sent.get(&format!("{gobj}|offensive")).filter(|sv| {
+                sv.state == SentState::Applied
+                    && hour - sv.hour >= SETTLE
+                    && sv.cause == format!("{}:offensive:{obj}", p.op)
+            }) {
                 records.push(json!({"kind": "fault", "fault": "group_offensive_not_attached", "code": "group_offensive_not_attached", "operation": p.op,
                     "group": g, "hour": hour, "objective": obj, "sent": sv.hour, "order_id": sv.order_id,
                     "reason": "the group's offensive was answered applied a game day ago and the armies read shows none: sent again"}));
             }
             if !per_army_off {
-                if let Some((o, r)) = push(
+                let base = format!("{}:offensive:{obj}", p.op);
+                let cause = if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) {
+                    arrow_cause(
+                        ledger,
+                        p,
+                        hour,
+                        &base,
+                        &line,
+                        group_arrows(w, g).iter().any(|a| a.divisions > 0),
+                        &mut records,
+                    )
+                } else {
+                    None
+                };
+                if let Some((o, mut r)) = cause.and_then(|cause| push(
                     ledger,
                     &gobj,
                     "offensive",
                     "hoi4_army_offensive",
                     group_line(p, obj),
-                    format!("{}:offensive:{obj}", p.op),
+                    cause,
                     3.0,
                     SETTLE,
                     format!("{}: one army-group offensive at state {obj} ({}; {})", p.op,
                         next.as_ref().map_or("the objective that ends the war".to_string(), |n| n.1.clone()),
                         if after_ended { "the group's offensives ended and the war is not won: the next objective" } else { "the first" }),
-                ) {
+                )) {
+                    // what the "no live offensive" judgement read: each arrow, its target
+                    // states' owner and controller, and the operation's enemies
+                    r["arrows_read"] = arrows_read(w, p);
+                    r["enemies"] = json!(p.enemies);
                     orders.push(o);
                     records.push(r);
+                    ledger.arrow_draws.entry(g.clone()).or_default().1 += 1;
                 }
                 ledger.group_objective.insert(g.clone(), obj);
             } else {
@@ -1307,8 +2270,17 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                             format!("{}:offensive:{obj}:per_army", p.op), 3.0, SETTLE,
                             format!("{}: the group offensive was not applied ({off_fails} failures, {off_code}): {} attacks state {obj} from its part of the group front", p.op, a.name))
                     } else {
-                        let own: Vec<StateId> = a.states.keys().copied().filter(|s| p.border.contains(s)).collect();
-                        let own: Vec<StateId> = if own.is_empty() { p.border.iter().copied().take(64).collect() } else { own };
+                        let own: Vec<StateId> = a
+                            .states
+                            .keys()
+                            .copied()
+                            .filter(|s| p.border.contains(s))
+                            .collect();
+                        let own: Vec<StateId> = if own.is_empty() {
+                            p.border.iter().copied().take(64).collect()
+                        } else {
+                            own
+                        };
                         push(ledger, &aobj, "front", "hoi4_army_front", json!({"army": a.name, "against": against, "own_states": own}),
                             format!("{}:front:per_army", p.op), 3.0, SETTLE,
                             format!("{}: the group offensive was not applied and {} has no front of its own under the group front: its own front first, then its offensive at {obj}", p.op, a.name))
@@ -1347,8 +2319,17 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                 }
                 let aobj = format!("army:{}", a.name);
                 if !a.orders.iter().any(|o| o.kind == "front") {
-                    let own: Vec<StateId> = a.states.keys().copied().filter(|s| p.border.contains(s) || r.states.contains(s)).collect();
-                    let own: Vec<StateId> = if own.is_empty() { r.states.iter().copied().filter(|s| w.is_own(*s)).collect() } else { own };
+                    let own: Vec<StateId> = a
+                        .states
+                        .keys()
+                        .copied()
+                        .filter(|s| p.border.contains(s) || r.states.contains(s))
+                        .collect();
+                    let own: Vec<StateId> = if own.is_empty() {
+                        r.states.iter().copied().filter(|s| w.is_own(*s)).collect()
+                    } else {
+                        own
+                    };
                     if own.is_empty() {
                         continue;
                     }
@@ -1365,7 +2346,10 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                     let kind = format!("offensive:root{}:{name}", r.id);
                     let (fails, code) = ledger.form_failures(&format!("{aobj}|{kind}"));
                     if fails >= 2 {
-                        let e = ledger.root_off.entry(format!("{}|{name}", a.name)).or_default();
+                        let e = ledger
+                            .root_off
+                            .entry(format!("{}|{name}", a.name))
+                            .or_default();
                         if e.1 == 0 {
                             e.1 = 1;
                             records.push(json!({"kind": "fault", "fault": "order_form_replaced", "code": code, "operation": p.op, "group": g,
@@ -1397,12 +2381,24 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             // READY AT THE DECLARATION HOUR: from the plan's date less an execute's read-back, the
             // standing front and offensive execute (the group's own execute; the declaration rule
             // reads the target prepared once it applies)
-            let off_led = ledger.sent.get(&format!("{gobj}|offensive")).is_some_and(|s| s.state == SentState::Applied);
+            let off_led = ledger
+                .sent
+                .get(&format!("{gobj}|offensive"))
+                .is_some_and(|s| s.state == SentState::Applied);
             if let Some(why) = &ahead_due {
                 if !executing && (off.is_some() || off_led) {
                     let planning = planning_of(&armies);
-                    if let Some((o, r)) = push(ledger, &gobj, "execute", "hoi4_army_plan", json!({"army": g, "execute": true}),
-                        format!("{}:execute_ahead", p.op), 4.0, EXECUTE_SETTLE, format!("{}: {why}", p.op)) {
+                    if let Some((o, r)) = push(
+                        ledger,
+                        &gobj,
+                        "execute",
+                        "hoi4_army_plan",
+                        json!({"army": g, "execute": true}),
+                        format!("{}:execute_ahead", p.op),
+                        4.0,
+                        EXECUTE_SETTLE,
+                        format!("{}: {why}", p.op),
+                    ) {
                         let e = p.execute_ahead.as_ref();
                         records.push(json!({"kind": "execute_ahead", "operation": p.op, "group": g, "hour": hour, "declare_at": e.and_then(|e| e.declare_at),
                             "planning": planning, "planning_cap": e.map(|e| e.planning_cap),
@@ -1413,7 +2409,11 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                     }
                 }
             }
-            if ledger.gate.get(&format!("ahead:{g}")).is_none_or(|d| d.0 != day) {
+            if ledger
+                .gate
+                .get(&format!("ahead:{g}"))
+                .is_none_or(|d| d.0 != day)
+            {
                 ledger.gate.insert(format!("ahead:{g}"), (day, 0, 0));
                 let planning = planning_of(&armies);
                 records.push(json!({"kind": "prepared_ahead", "operation": p.op, "group": g, "hour": hour, "front": front, "offensive": off,
@@ -1433,30 +2433,87 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         // the stalled ones taken out; the new offensive goes first, the stalled ones are removed
         // once it is applied
         if stalled && executing && !ledger.replan.contains_key(g) {
-            let theirs = |s: &StateId| w.states.get(s).and_then(|x| x.owner.as_deref()).is_some_and(|o| p.enemies.iter().any(|e| e == o));
-            let olds: Vec<&super::world::PlanOrder> = w.groups.iter().filter(|x| &x.name == g).flat_map(|x| x.orders.iter())
-                .flat_map(|o| o.children.iter()).filter(|o| o.kind == "offensive" && o.states.iter().any(theirs)).collect();
+            let theirs = |s: &StateId| {
+                w.states
+                    .get(s)
+                    .and_then(|x| x.owner.as_deref())
+                    .is_some_and(|o| p.enemies.iter().any(|e| e == o))
+            };
+            let olds: Vec<&super::world::PlanOrder> = w
+                .groups
+                .iter()
+                .filter(|x| &x.name == g)
+                .flat_map(|x| x.orders.iter())
+                .flat_map(|o| o.children.iter())
+                .filter(|o| o.kind == "offensive" && o.states.iter().any(theirs))
+                .collect();
             let n = ledger.replanned.get(g).map_or(0, |x| x.1) + 1;
-            ledger.replan.insert(g.clone(), control::Replan { hour, n, stalled: olds.iter().map(|o| o.id).collect(),
-                stalled_states: olds.iter().flat_map(|o| o.states.iter().copied()).collect() });
+            ledger.replan.insert(
+                g.clone(),
+                control::Replan {
+                    hour,
+                    n,
+                    stalled: olds.iter().map(|o| o.id).collect(),
+                    stalled_states: olds.iter().flat_map(|o| o.states.iter().copied()).collect(),
+                },
+            );
         }
         if let Some(rp) = ledger.replan.get(g).cloned() {
             let okey = format!("{gobj}|offensive");
-            let posted = ledger.sent.get(&okey).filter(|sv| sv.cause.starts_with(&format!("{}:replan{}:", p.op, rp.n)));
+            let posted = ledger
+                .sent
+                .get(&okey)
+                .filter(|sv| sv.cause.starts_with(&format!("{}:replan{}:", p.op, rp.n)));
             match posted.map(|sv| sv.state.clone()) {
                 Some(SentState::Applied) => {
-                    // the stalled offensives go, one a pass; then the re-plan is complete
-                    let next_del = rp.stalled.iter().find(|id| !ledger.sent.contains_key(&format!("{gobj}|delete:{id}")));
+                    // the stalled offensives go once their successor stands in the read (the game
+                    // hands a new arrow the divisions only when the arrow holding them goes: a live
+                    // Poland bed's new arrow read 0 beside the manned one and 39 once it went), one
+                    // a pass; then the re-plan is complete. A successor the read never shows within
+                    // a game day: the attack stands as it is, the stalled arrows keep their divisions
+                    let stands = group_arrows(w, g)
+                        .iter()
+                        .any(|o| !rp.stalled.contains(&o.id) && arrow_live(w, p, o));
+                    let since = posted.map_or(hour, |sv| sv.hour);
+                    let next_del = rp
+                        .stalled
+                        .iter()
+                        .find(|id| !ledger.sent.contains_key(&format!("{gobj}|delete:{id}")));
                     match next_del {
+                        Some(_) if !stands && hour - since < SETTLE => {}
+                        Some(_) if !stands => {
+                            ledger.replan.remove(g);
+                            ledger.replanned.insert(g.clone(), (hour, rp.n));
+                            records.push(json!({"kind": "replan_done", "operation": p.op, "group": g, "hour": hour, "replan": rp.n, "stalled": rp.stalled,
+                                "arrows_read": arrows_read(w, p),
+                                "reason": "the re-planned offensive was answered but the read shows no new arrow a game day later: the stalled arrows keep their divisions and the attack stands as it is"}));
+                        }
                         Some(id) => {
                             let key = format!("{gobj}|delete:{id}");
                             let cause = format!("{}:replan{}:remove:{id}", p.op, rp.n);
                             let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
-                            ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: oid.clone() });
+                            ledger.sent.insert(
+                                key,
+                                Sent {
+                                    hour,
+                                    cause: cause.clone(),
+                                    state: SentState::Pending,
+                                    order_id: oid.clone(),
+                                },
+                            );
                             records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
                                 "args": {"army": g, "delete_order": id}, "reason": format!("{}: the stalled offensive {id} is removed; the re-planned one stands", p.op)}));
-                            orders.push(Order { id: oid, lane: LANE, tool: "hoi4_army_plan".into(), args: json!({"army": g, "delete_order": id}),
-                                objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
+                            orders.push(Order {
+                                id: oid,
+                                lane: LANE,
+                                tool: "hoi4_army_plan".into(),
+                                args: json!({"army": g, "delete_order": id}),
+                                objects: vec![format!("army_group:{g}")],
+                                cause,
+                                value: 3.5,
+                                expect: None,
+                                undoes: vec![],
+                            });
                         }
                         None => {
                             ledger.replan.remove(g);
@@ -1469,7 +2526,9 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                 Some(SentState::Pending) => {}
                 _ => {
                     // the new offensive: the broad line on an odd re-plan, the next objective on an even one
-                    let refused = posted.filter(|sv| matches!(sv.state, SentState::Refused(_))).map(|sv| sv.cause.ends_with(":line"));
+                    let refused = posted
+                        .filter(|sv| matches!(sv.state, SentState::Refused(_)))
+                        .map(|sv| sv.cause.trim_end_matches(":redraw").ends_with(":line"));
                     if refused == Some(false) {
                         // the next objective refused too: the attack stands as it is until the next stall
                         ledger.replan.remove(g);
@@ -1510,17 +2569,29 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
                         for s in &rp.stalled_states {
                             out.entry(*s).or_insert_with(|| "stalled".into());
                         }
-                        next_objective(w, p, &line, ledger.objective_out.get(g), &others).map(|(obj, why)| {
-                            (format!("{obj}"), group_line(p, obj), why)
-                        })
+                        next_objective(w, p, &line, ledger.objective_out.get(g), &others)
+                            .map(|(obj, why)| (format!("{obj}"), group_line(p, obj), why))
                     };
                     match form {
                         Some((name, args, why)) => {
-                            if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args,
-                                format!("{}:replan{}:{name}", p.op, rp.n), 3.0, SETTLE,
-                                format!("{}: the attack stalled (re-plan {}): {why}; the stalled offensives {:?} go once it stands", p.op, rp.n, rp.stalled)) {
-                                orders.push(o);
-                                records.push(r);
+                            // (the empty and finished arrows go first; the stalled manned ones
+                            // stay until the new one stands: the Applied arm above)
+                            let base = format!("{}:replan{}:{name}", p.op, rp.n);
+                            if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) {
+                                match arrow_cause(ledger, p, hour, &base, &line, group_arrows(w, g).iter().any(|a| a.divisions > 0), &mut records) {
+                                    Some(cause) => {
+                                        if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args, cause, 3.0, SETTLE,
+                                            format!("{}: the attack stalled (re-plan {}): {why}; the stalled offensives {:?} go once it stands", p.op, rp.n, rp.stalled)) {
+                                            orders.push(o);
+                                            records.push(r);
+                                            ledger.arrow_draws.entry(g.clone()).or_default().1 += 1;
+                                        }
+                                    }
+                                    None => {
+                                        ledger.replan.remove(g);
+                                        ledger.replanned.insert(g.clone(), (hour, rp.n));
+                                    }
+                                }
                             }
                         }
                         None => {
@@ -1551,7 +2622,10 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         }
         // EXECUTE NEVER WAITS FOR AN OFFENSIVE THAT DOES NOT COME: an army executes as soon as
         // an offensive of its own or of its group reads back
-        let ready: Vec<&&super::world::Army> = armies.iter().filter(|a| !a.executing && (off.is_some() || army_offensive(w, a))).collect();
+        let ready: Vec<&&super::world::Army> = armies
+            .iter()
+            .filter(|a| !a.executing && (off.is_some() || army_offensive(w, a)))
+            .collect();
         // the execute is the group's own, always: a per-army execute names an army of the group
         // (refused at the emit); a lapse is the group execute again with the fault row
         let _ = ex_fails;
@@ -1559,9 +2633,20 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
         let mut sent = Vec::new();
         if !per_army_ex {
             if off.is_some() {
-                if let Some((o, r)) = push(ledger, &gobj, "execute", "hoi4_army_plan", json!({"army": g, "execute": true}),
-                    format!("{}:execute:since{since}", p.op), 4.0, EXECUTE_SETTLE,
-                    format!("{}: the group's plan executes (not executing since hour {since})", p.op)) {
+                if let Some((o, r)) = push(
+                    ledger,
+                    &gobj,
+                    "execute",
+                    "hoi4_army_plan",
+                    json!({"army": g, "execute": true}),
+                    format!("{}:execute:since{since}", p.op),
+                    4.0,
+                    EXECUTE_SETTLE,
+                    format!(
+                        "{}: the group's plan executes (not executing since hour {since})",
+                        p.op
+                    ),
+                ) {
                     orders.push(o);
                     records.push(r);
                 }
@@ -1578,11 +2663,20 @@ pub fn simple_war(plans: &[GroupPlan], w: &World, ledger: &mut Ledger, hour: Gam
             }
         }
         if idle_day || !sent.is_empty() {
-            let not_exec: Vec<&str> = armies.iter().filter(|a| !a.executing).map(|a| a.name.as_str()).collect();
-            let form_failed = if ex_fails >= 2 { format!("group execute ({ex_fails} failures, {ex_code})") }
-                else if per_army_off { "group offensive (no group plan to execute)".to_string() }
-                else if idle_day { "group execute (not executing for a game day)".to_string() }
-                else { String::new() };
+            let not_exec: Vec<&str> = armies
+                .iter()
+                .filter(|a| !a.executing)
+                .map(|a| a.name.as_str())
+                .collect();
+            let form_failed = if ex_fails >= 2 {
+                format!("group execute ({ex_fails} failures, {ex_code})")
+            } else if per_army_off {
+                "group offensive (no group plan to execute)".to_string()
+            } else if idle_day {
+                "group execute (not executing for a game day)".to_string()
+            } else {
+                String::new()
+            };
             records.push(json!({"kind": "fault", "fault": if idle_day { "group_not_executing" } else { "order_form_replaced" },
                 "code": if idle_day { "group_not_executing".to_string() } else { ex_code.clone() }, "operation": p.op, "group": g,
                 "hour": hour, "since": since, "not_executing": not_exec, "form_failed": form_failed,
@@ -1605,21 +2699,39 @@ fn group_line(p: &GroupPlan, obj: StateId) -> Value {
 /// controller, none on the operation's border and none touched by an enemy-held state (the wars
 /// read's own adjacency; an interior state the reads never name is ours).
 pub(super) fn rear_root(w: &World, p: &GroupPlan, r: &super::world::PlanOrder) -> bool {
-    let other = |s: StateId| w.controller(s).is_some_and(|c| Some(c) != w.player.as_deref());
+    let other = |s: StateId| {
+        w.controller(s)
+            .is_some_and(|c| Some(c) != w.player.as_deref())
+    };
     !r.states.is_empty()
-        && r.states.iter().all(|s| !other(*s) && !p.border.contains(s) && !w.touch.values().any(|own| own.contains(s)))
+        && r.states.iter().all(|s| {
+            !other(*s) && !p.border.contains(s) && !w.touch.values().any(|own| own.contains(s))
+        })
 }
 
 /// Whether a root front carries a live offensive with divisions.
 fn root_covered(w: &World, r: &super::world::PlanOrder) -> bool {
-    r.children.iter().any(|c| c.kind == "offensive" && c.states.iter().any(|s| !w.is_own(*s)))
+    r.children
+        .iter()
+        .any(|c| c.kind == "offensive" && c.states.iter().any(|s| !w.is_own(*s)))
 }
 
 /// A root front's offensive forms in order: one line across the enemy states facing it (side by
 /// side along the root's line), then each of them alone, nearest the war's objective first.
 /// (name, args, states)
-fn root_forms(w: &World, r: &super::world::PlanOrder, enemies: &[String], objective: Option<StateId>) -> Vec<(String, Value, Vec<StateId>)> {
-    let enemy = |s: StateId| !w.is_own(s) && w.states.get(&s).and_then(|x| x.owner.as_deref()).is_some_and(|o| enemies.iter().any(|e| e == o));
+fn root_forms(
+    w: &World,
+    r: &super::world::PlanOrder,
+    enemies: &[String],
+    objective: Option<StateId>,
+) -> Vec<(String, Value, Vec<StateId>)> {
+    let enemy = |s: StateId| {
+        !w.is_own(s)
+            && w.states
+                .get(&s)
+                .and_then(|x| x.owner.as_deref())
+                .is_some_and(|o| enemies.iter().any(|e| e == o))
+    };
     let mut facing: BTreeSet<StateId> = BTreeSet::new();
     // the enemy states that touch the root's own line (the wars read's adjacency, not the
     // country-wide links, which join every border state to every other)
@@ -1650,14 +2762,31 @@ fn root_forms(w: &World, r: &super::world::PlanOrder, enemies: &[String], object
         let mut line: Vec<StateId> = near.iter().copied().take(12).collect();
         if let (Some(a), Some(b)) = (ends.first(), ends.last()) {
             let (dx, dz) = (b.0 - a.0, b.1 - a.1);
-            let pr = |s: StateId| at(w, s).map(|(x, z)| (x - a.0) * dx + (z - a.1) * dz).unwrap_or(0.0);
+            let pr = |s: StateId| {
+                at(w, s)
+                    .map(|(x, z)| (x - a.0) * dx + (z - a.1) * dz)
+                    .unwrap_or(0.0)
+            };
             line.sort_by(|x, y| pr(*x).total_cmp(&pr(*y)).then(x.cmp(y)));
         }
-        out.push((format!("line{}", line.iter().map(|s| s.to_string()).collect::<Vec<_>>().join("-")),
-            json!({"army": "", "state_id": near[0], "states": line}), line));
+        out.push((
+            format!(
+                "line{}",
+                line.iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+                    .join("-")
+            ),
+            json!({"army": "", "state_id": near[0], "states": line}),
+            line,
+        ));
     }
     for s in near {
-        out.push((format!("state{s}"), json!({"army": "", "state_id": s}), vec![s]));
+        out.push((
+            format!("state{s}"),
+            json!({"army": "", "state_id": s}),
+            vec![s],
+        ));
     }
     out
 }
@@ -1665,20 +2794,45 @@ fn root_forms(w: &World, r: &super::world::PlanOrder, enemies: &[String], object
 /// The divisions-weighted mean planning bonus of the armies, when any is read above zero.
 fn planning_of(armies: &[&super::world::Army]) -> Option<f64> {
     let n: usize = armies.iter().map(|a| a.divs.len().max(1)).sum();
-    let p: f64 = armies.iter().map(|a| a.planning * a.divs.len().max(1) as f64).sum();
+    let p: f64 = armies
+        .iter()
+        .map(|a| a.planning * a.divs.len().max(1) as f64)
+        .sum();
     (p > 0.0 && n > 0).then(|| (p / n as f64 * 1000.0).round() / 1000.0)
 }
 
 /// The day's attack read of one group (see simple_war).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: GameHour, roots: &[&super::world::PlanOrder], armies: &[&super::world::Army], executing: bool, records: &mut Vec<Value>) -> bool {
+pub(super) fn attack_read(
+    p: &GroupPlan,
+    w: &World,
+    ledger: &mut Ledger,
+    hour: GameHour,
+    roots: &[&super::world::PlanOrder],
+    armies: &[&super::world::Army],
+    executing: bool,
+    records: &mut Vec<Value>,
+) -> bool {
     let g = &p.group;
     if !executing && !ledger.attack_day.contains_key(g) {
         return false;
     }
-    let surrender = p.enemies.iter().filter_map(|e| w.surrender.get(e)).copied().max_by(|a, b| a.0.total_cmp(&b.0));
+    let surrender = p
+        .enemies
+        .iter()
+        .filter_map(|e| w.surrender.get(e))
+        .copied()
+        .max_by(|a, b| a.0.total_cmp(&b.0));
     let line_now = front_line(w, p, armies);
-    let day = ledger.attack_day.entry(g.clone()).or_insert_with(|| control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), line: line_now.clone(), ..Default::default() });
+    let day = ledger
+        .attack_day
+        .entry(g.clone())
+        .or_insert_with(|| control::AttackDay {
+            start: hour,
+            surrender: surrender.map(|s| s.0),
+            line: line_now.clone(),
+            ..Default::default()
+        });
     day.read_hours += 1;
     if executing {
         day.executing_hours += 1;
@@ -1689,13 +2843,21 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
         // place in any army (a picture whose battles and armies disagree shows here, not as 0)
         for b in w.battles.iter().filter(|b| b.we_attack) {
             day.all_attacking.insert(b.id);
-            if !b.ours.divisions.iter().any(|(id, _)| w.div_index.get(id).and_then(|i| w.divs[*i].army.as_ref()).is_some()) {
+            if !b.ours.divisions.iter().any(|(id, _)| {
+                w.div_index
+                    .get(id)
+                    .and_then(|i| w.divs[*i].army.as_ref())
+                    .is_some()
+            }) {
                 day.unplaced.insert(b.id);
             }
         }
         for b in w.battles.iter().filter(|b| b.we_attack) {
             let ours = b.ours.divisions.iter().any(|(id, _)| {
-                w.div_index.get(id).and_then(|i| w.divs[*i].army.as_ref()).is_some_and(|a| p.armies.contains(a))
+                w.div_index
+                    .get(id)
+                    .and_then(|i| w.divs[*i].army.as_ref())
+                    .is_some_and(|a| p.armies.contains(a))
             });
             if ours {
                 day.battles.insert(b.id);
@@ -1709,37 +2871,75 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
     if hour - day.start < DAY {
         return false;
     }
-    let day = ledger.attack_day.insert(g.clone(), control::AttackDay { start: hour, surrender: surrender.map(|s| s.0), line: line_now.clone(), ..Default::default() }).unwrap_or_default();
+    let day = ledger
+        .attack_day
+        .insert(
+            g.clone(),
+            control::AttackDay {
+                start: hour,
+                surrender: surrender.map(|s| s.0),
+                line: line_now.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_default();
     // the share of the group's divisions on a front that carries an offensive: the roots, else
     // the armies' own plans (the per-army form)
     let (on_off, all) = if !roots.is_empty() {
         // a covered root's divisions, and on a root without one those whose own army attacks
-        let attacking: BTreeSet<&str> = armies.iter().filter(|a| army_offensive(w, a)).map(|a| a.name.as_str()).collect();
+        let attacking: BTreeSet<&str> = armies
+            .iter()
+            .filter(|a| army_offensive(w, a))
+            .map(|a| a.name.as_str())
+            .collect();
         let on: u32 = roots
             .iter()
             .map(|r| {
                 if root_covered(w, r) {
                     r.divisions
                 } else {
-                    r.division_ids.iter().filter(|d| w.div_index.get(*d).and_then(|i| w.divs[*i].army.as_deref()).is_some_and(|a| attacking.contains(a))).count() as u32
+                    r.division_ids
+                        .iter()
+                        .filter(|d| {
+                            w.div_index
+                                .get(*d)
+                                .and_then(|i| w.divs[*i].army.as_deref())
+                                .is_some_and(|a| attacking.contains(a))
+                        })
+                        .count() as u32
                 }
             })
             .sum();
         (on, roots.iter().map(|r| r.divisions).sum::<u32>())
     } else {
-        (armies.iter().filter(|a| army_offensive(w, a)).map(|a| a.divs.len() as u32).sum(), armies.iter().map(|a| a.divs.len() as u32).sum())
+        (
+            armies
+                .iter()
+                .filter(|a| army_offensive(w, a))
+                .map(|a| a.divs.len() as u32)
+                .sum(),
+            armies.iter().map(|a| a.divs.len() as u32).sum(),
+        )
     };
-    let share = if all > 0 { Some((on_off as f64 / all as f64 * 1000.0).round() / 1000.0) } else { None };
+    let share = if all > 0 {
+        Some((on_off as f64 / all as f64 * 1000.0).round() / 1000.0)
+    } else {
+        None
+    };
     let days = (hour - day.start) as f64 / DAY as f64;
     let rate = match (surrender, day.surrender) {
         (Some((now, _)), Some(then)) if days > 0.0 => Some((now - then) / days),
         _ => None,
     };
     let to_cap = match (surrender, rate) {
-        (Some((now, limit)), Some(r)) if r > 0.0 => Some(((limit - now).max(0.0) / r * 10.0).round() / 10.0),
+        (Some((now, limit)), Some(r)) if r > 0.0 => {
+            Some(((limit - now).max(0.0) / r * 10.0).round() / 10.0)
+        }
         _ => None,
     };
-    let left = p.deadline.map(|d| ((d - hour) as f64 / DAY as f64 * 10.0).round() / 10.0);
+    let left = p
+        .deadline
+        .map(|d| ((d - hour) as f64 / DAY as f64 * 10.0).round() / 10.0);
     let battles_read = w.battles_read;
     records.push(json!({"kind": "attack_read", "operation": p.op, "group": g, "hour": hour, "days": days,
         "share_on_offensive": share, "divisions_on_offensive": on_off, "divisions": all,
@@ -1759,7 +2959,10 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
     let mut stalled = false;
     if day.executing_hours > 0 {
         if let (Some(l), Some((now, limit))) = (left, surrender) {
-            let short = match to_cap { Some(d) => d > l, None => now < limit };
+            let short = match to_cap {
+                Some(d) => d > l,
+                None => now < limit,
+            };
             if short {
                 records.push(json!({"kind": "fault", "fault": "pace_short", "code": "pace_short", "operation": p.op, "group": g, "hour": hour,
                     "surrender": now, "surrender_per_day": rate, "days_to_capitulation": to_cap, "days_to_deadline": l, "share_on_offensive": share,
@@ -1767,8 +2970,14 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
                 // A STALL: a whole day executing, the pace short of the deadline and the line
                 // where it stood at the day's start (no ground moved), on a day that began after
                 // the group's last re-plan was complete
-                let after_replan = ledger.replanned.get(g).is_none_or(|h| day.start > h.0);
-                stalled = day.executing_hours == day.read_hours && !day.line.is_empty() && day.line == line_now && after_replan;
+                // (and none still running: a re-plan whose successor is awaited a game day ends
+                // in the hour its stall day would be judged)
+                let after_replan = ledger.replanned.get(g).is_none_or(|h| day.start > h.0)
+                    && !ledger.replan.contains_key(g);
+                stalled = day.executing_hours == day.read_hours
+                    && !day.line.is_empty()
+                    && day.line == line_now
+                    && after_replan;
                 if stalled {
                     records.push(json!({"kind": "fault", "fault": "attack_stalled", "code": "attack_stalled", "operation": p.op, "group": g, "hour": hour,
                         "days_to_capitulation": to_cap, "days_to_deadline": l, "line_provinces": line_now.len(),
@@ -1781,20 +2990,378 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
 }
 
 /// The group's front line now: its root fronts' provinces, else its armies' own fronts'.
-fn front_line(w: &World, p: &GroupPlan, armies: &[&super::world::Army]) -> BTreeSet<super::world::ProvId> {
-    let roots: BTreeSet<super::world::ProvId> = w.groups.iter().filter(|g| g.name == p.group).flat_map(|g| g.orders.iter())
-        .filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect();
+fn front_line(
+    w: &World,
+    p: &GroupPlan,
+    armies: &[&super::world::Army],
+) -> BTreeSet<super::world::ProvId> {
+    let roots: BTreeSet<super::world::ProvId> = w
+        .groups
+        .iter()
+        .filter(|g| g.name == p.group)
+        .flat_map(|g| g.orders.iter())
+        .filter(|o| o.kind == "front")
+        .flat_map(|o| o.provinces.iter().copied())
+        .collect();
     if !roots.is_empty() {
         return roots;
     }
-    armies.iter().flat_map(|a| a.orders.iter()).filter(|o| o.kind == "front").flat_map(|o| o.provinces.iter().copied()).collect()
+    armies
+        .iter()
+        .flat_map(|a| a.orders.iter())
+        .filter(|o| o.kind == "front")
+        .flat_map(|o| o.provinces.iter().copied())
+        .collect()
 }
 
 /// Whether the army holds a live offensive of its own (its plan or a line under it).
 fn army_offensive(w: &World, a: &super::world::Army) -> bool {
-    let live = |o: &super::world::PlanOrder| o.kind == "offensive" && !o.states.is_empty() && o.states.iter().any(|s| !w.is_own(*s));
-    a.orders.iter().flat_map(|o| std::iter::once(o).chain(o.children.iter())).any(live)
+    let live = |o: &super::world::PlanOrder| {
+        o.kind == "offensive" && !o.states.is_empty() && o.states.iter().any(|s| !w.is_own(*s))
+    };
+    a.orders
+        .iter()
+        .flat_map(|o| std::iter::once(o).chain(o.children.iter()))
+        .any(live)
 }
 
 /// An execute not read back within this many game hours is judged from the armies read again.
 pub const EXECUTE_SETTLE: GameHour = 6;
+
+#[cfg(test)]
+mod arrow_tests {
+    use super::super::world::{Group, PlanOrder};
+    use super::*;
+
+    fn arrow(id: i64, divisions: u32) -> PlanOrder {
+        PlanOrder {
+            id,
+            kind: "offensive".into(),
+            divisions,
+            executing: true,
+            states: vec![28],
+            ..Default::default()
+        }
+    }
+
+    /// A group front carrying `arrows`; the states 28.. below `objective` are taken (ours), the
+    /// rest the enemy E's; the front's provinces follow the objective (the line moves forward).
+    fn test_world(group: &str, arrows: Vec<PlanOrder>, objective: StateId) -> World {
+        let mut w = World {
+            player: Some("US".into()),
+            groups: vec![Group {
+                name: group.to_string(),
+                orders: vec![PlanOrder {
+                    id: 15,
+                    kind: "front".into(),
+                    divisions: 24,
+                    provinces: vec![objective * 100],
+                    children: arrows,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for s in 27..32 {
+            let c = if s < objective { "US" } else { "E" };
+            w.states.insert(
+                s,
+                super::super::world::StateInfo {
+                    id: s,
+                    owner: Some("E".into()),
+                    controller: Some(c.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        w
+    }
+
+    /// Forty game days of a group whose executing arrow holds every division of its front (cut
+    /// from a live Poland bed: 55 of 56 group offensives came back without divisions, each new
+    /// arrow beside the one holding the front's 24 divisions, three a game day for 40 days; 30
+    /// empty arrows piled on one front). The objective changes twice; the game, as there, makes a
+    /// new arrow empty while another holds the divisions. Break before make: no arrow is drawn
+    /// while another stands, the holders go first, and the arrows drawn stay within the objective
+    /// changes (one drawing each; one redraw and then a fault row where the game still hands none).
+    fn run(empty_on_clear: bool) -> (u32, u32, u32, Vec<Value>, Vec<GameHour>) {
+        let p = GroupPlan {
+            op: "op".into(),
+            group: "Army Group 1".into(),
+            enemies: vec!["E".into()],
+            armies: BTreeSet::new(),
+            border: BTreeSet::new(),
+            objective: Some(28),
+            deadline: None,
+            ahead: false,
+            covers: Vec::new(),
+            execute_ahead: None,
+        };
+        let gobj = "group:Army Group 1";
+        let mut arrows = vec![arrow(19, 24), arrow(22, 0), arrow(26, 0)];
+        let mut ledger = Ledger::default();
+        let (mut posts, mut removals, mut beside) = (0, 0, 0);
+        let mut records = Vec::new();
+        let mut next_id = 100;
+        let mut draw_lag = Vec::new();
+        for hour in (0..40 * 24).step_by(2) {
+            let objective = if hour < 300 {
+                28
+            } else if hour < 600 {
+                29
+            } else {
+                30
+            };
+            // the objective changes because the last one was taken: its state is ours, and the
+            // front line moved with it
+            let w = test_world(&p.group, arrows.clone(), objective);
+            // the game's answers to the last pass
+            for s in ledger
+                .sent
+                .values_mut()
+                .filter(|s| s.state == SentState::Pending)
+            {
+                s.state = if s.cause.contains(":remove:") {
+                    SentState::Applied
+                } else {
+                    SentState::Refused(control::JUDGED.into())
+                };
+            }
+            let mut orders = Vec::new();
+            arrow_clear(&w, &mut ledger, &p, hour, false, &mut orders, &mut records);
+            // the lane wants a new arrow whenever the objective is not the one the arrows carry
+            let carried = arrows
+                .iter()
+                .any(|a| a.divisions > 0 && a.states == vec![objective]);
+            // the lane draws the new arrow in the pass that clears the field; the game runs the
+            // pass's orders in sequence (its removals first, then the drawing)
+            let clear =
+                !carried && arrow_clear(&w, &mut ledger, &p, hour, true, &mut orders, &mut records);
+            for o in orders
+                .iter()
+                .filter(|o| o.args.get("delete_order").is_some())
+            {
+                removals += 1;
+                let id = o.args["delete_order"].as_i64().unwrap();
+                arrows.retain(|a| a.id != id);
+            }
+            if clear {
+                let front: BTreeSet<super::super::world::ProvId> =
+                    w.groups[0].orders[0].provinces.iter().copied().collect();
+                if let Some(cause) = arrow_cause(
+                    &mut ledger,
+                    &p,
+                    hour,
+                    &format!("op:offensive:{objective}"),
+                    &front,
+                    w.groups[0].orders[0]
+                        .children
+                        .iter()
+                        .any(|a| a.divisions > 0),
+                    &mut records,
+                ) {
+                    let key = format!("{gobj}|offensive");
+                    ledger.sent.insert(
+                        key,
+                        Sent {
+                            hour,
+                            cause,
+                            state: SentState::Pending,
+                            order_id: format!("o{hour}"),
+                        },
+                    );
+                    ledger.arrow_draws.entry(p.group.clone()).or_default().1 += 1;
+                    posts += 1;
+                    beside += arrows.iter().filter(|a| a.divisions > 0).count() as u32;
+                    let held = arrows.iter().any(|a| a.divisions > 0);
+                    arrows.push(PlanOrder {
+                        states: vec![objective],
+                        ..arrow(next_id, if empty_on_clear || held { 0 } else { 24 })
+                    });
+                    next_id += 1;
+                    if objective != 28 {
+                        draw_lag.push(hour - if objective == 29 { 300 } else { 600 });
+                    }
+                }
+            }
+        }
+        (posts, removals, beside, records, draw_lag)
+    }
+
+    #[test]
+    fn no_arrow_is_drawn_beside_one_holding_the_front_and_draws_stay_within_objective_changes() {
+        let (posts, removals, beside, records, lag) = run(false);
+        eprintln!("posts {posts} removals {removals} beside {beside} lag {lag:?}");
+        // the holder's removal and the next objective's arrow go in the same pass: no hour lost
+        assert_eq!(
+            lag,
+            vec![0, 0],
+            "the new arrow is drawn in the pass the objective changed"
+        );
+        assert_eq!(
+            beside, 0,
+            "an arrow drawn beside one that holds the front's divisions"
+        );
+        assert_eq!(
+            posts, 2,
+            "one arrow per objective change (the first objective is carried by the holder)"
+        );
+        assert!(
+            removals >= 3,
+            "the empty arrows and the holders went first: {removals}"
+        );
+        assert!(!records
+            .iter()
+            .any(|r| r["fault"] == "offensive_no_divisions"));
+    }
+
+    /// A group whose offensive the game does not make (a live Poland bed: "its own path search
+    /// found no way", 53 times, the objective rotating between three states): after the drawing
+    /// and its redraw nothing goes from the same front for any objective; a moved front draws again.
+    #[test]
+    fn an_offensive_the_game_does_not_make_is_not_sent_again_from_an_unchanged_front() {
+        let p = GroupPlan {
+            op: "op".into(),
+            group: "Army Group 1".into(),
+            enemies: vec!["E".into()],
+            armies: BTreeSet::new(),
+            border: BTreeSet::new(),
+            objective: Some(72),
+            deadline: None,
+            ahead: false,
+            covers: Vec::new(),
+            execute_ahead: None,
+        };
+        let key = "group:Army Group 1|offensive".to_string();
+        let mut ledger = Ledger::default();
+        let mut records = Vec::new();
+        let front: BTreeSet<super::super::world::ProvId> = [3583].into_iter().collect();
+        let mut posts = Vec::new();
+        for (i, obj) in [72, 72, 10, 88, 72, 10, 88, 10].iter().enumerate() {
+            let hour = i as GameHour * SETTLE;
+            if let Some(cause) = arrow_cause(
+                &mut ledger,
+                &p,
+                hour,
+                &format!("op:offensive:{obj}"),
+                &front,
+                false,
+                &mut records,
+            ) {
+                posts.push(cause.clone());
+                ledger.sent.insert(
+                    key.clone(),
+                    Sent {
+                        hour,
+                        cause,
+                        state: SentState::Refused("no_order".into()),
+                        order_id: format!("o{i}"),
+                    },
+                );
+                ledger.arrow_draws.entry(p.group.clone()).or_default().1 += 1;
+            }
+        }
+        let faults = records
+            .iter()
+            .filter(|r| r["fault"] == "offensive_no_divisions")
+            .count();
+        assert_eq!(
+            posts,
+            vec![
+                "op:offensive:72".to_string(),
+                "op:offensive:72:redraw".to_string()
+            ],
+            "re-sent while nothing changed: {posts:?}"
+        );
+        assert_eq!(faults, 1, "one fault row, never a repeat");
+        // the front line moved: the count restarts
+        let moved: BTreeSet<super::super::world::ProvId> = [3583, 3584].into_iter().collect();
+        assert_eq!(
+            arrow_cause(
+                &mut ledger,
+                &p,
+                100 * SETTLE,
+                "op:offensive:10",
+                &moved,
+                false,
+                &mut records
+            )
+            .as_deref(),
+            Some("op:offensive:10")
+        );
+    }
+
+    /// The arrow removal before a drawing keeps a manned arrow into the enemy and removes the
+    /// empty one and the manned one whose target is ours.
+    #[test]
+    fn a_manned_arrow_into_the_enemy_is_kept_by_the_clearing() {
+        let p = GroupPlan {
+            op: "op".into(),
+            group: "Army Group 1".into(),
+            enemies: vec!["E".into()],
+            armies: BTreeSet::new(),
+            border: BTreeSet::new(),
+            objective: Some(29),
+            deadline: None,
+            ahead: false,
+            covers: Vec::new(),
+            execute_ahead: None,
+        };
+        let w = test_world(
+            &p.group,
+            vec![
+                PlanOrder {
+                    states: vec![29],
+                    ..arrow(7, 44)
+                },
+                arrow(8, 20),
+                PlanOrder {
+                    states: vec![30],
+                    ..arrow(9, 0)
+                },
+            ],
+            29,
+        );
+        let mut ledger = Ledger::default();
+        let (mut orders, mut records) = (Vec::new(), Vec::new());
+        assert!(arrow_clear(
+            &w,
+            &mut ledger,
+            &p,
+            10,
+            true,
+            &mut orders,
+            &mut records
+        ));
+        let gone: Vec<i64> = orders
+            .iter()
+            .filter_map(|o| o.args["delete_order"].as_i64())
+            .collect();
+        assert_eq!(gone, vec![8, 9], "the arrow at our state 28 and the empty one go; the manned arrow at the enemy's 29 stays");
+        assert_eq!(group_offensive(&w, &p), Some(vec![29]));
+        // an owner not read counts as the enemy's: the arrow stays live
+        let mut w2 = w.clone();
+        w2.states.remove(&29);
+        assert_eq!(group_offensive(&w2, &p), Some(vec![29]));
+    }
+
+    #[test]
+    fn an_arrow_empty_on_a_clear_field_is_redrawn_once_then_a_fault_row() {
+        let (posts, _, beside, records, _) = run(true);
+        let faults = records
+            .iter()
+            .filter(|r| r["fault"] == "offensive_no_divisions")
+            .count();
+        eprintln!("posts {posts} faults {faults}");
+        assert_eq!(beside, 0);
+        assert_eq!(
+            posts, 4,
+            "a drawing and one redraw per objective change: {posts}"
+        );
+        assert_eq!(
+            faults, 2,
+            "one fault row per objective change, never a repeat"
+        );
+    }
+}

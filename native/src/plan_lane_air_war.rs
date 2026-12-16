@@ -133,7 +133,8 @@ pub(super) fn air_war_missions(
             // superiority first: the fighters' order goes before the support it covers (the
             // batch is one mission over one region, the first wing's)
             let mut wings: Vec<&Value> = list(&air, "wings").iter().collect();
-            wings.sort_by_key(|w| war_mission(text(&w["aircraft_type"])) != Some("air_superiority"));
+            wings
+                .sort_by_key(|w| war_mission(text(&w["aircraft_type"])) != Some("air_superiority"));
             for wing in wings {
                 let name = text(&wing["wing"]).to_string();
                 // a wing training in peace (plan_manage air_idle_step) is free for the war
@@ -418,7 +419,12 @@ pub(super) fn air_war_missions(
 /// so the wings serve the fighting without flying over a quiet border all winter (w155a burned
 /// about 1,150 fuel a day that way; with false w189a and w215a kept 7 medium-bomber wings on the
 /// ground for the whole West war, and an offensive that never executed kept them there too).
-pub(super) fn default_war_missions_on(state: &State, plan: &Value, now: GameHour, tools: &dyn Tools) -> bool {
+pub(super) fn default_war_missions_on(
+    state: &State,
+    plan: &Value,
+    now: GameHour,
+    tools: &dyn Tools,
+) -> bool {
     let fighting = || {
         state.war_active
             && tools
@@ -515,7 +521,12 @@ pub(super) const AIR_CLAIM_IDLE: GameHour = 2 * DAY;
 /// Wings one air mission order takes at most (`hoi4_air_mission` wings).
 pub(super) const AIR_BATCH: usize = 12;
 
-pub(super) fn air_target(hostile: &[&Value], operation: &[i64], base: Option<i64>, first_front: i64) -> i64 {
+pub(super) fn air_target(
+    hostile: &[&Value],
+    operation: &[i64],
+    base: Option<i64>,
+    first_front: i64,
+) -> i64 {
     let across: Vec<i64> = hostile
         .iter()
         .filter(|b| base.is_some_and(|s| ints(&b["own_border_states"]).contains(&s)))
@@ -545,4 +556,3 @@ pub(super) fn ints_any(hostile: &[&Value], state: i64) -> bool {
         .iter()
         .any(|b| ints(&b["own_border_states"]).contains(&state))
 }
-

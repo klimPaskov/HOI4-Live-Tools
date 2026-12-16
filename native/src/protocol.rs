@@ -129,12 +129,18 @@ impl crate::plan_run::Tools for Internal<'_> {
             // the old tick's own orders take the lane as they are; any other caller's (the core's
             // input worker) is counted waiting, so the tick yields to it, and its wait measured
             if crate::tick_cadence::in_cadence() {
-                return crate::exec_loop::with_input(|| crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands))));
+                return crate::exec_loop::with_input(|| {
+                    crate::session_mode::automation(|| {
+                        self.server.call(name, args, Some(self.commands))
+                    })
+                });
             }
             return crate::tick_cadence::other_input(|got| {
                 crate::exec_loop::with_input(|| {
                     got();
-                    crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands)))
+                    crate::session_mode::automation(|| {
+                        self.server.call(name, args, Some(self.commands))
+                    })
                 })
             });
         }
@@ -157,7 +163,11 @@ pub fn core_host(server: &Server, commands: &dyn Commands, stop: &std::sync::ato
             crate::exec_loop::CORE_HOSTED.store(false, Ordering::Relaxed);
             return;
         }
-        if let Some((p, _)) = crate::exec_loop::ATTACH.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some((p, _)) = crate::exec_loop::ATTACH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             break p;
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -167,21 +177,35 @@ pub fn core_host(server: &Server, commands: &dyn Commands, stop: &std::sync::ato
         .unwrap_or_else(|e| e.into_inner())
         .entry(key.clone())
         .or_insert_with(|| crate::plan_run::new_core(&key));
-    let cached: std::sync::Mutex<(Option<std::time::SystemTime>, Option<Value>)> = std::sync::Mutex::new((None, None));
+    let cached: std::sync::Mutex<(Option<std::time::SystemTime>, Option<Value>)> =
+        std::sync::Mutex::new((None, None));
     let plan = || -> Option<Value> {
         let m = std::fs::metadata(&key).and_then(|m| m.modified()).ok();
         let mut c = cached.lock().unwrap_or_else(|e| e.into_inner());
         if c.1.is_none() || c.0 != m {
-            *c = (m, std::fs::read_to_string(&key).ok().and_then(|t| serde_json::from_str(&t).ok()));
+            *c = (
+                m,
+                std::fs::read_to_string(&key)
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok()),
+            );
         }
         c.1.clone().filter(|p| p["executor"]["core"] == json!(true))
     };
-    let lease = || crate::exec_loop::ATTACH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.1.clone());
+    let lease = || {
+        crate::exec_loop::ATTACH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.1.clone())
+    };
     #[cfg(target_os = "macos")]
     let ring = crate::launch::macos::hour_ring::RingSignal::start(5).ok();
     #[cfg(not(target_os = "macos"))]
     let ring: Option<crate::exec_loop::PollSignal> = None;
-    let poll = crate::exec_loop::PollSignal { every: Duration::from_millis(50) };
+    let poll = crate::exec_loop::PollSignal {
+        every: Duration::from_millis(50),
+    };
     let signal: &dyn crate::exec_loop::HourSignal = match &ring {
         Some(r) => r,
         None => &poll,
@@ -190,7 +214,16 @@ pub fn core_host(server: &Server, commands: &dyn Commands, stop: &std::sync::ato
     let core_done = std::sync::atomic::AtomicBool::new(false);
     let hours = std::thread::scope(|s| {
         s.spawn(|| daily_ticks(&tools, &key, stop, &core_done));
-        let hours = crate::exec_loop::run_core(crate::plan_run::cores(), &key, &tools, &plan, &lease, signal, stop, true);
+        let hours = crate::exec_loop::run_core(
+            crate::plan_run::cores(),
+            &key,
+            &tools,
+            &plan,
+            &lease,
+            signal,
+            stop,
+            true,
+        );
         core_done.store(true, Ordering::Relaxed);
         hours
     });
@@ -215,7 +248,10 @@ fn daily_ticks(
         if stop.load(Ordering::Relaxed) || core_done.load(Ordering::Relaxed) {
             halt.store(true, Ordering::Relaxed);
         }
-        tools.call("hoi4_time", &json!({})).ok().and_then(|t| t["date"]["raw"].as_i64())
+        tools
+            .call("hoi4_time", &json!({}))
+            .ok()
+            .and_then(|t| t["date"]["raw"].as_i64())
     };
     let tick = || -> std::result::Result<crate::tick_cadence::TickResult, String> {
         let lease = crate::exec_loop::ATTACH
@@ -225,35 +261,66 @@ fn daily_ticks(
             .map(|a| a.1.clone())
             .ok_or("no lease attached")?;
         let body = tools
-            .call("hoi4_plan_run", &json!({"seconds": crate::plan_run::run_yield_secs(), "lease_token": lease}))
+            .call(
+                "hoi4_plan_run",
+                &json!({"seconds": crate::plan_run::run_yield_secs(), "lease_token": lease}),
+            )
             .map_err(|e| format!("{}: {}", e.code, e.message))?;
         let acted = body["actions"].as_array().is_some_and(|a| !a.is_empty());
-        let hour = tools.call("hoi4_time", &json!({})).ok().and_then(|t| t["date"]["raw"].as_i64()).unwrap_or(0);
+        let hour = tools
+            .call("hoi4_time", &json!({}))
+            .ok()
+            .and_then(|t| t["date"]["raw"].as_i64())
+            .unwrap_or(0);
         let (carried, due_cut, starved, turns) = PLAN_STATE
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|s| {
                 let (c, d) = crate::plan_run::tick_carry(s);
-                (c.map(str::to_string), d, crate::plan_run::lanes_without_turn(s, hour), crate::plan_run::lane_turns_today(s, hour))
+                (
+                    c.map(str::to_string),
+                    d,
+                    crate::plan_run::lanes_without_turn(s, hour),
+                    crate::plan_run::lane_turns_today(s, hour),
+                )
             })
             .unwrap_or((None, false, Vec::new(), Value::Null));
-        Ok(crate::tick_cadence::TickResult { acted, carried, due_cut, starved, turns })
+        Ok(crate::tick_cadence::TickResult {
+            acted,
+            carried,
+            due_cut,
+            starved,
+            turns,
+        })
     };
     let record = |rows: Vec<Value>, counters: Value, fact: Option<Value>| {
         for r in &rows {
             eprintln!("[cadence] {r}");
         }
-        let mut map = crate::plan_run::cores().lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = crate::plan_run::cores()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(c) = map.get_mut(key) {
-            c.mem.insert(crate::tick_cadence::CADENCE_ROW.into(), counters);
+            c.mem
+                .insert(crate::tick_cadence::CADENCE_ROW.into(), counters);
             if let Some(f) = fact {
                 c.mem.insert(crate::tick_cadence::WAITING_ROW.into(), f);
             }
         }
     };
-    let c = crate::tick_cadence::host(&halt, Duration::from_millis(100), &clock, &crate::plan_run::run_in_flight, &tick, &record);
-    eprintln!("[cadence] {}", json!({"kind": "end", "by": "tick_cadence", "counters": c.counters()}));
+    let c = crate::tick_cadence::host(
+        &halt,
+        Duration::from_millis(100),
+        &clock,
+        &crate::plan_run::run_in_flight,
+        &tick,
+        &record,
+    );
+    eprintln!(
+        "[cadence] {}",
+        json!({"kind": "end", "by": "tick_cadence", "counters": c.counters()})
+    );
 }
 
 /// The server's read tools for a rule that only reads (with or without a command adapter).
@@ -1832,10 +1899,9 @@ impl Server {
                 own_focus::snapshot(self.process()?, offset, limit, filter)
             }
             "hoi4_technology_list" => {
-                if object
-                    .keys()
-                    .any(|k| !["filter", "offset", "limit", "available", "toward"].contains(&k.as_str()))
-                {
+                if object.keys().any(|k| {
+                    !["filter", "offset", "limit", "available", "toward"].contains(&k.as_str())
+                }) {
                     return Err(Error::new("invalid_arguments", "Unknown catalog argument"));
                 }
                 // `available`: only techs not done whose prerequisites (the game's technology
@@ -1907,7 +1973,10 @@ impl Server {
                         .filter_map(Value::as_str)
                         .take(32)
                         .map(|x| {
-                            (x.to_string(), json!(crate::tech_tree::toward(&prereqs, &metas, &done, x)))
+                            (
+                                x.to_string(),
+                                json!(crate::tech_tree::toward(&prereqs, &metas, &done, x)),
+                            )
                         })
                         .collect();
                     // the parent a sub-technology hangs under: a refusal of one holds its
@@ -2150,7 +2219,14 @@ impl Server {
                 // pr9b 1939.09.07-12: the orders went out in the player's hoi4_plan_run calls,
                 // their lines went back only to the player, and the decisions log had no row.
                 if !crate::autopilot::autopilot().in_step() {
-                    note_player_run_actions(&body, if crate::tick_cadence::in_cadence() { "core_daily_tick" } else { "player_plan_run" });
+                    note_player_run_actions(
+                        &body,
+                        if crate::tick_cadence::in_cadence() {
+                            "core_daily_tick"
+                        } else {
+                            "player_plan_run"
+                        },
+                    );
                 }
                 Ok(body)
             }
@@ -2476,11 +2552,7 @@ impl Server {
 fn note_player_run_actions(body: &Value, by: &str) {
     for a in body["actions"].as_array().into_iter().flatten() {
         if let Some(a) = a.as_str() {
-            crate::watch::feed().note(
-                "autopilot_action",
-                false,
-                json!({"action": a, "by": by}),
-            );
+            crate::watch::feed().note("autopilot_action", false, json!({"action": a, "by": by}));
         }
     }
 }

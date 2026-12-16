@@ -745,7 +745,11 @@ fn block_name(line: &str) -> Option<&str> {
 
 /// Walks a wargoals file: `on_type(name)` at every type block, `on_field(type, key, value)` at every field directly
 /// inside one. Pure.
-fn walk_wargoals(text: &str, mut on_type: impl FnMut(&str), mut on_field: impl FnMut(&str, &str, &str)) {
+fn walk_wargoals(
+    text: &str,
+    mut on_type: impl FnMut(&str),
+    mut on_field: impl FnMut(&str, &str, &str),
+) {
     let mut depth = 0i32;
     let mut base = 0i32; // the depth of the type blocks: 1 inside the wrapper
     let mut current: Option<String> = None;
@@ -784,13 +788,17 @@ fn parse_wargoal_keys(text: &str) -> Vec<String> {
 /// `type = { ... expire = N ... }` of every war goal type of a wargoals file. Pure.
 fn parse_wargoal_expiry(text: &str) -> HashMap<String, i64> {
     let mut out = HashMap::new();
-    walk_wargoals(text, |_| {}, |t, k, v| {
-        if k == "expire" {
-            if let Ok(n) = v.parse::<i64>() {
-                out.insert(t.to_string(), n);
+    walk_wargoals(
+        text,
+        |_| {},
+        |t, k, v| {
+            if k == "expire" {
+                if let Ok(n) = v.parse::<i64>() {
+                    out.insert(t.to_string(), n);
+                }
             }
-        }
-    });
+        },
+    );
     out
 }
 
@@ -1488,9 +1496,19 @@ mod tests {
 
     #[test]
     fn one_goal_object_in_two_arrays_is_one_goal() {
-        let mut out = vec![Goal { array: 0x68, arrays: vec![0x68], ptr: 0x6000_1000, attacker: 1, target: 2, kind: None }];
+        let mut out = vec![Goal {
+            array: 0x68,
+            arrays: vec![0x68],
+            ptr: 0x6000_1000,
+            attacker: 1,
+            target: 2,
+            kind: None,
+        }];
         assert!(listed_again(&mut out, 0x80, 0x6000_1000));
-        assert!(!listed_again(&mut out, 0x80, 0x6000_2000), "another object is another goal");
+        assert!(
+            !listed_again(&mut out, 0x80, 0x6000_2000),
+            "another object is another goal"
+        );
         assert_eq!(out[0].arrays, vec![0x68, 0x80]);
         assert!(listed_again(&mut out, 0x80, 0x6000_1000));
         assert_eq!(out[0].arrays, vec![0x68, 0x80]);

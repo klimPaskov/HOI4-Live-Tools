@@ -38,9 +38,8 @@ impl Priority {
         let k = tool.strip_prefix("hoi4_").unwrap_or(tool);
         let first = k.split('_').next().unwrap_or("");
         match first {
-            "army" | "armies" | "division" | "train" | "deploy" | "fleet" | "naval" | "air" | "event" | "general" => {
-                Priority::Urgent
-            }
+            "army" | "armies" | "division" | "train" | "deploy" | "fleet" | "naval" | "air"
+            | "event" | "general" => Priority::Urgent,
             "camera" | "map" | "daynight" | "music" | "look" | "screenshot" => Priority::Cosmetic,
             _ => Priority::Economy,
         }
@@ -72,9 +71,17 @@ fn note_waited(d: Duration) {
 /// hour turned into wall time).
 // the core's API: its lanes wrap their order calls in it (not called from this crate's own paths yet)
 #[allow(dead_code)]
-pub(crate) fn with_order<R>(priority: Priority, deadline: Option<Instant>, f: impl FnOnce() -> R) -> R {
+pub(crate) fn with_order<R>(
+    priority: Priority,
+    deadline: Option<Instant>,
+    f: impl FnOnce() -> R,
+) -> R {
     let before = ORDER.with(|o| {
-        o.replace(Some(Order { tool: String::new(), priority: Some(priority), deadline }))
+        o.replace(Some(Order {
+            tool: String::new(),
+            priority: Some(priority),
+            deadline,
+        }))
     });
     let r = f();
     ORDER.with(|o| *o.borrow_mut() = before);
@@ -86,7 +93,11 @@ pub(crate) fn with_order<R>(priority: Priority, deadline: Option<Instant>, f: im
 pub(crate) fn calling(tool: &str) -> Calling {
     let before = ORDER.with(|o| {
         let prev = o.borrow().clone();
-        let mut next = prev.clone().unwrap_or(Order { tool: String::new(), priority: None, deadline: None });
+        let mut next = prev.clone().unwrap_or(Order {
+            tool: String::new(),
+            priority: None,
+            deadline: None,
+        });
         next.tool = tool.to_string();
         o.replace(Some(next));
         prev
@@ -105,8 +116,15 @@ impl Drop for Calling {
 
 fn current() -> (String, Priority, Instant) {
     let o = ORDER.with(|o| o.borrow().clone());
-    let tool = o.as_ref().map(|o| o.tool.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "unnamed".into());
-    let priority = o.as_ref().and_then(|o| o.priority).unwrap_or_else(|| Priority::of_tool(&tool));
+    let tool = o
+        .as_ref()
+        .map(|o| o.tool.clone())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "unnamed".into());
+    let priority = o
+        .as_ref()
+        .and_then(|o| o.priority)
+        .unwrap_or_else(|| Priority::of_tool(&tool));
     let deadline = o
         .as_ref()
         .and_then(|o| o.deadline)
@@ -180,7 +198,10 @@ pub(crate) const HOLD_BUDGET: Duration = Duration::from_millis(2500);
 
 impl Gate {
     pub(crate) const fn new() -> Self {
-        Self { state: Mutex::new(None), turn: Condvar::new() }
+        Self {
+            state: Mutex::new(None),
+            turn: Condvar::new(),
+        }
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<State>> {
         let mut g = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -194,7 +215,12 @@ impl Gate {
     }
     /// Wait for this order's turn: no holder and no waiting order before it. Past the deadline: input_busy naming
     /// the holder.
-    pub(crate) fn turn(&self, tool: &str, priority: Priority, deadline: Instant) -> Result<Turn<'_>> {
+    pub(crate) fn turn(
+        &self,
+        tool: &str,
+        priority: Priority,
+        deadline: Instant,
+    ) -> Result<Turn<'_>> {
         let started = Instant::now();
         let mut g = self.lock();
         let s = g.as_mut().unwrap();
@@ -203,11 +229,19 @@ impl Gate {
         s.waiting.push(me);
         loop {
             let s = g.as_mut().unwrap();
-            let first = s.waiting.iter().copied().max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+            let first = s
+                .waiting
+                .iter()
+                .copied()
+                .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
             if s.holder.is_none() && first == Some(me) {
                 s.waiting.retain(|w| *w != me);
                 s.holder = Some((tool.to_string(), Instant::now()));
-                return Ok(Turn { gate: self, tool: tool.to_string(), since: Instant::now() });
+                return Ok(Turn {
+                    gate: self,
+                    tool: tool.to_string(),
+                    since: Instant::now(),
+                });
             }
             let now = Instant::now();
             if now >= deadline {
@@ -216,9 +250,18 @@ impl Gate {
                 drop(g);
                 // an order leaving the queue may make another the first
                 self.turn.notify_all();
-                return Err(busy(holder.as_ref().map(|(t, since)| (t.as_str(), since.elapsed())), started.elapsed()));
+                return Err(busy(
+                    holder
+                        .as_ref()
+                        .map(|(t, since)| (t.as_str(), since.elapsed())),
+                    started.elapsed(),
+                ));
             }
-            g = self.turn.wait_timeout(g, deadline - now).unwrap_or_else(|p| p.into_inner()).0;
+            g = self
+                .turn
+                .wait_timeout(g, deadline - now)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
     }
     /// The controller's lock in this order's turn: waits for the turn, then for the lock itself (a holder that
@@ -231,7 +274,9 @@ impl Gate {
         deadline: Instant,
     ) -> Result<Controlled<'a, T>> {
         let asked = Instant::now();
-        let turn = self.turn(tool, priority, deadline).inspect_err(|_| note_waited(asked.elapsed()))?;
+        let turn = self
+            .turn(tool, priority, deadline)
+            .inspect_err(|_| note_waited(asked.elapsed()))?;
         let started = Instant::now();
         loop {
             match state.try_lock() {
@@ -240,11 +285,17 @@ impl Gate {
                     return Ok(Controlled { guard, _turn: turn });
                 }
                 Err(TryLockError::Poisoned(_)) => {
-                    return Err(Error::new("action_uncertain", "Shared controller is poisoned"))
+                    return Err(Error::new(
+                        "action_uncertain",
+                        "Shared controller is poisoned",
+                    ))
                 }
                 Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
                     note_waited(asked.elapsed());
-                    return Err(busy(Some(("a call outside the queue", started.elapsed())), started.elapsed()))
+                    return Err(busy(
+                        Some(("a call outside the queue", started.elapsed())),
+                        started.elapsed(),
+                    ));
                 }
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
             }
@@ -259,12 +310,18 @@ fn busy(holder: Option<(&str, Duration)>, waited: Duration) -> Error {
     };
     Error::new(
         "input_busy",
-        format!("Shared controller is in use: {who}; this order waited {} ms, to its deadline", waited.as_millis()),
+        format!(
+            "Shared controller is in use: {who}; this order waited {} ms, to its deadline",
+            waited.as_millis()
+        ),
     )
 }
 
 /// The controller for this thread's current call (its tool, priority and deadline; see `with_order`).
-pub(crate) fn hold_current<'a, T>(gate: &'a Gate, state: &'a Mutex<T>) -> Result<Controlled<'a, T>> {
+pub(crate) fn hold_current<'a, T>(
+    gate: &'a Gate,
+    state: &'a Mutex<T>,
+) -> Result<Controlled<'a, T>> {
     let (tool, priority, deadline) = current();
     gate.hold(state, &tool, priority, deadline)
 }

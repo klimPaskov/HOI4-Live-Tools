@@ -683,8 +683,8 @@ fn seen_in_states(
     json!({
         "states": rows,
         "basis": "the map's fog line: a division counts only in a province the player controls or one bordering it; \
-recon by air, radar, intelligence and ships is not read (the game's own per-province visibility is not mapped), so \
-partial is a floor and unknown returns no count; hidden divisions are never returned",
+    recon by air, radar, intelligence and ships is not read (the game's own per-province visibility is not mapped), so \
+    partial is a floor and unknown returns no count; hidden divisions are never returned",
     })
 }
 
@@ -814,15 +814,27 @@ fn land_fronts(result: &mut Value) {
 fn per_enemy_contact(result: &mut Value, held: &[Value]) {
     let player = result["player"].clone();
     let ours: Vec<Value> = std::iter::once(player)
-        .chain(result["wars"]["allies_at_war"].as_array().into_iter().flatten().map(|a| a["tag"].clone()))
+        .chain(
+            result["wars"]["allies_at_war"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| a["tag"].clone()),
+        )
         .filter(|t| t.is_string())
         .collect();
     let theirs = result["wars"]["enemies"].clone();
-    let Some(wars) = result.get_mut("wars").and_then(|w| w.get_mut("wars")).and_then(Value::as_array_mut) else {
+    let Some(wars) = result
+        .get_mut("wars")
+        .and_then(|w| w.get_mut("wars"))
+        .and_then(Value::as_array_mut)
+    else {
         return;
     };
     for war in wars.iter_mut() {
-        let Some(tag) = war["enemy"]["tag"].as_str().map(str::to_string) else { continue };
+        let Some(tag) = war["enemy"]["tag"].as_str().map(str::to_string) else {
+            continue;
+        };
         let rows: Vec<Value> = held
             .iter()
             .filter(|h| h["controller"].as_str() == Some(tag.as_str()))
@@ -1162,7 +1174,9 @@ fn parse_args(args: &Map<String, Value>) -> Result<(BTreeSet<String>, usize, Vec
         let list = list
             .as_array()
             .filter(|l| l.len() <= MAX_ASKED_STATES)
-            .ok_or_else(|| Error::new("invalid_arguments", "states must list at most 64 state ids"))?;
+            .ok_or_else(|| {
+                Error::new("invalid_arguments", "states must list at most 64 state ids")
+            })?;
         for id in list {
             let id = id
                 .as_i64()
@@ -1192,7 +1206,10 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     let mut parts = Map::new();
     let mut lap = Instant::now();
     let mut part = |name: &str, parts: &mut Map<String, Value>| {
-        parts.insert(name.into(), json!((lap.elapsed().as_secs_f64() * 10000.0).round() / 10.0));
+        parts.insert(
+            name.into(),
+            json!((lap.elapsed().as_secs_f64() * 10000.0).round() / 10.0),
+        );
         lap = Instant::now();
     };
     part("snapshot", &mut parts);
@@ -1226,7 +1243,9 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     let target_tags: BTreeSet<String> = snap
         .states
         .iter()
-        .filter(|s| asked.contains(&s.id) && !s.controller.is_empty() && s.controller != snap.player)
+        .filter(|s| {
+            asked.contains(&s.id) && !s.controller.is_empty() && s.controller != snap.player
+        })
         .map(|s| s.controller.clone())
         .collect();
     let seen_tags: BTreeSet<String> = foreign_tags.union(&target_tags).cloned().collect();
@@ -1396,7 +1415,10 @@ fn war_list_keeps(held: Option<(u64, Option<i32>)>, key: u64, day: Option<i32>) 
 /// goals: the part of the read that changes only when a war is declared, joined or ended, or land changes hands).
 /// Kept while its key holds within one game day; read again at the day's turn, and when the key held across it the
 /// new read is compared with the kept one (a `[consistency]` row: each difference is a fact the key does not cover).
-fn war_list(process: &dyn Process, snap: &Snapshot) -> (Result<super::diplomacy_state::PlayerWars>, bool) {
+fn war_list(
+    process: &dyn Process,
+    snap: &Snapshot,
+) -> (Result<super::diplomacy_state::PlayerWars>, bool) {
     let key = super::diplomacy_state::own_war_key(process)
         .ok()
         .map(|own| war_list_key(own, &snap.states, crate::image::write_epoch()));
@@ -1486,7 +1508,10 @@ pub(super) fn province_controllers_read(
 /// counted unread.
 fn with_uncontrolled(out: &mut Value, uncontrolled: &[i32]) {
     if let Some(unread) = out["unread"].as_array_mut() {
-        unread.retain(|p| p.as_i64().is_none_or(|p| !uncontrolled.contains(&(p as i32))));
+        unread.retain(|p| {
+            p.as_i64()
+                .is_none_or(|p| !uncontrolled.contains(&(p as i32)))
+        });
     }
     out["no_controller"] = json!(uncontrolled);
 }
@@ -1532,16 +1557,30 @@ fn province_controllers_json(
 mod tests {
     #[test]
     fn the_war_list_is_kept_within_a_game_day_on_its_wars_land_and_writes() {
-        use super::{war_list_key, war_list_keeps, StateRow};
-        let row = |id: i32, c: &str| StateRow { id, owner: "A".into(), controller: c.into() };
+        use super::{war_list_keeps, war_list_key, StateRow};
+        let row = |id: i32, c: &str| StateRow {
+            id,
+            owner: "A".into(),
+            controller: c.into(),
+        };
         let states = vec![row(1, "A"), row(2, "B")];
         let k = war_list_key(7, &states, 3);
         assert!(war_list_keeps(Some((k, Some(40))), k, Some(40)));
-        assert!(!war_list_keeps(Some((k, Some(40))), k, Some(41)), "read again at the day's turn");
-        assert!(!war_list_keeps(Some((k, None)), k, None), "no game day: the list is read");
+        assert!(
+            !war_list_keeps(Some((k, Some(40))), k, Some(41)),
+            "read again at the day's turn"
+        );
+        assert!(
+            !war_list_keeps(Some((k, None)), k, None),
+            "no game day: the list is read"
+        );
         assert_ne!(war_list_key(8, &states, 3), k, "a war declared or ended");
         assert_ne!(war_list_key(7, &states, 4), k, "an order of ours");
-        assert_ne!(war_list_key(7, &[row(1, "A"), row(2, "A")], 3), k, "a state changed hands");
+        assert_ne!(
+            war_list_key(7, &[row(1, "A"), row(2, "A")], 3),
+            k,
+            "a state changed hands"
+        );
     }
 
     /// Pinned from a recorded war day on 1.20.2.0 (raw answer, fixtures/wars_war_day.json): the
@@ -1564,7 +1603,11 @@ mod tests {
         assert_eq!(pol["enemy_surrender_progress_limit"].as_f64(), Some(0.8));
         assert_eq!(pol["land_front"], json!(true));
         // the unit lane's world from this answer
-        let pic = Picture::from_bodies(1, &[("clock", json!({"player": "GER"})), ("wars", b.clone())], &[]);
+        let pic = Picture::from_bodies(
+            1,
+            &[("clock", json!({"player": "GER"})), ("wars", b.clone())],
+            &[],
+        );
         let w = World::from_picture(&pic, &TemplateBook::default(), &json!({}));
         assert!(w.touch.get(&28).is_some_and(|t| t.contains(&978)));
         assert!(w.touch.get(&86).is_some_and(|t| t.contains(&68)));
@@ -1575,15 +1618,30 @@ mod tests {
         let list = b["wars"]["wars"].as_array().unwrap();
         let pol = list.iter().find(|w| w["enemy"]["tag"] == "POL").unwrap();
         let rows = pol["enemy_held_adjacent_states"].as_array().unwrap();
-        assert!(rows.iter().any(|r| r["state_id"] == 86 && r["adjacent_own_states"].as_array().unwrap().contains(&json!(68))));
+        assert!(rows.iter().any(|r| r["state_id"] == 86
+            && r["adjacent_own_states"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(68))));
         assert!(rows.iter().all(|r| r["state_id"] != 28));
         let fra = list.iter().find(|w| w["enemy"]["tag"] == "FRA").unwrap();
         assert_eq!(fra["enemy_held_adjacent_states"][0]["state_id"], 28);
         let eng = list.iter().find(|w| w["enemy"]["tag"] == "ENG").unwrap();
         assert_eq!(eng["enemy_held_adjacent_states"], json!([]));
-        let allies: Vec<Value> = b["wars"]["allies_at_war"].as_array().unwrap().iter().map(|a| a["tag"].clone()).collect();
-        assert_eq!(pol["participants"]["ours"], json!([json!("GER")].into_iter().chain(allies).collect::<Vec<_>>()));
-        assert!(pol["participants"]["theirs"].as_array().unwrap().contains(&json!("POL")));
+        let allies: Vec<Value> = b["wars"]["allies_at_war"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["tag"].clone())
+            .collect();
+        assert_eq!(
+            pol["participants"]["ours"],
+            json!([json!("GER")].into_iter().chain(allies).collect::<Vec<_>>())
+        );
+        assert!(pol["participants"]["theirs"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("POL")));
     }
 
     #[test]
@@ -2065,21 +2123,36 @@ mod tests {
         let mut state_of = HashMap::new();
         state_of.extend([(10, 1), (11, 1), (20, 2), (5, 9)]);
         let provinces_of = provinces_of_states(&state_of, &[1, 2, 3]);
-        let neighbours: HashMap<i32, Vec<i32>> =
-            [(10, vec![5, 11]), (11, vec![10]), (20, vec![]), (5, vec![10])].into_iter().collect();
+        let neighbours: HashMap<i32, Vec<i32>> = [
+            (10, vec![5, 11]),
+            (11, vec![10]),
+            (20, vec![]),
+            (5, vec![10]),
+        ]
+        .into_iter()
+        .collect();
         let controls = |p: i32| p == 5;
         let mut places = BTreeMap::new();
         // ENG: one in 10 (seen), one in 11 (hidden), two in 20 (hidden, across the sea); one division listed twice
-        places.insert("ENG".to_string(), vec![(1, 1, 10), (1, 1, 10), (2, 1, 11), (3, 2, 20), (4, 2, 20)]);
+        places.insert(
+            "ENG".to_string(),
+            vec![(1, 1, 10), (1, 1, 10), (2, 1, 11), (3, 2, 20), (4, 2, 20)],
+        );
         let v = seen_in_states(&[1, 2, 3], &provinces_of, &places, &controls, &neighbours);
         let s1 = &v["states"]["1"];
         assert_eq!(s1["visibility"], "partial");
         assert_eq!(s1["enemy_divisions_seen"], 1);
         assert_eq!(s1["by_province"], json!({"10": 1}));
-        assert_eq!((s1["provinces"].as_u64(), s1["provinces_in_view"].as_u64()), (Some(2), Some(1)));
+        assert_eq!(
+            (s1["provinces"].as_u64(), s1["provinces_in_view"].as_u64()),
+            (Some(2), Some(1))
+        );
         let s2 = &v["states"]["2"];
         assert_eq!(s2["visibility"], "unknown");
-        assert!(s2["enemy_divisions_seen"].is_null(), "no count for a state out of view");
+        assert!(
+            s2["enemy_divisions_seen"].is_null(),
+            "no count for a state out of view"
+        );
         assert_eq!(s2["by_tag"], json!({}));
         assert_eq!(v["states"]["3"]["visibility"], "unknown");
         // every province in view: the count is what the map shows

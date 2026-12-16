@@ -132,7 +132,10 @@ pub(super) fn pointer(reply: &Value, key: &str) -> Option<(u64, bool)> {
     reply["decisions"].as_array()?.iter().find_map(|d| {
         (d["key"] == key).then(|| {
             let p = d["p"].as_str()?.strip_prefix("0x")?;
-            Some((u64::from_str_radix(p, 16).ok()?, d["enabled"] == json!(true)))
+            Some((
+                u64::from_str_radix(p, 16).ok()?,
+                d["enabled"] == json!(true),
+            ))
         })?
     })
 }
@@ -158,7 +161,9 @@ pub(super) fn compare_with_panel(module: &Value, panel: &Value) -> Value {
 
 /// A channel to the module unless the session is in GUI mode.
 pub(super) fn channel() -> Option<Channel> {
-    (inproc::mode() != Mode::Gui).then(Channel::connect).flatten()
+    (inproc::mode() != Mode::Gui)
+        .then(Channel::connect)
+        .flatten()
 }
 
 /// The decisions as rows with the effects of each, from the module (None: no module or it did not read).
@@ -178,10 +183,12 @@ pub(super) fn listed(process: &dyn Process) -> Result<Value> {
         let key = r["decision"].as_str().unwrap_or_default().to_string();
         r["effects"] = super::decisions::effects(process, &key).unwrap_or(Value::Null);
     }
-    Ok(json!({"decisions": list, "political_power": pp, "source": "module", "player_only": player_only(&reply),
+    Ok(
+        json!({"decisions": list, "political_power": pp, "source": "module", "player_only": player_only(&reply),
         "database": reply["database"], "allowed": reply["allowed"], "hidden": reply["hidden"],
         "unavailable": reply["unavailable"], "truncated": reply["truncated"],
-        "main_ms": reply["main_ms"], "read_ms": reply["read_ms"]}))
+        "main_ms": reply["main_ms"], "read_ms": reply["read_ms"]}),
+    )
 }
 
 /// The rows are the player's own panel when the module walked the country's allowed list (the
@@ -212,13 +219,17 @@ mod tests {
 
     #[test]
     fn the_read_equals_the_panel_or_names_each_difference() {
-        let module = json!({"decisions": [{"decision": "a"}, {"decision": "b"}, {"decision": "GRE_x"}]});
+        let module =
+            json!({"decisions": [{"decision": "a"}, {"decision": "b"}, {"decision": "GRE_x"}]});
         let panel = json!({"decisions": [{"decision": "a"}, {"decision": "b"}, {"decision": "b"}, {"decision": "c"}]});
         let c = compare_with_panel(&module, &panel);
         assert_eq!(c["equal"], false);
         assert_eq!(c["only_module"], json!(["GRE_x"]));
         assert_eq!(c["only_panel"], json!(["c"]));
-        let same = compare_with_panel(&json!({"decisions": [{"decision": "a"}]}), &json!({"decisions": [{"decision": "a"}]}));
+        let same = compare_with_panel(
+            &json!({"decisions": [{"decision": "a"}]}),
+            &json!({"decisions": [{"decision": "a"}]}),
+        );
         assert_eq!(same["equal"], true);
     }
 
@@ -238,7 +249,12 @@ mod tests {
         let m = meta_table();
         assert_eq!(
             m["build_up"],
-            Meta { category: "economy_decisions".into(), cost: Some(50.0), targeted: false, mission: false }
+            Meta {
+                category: "economy_decisions".into(),
+                cost: Some(50.0),
+                targeted: false,
+                mission: false
+            }
         );
         assert_eq!(m["scripted"].cost, None);
         assert!(m["strike"].targeted);
@@ -247,7 +263,9 @@ mod tests {
 
     #[test]
     fn the_read_vouches_player_only_when_it_walked_the_allowed_list() {
-        assert!(player_only(&json!({"ok": true, "allowed": 41, "decisions": []})));
+        assert!(player_only(
+            &json!({"ok": true, "allowed": 41, "decisions": []})
+        ));
         assert!(!player_only(&json!({"ok": true, "decisions": []})));
         assert!(!player_only(&json!({"ok": false, "allowed": 41})));
     }
@@ -262,13 +280,24 @@ mod tests {
             {"p": "0x6020", "key": "unknown_in_files", "enabled": false, "taken": true, "running": false, "cooldown": -1},
             {"p": "0x6028", "key": "build_up2", "enabled": false, "taken": false, "running": false, "cooldown": -1}]});
         let mut m = meta_table();
-        m.insert("build_up2".into(), Meta { category: "c".into(), cost: Some(80.0), ..Default::default() });
+        m.insert(
+            "build_up2".into(),
+            Meta {
+                category: "c".into(),
+                cost: Some(80.0),
+                ..Default::default()
+            },
+        );
         let r = rows(&reply, &m, Some(60.0));
         let by = |k: &str| r.iter().find(|x| x["decision"] == k).unwrap().clone();
         assert_eq!(by("build_up")["enabled"], true);
         assert_eq!(by("build_up")["blocked"], Value::Null);
         assert_eq!(by("build_up")["category"], "economy_decisions");
-        assert_eq!(by("strike")["enabled"], false, "a targeted decision is never taken by key");
+        assert_eq!(
+            by("strike")["enabled"],
+            false,
+            "a targeted decision is never taken by key"
+        );
         assert_eq!(by("strike")["blocked"], "targeted");
         assert_eq!(by("hold_out")["blocked"], "running");
         assert_eq!(by("hold_out")["active_timer"], true);
@@ -277,7 +306,13 @@ mod tests {
         assert_eq!(by("unknown_in_files")["blocked"], "in_effect");
         assert_eq!(by("unknown_in_files")["category"], Value::Null);
         assert_eq!(by("build_up2")["blocked"], "political_power");
-        assert_eq!(rows(&reply, &m, None).iter().find(|x| x["decision"] == "build_up2").unwrap()["blocked"], "trigger");
+        assert_eq!(
+            rows(&reply, &m, None)
+                .iter()
+                .find(|x| x["decision"] == "build_up2")
+                .unwrap()["blocked"],
+            "trigger"
+        );
         assert_eq!(pointer(&reply, "build_up"), Some((0x6000, true)));
         assert_eq!(pointer(&reply, "hold_out"), Some((0x6010, false)));
         assert_eq!(pointer(&reply, "absent"), None);

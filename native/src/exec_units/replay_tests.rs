@@ -33,7 +33,12 @@ fn moment(name: &str) -> Picture {
 
 fn front(p: &Picture) -> (World, FrontModel) {
     let w = World::from_picture(p, &TemplateBook::default(), &json!({}));
-    let m = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+    let m = FrontModel::build(
+        &w,
+        &TemplateBook::default(),
+        &FrontParams::default(),
+        &GroundRules::vanilla(),
+    );
     (w, m)
 }
 
@@ -45,7 +50,10 @@ fn the_poland_declaration_finds_the_french_border_empty() {
     // the target and its guarantors (the declaration rule names them)
     let tags = ["POL", "FRA", "ENG"];
     let fra = m.coverage(&["FRA"]);
-    assert!(!fra.is_empty(), "the French border is a segment before any war");
+    assert!(
+        !fra.is_empty(),
+        "the French border is a segment before any war"
+    );
     assert!(fra.iter().all(|r| r.1 == Coverage::Empty), "{fra:?}");
     assert_ne!(m.border_coverage(&tags), Coverage::Held);
     assert!(m.missing(&tags) > 0);
@@ -60,7 +68,16 @@ fn after_the_declaration_the_allocation_sends_force_west() {
     let fra: Vec<_> = m.segments.iter().filter(|s| s.tag == "FRA").collect();
     assert!(fra.iter().all(|s| s.relation == Relation::War));
     assert!(fra.iter().all(|s| s.coverage == Coverage::Empty));
-    let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &Default::default(), None, 1);
+    let a = allocate(
+        &w,
+        &m,
+        &FrontParams::default(),
+        &GroundRules::vanilla(),
+        &AllocParams::default(),
+        &Default::default(),
+        None,
+        1,
+    );
     for s in &fra {
         assert!(a.quota[&s.key].0 >= s.need.min(1), "{} gets holders", s.key);
     }
@@ -72,7 +89,10 @@ fn after_the_declaration_the_allocation_sends_force_west() {
 }
 
 fn recorded(dir: &str) -> Option<Picture> {
-    let path = format!("{}/tests/replay/{dir}/bodies.jsonl", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/replay/{dir}/bodies.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let text = std::fs::read_to_string(path).ok()?;
     let mut sections: Vec<(&'static str, Value)> = Vec::new();
     let mut extra: Vec<(&str, Value, Value)> = Vec::new();
@@ -132,9 +152,15 @@ fn a_war_that_exists_is_fought_from_the_first_hour() {
     for h in 0..48 {
         let r = lane.decide(&poland_war(60_791_157 + h), &json!({}), &[]);
         if h == 0 || h == 47 {
-            eprintln!("[replay poland war +{h}] ops {} control {} orders {}", r.json["ops"], r.json["control"], r.json["orders"]);
+            eprintln!(
+                "[replay poland war +{h}] ops {} control {} orders {}",
+                r.json["ops"], r.json["control"], r.json["orders"]
+            );
             for rec in &r.records {
-                eprintln!("  record {}", rec.to_string().chars().take(300).collect::<String>());
+                eprintln!(
+                    "  record {}",
+                    rec.to_string().chars().take(300).collect::<String>()
+                );
             }
         }
         for o in &r.orders {
@@ -142,10 +168,23 @@ fn a_war_that_exists_is_fought_from_the_first_hour() {
         }
     }
     eprintln!("[replay poland war] tools {tools:?}");
-    let ops = lane.mem.ops.iter().filter(|o| o.enemies.iter().any(|e| e == "POL")).count();
+    let ops = lane
+        .mem
+        .ops
+        .iter()
+        .filter(|o| o.enemies.iter().any(|e| e == "POL"))
+        .count();
     assert!(ops > 0, "an operation against Poland");
-    let attack = ["hoi4_army_front", "hoi4_army_plan", "hoi4_army_offensive", "hoi4_army_move"];
-    assert!(attack.iter().any(|t| tools.contains_key(*t)), "an order that fights the war: {tools:?}");
+    let attack = [
+        "hoi4_army_front",
+        "hoi4_army_plan",
+        "hoi4_army_offensive",
+        "hoi4_army_move",
+    ];
+    assert!(
+        attack.iter().any(|t| tools.contains_key(*t)),
+        "an order that fights the war: {tools:?}"
+    );
 }
 
 fn poland_lines(hour: i64) -> Picture {
@@ -182,12 +221,28 @@ fn the_war_goes_by_one_group_offensive_not_per_army_lines() {
                     x["plan"] = json!([front]);
                 }
             }
-            p = Picture::from_bodies(60_791_800 + h, &[("clock", json!({"player": "GER"})), ("armies", a), ("wars", p.body("wars").cloned().unwrap()), ("divisions", p.body("divisions").cloned().unwrap())], &[]);
+            p = Picture::from_bodies(
+                60_791_800 + h,
+                &[
+                    ("clock", json!({"player": "GER"})),
+                    ("armies", a),
+                    ("wars", p.body("wars").cloned().unwrap()),
+                    ("divisions", p.body("divisions").cloned().unwrap()),
+                ],
+                &[],
+            );
         }
         let r = lane.decide(&p, &json!({}), &[]);
         for o in &r.orders {
-            if o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|n| n.starts_with("Army Group")) {
-                group_front = Some((o.args["army"].as_str().unwrap().to_string(), json!({"id": 9, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []})));
+            if o.tool == "hoi4_army_front"
+                && o.args["army"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("Army Group"))
+            {
+                group_front = Some((
+                    o.args["army"].as_str().unwrap().to_string(),
+                    json!({"id": 9, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []}),
+                ));
             }
             sent.push((o.tool.clone(), o.args.clone()));
             if o.tool.starts_with("hoi4_army_front") || o.tool == "hoi4_army_offensive" {
@@ -195,11 +250,23 @@ fn the_war_goes_by_one_group_offensive_not_per_army_lines() {
             }
         }
     }
-    let offs: Vec<&Value> = sent.iter().filter(|s| s.0 == "hoi4_army_offensive").map(|s| &s.1).collect();
+    let offs: Vec<&Value> = sent
+        .iter()
+        .filter(|s| s.0 == "hoi4_army_offensive")
+        .map(|s| &s.1)
+        .collect();
     eprintln!("[replay poland lines] offensives {offs:?}");
     assert!(!offs.is_empty(), "an offensive");
-    assert!(offs.iter().all(|a| a["army"].as_str().is_some_and(|n| n.starts_with("Army Group"))), "only the group draws: {offs:?}");
-    assert!(offs.iter().all(|a| a.get("states").is_none()), "a single objective for a group: {offs:?}");
+    assert!(
+        offs.iter().all(|a| a["army"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("Army Group"))),
+        "only the group draws: {offs:?}"
+    );
+    assert!(
+        offs.iter().all(|a| a.get("states").is_none()),
+        "a single objective for a group: {offs:?}"
+    );
 }
 
 /// A war on a fake that hands over states when the odds say so, from the Poland war bed's last
@@ -220,11 +287,21 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
     }
     let mut wars = f["wars"].clone();
     // the interior behind the first row: state -> (the states behind it); victory points
-    let behind: BTreeMap<u32, Vec<u32>> =
-        [(98, vec![10]), (87, vec![10, 11]), (97, vec![12]), (762, vec![11]), (72, vec![11]), (86, vec![87]), (12, vec![10]), (11, vec![10])]
-            .into_iter()
-            .collect();
-    let vp: BTreeMap<u32, f64> = [(10, 30.0), (11, 5.0), (12, 3.0), (86, 2.0), (85, 1.0)].into_iter().collect();
+    let behind: BTreeMap<u32, Vec<u32>> = [
+        (98, vec![10]),
+        (87, vec![10, 11]),
+        (97, vec![12]),
+        (762, vec![11]),
+        (72, vec![11]),
+        (86, vec![87]),
+        (12, vec![10]),
+        (11, vec![10]),
+    ]
+    .into_iter()
+    .collect();
+    let vp: BTreeMap<u32, f64> = [(10, 30.0), (11, 5.0), (12, 3.0), (86, 2.0), (85, 1.0)]
+        .into_iter()
+        .collect();
     let mut taken: BTreeSet<u32> = BTreeSet::new();
     let mut drawn_at: BTreeMap<String, (u32, i64)> = BTreeMap::new();
     let mut lane = UnitsLane::default();
@@ -243,7 +320,10 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
         let mut fell_now: Vec<String> = Vec::new();
         for (army, (st, at)) in drawn_at.clone() {
             // an army, or an army group (its armies executing)
-            let executing = armies["armies"].as_array().unwrap().iter().any(|a| (a["army"] == army.as_str() || a["army_group"] == army.as_str()) && a["plan_executing"] == true);
+            let executing = armies["armies"].as_array().unwrap().iter().any(|a| {
+                (a["army"] == army.as_str() || a["army_group"] == army.as_str())
+                    && a["plan_executing"] == true
+            });
             if executing && hour - at >= 48 && !taken.contains(&st) {
                 taken.insert(st);
                 fell += 1;
@@ -253,8 +333,13 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                     let _ = d;
                 }
                 // the army (a group's first army) advances into it
-                let lead = armies["armies"].as_array().unwrap().iter().find(|a| a["army"] == army.as_str() || a["army_group"] == army.as_str())
-                    .and_then(|a| a["army"].as_str().map(str::to_string)).unwrap_or_default();
+                let lead = armies["armies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["army"] == army.as_str() || a["army_group"] == army.as_str())
+                    .and_then(|a| a["army"].as_str().map(str::to_string))
+                    .unwrap_or_default();
                 for a in armies["armies"].as_array_mut().unwrap() {
                     if a["army"] == lead.as_str() {
                         let n = a["division_count"].clone();
@@ -269,7 +354,10 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                         continue;
                     }
                     if let Some(r) = rows.iter_mut().find(|r| r["state_id"] == *b) {
-                        r["adjacent_own_states"].as_array_mut().unwrap().push(json!(st));
+                        r["adjacent_own_states"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(st));
                     } else {
                         rows.push(json!({"state_id": b, "owner": "POL", "controller": "POL", "name": format!("s{b}"),
                             "victory_points": vp.get(b).copied().unwrap_or(1.0), "adjacent_own_states": [st]}));
@@ -277,11 +365,25 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                 }
                 for bd in wars["borders"].as_array_mut().unwrap() {
                     if bd["neighbour_tag"] == "POL" {
-                        bd["own_border_states"].as_array_mut().unwrap().push(json!(st));
-                        bd["neighbour_states"].as_array_mut().unwrap().retain(|x| x != st);
+                        bd["own_border_states"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(st));
+                        bd["neighbour_states"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|x| x != st);
                         for b in behind.get(&st).into_iter().flatten() {
-                            if !taken.contains(b) && !bd["neighbour_states"].as_array().unwrap().contains(&json!(b)) {
-                                bd["neighbour_states"].as_array_mut().unwrap().push(json!(b));
+                            if !taken.contains(b)
+                                && !bd["neighbour_states"]
+                                    .as_array()
+                                    .unwrap()
+                                    .contains(&json!(b))
+                            {
+                                bd["neighbour_states"]
+                                    .as_array_mut()
+                                    .unwrap()
+                                    .push(json!(b));
                             }
                         }
                     }
@@ -298,7 +400,11 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
         // divisions rows from each army's states
         let mut rows = Vec::new();
         for a in armies["armies"].as_array().unwrap() {
-            let st: u64 = a["states"].as_object().and_then(|m| m.keys().next()).and_then(|k| k.parse().ok()).unwrap_or(0);
+            let st: u64 = a["states"]
+                .as_object()
+                .and_then(|m| m.keys().next())
+                .and_then(|k| k.parse().ok())
+                .unwrap_or(0);
             for d in a["divisions"].as_array().into_iter().flatten() {
                 rows.push(json!({"id": d, "army": a["army"], "state": st, "strength": 1.0, "organisation_ratio": 1.0, "supply_percent": 100.0}));
             }
@@ -319,21 +425,47 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
         let r = lane.decide(&pic, &json!({}), &outcomes);
         outcomes.clear();
         for o in &r.orders {
-            outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            outcomes.push(Outcome {
+                id: o.id.clone(),
+                result: OutcomeResult::Applied,
+            });
             let army = o.args["army"].as_str().unwrap_or("").to_string();
-            if matches!(o.tool.as_str(), "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
+            if matches!(
+                o.tool.as_str(),
+                "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan"
+            ) {
                 // an execute is the same call for each new plan: its signature names the plan
-                let plan_of = armies["armies"].as_array().unwrap().iter().find(|a| a["army"] == army.as_str())
-                    .map(|a| a["plan"].to_string()).unwrap_or_default();
-                let sig = if o.tool == "hoi4_army_plan" { format!("{} {} {plan_of}", o.tool, o.args) } else { format!("{} {}", o.tool, o.args) };
+                // (a group's execute names its plan: a new arrow under it is executed once)
+                let plan_of = armies["armies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["army"] == army.as_str())
+                    .map(|a| a["plan"].to_string())
+                    .unwrap_or_default()
+                    + &armies["army_groups"]
+                        .as_array()
+                        .and_then(|g| g.iter().find(|x| x["army_group"] == army.as_str()))
+                        .map(|g| g["plan"].to_string())
+                        .unwrap_or_default();
+                let sig = if o.tool == "hoi4_army_plan" {
+                    format!("{} {} {plan_of}", o.tool, o.args)
+                } else {
+                    format!("{} {}", o.tool, o.args)
+                };
                 if !seen.insert(sig.clone()) {
                     repeats.push(format!("h{h} {sig}"));
                 }
             }
             // an army group's lines go into the group's plan; its execute runs every army of it
-            if let Some(gi) = armies["army_groups"].as_array().and_then(|g| g.iter().position(|x| x["army_group"] == army.as_str())) {
+            if let Some(gi) = armies["army_groups"]
+                .as_array()
+                .and_then(|g| g.iter().position(|x| x["army_group"] == army.as_str()))
+            {
                 match o.tool.as_str() {
-                    "hoi4_army_front" => armies["army_groups"][gi]["plan"] = json!([{"id": h * 10 + 1, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []}]),
+                    "hoi4_army_front" => {
+                        armies["army_groups"][gi]["plan"] = json!([{"id": h * 10 + 1, "kind": "front", "line": {"states": o.args["own_states"]}, "offensives": []}])
+                    }
                     "hoi4_army_offensive" => {
                         let st = o.args["state_id"].as_u64().unwrap() as u32;
                         if fell_now.contains(&army) {
@@ -342,35 +474,67 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                         objectives.push((army.clone(), st));
                         drawn_at.insert(army.clone(), (st, hour));
                         // the game gives an arrow on a manned front the front's divisions
-                        let held: u64 = armies["armies"].as_array().unwrap().iter().filter(|a| a["army_group"] == army.as_str())
-                            .map(|a| a["divisions"].as_array().map_or(0, |d| d.len() as u64)).sum();
-                        if let Some(front) = armies["army_groups"][gi]["plan"].as_array_mut().and_then(|p| p.first_mut()) {
+                        let held: u64 = armies["armies"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|a| a["army_group"] == army.as_str())
+                            .map(|a| a["divisions"].as_array().map_or(0, |d| d.len() as u64))
+                            .sum();
+                        if let Some(front) = armies["army_groups"][gi]["plan"]
+                            .as_array_mut()
+                            .and_then(|p| p.first_mut())
+                        {
                             front["offensives"] = json!([{"id": h * 10 + 2, "kind": "offensive", "divisions": held, "target": {"states": [st]}}]);
                         }
                     }
                     // the game removes the one arrow named; the group's front stands and keeps executing
                     "hoi4_army_plan" if o.args.get("delete_order").is_some() => {
                         let id = o.args["delete_order"].clone();
-                        for f in armies["army_groups"][gi]["plan"].as_array_mut().into_iter().flatten() {
+                        for f in armies["army_groups"][gi]["plan"]
+                            .as_array_mut()
+                            .into_iter()
+                            .flatten()
+                        {
                             if let Some(offs) = f["offensives"].as_array_mut() {
                                 offs.retain(|x| x["id"] != id);
                             }
                         }
                     }
                     "hoi4_army_plan" => {
-                        for a in armies["armies"].as_array_mut().unwrap().iter_mut().filter(|a| a["army_group"] == army.as_str()) {
+                        for a in armies["armies"]
+                            .as_array_mut()
+                            .unwrap()
+                            .iter_mut()
+                            .filter(|a| a["army_group"] == army.as_str())
+                        {
                             a["plan_executing"] = o.args["execute"].clone();
                         }
-                        // the group's root fronts execute (as the game reads them)
-                        for f in armies["army_groups"][gi]["plan"].as_array_mut().into_iter().flatten() {
+                        // the group's root fronts execute (as the game reads them), and their
+                        // arrows (the execute restarts the card for an unexecuted arrow)
+                        for f in armies["army_groups"][gi]["plan"]
+                            .as_array_mut()
+                            .into_iter()
+                            .flatten()
+                        {
                             f["executing"] = o.args["execute"].clone();
+                            for a in f["offensives"].as_array_mut().into_iter().flatten() {
+                                a["executing"] = o.args["execute"].clone();
+                            }
                         }
                     }
                     _ => {}
                 }
                 continue;
             }
-            let Some(a) = armies["armies"].as_array_mut().unwrap().iter_mut().find(|a| a["army"] == army.as_str()) else { continue };
+            let Some(a) = armies["armies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|a| a["army"] == army.as_str())
+            else {
+                continue;
+            };
             match o.tool.as_str() {
                 "hoi4_army_front" => {
                     a["plan"] = json!([{"id": h * 10 + 1, "kind": "front", "executing": false, "line": {"states": o.args["own_states"]}, "offensives": []}]);
@@ -384,7 +548,8 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
                     objectives.push((army.clone(), st));
                     drawn_at.insert(army.clone(), (st, hour));
                     if let Some(front) = a["plan"].as_array_mut().and_then(|p| p.first_mut()) {
-                        front["offensives"] = json!([{"id": h * 10 + 2, "target": {"states": [st]}}]);
+                        front["offensives"] =
+                            json!([{"id": h * 10 + 2, "target": {"states": [st]}}]);
                     }
                     a["plan_executing"] = json!(false);
                 }
@@ -408,7 +573,11 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
             }
         }
         for army in &fell_now {
-            if !r.orders.iter().any(|o| o.tool == "hoi4_army_offensive" && o.args["army"] == army.as_str()) {
+            if !r
+                .orders
+                .iter()
+                .any(|o| o.tool == "hoi4_army_offensive" && o.args["army"] == army.as_str())
+            {
                 idle_after_fall.push(format!("h{h} {army}"));
             }
         }
@@ -417,16 +586,26 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
     eprintln!("[campaign] repeats {repeats:?}; idle after a fall {idle_after_fall:?}");
     assert!(end.is_some(), "Poland capitulates (Warsaw falls)");
     assert!(repeats.is_empty(), "no line order twice: {repeats:?}");
-    assert!(idle_after_fall.is_empty(), "the next objective in the hour the last fell: {idle_after_fall:?}");
+    assert!(
+        idle_after_fall.is_empty(),
+        "the next objective in the hour the last fell: {idle_after_fall:?}"
+    );
     // one objective at a time for every group on the border (the same sequence for each), at the
     // objective that ends the war, the next as each falls
-    assert_eq!(objectives.last().map(|o| o.1), Some(10), "the last objective is Warsaw: {objectives:?}");
+    assert_eq!(
+        objectives.last().map(|o| o.1),
+        Some(10),
+        "the last objective is Warsaw: {objectives:?}"
+    );
     let mut seq: std::collections::BTreeMap<&String, Vec<u32>> = std::collections::BTreeMap::new();
     for (g, st) in &objectives {
         seq.entry(g).or_default().push(*st);
     }
     let first = seq.values().next().cloned().unwrap_or_default();
-    assert!(seq.values().all(|v| *v == first), "every group draws the same objectives in the same order: {objectives:?}");
+    assert!(
+        seq.values().all(|v| *v == first),
+        "every group draws the same objectives in the same order: {objectives:?}"
+    );
 }
 
 /// A live 1939 Poland war bed went backwards: Poland ended holding Ermland-Masuren (5, walked into
@@ -437,7 +616,8 @@ fn a_campaign_of_objectives_in_sequence_runs_to_capitulation() {
 /// sent no army of the group gets an order of its own (the occupied states are the group's).
 #[test]
 fn the_border_is_held_whole_and_the_group_owns_its_armies() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/poland_backwards_1939.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/poland_backwards_1939.json")).unwrap();
     let pic = |hour: i64| {
         Picture::from_bodies(
             hour,
@@ -455,7 +635,12 @@ fn the_border_is_held_whole_and_the_group_owns_its_armies() {
     let mut faults: Vec<Value> = Vec::new();
     for h in 0..6 {
         let r = lane.decide(&pic(60_791_300 + h), &json!({}), &[]);
-        for x in r.records.iter().filter(|x| x["kind"] == "fault" || x["kind"] == "battle_line" || x["kind"] == "command_structure" || x["kind"] == "shares") {
+        for x in r.records.iter().filter(|x| {
+            x["kind"] == "fault"
+                || x["kind"] == "battle_line"
+                || x["kind"] == "command_structure"
+                || x["kind"] == "shares"
+        }) {
             eprintln!("[replay backwards] {x}");
             if x["kind"] == "fault" {
                 faults.push(x.clone());
@@ -463,24 +648,60 @@ fn the_border_is_held_whole_and_the_group_owns_its_armies() {
         }
         sent.extend(r.orders.iter().map(|o| (o.tool.clone(), o.args.clone())));
     }
-    assert!(!faults.iter().any(|x| x["fault"] == "hostile_border_uncovered"), "{faults:?}");
-    let offs: Vec<&Value> = sent.iter().filter(|s| s.0 == "hoi4_army_offensive").map(|s| &s.1).collect();
+    assert!(
+        !faults
+            .iter()
+            .any(|x| x["fault"] == "hostile_border_uncovered"),
+        "{faults:?}"
+    );
+    let offs: Vec<&Value> = sent
+        .iter()
+        .filter(|s| s.0 == "hoi4_army_offensive")
+        .map(|s| &s.1)
+        .collect();
     let own_controlled = [63u64, 66, 67, 68, 74, 188, 42, 978];
     for o in &offs {
-        assert!(!own_controlled.contains(&o["state_id"].as_u64().unwrap()), "never into a state we control: {o}");
+        assert!(
+            !own_controlled.contains(&o["state_id"].as_u64().unwrap()),
+            "never into a state we control: {o}"
+        );
     }
     // the army holding the piece next to the occupied states (188) attacks a retake: drawn now,
     // or already standing (Army 11's live line into 5)
-    let holder_live = f["armies"]["armies"].as_array().unwrap().iter().any(|a| a["army"] == "Army 11"
-        && a["plan"].as_array().unwrap().iter().any(|p| p["offensives"].as_array().is_some_and(|o| o.iter().any(|c| c["target"]["states"] == json!([5])))));
+    let holder_live = f["armies"]["armies"].as_array().unwrap().iter().any(|a| {
+        a["army"] == "Army 11"
+            && a["plan"].as_array().unwrap().iter().any(|p| {
+                p["offensives"]
+                    .as_array()
+                    .is_some_and(|o| o.iter().any(|c| c["target"]["states"] == json!([5])))
+            })
+    });
     // every army of this read is in the one group, whose front the lane sends in the first hour:
     // from then no army of it gets an order of its own (the retake and the French border are the
     // group's to answer); nothing is refused at the emit, so no rule proposed one
     let _ = holder_live;
-    let grouped: BTreeSet<&str> = f["armies"]["armies"].as_array().unwrap().iter().filter(|a| a["army_group"].is_string()).filter_map(|a| a["army"].as_str()).collect();
-    assert!(!sent.iter().any(|s| s.0.starts_with("hoi4_army_") && s.1["army"].as_str().is_some_and(|a| grouped.contains(a))), "{sent:?}");
-    assert!(!faults.iter().any(|x| x["fault"] == "blocked_beside_group_plan"), "{faults:?}");
-    for s in sent.iter().filter(|s| s.0 == "hoi4_army_merge" || s.0 == "hoi4_army_detach") {
+    let grouped: BTreeSet<&str> = f["armies"]["armies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["army_group"].is_string())
+        .filter_map(|a| a["army"].as_str())
+        .collect();
+    assert!(
+        !sent.iter().any(|s| s.0.starts_with("hoi4_army_")
+            && s.1["army"].as_str().is_some_and(|a| grouped.contains(a))),
+        "{sent:?}"
+    );
+    assert!(
+        !faults
+            .iter()
+            .any(|x| x["fault"] == "blocked_beside_group_plan"),
+        "{faults:?}"
+    );
+    for s in sent
+        .iter()
+        .filter(|s| s.0 == "hoi4_army_merge" || s.0 == "hoi4_army_detach")
+    {
         eprintln!("[replay backwards] structure {} {}", s.0, s.1);
     }
 }
@@ -513,7 +734,14 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
     let mut objective: Option<u64> = None;
     let mut group_name: Option<String> = None;
     let mut moved: BTreeMap<String, String> = BTreeMap::new();
+    // the operation against the target ended (an attack that starts on its odds in the war's
+    // first hours reaches its own give-up clock inside the recorded 30 days, whose reads never
+    // show a gain): the group's daily execution is this test's subject only while it runs
+    let mut operation_over = false;
     for (d, day) in days.iter().enumerate().skip(1) {
+        if operation_over {
+            break;
+        }
         let mut lapsed_at: BTreeMap<String, i64> = BTreeMap::new();
         for h in 0..24 {
             let hour = t0 + (d as i64 - 1) * 24 + h;
@@ -524,7 +752,11 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
             // a new day: the game's own read decides whether the group's execution lapsed
             if h == 0 {
                 for (g, on) in executing.iter_mut() {
-                    let real_off = armies["armies"].as_array().unwrap().iter().any(|a| a["army_group"] == g.as_str() && a["plan_executing"] != true);
+                    let real_off = armies["armies"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a["army_group"] == g.as_str() && a["plan_executing"] != true);
                     if *on && real_off {
                         *on = false;
                         lapses += 1;
@@ -549,7 +781,11 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
             }
             let mut rows = Vec::new();
             for a in armies["armies"].as_array().unwrap() {
-                let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+                let mut ids = a["divisions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter();
                 for (st, n) in a["states"].as_object().into_iter().flatten() {
                     for _ in 0..n.as_u64().unwrap_or(0) {
                         if let Some(id) = ids.next() {
@@ -567,23 +803,59 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
                     ("wars", day["wars"].clone()),
                     ("divisions", json!({"divisions": rows})),
                 ],
-                &[("hoi4_states", json!({"query": "POL"}), day["states"].clone())],
+                &[(
+                    "hoi4_states",
+                    json!({"query": "POL"}),
+                    day["states"].clone(),
+                )],
             );
             let r = lane.decide(&pic, &json!({}), &outcomes);
-            for x in r.records.iter().filter(|x| x["kind"] == "operation_phase" || x["kind"] == "operation" || x["kind"] == "operation_end") {
-                eprintln!("[war 30 days] day {d} h{h} {}", x.to_string().chars().take(260).collect::<String>());
+            for x in r.records.iter().filter(|x| {
+                x["kind"] == "operation_phase"
+                    || x["kind"] == "operation"
+                    || x["kind"] == "operation_end"
+            }) {
+                eprintln!(
+                    "[war 30 days] day {d} h{h} {}",
+                    x.to_string().chars().take(260).collect::<String>()
+                );
             }
+            operation_over |= r.records.iter().any(|x| {
+                x["kind"] == "operation_phase"
+                    && x["chosen"] == "Done"
+                    && x["operation"].as_str().is_some_and(|o| o.ends_with(":POL"))
+            });
             outcomes.clear();
-            let enemies: Vec<String> = day["wars"]["wars"]["enemies"].as_array().unwrap().iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
+            let enemies: Vec<String> = day["wars"]["wars"]["enemies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|e| e.as_str().map(str::to_string))
+                .collect();
             for o in &r.orders {
-                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+                outcomes.push(Outcome {
+                    id: o.id.clone(),
+                    result: OutcomeResult::Applied,
+                });
                 let who = o.args["army"].as_str().unwrap_or("").to_string();
-                let is_group = armies["army_groups"].as_array().unwrap().iter().any(|g| g["army_group"] == who.as_str());
+                let is_group = armies["army_groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|g| g["army_group"] == who.as_str());
                 match o.tool.as_str() {
                     "hoi4_army_group_create" => {
                         let n = armies["army_groups"].as_array().unwrap().len() + 1;
-                        let name = o.args["group"].as_str().map(str::to_string).unwrap_or_else(|| format!("Army Group {n}"));
-                        for a in o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()) {
+                        let name = o.args["group"]
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("Army Group {n}"));
+                        for a in o.args["armies"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|a| a.as_str())
+                        {
                             moved.insert(a.to_string(), name.clone());
                         }
                     }
@@ -593,10 +865,16 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
                     }
                     "hoi4_army_offensive" => {
                         let st = o.args["state_id"].as_u64().unwrap();
-                        let owner = day["states"]["states"].as_array().unwrap().iter().find(|s| s["state_id"] == st).and_then(|s| s["owner"].as_str());
+                        let owner = day["states"]["states"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|s| s["state_id"] == st)
+                            .and_then(|s| s["owner"].as_str());
                         if let Some(t) = owner {
                             if !enemies.iter().any(|e| e == t) {
-                                failures.push(format!("day {d} h{h}: an offensive at {t}, not at war"));
+                                failures
+                                    .push(format!("day {d} h{h}: an offensive at {t}, not at war"));
                             }
                         }
                         if is_group {
@@ -617,13 +895,34 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
                             }
                         }
                     }
-                    "hoi4_army_plan" if is_group && o.args["execute"] == false => failures.push(format!("day {d} h{h}: the group stood down")),
+                    "hoi4_army_plan" if is_group && o.args["execute"] == false => {
+                        failures.push(format!("day {d} h{h}: the group stood down"))
+                    }
                     "hoi4_army_merge" | "hoi4_army_detach" => {
-                        let from = o.args["source"].as_str().or(o.args["army"].as_str()).unwrap_or("");
-                        let into = o.args["target"].as_str().or(o.args["into"].as_str()).unwrap_or("");
-                        let grp = |n: &str| armies["armies"].as_array().unwrap().iter().find(|a| a["army"] == n).and_then(|a| a["army_group"].as_str().map(str::to_string));
-                        if group_name.is_some() && grp(from) == group_name && grp(into) != group_name {
-                            failures.push(format!("day {d} h{h}: {from} -> {into} leaves the operation's group ({})", o.cause));
+                        let from = o.args["source"]
+                            .as_str()
+                            .or(o.args["army"].as_str())
+                            .unwrap_or("");
+                        let into = o.args["target"]
+                            .as_str()
+                            .or(o.args["into"].as_str())
+                            .unwrap_or("");
+                        let grp = |n: &str| {
+                            armies["armies"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|a| a["army"] == n)
+                                .and_then(|a| a["army_group"].as_str().map(str::to_string))
+                        };
+                        if group_name.is_some()
+                            && grp(from) == group_name
+                            && grp(into) != group_name
+                        {
+                            failures.push(format!(
+                                "day {d} h{h}: {from} -> {into} leaves the operation's group ({})",
+                                o.cause
+                            ));
                         }
                     }
                     _ => {}
@@ -637,7 +936,9 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
                 };
                 match group_plan.get(&g) {
                     None => failures.push(format!("day {d} h{h}: {g} has no front")),
-                    Some(p) if p["offensives"].as_array().is_none_or(|o| o.is_empty()) => failures.push(format!("day {d} h{h}: {g} has no offensive")),
+                    Some(p) if p["offensives"].as_array().is_none_or(|o| o.is_empty()) => {
+                        failures.push(format!("day {d} h{h}: {g} has no offensive"))
+                    }
                     Some(_) => {}
                 }
                 if !lapsed_at.contains_key(&g) && !executing.get(&g).copied().unwrap_or(false) {
@@ -650,14 +951,31 @@ fn the_war_is_fought_by_one_group_front_and_offensive_executed_every_day() {
         }
     }
     eprintln!("[war 30 days] group {group_name:?} objective {objective:?} lapses {lapses} re-executed within the day {reexecuted_within_day}");
-    eprintln!("[war 30 days] failures {}: {:?}", failures.len(), failures.iter().take(20).collect::<Vec<_>>());
+    eprintln!(
+        "[war 30 days] failures {}: {:?}",
+        failures.len(),
+        failures.iter().take(20).collect::<Vec<_>>()
+    );
     // the group's objective: a state of the target with victory points to take, chosen by points
     // per hop of cost from the group's border (not the capital by its points alone)
-    let vp = |st: u64| days[1]["states"]["states"].as_array().unwrap().iter().filter(|s| s["state_id"] == st && s["owner"] == "POL")
-        .map(|s| s["victory_points"].as_f64().unwrap_or(0.0)).sum::<f64>();
-    assert!(objective.is_some_and(|o| vp(o) > 0.0), "the group's objective is a state of victory points: {objective:?}");
+    let vp = |st: u64| {
+        days[1]["states"]["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["state_id"] == st && s["owner"] == "POL")
+            .map(|s| s["victory_points"].as_f64().unwrap_or(0.0))
+            .sum::<f64>()
+    };
+    assert!(
+        objective.is_some_and(|o| vp(o) > 0.0),
+        "the group's objective is a state of victory points: {objective:?}"
+    );
     assert!(lapses > 0, "the real reads show lapses to answer");
-    assert_eq!(reexecuted_within_day, lapses, "every lapse re-executed within the day");
+    assert_eq!(
+        reexecuted_within_day, lapses,
+        "every lapse re-executed within the day"
+    );
     assert!(failures.is_empty(), "{failures:?}");
 }
 
@@ -672,20 +990,75 @@ fn a_stall_needs_an_executing_plan_and_never_leaves_an_army_without_an_objective
     use super::ops::{Axis, Operation};
     let p = poland_lines(60_791_800);
     let (w, m) = front(&p);
-    let army = w.armies.iter().find(|a| !a.divs.is_empty() && a.orders.iter().any(|o| o.kind == "offensive" || o.children.iter().any(|c| c.kind == "offensive"))).map(|a| a.name.clone());
+    let army = w
+        .armies
+        .iter()
+        .find(|a| {
+            !a.divs.is_empty()
+                && a.orders.iter().any(|o| {
+                    o.kind == "offensive" || o.children.iter().any(|c| c.kind == "offensive")
+                })
+        })
+        .map(|a| a.name.clone());
     let Some(army) = army else { return };
     let a = &w.armies[w.army_index[&army]];
-    let obj = a.orders.iter().flat_map(|o| std::iter::once(o).chain(o.children.iter())).find(|o| o.kind == "offensive").and_then(|o| o.states.first().copied()).unwrap();
-    let op = Operation::new("op", vec!["POL".into()], vec![Axis { group: None, armies: vec![army.clone()], from_states: vec![], objectives: vec![] }], 0);
+    let obj = a
+        .orders
+        .iter()
+        .flat_map(|o| std::iter::once(o).chain(o.children.iter()))
+        .find(|o| o.kind == "offensive")
+        .and_then(|o| o.states.first().copied())
+        .unwrap();
+    let op = Operation::new(
+        "op",
+        vec!["POL".into()],
+        vec![Axis {
+            group: None,
+            armies: vec![army.clone()],
+            from_states: vec![],
+            objectives: vec![],
+        }],
+        0,
+    );
     let mut ledger = Ledger::default();
-    ledger.sent.insert(format!("army:{army}|offensive"), Sent { hour: 60_791_800 - 30 * 24, cause: format!("op:offensive:{obj}"), state: SentState::Applied, order_id: "x".into() });
-    let (_, recs) = super::lines::draw(std::slice::from_ref(&op), &w, &m, &mut ledger, 60_791_800, &BTreeSet::new(), &[]);
+    ledger.sent.insert(
+        format!("army:{army}|offensive"),
+        Sent {
+            hour: 60_791_800 - 30 * 24,
+            cause: format!("op:offensive:{obj}"),
+            state: SentState::Applied,
+            order_id: "x".into(),
+        },
+    );
+    let (_, recs) = super::lines::draw(
+        std::slice::from_ref(&op),
+        &w,
+        &m,
+        &mut ledger,
+        60_791_800,
+        &BTreeSet::new(),
+        &[],
+    );
     if !a.executing {
-        assert!(!recs.iter().any(|r| r["kind"] == "axis_stalled"), "not executing: no stall: {recs:?}");
-        assert!(recs.iter().any(|r| r["fault"] == "offensive_not_executing"), "a fault to re-execute");
+        assert!(
+            !recs.iter().any(|r| r["kind"] == "axis_stalled"),
+            "not executing: no stall: {recs:?}"
+        );
+        assert!(
+            recs.iter().any(|r| r["fault"] == "offensive_not_executing"),
+            "a fault to re-execute"
+        );
     }
-    assert!(!recs.iter().any(|r| r["fault"] == "front_without_offensive"), "never left without an objective: {recs:?}");
-    assert!(recs.iter().filter(|r| r["kind"] == "fault").all(|r| r["fault"].is_string() && r["code"].is_string() && r["reason"].is_string()), "{recs:?}");
+    assert!(
+        !recs.iter().any(|r| r["fault"] == "front_without_offensive"),
+        "never left without an objective: {recs:?}"
+    );
+    assert!(
+        recs.iter()
+            .filter(|r| r["kind"] == "fault")
+            .all(|r| r["fault"].is_string() && r["code"].is_string() && r["reason"].is_string()),
+        "{recs:?}"
+    );
 }
 
 /// How the game answered the group forms in a live bed.
@@ -715,8 +1088,18 @@ enum GroupAnswers {
 /// Verified). Returns (orders by hour, records, the group, the objective, the overlay's final
 /// army plans and executing flags, the group root's executing flag).
 #[allow(clippy::type_complexity)]
-fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value)>, Vec<Value>, Option<String>, Option<u64>,
-    std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, bool>, bool) {
+fn run_group_answers(
+    mode: GroupAnswers,
+    hours: i64,
+) -> (
+    Vec<(i64, String, Value)>,
+    Vec<Value>,
+    Option<String>,
+    Option<u64>,
+    std::collections::BTreeMap<String, Value>,
+    std::collections::BTreeMap<String, bool>,
+    bool,
+) {
     use crate::exec_units::core_draft::{Outcome, OutcomeResult};
     use std::collections::BTreeMap;
     let f: Value = serde_json::from_str(include_str!("fixtures/war_30_days_1939.json")).unwrap();
@@ -729,7 +1112,10 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
     let mut first: Option<String> = None;
     let mut army_plan: BTreeMap<String, Value> = BTreeMap::new();
     if mode == GroupAnswers::AttachedWithPerArmyFront {
-        army_plan.insert("Army 1".into(), json!([{"id": 7, "kind": "front", "line": {"states": [5]}, "offensives": []}]));
+        army_plan.insert(
+            "Army 1".into(),
+            json!([{"id": 7, "kind": "front", "line": {"states": [5]}, "offensives": []}]),
+        );
     }
     let mut army_exec: BTreeMap<String, bool> = BTreeMap::new();
     let mut moved: BTreeMap<String, String> = BTreeMap::new();
@@ -747,7 +1133,11 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
             let name = g["army_group"].as_str().unwrap_or("").to_string();
             if let Some(ex) = root.get(&name) {
                 {
-                    let divs = if mode == GroupAnswers::RootEmptied && k >= 6 { 0 } else { 26 };
+                    let divs = if mode == GroupAnswers::RootEmptied && k >= 6 {
+                        0
+                    } else {
+                        26
+                    };
                     g["plan"] = json!([{"id": 1, "kind": "front", "executing": ex, "divisions": divs, "line": {"states": []}, "offensives": null}]);
                 }
             }
@@ -759,7 +1149,11 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
         }
         let mut rows = Vec::new();
         for a in armies["armies"].as_array().unwrap() {
-            let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+            let mut ids = a["divisions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter();
             for (st, n) in a["states"].as_object().into_iter().flatten() {
                 for _ in 0..n.as_u64().unwrap_or(0) {
                     if let Some(id) = ids.next() {
@@ -769,20 +1163,47 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
                 }
             }
         }
-        let pic = Picture::from_bodies(hour, &[("clock", json!({"player": "GER"})), ("armies", armies.clone()), ("wars", day["wars"].clone()),
-            ("divisions", json!({"divisions": rows}))], &[("hoi4_states", json!({"query": "POL"}), day["states"].clone())]);
+        let pic = Picture::from_bodies(
+            hour,
+            &[
+                ("clock", json!({"player": "GER"})),
+                ("armies", armies.clone()),
+                ("wars", day["wars"].clone()),
+                ("divisions", json!({"divisions": rows})),
+            ],
+            &[(
+                "hoi4_states",
+                json!({"query": "POL"}),
+                day["states"].clone(),
+            )],
+        );
         let r = lane.decide(&pic, &json!({}), &outcomes);
         outcomes.clear();
-        recs.extend(r.records.iter().cloned().map(|mut x| { x["at"] = json!(k); x }));
+        recs.extend(r.records.iter().cloned().map(|mut x| {
+            x["at"] = json!(k);
+            x
+        }));
         for o in &r.orders {
             let who = o.args["army"].as_str().unwrap_or("").to_string();
-            let is_group = armies["army_groups"].as_array().unwrap().iter().any(|g| g["army_group"] == who.as_str());
+            let is_group = armies["army_groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["army_group"] == who.as_str());
             sent.push((k, o.tool.clone(), o.args.clone()));
             let result = match o.tool.as_str() {
                 "hoi4_army_group_create" => {
                     let n = armies["army_groups"].as_array().unwrap().len() + 1;
-                    let name = o.args["group"].as_str().map(str::to_string).unwrap_or_else(|| format!("Army Group {n}"));
-                    for a in o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()) {
+                    let name = o.args["group"]
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("Army Group {n}"));
+                    for a in o.args["armies"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|a| a.as_str())
+                    {
                         moved.insert(a.to_string(), name.clone());
                     }
                     OutcomeResult::Applied
@@ -795,10 +1216,18 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
                 "hoi4_army_offensive" if is_group => {
                     objective = o.args["state_id"].as_u64();
                     match mode {
-                        GroupAnswers::OffensiveNotApplied => OutcomeResult::Refused("action_not_applied".into()),
-                        GroupAnswers::OffensiveFrontDivided => OutcomeResult::Refused("group_front_divided".into()),
-                        GroupAnswers::OffensiveInputBusy => OutcomeResult::Refused("input_busy".into()),
-                        GroupAnswers::OffensiveAttachedUnread | GroupAnswers::AttachedWithPerArmyFront | GroupAnswers::RootEmptied => OutcomeResult::Applied,
+                        GroupAnswers::OffensiveNotApplied => {
+                            OutcomeResult::Refused("action_not_applied".into())
+                        }
+                        GroupAnswers::OffensiveFrontDivided => {
+                            OutcomeResult::Refused("group_front_divided".into())
+                        }
+                        GroupAnswers::OffensiveInputBusy => {
+                            OutcomeResult::Refused("input_busy".into())
+                        }
+                        GroupAnswers::OffensiveAttachedUnread
+                        | GroupAnswers::AttachedWithPerArmyFront
+                        | GroupAnswers::RootEmptied => OutcomeResult::Applied,
                     }
                 }
                 "hoi4_army_plan" if is_group && o.args["execute"] == true => {
@@ -814,7 +1243,8 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
                 "hoi4_army_offensive" => {
                     let st = o.args["state_id"].clone();
                     if let Some(p) = army_plan.get_mut(&who) {
-                        p[0]["offensives"] = json!([{"id": 101, "kind": "offensive", "target": {"states": [st]}}]);
+                        p[0]["offensives"] =
+                            json!([{"id": 101, "kind": "offensive", "target": {"states": [st]}}]);
                     }
                     OutcomeResult::Applied
                 }
@@ -828,7 +1258,10 @@ fn run_group_answers(mode: GroupAnswers, hours: i64) -> (Vec<(i64, String, Value
                 }
                 _ => OutcomeResult::Applied,
             };
-            outcomes.push(Outcome { id: o.id.clone(), result });
+            outcomes.push(Outcome {
+                id: o.id.clone(),
+                result,
+            });
         }
     }
     // every group drawn executes its root
@@ -860,26 +1293,69 @@ fn split_into(armies: &mut Value, moved: &std::collections::BTreeMap<String, Str
 #[test]
 #[ignore = "the per-army form beside a standing group plan is removed (ruling: no army of a group gets its own front or offensive); kept to rebuild as the no-group case"]
 fn a_group_offensive_the_game_does_not_apply_is_replaced_by_per_army_offensives_within_the_day() {
-    let (sent, recs, group, objective, plans, exec, _) = run_group_answers(GroupAnswers::OffensiveNotApplied, 48);
+    let (sent, recs, group, objective, plans, exec, _) =
+        run_group_answers(GroupAnswers::OffensiveNotApplied, 48);
     let group = group.expect("a group front");
     let obj = objective.expect("a group offensive was tried");
-    let first = sent.iter().find(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).unwrap().0;
-    let tries = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).count();
+    let first = sent
+        .iter()
+        .find(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str())
+        .unwrap()
+        .0;
+    let tries = sent
+        .iter()
+        .filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str())
+        .count();
     assert!(tries <= 2, "the failed form is not repeated: {tries} tries");
-    let rep = recs.iter().find(|r| r["fault"] == "order_form_replaced" && r["form_failed"] == "group offensive").expect("the fault names the failed form");
+    let rep = recs
+        .iter()
+        .find(|r| r["fault"] == "order_form_replaced" && r["form_failed"] == "group offensive")
+        .expect("the fault names the failed form");
     assert!(rep["at"].as_i64().unwrap() - first < 24, "{rep}");
-    let per: Vec<&(i64, String, Value)> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] != group.as_str()).collect();
-    assert!(!per.is_empty() && per.iter().all(|(k, _, a)| a["state_id"] == obj && k - first < 24), "{per:?}");
+    let per: Vec<&(i64, String, Value)> = sent
+        .iter()
+        .filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] != group.as_str())
+        .collect();
+    assert!(
+        !per.is_empty()
+            && per
+                .iter()
+                .all(|(k, _, a)| a["state_id"] == obj && k - first < 24),
+        "{per:?}"
+    );
     // every army that got its offensive executes after its read-back
     for (_, _, a) in &per {
         let n = a["army"].as_str().unwrap();
-        assert!(plans[n][0]["offensives"].as_array().is_some_and(|o| !o.is_empty()), "{n}");
-        assert_eq!(exec.get(n), Some(&true), "{n} executes after its offensive reads back");
-        let off_at = sent.iter().find(|(_, t, x)| t == "hoi4_army_offensive" && x["army"] == n).unwrap().0;
-        let ex_at = sent.iter().find(|(_, t, x)| t == "hoi4_army_plan" && x["army"] == n && x["execute"] == true).unwrap().0;
-        assert!(ex_at > off_at && ex_at - off_at <= 2, "{n}: offensive {off_at}, execute {ex_at}");
+        assert!(
+            plans[n][0]["offensives"]
+                .as_array()
+                .is_some_and(|o| !o.is_empty()),
+            "{n}"
+        );
+        assert_eq!(
+            exec.get(n),
+            Some(&true),
+            "{n} executes after its offensive reads back"
+        );
+        let off_at = sent
+            .iter()
+            .find(|(_, t, x)| t == "hoi4_army_offensive" && x["army"] == n)
+            .unwrap()
+            .0;
+        let ex_at = sent
+            .iter()
+            .find(|(_, t, x)| t == "hoi4_army_plan" && x["army"] == n && x["execute"] == true)
+            .unwrap()
+            .0;
+        assert!(
+            ex_at > off_at && ex_at - off_at <= 2,
+            "{n}: offensive {off_at}, execute {ex_at}"
+        );
     }
-    eprintln!("[ladder] group offensive tries {tries}, per-army offensives {}, objective {obj}", per.len());
+    eprintln!(
+        "[ladder] group offensive tries {tries}, per-army offensives {}, objective {obj}",
+        per.len()
+    );
 }
 
 /// THE SHORT WAR BED'S ANSWERS: the group offensive Verified (attached by its read-back) while
@@ -887,34 +1363,85 @@ fn a_group_offensive_the_game_does_not_apply_is_replaced_by_per_army_offensives_
 /// execute goes at once and is judged by the root front's executing flag; no per-army form.
 #[test]
 fn an_attached_group_offensive_is_not_resent_and_the_group_executes_by_its_root_front() {
-    let (sent, recs, group, _, _, exec, root_exec) = run_group_answers(GroupAnswers::OffensiveAttachedUnread, 48);
+    let (sent, recs, group, _, _, exec, root_exec) =
+        run_group_answers(GroupAnswers::OffensiveAttachedUnread, 48);
     let group = group.expect("a group front");
-    let offs: Vec<i64> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).map(|x| x.0).collect();
+    let offs: Vec<i64> = sent
+        .iter()
+        .filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str())
+        .map(|x| x.0)
+        .collect();
     // (the read never shows it on the roots: once more for the roots the read shows bare, then
     // never again; those roots go down the ladder only on that second answer)
-    assert!((1..=2).contains(&offs.len()), "sent once, once more at most: {offs:?}");
-    let ex = sent.iter().find(|(_, t, a)| t == "hoi4_army_plan" && a["army"] == group.as_str() && a["execute"] == true).expect("a group execute");
-    assert!(ex.0 - offs[0] <= 1, "the group execute follows the offensive's read-back: {} vs {}", ex.0, offs[0]);
+    assert!(
+        (1..=2).contains(&offs.len()),
+        "sent once, once more at most: {offs:?}"
+    );
+    let ex = sent
+        .iter()
+        .find(|(_, t, a)| {
+            t == "hoi4_army_plan" && a["army"] == group.as_str() && a["execute"] == true
+        })
+        .expect("a group execute");
+    assert!(
+        ex.0 - offs[0] <= 1,
+        "the group execute follows the offensive's read-back: {} vs {}",
+        ex.0,
+        offs[0]
+    );
     assert!(root_exec, "the group root executes");
     let _ = exec;
-    assert!(!recs.iter().any(|r| r["reason"].as_str().is_some_and(|x| x.contains("group execute is replaced"))), "no per-army execute while the group form works");
+    assert!(
+        !recs.iter().any(|r| r["reason"]
+            .as_str()
+            .is_some_and(|x| x.contains("group execute is replaced"))),
+        "no per-army execute while the group form works"
+    );
     // one form per army: a group army's own front on the group's border is removed once, and stays removed
-    let dels = sent.iter().filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some()).count();
-    let delete_armies: std::collections::BTreeSet<&str> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some()).filter_map(|(_, _, a)| a["army"].as_str()).collect();
+    let dels = sent
+        .iter()
+        .filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some())
+        .count();
+    let delete_armies: std::collections::BTreeSet<&str> = sent
+        .iter()
+        .filter(|(_, t, a)| t == "hoi4_army_plan" && a.get("delete_order").is_some())
+        .filter_map(|(_, _, a)| a["army"].as_str())
+        .collect();
     assert_eq!(dels, delete_armies.len(), "each removed once");
     // after the removal no group army's own front reaches into the group front's states
-    let gfront: BTreeSet<u64> = sent.iter().find(|(_, t, a)| t == "hoi4_army_front" && a["army"] == group.as_str())
-        .map(|(_, _, a)| a["own_states"].as_array().unwrap().iter().filter_map(|x| x.as_u64()).collect()).unwrap();
-    let last_front: std::collections::BTreeMap<&str, (i64, &Value)> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_front" && a["army"] != group.as_str())
-        .map(|(k, _, a)| (a["army"].as_str().unwrap(), (*k, a))).collect();
+    let gfront: BTreeSet<u64> = sent
+        .iter()
+        .find(|(_, t, a)| t == "hoi4_army_front" && a["army"] == group.as_str())
+        .map(|(_, _, a)| {
+            a["own_states"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|x| x.as_u64())
+                .collect()
+        })
+        .unwrap();
+    let last_front: std::collections::BTreeMap<&str, (i64, &Value)> = sent
+        .iter()
+        .filter(|(_, t, a)| t == "hoi4_army_front" && a["army"] != group.as_str())
+        .map(|(k, _, a)| (a["army"].as_str().unwrap(), (*k, a)))
+        .collect();
     for (army, (k, a)) in &last_front {
         if delete_armies.contains(army) {
-            let st: BTreeSet<u64> = a["own_states"].as_array().unwrap().iter().filter_map(|x| x.as_u64()).collect();
+            let st: BTreeSet<u64> = a["own_states"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|x| x.as_u64())
+                .collect();
             assert!(*k > 0 && st.is_disjoint(&gfront), "{army}'s hold after the removal covers only the other border: {st:?} vs {gfront:?}");
         }
     }
     eprintln!("[one form] removed {delete_armies:?}; holds after {last_front:?}");
-    assert!(!recs.iter().any(|r| r["fault"] == "group_not_executing"), "no lapse");
+    assert!(
+        !recs.iter().any(|r| r["fault"] == "group_not_executing"),
+        "no lapse"
+    );
 }
 
 /// DAILY ROWS COUNT GAME DAYS, NOT HOUR MULTIPLES: reads that skip hours (every five here, so
@@ -929,15 +1456,95 @@ fn daily_rows_count_game_days_on_reads_that_skip_hours() {
     let (mut not_formed, mut shares, mut days) = (Vec::new(), 0, BTreeSet::new());
     for k in 0..15 {
         let hour = t0 + 5 * k;
-        let pic = read_picture(hour, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+        let pic = read_picture(
+            hour,
+            &f["war"]["armies"],
+            &f["war"]["wars"],
+            Some(&f["states"]),
+        );
         let r = lane.decide(&pic, &json!({}), &[]);
         days.insert(hour.div_euclid(24));
-        not_formed.extend(r.records.iter().filter(|x| x["fault"] == "structure_not_formed").map(|x| x["hour"].as_i64().unwrap() - x["since"].as_i64().unwrap()));
+        not_formed.extend(
+            r.records
+                .iter()
+                .filter(|x| x["fault"] == "structure_not_formed")
+                .map(|x| x["hour"].as_i64().unwrap() - x["since"].as_i64().unwrap()),
+        );
         shares += r.records.iter().filter(|x| x["kind"] == "shares").count();
     }
     eprintln!("[daily rows] structure_not_formed after {not_formed:?} hours; shares rows {shares} over {} days", days.len());
-    assert_eq!(not_formed, vec![25, 50], "one row for each whole game day without a group");
+    assert_eq!(
+        not_formed,
+        vec![25, 50],
+        "one row for each whole game day without a group"
+    );
     assert_eq!(shares, days.len(), "one shares row a game day read");
+}
+
+/// THE STRUCTURE FAULT HAS A RESPONDER: once `structure_not_formed` stands the plan's rebuild
+/// days, the structure's sent orders are forgotten (a `structure_rebuilt` row) and the structure
+/// is proposed again from the current fronts; without the key the default is two days.
+#[test]
+fn structure_not_formed_is_answered_by_a_rebuild() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
+    let t0 = 60_791_152i64;
+    for (plan, first_day) in [
+        (json!({"units": {"structure_rebuild_days": 1}}), 1i64),
+        (json!({}), 2),
+    ] {
+        let mut lane = UnitsLane::default();
+        let mut rebuilt: Vec<i64> = Vec::new();
+        let mut structure_after = 0;
+        for k in 0..15 {
+            let hour = t0 + 5 * k;
+            let pic = read_picture(
+                hour,
+                &f["war"]["armies"],
+                &f["war"]["wars"],
+                Some(&f["states"]),
+            );
+            let r = lane.decide(&pic, &plan, &[]);
+            for x in r
+                .records
+                .iter()
+                .filter(|x| x["kind"] == "structure_rebuilt")
+            {
+                rebuilt.push(x["days"].as_i64().unwrap());
+                let forgotten = x["forgotten"].as_array().unwrap();
+                assert!(
+                    forgotten.iter().all(|k| !lane
+                        .mem
+                        .ledger
+                        .sent
+                        .contains_key(k.as_str().unwrap())
+                        || lane.mem.ledger.sent[k.as_str().unwrap()].hour == hour),
+                    "a forgotten structure order is gone or sent again this hour: {x}"
+                );
+            }
+            if !rebuilt.is_empty() {
+                structure_after += r
+                    .orders
+                    .iter()
+                    .filter(|o| {
+                        matches!(
+                            o.tool.as_str(),
+                            "hoi4_army_group_create" | "hoi4_army_merge" | "hoi4_army_detach"
+                        )
+                    })
+                    .count();
+            }
+        }
+        eprintln!("[structure rebuild] plan {plan}: rebuilt at days {rebuilt:?}; structure orders after {structure_after}");
+        assert_eq!(
+            rebuilt.first().copied(),
+            Some(first_day),
+            "the first rebuild comes at the rebuild days"
+        );
+        assert!(
+            structure_after > 0,
+            "the structure is proposed again after the rebuild"
+        );
+    }
 }
 
 /// A GROUP ARMY ON ITS OWN FRONT GETS NO ORDER OF ITS OWN while the group's plan stands (a live
@@ -945,13 +1552,25 @@ fn daily_rows_count_game_days_on_reads_that_skip_hours() {
 /// execute names it; the group's own orders carry the war.
 #[test]
 fn a_group_army_on_its_own_front_gets_no_order_of_its_own() {
-    let (sent, _, group, _, _, _, root_exec) = run_group_answers(GroupAnswers::AttachedWithPerArmyFront, 48);
+    let (sent, _, group, _, _, _, root_exec) =
+        run_group_answers(GroupAnswers::AttachedWithPerArmyFront, 48);
     assert!(group.is_some());
     // (the recorded group mixes the western cover with the attackers: the attackers leave it
     // together, Army 1 with them, and their new group draws the front on Army 1's border state)
-    assert!(sent.iter().any(|(_, t, a)| t == "hoi4_army_front" && a["army"].as_str().is_some_and(|g| g.starts_with("Army Group"))
-        && a["own_states"].as_array().is_some_and(|v| v.contains(&json!(5)))), "Army 1's group draws its front");
-    let own: Vec<&(i64, String, Value)> = sent.iter().filter(|(_, t, a)| t.starts_with("hoi4_army_") && a["army"] == "Army 1").collect();
+    assert!(
+        sent.iter().any(|(_, t, a)| t == "hoi4_army_front"
+            && a["army"]
+                .as_str()
+                .is_some_and(|g| g.starts_with("Army Group"))
+            && a["own_states"]
+                .as_array()
+                .is_some_and(|v| v.contains(&json!(5)))),
+        "Army 1's group draws its front"
+    );
+    let own: Vec<&(i64, String, Value)> = sent
+        .iter()
+        .filter(|(_, t, a)| t.starts_with("hoi4_army_") && a["army"] == "Army 1")
+        .collect();
     assert!(own.is_empty(), "{own:?}");
     assert!(root_exec);
 }
@@ -962,13 +1581,24 @@ fn a_group_army_on_its_own_front_gets_no_order_of_its_own() {
 #[test]
 #[ignore = "the per-army form beside a standing group plan is removed (ruling: no army of a group gets its own front or offensive); kept to rebuild as the no-group case"]
 fn a_divided_group_front_sends_the_offensive_down_the_ladder_at_once() {
-    let (sent, recs, group, objective, _, _, _) = run_group_answers(GroupAnswers::OffensiveFrontDivided, 24);
+    let (sent, recs, group, objective, _, _, _) =
+        run_group_answers(GroupAnswers::OffensiveFrontDivided, 24);
     let group = group.unwrap();
-    let tries: Vec<i64> = sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).map(|x| x.0).collect();
+    let tries: Vec<i64> = sent
+        .iter()
+        .filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str())
+        .map(|x| x.0)
+        .collect();
     assert_eq!(tries.len(), 1, "{tries:?}");
-    let rep = recs.iter().find(|r| r["fault"] == "order_form_replaced" && r["code"] == "group_front_divided").expect("the replacement names the code");
+    let rep = recs
+        .iter()
+        .find(|r| r["fault"] == "order_form_replaced" && r["code"] == "group_front_divided")
+        .expect("the replacement names the code");
     assert!(rep["at"].as_i64().unwrap() - tries[0] <= 1, "{rep}");
-    assert!(sent.iter().any(|(k, t, a)| t == "hoi4_army_offensive" && a["army"] != group.as_str() && a["state_id"].as_u64() == objective && *k > tries[0]));
+    assert!(sent.iter().any(|(k, t, a)| t == "hoi4_army_offensive"
+        && a["army"] != group.as_str()
+        && a["state_id"].as_u64() == objective
+        && *k > tries[0]));
 }
 
 /// THE ROOT KEEPS ITS DIVISIONS: a group root front read at 0 divisions is a fault row in that
@@ -977,12 +1607,17 @@ fn a_divided_group_front_sends_the_offensive_down_the_ladder_at_once() {
 #[test]
 fn a_group_root_front_at_zero_divisions_is_a_fault_in_the_same_hour() {
     let (_, recs, _, _, _, _, _) = run_group_answers(GroupAnswers::RootEmptied, 12);
-    let f = recs.iter().find(|r| r["fault"] == "group_root_emptied").expect("a fault row");
+    let f = recs
+        .iter()
+        .find(|r| r["fault"] == "group_root_emptied")
+        .expect("a fault row");
     assert_eq!(f["at"], json!(6), "{f}");
     assert_eq!(f["was"], json!(26));
     assert!(f["orders"].is_array());
     let (_, recs, _, _, _, _, _) = run_group_answers(GroupAnswers::OffensiveAttachedUnread, 24);
-    assert!(!recs.iter().any(|r| r["fault"] == "group_root_emptied" || r["fault"] == "group_root_shrank"));
+    assert!(!recs
+        .iter()
+        .any(|r| r["fault"] == "group_root_emptied" || r["fault"] == "group_root_shrank"));
 }
 
 /// Command structure is decided only from a read that shows the last structure orders settled
@@ -993,15 +1628,42 @@ fn a_group_root_front_at_zero_divisions_is_a_fault_in_the_same_hour() {
 fn structure_waits_for_the_read_to_show_the_last_merge() {
     let hour = 60_791_157;
     let pic = poland_war(hour);
-    let src = pic.body("armies").unwrap()["armies"].as_array().unwrap().iter()
-        .find(|a| a["divisions"].as_array().is_some_and(|d| !d.is_empty())).unwrap()["army"].as_str().unwrap().to_string();
+    let src = pic.body("armies").unwrap()["armies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["divisions"].as_array().is_some_and(|d| !d.is_empty()))
+        .unwrap()["army"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let mut lane = UnitsLane::default();
-    lane.mem.ledger.sent.insert(format!("army:{src}|merge|Army 99"), crate::exec_units::control::Sent { hour: hour - 2,
-        cause: "c".into(), state: crate::exec_units::control::SentState::Applied, order_id: "u:x".into() });
+    lane.mem.ledger.sent.insert(
+        format!("army:{src}|merge|Army 99"),
+        crate::exec_units::control::Sent {
+            hour: hour - 2,
+            cause: "c".into(),
+            state: crate::exec_units::control::SentState::Applied,
+            order_id: "u:x".into(),
+        },
+    );
     let r = lane.decide(&pic, &json!({}), &[]);
-    assert!(r.records.iter().any(|x| x["kind"] == "command_structure" && x["chosen"] == "wait" && x["reason"].as_str().is_some_and(|s| s.contains(&src))), "a wait record");
-    let st: Vec<(&str, &str)> = r.orders.iter().filter(|o| o.tool == "hoi4_army_merge" || o.tool == "hoi4_army_detach" || o.tool == "hoi4_army_group_create")
-        .map(|o| (o.tool.as_str(), o.cause.as_str())).collect();
+    assert!(
+        r.records.iter().any(|x| x["kind"] == "command_structure"
+            && x["chosen"] == "wait"
+            && x["reason"].as_str().is_some_and(|s| s.contains(&src))),
+        "a wait record"
+    );
+    let st: Vec<(&str, &str)> = r
+        .orders
+        .iter()
+        .filter(|o| {
+            o.tool == "hoi4_army_merge"
+                || o.tool == "hoi4_army_detach"
+                || o.tool == "hoi4_army_group_create"
+        })
+        .map(|o| (o.tool.as_str(), o.cause.as_str()))
+        .collect();
     assert!(st.is_empty(), "{st:?}");
 }
 
@@ -1013,20 +1675,47 @@ fn structure_waits_for_the_read_to_show_the_last_merge() {
 #[test]
 fn at_war_with_two_enemies_one_operation_never_attacks_the_other_in_30_days() {
     let f: Value = serde_json::from_str(include_str!("fixtures/war_30_days_1939.json")).unwrap();
-    let polish: BTreeSet<u64> = f["days"].as_array().unwrap().iter()
+    let polish: BTreeSet<u64> = f["days"]
+        .as_array()
+        .unwrap()
+        .iter()
         .flat_map(|d| d["states"]["states"].as_array().unwrap().iter())
         .filter(|s| s["owner"] == "POL" || s["controller"] == "POL")
         .filter_map(|s| s["state_id"].as_u64())
         .collect();
-    assert!(f["days"][1]["wars"]["wars"]["enemies"].as_array().unwrap().iter().any(|e| e == "FRA"), "at war with France");
-    let (sent, recs, _, _, _, _, _) = run_group_answers(GroupAnswers::OffensiveAttachedUnread, 30 * 24);
-    let started: Vec<&Value> = recs.iter().filter(|r| r["kind"] == "operation" && r["chosen"] == "start").collect();
-    assert!(started.iter().all(|r| r["operation"] != "computed:FRA"), "{started:?}");
-    let wrong: Vec<&(i64, String, Value)> = sent.iter()
-        .filter(|(_, t, a)| t == "hoi4_army_offensive" && !a["state_id"].as_u64().is_some_and(|s| polish.contains(&s)))
+    assert!(
+        f["days"][1]["wars"]["wars"]["enemies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e == "FRA"),
+        "at war with France"
+    );
+    let (sent, recs, _, _, _, _, _) =
+        run_group_answers(GroupAnswers::OffensiveAttachedUnread, 30 * 24);
+    let started: Vec<&Value> = recs
+        .iter()
+        .filter(|r| r["kind"] == "operation" && r["chosen"] == "start")
         .collect();
-    assert!(wrong.is_empty(), "an offensive at a state of an enemy no operation targets: {wrong:?}");
-    assert!(sent.iter().any(|(_, t, _)| t == "hoi4_army_offensive"), "Poland is attacked");
+    assert!(
+        started.iter().all(|r| r["operation"] != "computed:FRA"),
+        "{started:?}"
+    );
+    let wrong: Vec<&(i64, String, Value)> = sent
+        .iter()
+        .filter(|(_, t, a)| {
+            t == "hoi4_army_offensive"
+                && !a["state_id"].as_u64().is_some_and(|s| polish.contains(&s))
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "an offensive at a state of an enemy no operation targets: {wrong:?}"
+    );
+    assert!(
+        sent.iter().any(|(_, t, _)| t == "hoi4_army_offensive"),
+        "Poland is attacked"
+    );
 }
 
 /// Only the game's answer counts against a form: an offensive refused input_busy (a lock, never
@@ -1036,10 +1725,22 @@ fn at_war_with_two_enemies_one_operation_never_attacks_the_other_in_30_days() {
 fn a_refusal_that_never_reached_the_game_does_not_move_the_ladder() {
     let (sent, recs, group, _, _, _, _) = run_group_answers(GroupAnswers::OffensiveInputBusy, 24);
     let group = group.unwrap();
-    assert!(!recs.iter().any(|r| r["fault"] == "order_form_replaced"), "no replacement");
-    assert!(sent.iter().filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str()).count() >= 2, "the group form goes again");
+    assert!(
+        !recs.iter().any(|r| r["fault"] == "order_form_replaced"),
+        "no replacement"
+    );
+    assert!(
+        sent.iter()
+            .filter(|(_, t, a)| t == "hoi4_army_offensive" && a["army"] == group.as_str())
+            .count()
+            >= 2,
+        "the group form goes again"
+    );
     // (no per-army form: every offensive names a group)
-    assert!(!sent.iter().any(|(_, t, a)| t == "hoi4_army_offensive" && !a["army"].as_str().is_some_and(|n| n.starts_with("Army Group"))));
+    assert!(!sent.iter().any(|(_, t, a)| t == "hoi4_army_offensive"
+        && !a["army"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("Army Group"))));
 }
 
 /// A probe or bed read as a picture: the armies and wars as the game answered, division rows
@@ -1048,10 +1749,20 @@ fn read_picture(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>)
     read_picture_supplied(hour, armies, wars, states, 1.0)
 }
 
-fn read_picture_supplied(hour: i64, armies: &Value, wars: &Value, states: Option<&Value>, supply: f64) -> Picture {
+fn read_picture_supplied(
+    hour: i64,
+    armies: &Value,
+    wars: &Value,
+    states: Option<&Value>,
+    supply: f64,
+) -> Picture {
     let mut rows = Vec::new();
     for a in armies["armies"].as_array().into_iter().flatten() {
-        let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+        let mut ids = a["divisions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter();
         for (st, n) in a["states"].as_object().into_iter().flatten() {
             for _ in 0..n.as_u64().unwrap_or(0) {
                 if let Some(id) = ids.next() {
@@ -1062,16 +1773,27 @@ fn read_picture_supplied(hour: i64, armies: &Value, wars: &Value, states: Option
         }
     }
     // divisions outside every army, by the state they stand in (the read's unassigned_by_state)
-    for u in armies["unassigned_by_state"].as_array().into_iter().flatten() {
+    for u in armies["unassigned_by_state"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         for id in u["division_ids"].as_array().into_iter().flatten() {
             rows.push(json!({"id": id, "army": null, "state": u["state_id"], "strength": 1.0,
                 "organisation_ratio": 1.0, "supply_percent": supply * 100.0, "supply_ratio": supply}));
         }
     }
-    let extra: Vec<(&str, Value, Value)> = states.map(|s| vec![("hoi4_states", json!({"query": "POL"}), s.clone())]).unwrap_or_default();
+    let extra: Vec<(&str, Value, Value)> = states
+        .map(|s| vec![("hoi4_states", json!({"query": "POL"}), s.clone())])
+        .unwrap_or_default();
     Picture::from_bodies(
         hour,
-        &[("clock", json!({"player": "GER"})), ("armies", armies.clone()), ("wars", wars.clone()), ("divisions", json!({"divisions": rows}))],
+        &[
+            ("clock", json!({"player": "GER"})),
+            ("armies", armies.clone()),
+            ("wars", wars.clone()),
+            ("divisions", json!({"divisions": rows})),
+        ],
         &extra,
     )
 }
@@ -1098,11 +1820,34 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
             let hour = t0 + n as i64 * 259;
             let pic = read_picture(hour, &day["armies"], &day["wars"], None);
             let (w, m) = front(&pic);
-            let g = w.groups.iter().find(|g| g.name == "Army Group 1").expect("the probe's group");
-            let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: g.armies.iter().cloned().collect(),
-                border, objective: Some(10), deadline: Some(t0 + 35 * 24) };
-            let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+            let g = w
+                .groups
+                .iter()
+                .find(|g| g.name == "Army Group 1")
+                .expect("the probe's group");
+            let border: BTreeSet<u32> = m
+                .segments
+                .iter()
+                .filter(|s| s.relation == Relation::War && s.tag == "POL")
+                .map(|s| s.own_state)
+                .collect();
+            let p = GroupPlan {
+                op: "op_pol".into(),
+                group: g.name.clone(),
+                enemies: vec!["POL".into()],
+                ahead: false,
+                covers: Vec::new(),
+                execute_ahead: None,
+                armies: g.armies.iter().cloned().collect(),
+                border,
+                objective: Some(10),
+                deadline: Some(t0 + 35 * 24),
+            };
+            let armies: Vec<&super::world::Army> = p
+                .armies
+                .iter()
+                .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+                .collect();
             if k == "A" && n == 0 {
                 // the group's offensive answers first (one call; the bridge answers per root);
                 // a root still bare after two answers goes down the ladder
@@ -1111,25 +1856,51 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
                 for h in 0..96 {
                     let (o, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour + h);
                     rows.extend(recs.iter().cloned());
-                    group_sends += o.iter().filter(|x| x.tool == "hoi4_army_offensive" && x.args["army"] == "Army Group 1").count();
+                    group_sends += o
+                        .iter()
+                        .filter(|x| {
+                            x.tool == "hoi4_army_offensive" && x.args["army"] == "Army Group 1"
+                        })
+                        .count();
                     for s in ledger.sent.values_mut() {
                         s.state = super::control::SentState::Applied;
                     }
-                    if o.iter().any(|x| x.cause.contains(":root_off:") || x.cause.contains(":root_front:")) {
+                    if o.iter()
+                        .any(|x| x.cause.contains(":root_off:") || x.cause.contains(":root_front:"))
+                    {
                         orders = o;
                         break;
                     }
                 }
-                assert!((1..=2).contains(&group_sends), "the group offensive goes first, at most once again: {group_sends}");
+                assert!(
+                    (1..=2).contains(&group_sends),
+                    "the group offensive goes first, at most once again: {group_sends}"
+                );
                 {
-                    let root = |o: &&super::core_draft::Order| o.cause.contains(":root_off:") || o.cause.contains(":root_front:");
+                    let root = |o: &&super::core_draft::Order| {
+                        o.cause.contains(":root_off:") || o.cause.contains(":root_front:")
+                    };
                     for o in orders.iter().filter(root) {
                         eprintln!("[probe A] {} {} ({})", o.tool, o.args, o.cause);
                     }
-                    let on = |n: &str| orders.iter().filter(root).any(|o| o.cause.ends_with(&format!(":{n}")) || o.cause.contains(&format!(":{n}:")));
-                    assert!(on("2"), "the armies on the root of 30 divisions take their own attack");
+                    let on = |n: &str| {
+                        orders.iter().filter(root).any(|o| {
+                            o.cause.ends_with(&format!(":{n}"))
+                                || o.cause.contains(&format!(":{n}:"))
+                        })
+                    };
+                    assert!(
+                        on("2"),
+                        "the armies on the root of 30 divisions take their own attack"
+                    );
                     assert!(!on("3"), "the root that carries the offensive gets nothing");
-                    assert!(orders.iter().filter(root).all(|o| o.args["army"] != "Army Group 1"), "per army, never the group again");
+                    assert!(
+                        orders
+                            .iter()
+                            .filter(root)
+                            .all(|o| o.args["army"] != "Army Group 1"),
+                        "per army, never the group again"
+                    );
                 }
             } else if k == "A" {
                 let (_, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour + 96);
@@ -1138,7 +1909,10 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
                 attack_read(&p, &w, &mut ledger, hour, &[], &armies, true, &mut rows);
             }
         }
-        let read = rows.iter().find(|r| r["kind"] == "attack_read").unwrap_or_else(|| panic!("{k}: no attack read in {rows:?}"));
+        let read = rows
+            .iter()
+            .find(|r| r["kind"] == "attack_read")
+            .unwrap_or_else(|| panic!("{k}: no attack read in {rows:?}"));
         eprintln!("[probe {k}] {read}");
         let share = read["share_on_offensive"].as_f64().unwrap();
         if k == "A" {
@@ -1146,8 +1920,14 @@ fn every_root_front_gets_an_offensive_and_the_daily_read_tells_the_attack() {
         } else {
             assert_eq!(share, 1.0, "{read}");
         }
-        assert!(read["battles_attacking"].is_null(), "the probes read no battles: unread, not zero");
-        assert!(rows.iter().any(|r| r["fault"] == "pace_short"), "{k}: the pace is short of the deadline");
+        assert!(
+            read["battles_attacking"].is_null(),
+            "the probes read no battles: unread, not zero"
+        );
+        assert!(
+            rows.iter().any(|r| r["fault"] == "pace_short"),
+            "{k}: the pace is short of the deadline"
+        );
     }
 }
 
@@ -1166,31 +1946,77 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
     let t0 = 60_791_052i64;
     // peace: the structure pass
     let mut lane = UnitsLane::default();
-    let pic = read_picture(t0, &f["peace"]["armies"], &f["peace"]["wars"], Some(&f["states"]));
+    let pic = read_picture(
+        t0,
+        &f["peace"]["armies"],
+        &f["peace"]["wars"],
+        Some(&f["states"]),
+    );
     let r = lane.decide(&pic, &json!({}), &[]);
     let merged: BTreeSet<String> = r
         .orders
         .iter()
         .filter(|o| o.tool == "hoi4_army_merge" || o.tool == "hoi4_army_detach")
-        .flat_map(|o| ["source", "target", "army", "into"].map(|k| o.args[k].as_str().map(str::to_string)))
+        .flat_map(|o| {
+            ["source", "target", "army", "into"].map(|k| o.args[k].as_str().map(str::to_string))
+        })
         .flatten()
         .collect();
-    let groups: Vec<&super::core_draft::Order> = r.orders.iter().filter(|o| o.tool == "hoi4_army_group_create").collect();
-    eprintln!("[decl peace] merges {merged:?} groups {:?}", groups.iter().map(|o| o.args.to_string()).collect::<Vec<_>>());
+    let groups: Vec<&super::core_draft::Order> = r
+        .orders
+        .iter()
+        .filter(|o| o.tool == "hoi4_army_group_create")
+        .collect();
+    eprintln!(
+        "[decl peace] merges {merged:?} groups {:?}",
+        groups
+            .iter()
+            .map(|o| o.args.to_string())
+            .collect::<Vec<_>>()
+    );
     for o in &groups {
-        let armies: Vec<&str> = o.args["armies"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        assert!(armies.iter().all(|a| !merged.contains(*a)), "a group names an army reshaped in the same pass: {}", o.args);
+        let armies: Vec<&str> = o.args["armies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            armies.iter().all(|a| !merged.contains(*a)),
+            "a group names an army reshaped in the same pass: {}",
+            o.args
+        );
         let c = super::core_lane::order(o);
         for a in &armies {
-            assert!(c.objects.contains(&format!("army:{a}")), "the core order names its armies: {:?}", c.objects);
+            assert!(
+                c.objects.contains(&format!("army:{a}")),
+                "the core order names its armies: {:?}",
+                c.objects
+            );
         }
     }
     // war: 48 hours on the first war read, our orders answered; each army's first offensive
     // refused by the game
-    let pic = read_picture(t0 + 100, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+    let pic = read_picture(
+        t0 + 100,
+        &f["war"]["armies"],
+        &f["war"]["wars"],
+        Some(&f["states"]),
+    );
     let (w, _) = front(&pic);
-    assert_eq!(w.states.get(&10).map(|s| s.vp), Some(26.0), "Warsaw's victory points are read");
-    let centre = |s: u64| f["states"]["states"].as_array().unwrap().iter().find(|x| x["state_id"] == s).map(|x| (x["x"].as_f64().unwrap(), x["z"].as_f64().unwrap()));
+    assert_eq!(
+        w.states.get(&10).map(|s| s.vp),
+        Some(26.0),
+        "Warsaw's victory points are read"
+    );
+    let centre = |s: u64| {
+        f["states"]["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["state_id"] == s)
+            .map(|x| (x["x"].as_f64().unwrap(), x["z"].as_f64().unwrap()))
+    };
     let warsaw = centre(10).unwrap();
     let dist = |s: u64| centre(s).map_or(f64::MAX, |(x, z)| (x - warsaw.0).hypot(z - warsaw.1));
     let mut lane = UnitsLane::default();
@@ -1201,17 +2027,40 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
     let mut not_formed = false;
     let mut group_at: Option<i64> = None;
     for h in 0..48 {
-        let pic = read_picture(t0 + 100 + h, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+        let pic = read_picture(
+            t0 + 100 + h,
+            &f["war"]["armies"],
+            &f["war"]["wars"],
+            Some(&f["states"]),
+        );
         let r = lane.decide(&pic, &json!({}), &outcomes);
         outcomes.clear();
-        not_formed |= r.records.iter().any(|x| x["fault"] == "structure_not_formed");
-        for x in r.records.iter().filter(|x| x["kind"] == "command_structure" && h < 3) {
-            eprintln!("[decl war h{h}] structure {}", x.to_string().chars().take(240).collect::<String>());
+        not_formed |= r
+            .records
+            .iter()
+            .any(|x| x["fault"] == "structure_not_formed");
+        for x in r
+            .records
+            .iter()
+            .filter(|x| x["kind"] == "command_structure" && h < 3)
+        {
+            eprintln!(
+                "[decl war h{h}] structure {}",
+                x.to_string().chars().take(240).collect::<String>()
+            );
         }
-        for o in r.orders.iter().filter(|o| o.tool == "hoi4_army_group_create") {
+        for o in r
+            .orders
+            .iter()
+            .filter(|o| o.tool == "hoi4_army_group_create")
+        {
             eprintln!("[decl war h{h}] group {}", o.args);
             let c = super::core_lane::order(o);
-            assert!(o.args["armies"].as_array().unwrap().iter().all(|a| c.objects.contains(&format!("army:{}", a.as_str().unwrap()))));
+            assert!(o.args["armies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|a| c.objects.contains(&format!("army:{}", a.as_str().unwrap()))));
             group_at.get_or_insert(h);
         }
         for o in &r.orders {
@@ -1219,27 +2068,46 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
             if o.tool == "hoi4_army_offensive" {
                 let army = o.args["army"].as_str().unwrap().to_string();
                 let obj = o.args["state_id"].as_u64().unwrap();
-                let line: Vec<u64> = o.args["states"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_else(|| vec![obj]);
+                let line: Vec<u64> = o.args["states"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_else(|| vec![obj]);
                 eprintln!("[decl war h{h}] {army} -> {obj} line {line:?}");
                 offensives += 1;
                 objs.push(obj);
                 if let Some(x) = refused.get(&army) {
-                    assert!(!line.contains(x), "{army}: the refused state {x} is in a later line {line:?}");
+                    assert!(
+                        !line.contains(x),
+                        "{army}: the refused state {x} is in a later line {line:?}"
+                    );
                 } else {
                     refused.insert(army, obj);
                     result = OutcomeResult::Refused("action_not_applied".into());
                 }
             }
-            outcomes.push(Outcome { id: o.id.clone(), result });
+            outcomes.push(Outcome {
+                id: o.id.clone(),
+                result,
+            });
         }
     }
     assert!(offensives > 0, "offensives were drawn");
     // the lines aim at the war's end: some objective is a state of victory points (the bed: none
     // was, the points read as 0), each by value per row of cost (the capital's pull in the value)
     let _ = dist;
-    assert!(objs.iter().any(|o| w.states.get(&(*o as u32)).is_some_and(|s| s.vp > 0.0)), "an objective of victory points: {objs:?}");
-    assert!(group_at.is_some_and(|h| h < 24), "the group is created within the first war day: {group_at:?}");
-    assert!(not_formed, "at war a day with no group is a fault row naming what the structure waits for");
+    assert!(
+        objs.iter()
+            .any(|o| w.states.get(&(*o as u32)).is_some_and(|s| s.vp > 0.0)),
+        "an objective of victory points: {objs:?}"
+    );
+    assert!(
+        group_at.is_some_and(|h| h < 24),
+        "the group is created within the first war day: {group_at:?}"
+    );
+    assert!(
+        not_formed,
+        "at war a day with no group is a fault row naming what the structure waits for"
+    );
 }
 
 /// THE OPERATION GETS WHAT ITS OBJECTIVE NEEDS, on the declaration bed's first war read (122
@@ -1257,22 +2125,61 @@ fn the_group_forms_and_every_offensive_aims_at_the_capital_on_the_bed_reads() {
 #[test]
 fn the_operation_takes_what_the_screens_leave_on_the_bed_read() {
     let f: Value = serde_json::from_str(include_str!("fixtures/decl_group_1939.json")).unwrap();
-    let plain = read_picture(60_791_152, &f["war"]["armies"], &f["war"]["wars"], Some(&f["states"]));
+    let plain = read_picture(
+        60_791_152,
+        &f["war"]["armies"],
+        &f["war"]["wars"],
+        Some(&f["states"]),
+    );
     let (w0, m0) = front(&plain);
     let segs: Vec<Value> = m0.segments.iter().filter(|s| s.tag == "FRA")
         .map(|s| json!({"key": format!("{}:FRA", s.own_state), "expected": s.enemy.unwrap_or(0.0) * 4.0, "worst": s.enemy.unwrap_or(0.0) * 4.0, "horizon_h": 24}))
         .collect();
     drop(w0);
     let mut pic = plain.clone();
-    pic.extra.insert("enemy_estimate {}".into(), std::sync::Arc::new(json!({"segments": segs})));
+    pic.extra.insert(
+        "enemy_estimate {}".into(),
+        std::sync::Arc::new(json!({"segments": segs})),
+    );
     let (w, m) = front(&pic);
     let on = |a: &super::alloc::Allocation, tag: &str| -> usize {
-        m.segments.iter().filter(|s| s.tag == tag).map(|s| a.quota.get(&s.key).map_or(0, |q| q.0 + q.1)).sum()
+        m.segments
+            .iter()
+            .filter(|s| s.tag == tag)
+            .map(|s| a.quota.get(&s.key).map_or(0, |q| q.0 + q.1))
+            .sum()
     };
-    let seen = |tag: &str| -> f64 { m.segments.iter().filter(|s| s.tag == tag).map(|s| s.enemy_seen.unwrap_or(0.0)).sum() };
-    let base = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &Default::default(), None, 1);
-    let ap = AllocParams { focus: ["POL".to_string()].into_iter().collect(), ..Default::default() };
-    let op = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &ap, &Default::default(), None, 1);
+    let seen = |tag: &str| -> f64 {
+        m.segments
+            .iter()
+            .filter(|s| s.tag == tag)
+            .map(|s| s.enemy_seen.unwrap_or(0.0))
+            .sum()
+    };
+    let base = allocate(
+        &w,
+        &m,
+        &FrontParams::default(),
+        &GroundRules::vanilla(),
+        &AllocParams::default(),
+        &Default::default(),
+        None,
+        1,
+    );
+    let ap = AllocParams {
+        focus: ["POL".to_string()].into_iter().collect(),
+        ..Default::default()
+    };
+    let op = allocate(
+        &w,
+        &m,
+        &FrontParams::default(),
+        &GroundRules::vanilla(),
+        &ap,
+        &Default::default(),
+        None,
+        1,
+    );
     eprintln!("[allocation] divisions {} | no operation: POL {} vs {:.0} seen, FRA {} vs {:.0} seen (shortfall {}) | operation POL: POL {} (ratio {:?}), FRA {}",
         w.divs.len(), on(&base, "POL"), seen("POL"), on(&base, "FRA"), seen("FRA"), base.hold_shortfall, on(&op, "POL"), op.attack_ratio, on(&op, "FRA"));
     for s in &op.screens {
@@ -1282,18 +2189,38 @@ fn the_operation_takes_what_the_screens_leave_on_the_bed_read() {
     // screen toward a neighbour with divisions there stands empty: the other borders are served
     // first, so the operation may take less than the plain spread (an operation never uncovers
     // another border)
-    let kept: usize = op.screens.iter().map(|s| s["keeps"].as_u64().unwrap() as usize).sum();
-    assert_eq!(on(&op, "POL") + kept, w.divs.len(), "the operation takes what the screens leave");
+    let kept: usize = op
+        .screens
+        .iter()
+        .map(|s| s["keeps"].as_u64().unwrap() as usize)
+        .sum();
+    assert_eq!(
+        on(&op, "POL") + kept,
+        w.divs.len(),
+        "the operation takes what the screens leave"
+    );
     for sc in &op.screens {
-        assert!(sc["enemy_seen"].as_f64().unwrap_or(0.0) <= 0.0 || sc["keeps"].as_u64().unwrap() >= 1, "a screen toward divisions stands empty: {sc}");
+        assert!(
+            sc["enemy_seen"].as_f64().unwrap_or(0.0) <= 0.0 || sc["keeps"].as_u64().unwrap() >= 1,
+            "a screen toward divisions stands empty: {sc}"
+        );
     }
     for sc in op.screens.iter().filter(|s| s["tag"] == "FRA") {
-        assert!(sc["keeps"].as_u64().unwrap() <= sc["full_need"].as_u64().unwrap(), "a screen keeps no more than the full hold: {sc}");
-        assert!(sc["enemy_seen"].as_f64().unwrap() < sc["enemy_expected"].as_f64().unwrap(), "judged on what is seen: {sc}");
+        assert!(
+            sc["keeps"].as_u64().unwrap() <= sc["full_need"].as_u64().unwrap(),
+            "a screen keeps no more than the full hold: {sc}"
+        );
+        assert!(
+            sc["enemy_seen"].as_f64().unwrap() < sc["enemy_expected"].as_f64().unwrap(),
+            "judged on what is seen: {sc}"
+        );
     }
     let r = op.attack_ratio.expect("the ratio it attacks with");
     assert!(r > 53.0 / 48.0, "{r} against the bed's 1.1");
-    assert!(op.screens.iter().any(|s| s["tag"] == "FRA" && s["why"].as_str().unwrap().contains("screen")));
+    assert!(op
+        .screens
+        .iter()
+        .any(|s| s["tag"] == "FRA" && s["why"].as_str().unwrap().contains("screen")));
 }
 
 /// THE STRUCTURE IS BUILT ONCE AND THEN STANDS, on a live declaration bed's own armies reads
@@ -1333,7 +2260,10 @@ fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
                     "hoi4_army_merge" | "hoi4_army_detach" => n += 1,
                     _ => {}
                 }
-                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+                outcomes.push(Outcome {
+                    id: o.id.clone(),
+                    result: OutcomeResult::Applied,
+                });
             }
         }
         reshaping_by_day.push(n);
@@ -1341,10 +2271,16 @@ fn the_group_forms_first_and_the_structure_stands_on_the_bed_reads() {
     eprintln!("[structure] group at war hour {group_at:?}; merges and detaches by day {reshaping_by_day:?}; allocation transfers {transfers}");
     // (one pass after the first: the divisions standing on another border's side leave their
     // army before the group is formed of the armies on the operation's side)
-    assert!(group_at.is_some_and(|h| h < 48), "the group goes within the first two war days: {group_at:?}");
+    assert!(
+        group_at.is_some_and(|h| h < 48),
+        "the group goes within the first two war days: {group_at:?}"
+    );
     // (from the fourth day: the first pass detaches the divisions on another border's side, the
     // group and its last joins follow a pass later)
-    assert!(reshaping_by_day.iter().skip(3).all(|n| *n == 0), "the structure stands: {reshaping_by_day:?}");
+    assert!(
+        reshaping_by_day.iter().skip(3).all(|n| *n == 0),
+        "the structure stands: {reshaping_by_day:?}"
+    );
 }
 
 /// An army that executes stays executing until its offensive is done or replaced: a live bed's
@@ -1360,7 +2296,10 @@ fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
     let t0 = 60_791_052i64;
     let mut lane = UnitsLane::default();
     let mut outcomes: Vec<Outcome> = Vec::new();
-    let (mut stops, mut last): (std::collections::BTreeMap<String, usize>, std::collections::BTreeMap<String, (i64, bool)>) = Default::default();
+    let (mut stops, mut last): (
+        std::collections::BTreeMap<String, usize>,
+        std::collections::BTreeMap<String, (i64, bool)>,
+    ) = Default::default();
     let mut futile = 0;
     for (d, read) in reads.iter().enumerate() {
         for h in 0..24 {
@@ -1368,7 +2307,11 @@ fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
             let pic = read_picture_supplied(hour, read, &f["wars"], Some(&f["states"]), 0.16);
             let r = lane.decide(&pic, &json!({}), &outcomes);
             outcomes.clear();
-            futile += r.records.iter().filter(|x| x["kind"] == "supply_stop_futile").count();
+            futile += r
+                .records
+                .iter()
+                .filter(|x| x["kind"] == "supply_stop_futile")
+                .count();
             for o in &r.orders {
                 if o.tool == "hoi4_army_plan" {
                     let a = o.args["army"].as_str().unwrap_or("").to_string();
@@ -1378,13 +2321,22 @@ fn an_army_stopped_for_supply_resumes_when_standing_does_not_refill() {
                     }
                     last.insert(a, (hour - t0, go));
                 }
-                outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+                outcomes.push(Outcome {
+                    id: o.id.clone(),
+                    result: OutcomeResult::Applied,
+                });
             }
         }
     }
     eprintln!("[supply stand] stops per army {stops:?}; last plan order per army {last:?}; {futile} futile-stop rows");
-    assert!(stops.values().all(|n| *n <= 1), "a stop for supply at most once per army: {stops:?}");
-    assert!(stops.keys().all(|a| last.get(a).is_some_and(|(_, go)| *go)), "every army stopped goes on: {last:?}");
+    assert!(
+        stops.values().all(|n| *n <= 1),
+        "a stop for supply at most once per army: {stops:?}"
+    );
+    assert!(
+        stops.keys().all(|a| last.get(a).is_some_and(|(_, go)| *go)),
+        "every army stopped goes on: {last:?}"
+    );
 }
 
 /// WHILE A GROUP'S PLAN STANDS NO ARMY OF THE GROUP GETS ITS OWN FRONT OR OFFENSIVE, on a live
@@ -1398,8 +2350,13 @@ fn no_army_of_a_standing_group_gets_its_own_front_on_the_bed_read() {
     use crate::exec_units::core_draft::{Outcome, OutcomeResult};
     let f: Value = serde_json::from_str(include_str!("fixtures/groups_stand_1939.json")).unwrap();
     let read = &f["armies"][0];
-    let grouped: BTreeSet<String> = read["armies"].as_array().unwrap().iter()
-        .filter(|a| a["army_group"].is_string()).filter_map(|a| a["army"].as_str().map(String::from)).collect();
+    let grouped: BTreeSet<String> = read["armies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["army_group"].is_string())
+        .filter_map(|a| a["army"].as_str().map(String::from))
+        .collect();
     assert!(!grouped.is_empty());
     let t0 = 60_791_052i64;
     let mut lane = UnitsLane::default();
@@ -1411,14 +2368,22 @@ fn no_army_of_a_standing_group_gets_its_own_front_on_the_bed_read() {
         outcomes.clear();
         for o in &r.orders {
             let a = o.args["army"].as_str().unwrap_or("");
-            let own = o.tool == "hoi4_army_front" || o.tool == "hoi4_army_offensive" || (o.tool == "hoi4_army_plan" && o.args.get("execute").is_some());
+            let own = o.tool == "hoi4_army_front"
+                || o.tool == "hoi4_army_offensive"
+                || (o.tool == "hoi4_army_plan" && o.args.get("execute").is_some());
             if own && grouped.contains(a) {
                 bad.push((h, o.tool.clone(), o.args.clone()));
             }
-            outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Applied });
+            outcomes.push(Outcome {
+                id: o.id.clone(),
+                result: OutcomeResult::Applied,
+            });
         }
     }
-    eprintln!("[groups stand] {} group armies; orders of their own: {bad:?}", grouped.len());
+    eprintln!(
+        "[groups stand] {} group armies; orders of their own: {bad:?}",
+        grouped.len()
+    );
     assert!(bad.is_empty(), "{bad:?}");
 }
 
@@ -1436,15 +2401,41 @@ fn the_attack_read_counts_the_battles_the_probe_reads() {
     let mut ledger = Ledger::default();
     let mut rows = Vec::new();
     for h in 0..25 {
-        let pic = Picture::from_bodies(t0 + h, &[("clock", json!({"player": "GER"})), ("armies", f["armies"].clone()), ("wars", f["wars"].clone()), ("battles", f["battles"].clone())], &[]);
+        let pic = Picture::from_bodies(
+            t0 + h,
+            &[
+                ("clock", json!({"player": "GER"})),
+                ("armies", f["armies"].clone()),
+                ("wars", f["wars"].clone()),
+                ("battles", f["battles"].clone()),
+            ],
+            &[],
+        );
         let (w, _m) = front(&pic);
         let g = w.groups.first().expect("the probe's group");
-        let p = GroupPlan { op: "op_pol".into(), group: g.name.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: g.armies.iter().cloned().collect(),
-            border: BTreeSet::new(), objective: Some(10), deadline: Some(t0 + 35 * 24) };
-        let armies: Vec<&super::world::Army> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).collect();
+        let p = GroupPlan {
+            op: "op_pol".into(),
+            group: g.name.clone(),
+            enemies: vec!["POL".into()],
+            ahead: false,
+            covers: Vec::new(),
+            execute_ahead: None,
+            armies: g.armies.iter().cloned().collect(),
+            border: BTreeSet::new(),
+            objective: Some(10),
+            deadline: Some(t0 + 35 * 24),
+        };
+        let armies: Vec<&super::world::Army> = p
+            .armies
+            .iter()
+            .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+            .collect();
         attack_read(&p, &w, &mut ledger, t0 + h, &[], &armies, true, &mut rows);
     }
-    let read = rows.iter().find(|r| r["kind"] == "attack_read").expect("a daily row");
+    let read = rows
+        .iter()
+        .find(|r| r["kind"] == "attack_read")
+        .expect("a daily row");
     eprintln!("[attack read] {read}");
     let summary = f["battles"]["summary"]["attacking"].as_u64().unwrap();
     assert_eq!(read["battles_attacking"].as_u64(), Some(summary), "{read}");
@@ -1455,9 +2446,22 @@ fn the_attack_read_counts_the_battles_the_probe_reads() {
 /// order (each read stands until the next one's hour), the lane's orders answered applied.
 /// Returns (orders refused at the emit, orders that passed naming an army of a group whose plan
 /// stood, every order with its hour, every record).
-fn run_war_bed(bed: &Value) -> (Vec<Value>, Vec<(i64, String, Value, String)>, Vec<(i64, super::core_draft::Order)>, Vec<Value>) {
+fn run_war_bed(
+    bed: &Value,
+) -> (
+    Vec<Value>,
+    Vec<(i64, String, Value, String)>,
+    Vec<(i64, super::core_draft::Order)>,
+    Vec<Value>,
+) {
     let g = run_war_bed_gated(bed, &mut |_, _| None);
-    assert!(g.gate.iter().all(|(_, _, why)| !why.starts_with("unchanged_cause: refused input_busy")), "{:?}", g.gate);
+    assert!(
+        g.gate
+            .iter()
+            .all(|(_, _, why)| !why.starts_with("unchanged_cause: refused input_busy")),
+        "{:?}",
+        g.gate
+    );
     (g.blocked, g.passed, g.sent, g.records)
 }
 
@@ -1480,19 +2484,29 @@ struct GatedRun {
 /// the bed's states read for a query of its owner, the own states (the bed's, else none) for the
 /// owned-only query; any other read stays unanswered.
 fn answer_asked(lane: &UnitsLane, pic: &mut Picture, bed: &Value) {
-    let owner = bed["states"]["states"].as_array().and_then(|s| s.first()).and_then(|s| s["owner"].as_str()).unwrap_or("").to_string();
+    let owner = bed["states"]["states"]
+        .as_array()
+        .and_then(|s| s.first())
+        .and_then(|s| s["owner"].as_str())
+        .unwrap_or("")
+        .to_string();
     for (tool, args) in lane.extra_reads(pic) {
         if tool != "hoi4_states" {
             continue;
         }
         let body = if args["owned_only"].as_bool() == Some(true) {
-            bed.get("own_states").cloned().unwrap_or_else(|| json!({"states": []}))
+            bed.get("own_states")
+                .cloned()
+                .unwrap_or_else(|| json!({"states": []}))
         } else if args["query"].as_str() == Some(owner.as_str()) {
             bed["states"].clone()
         } else {
             continue;
         };
-        pic.extra.insert(super::core_draft::extra_key(&tool, &args), std::sync::Arc::new(body));
+        pic.extra.insert(
+            super::core_draft::extra_key(&tool, &args),
+            std::sync::Arc::new(body),
+        );
     }
 }
 
@@ -1501,25 +2515,47 @@ fn answer_asked(lane: &UnitsLane, pic: &mut Picture, bed: &Value) {
 /// undo rules on the core's ledger, as the hosted core runs them), answered by `answer` (a
 /// refusal code, as the game or the route gave it; None = applied). Gate refusals go back to the
 /// lane as the core sends them (the rule's name).
-fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft::Order) -> Option<String>) -> GatedRun {
+fn run_war_bed_gated(
+    bed: &Value,
+    answer: &mut dyn FnMut(i64, &super::core_draft::Order) -> Option<String>,
+) -> GatedRun {
     use crate::exec_core::Result_;
     use crate::exec_units::core_draft::{Outcome, OutcomeResult};
     let reads = bed["reads"].as_array().unwrap();
     let plan = &bed["plan"];
     let mut lane = UnitsLane::default();
     let mut core = crate::exec_rules::Ledger::default();
-    let rules: Vec<Box<dyn crate::exec_rules::Rule>> = vec![Box::new(crate::exec_rules::UnchangedCause), Box::new(crate::exec_rules::UndoPair)];
+    let rules: Vec<Box<dyn crate::exec_rules::Rule>> = vec![
+        Box::new(crate::exec_rules::UnchangedCause),
+        Box::new(crate::exec_rules::UndoPair),
+    ];
     let mut outcomes: Vec<Outcome> = Vec::new();
-    let mut run = GatedRun { blocked: Vec::new(), passed: Vec::new(), sent: Vec::new(), records: Vec::new(), gate: Vec::new(), coverage: Vec::new() };
+    let mut run = GatedRun {
+        blocked: Vec::new(),
+        passed: Vec::new(),
+        sent: Vec::new(),
+        records: Vec::new(),
+        gate: Vec::new(),
+        coverage: Vec::new(),
+    };
     for (i, read) in reads.iter().enumerate() {
         let from = read["hour"].as_i64().unwrap();
-        let to = reads.get(i + 1).and_then(|r| r["hour"].as_i64()).unwrap_or(from + 24).max(from + 1);
+        let to = reads
+            .get(i + 1)
+            .and_then(|r| r["hour"].as_i64())
+            .unwrap_or(from + 24)
+            .max(from + 1);
         let wars = &bed["wars"][read["wars"].as_u64().unwrap() as usize];
         for hour in from..to {
             // a bed whose reads answer only what the lane asks (reads_on_ask): the target's
             // states read is in the picture only in an hour the lane asks for it, as live
             let on_ask = bed["reads_on_ask"].as_bool().unwrap_or(false);
-            let mut pic = read_picture(hour, &read["armies"], wars, if on_ask { None } else { Some(&bed["states"]) });
+            let mut pic = read_picture(
+                hour,
+                &read["armies"],
+                wars,
+                if on_ask { None } else { Some(&bed["states"]) },
+            );
             if on_ask {
                 answer_asked(&lane, &mut pic, bed);
             }
@@ -1527,28 +2563,58 @@ fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft
             // territory): given as the reads of the bed's first hour
             if i == 0 && hour == from {
                 if let Some(g) = bed.get("graph") {
-                    pic.extra.insert(super::core_draft::extra_key("hoi4_province_graph", &json!({"states": []})), std::sync::Arc::new(g.clone()));
+                    pic.extra.insert(
+                        super::core_draft::extra_key("hoi4_province_graph", &json!({"states": []})),
+                        std::sync::Arc::new(g.clone()),
+                    );
                 }
                 if let Some(o) = bed.get("own_states") {
-                    pic.extra.insert(super::core_draft::extra_key("hoi4_states", &json!({"query": "GER", "owned_only": true})), std::sync::Arc::new(o.clone()));
+                    pic.extra.insert(
+                        super::core_draft::extra_key(
+                            "hoi4_states",
+                            &json!({"query": "GER", "owned_only": true}),
+                        ),
+                        std::sync::Arc::new(o.clone()),
+                    );
                 }
             }
             let r = lane.decide(&pic, plan, &outcomes);
             outcomes.clear();
-            run.coverage.extend(r.writes.iter().filter(|(k, _)| k.starts_with("units:coverage:")).map(|(k, v)| (hour, k.clone(), v.clone())));
-            run.blocked.extend(r.records.iter().filter(|x| x["fault"] == "blocked_beside_group_plan").cloned());
+            run.coverage.extend(
+                r.writes
+                    .iter()
+                    .filter(|(k, _)| k.starts_with("units:coverage:"))
+                    .map(|(k, v)| (hour, k.clone(), v.clone())),
+            );
+            run.blocked.extend(
+                r.records
+                    .iter()
+                    .filter(|x| x["fault"] == "blocked_beside_group_plan")
+                    .cloned(),
+            );
             let facts = super::emit_guard::GroupFacts::of(&pic, &lane.mem.ledger);
-            let cpic = crate::exec_core::Picture { hour, ..Default::default() };
+            let cpic = crate::exec_core::Picture {
+                hour,
+                ..Default::default()
+            };
             for o in &r.orders {
                 if let Some((army, _)) = super::emit_guard::blocked(&o.tool, &o.args, &facts) {
-                    run.passed.push((hour, o.tool.clone(), o.args.clone(), army));
+                    run.passed
+                        .push((hour, o.tool.clone(), o.args.clone(), army));
                 }
                 let c = super::core_lane::order(o);
-                let (_, refused) = crate::exec_rules::check_all(vec![c.clone()], &cpic, &core, &rules);
+                let (_, refused) =
+                    crate::exec_rules::check_all(vec![c.clone()], &cpic, &core, &rules);
                 if let Some((_, why)) = refused.first() {
-                    let name = why.split_once(": ").map_or(why.as_str(), |x| x.0).to_string();
+                    let name = why
+                        .split_once(": ")
+                        .map_or(why.as_str(), |x| x.0)
+                        .to_string();
                     run.gate.push((hour, o.tool.clone(), why.clone()));
-                    outcomes.push(Outcome { id: o.id.clone(), result: OutcomeResult::Refused(name) });
+                    outcomes.push(Outcome {
+                        id: o.id.clone(),
+                        result: OutcomeResult::Refused(name),
+                    });
                     continue;
                 }
                 run.sent.push((hour, o.clone()));
@@ -1559,12 +2625,24 @@ fn run_war_bed_gated(bed: &Value, answer: &mut dyn FnMut(i64, &super::core_draft
                     Some(code) => Result_::Refused(code),
                     None => Result_::Applied,
                 };
-                core.record(&c, &crate::exec_core::Outcome { id: o.id.clone(), lane: c.lane, tool: o.tool.clone(), hour, result: res.clone() });
-                outcomes.push(Outcome { id: o.id.clone(), result: match res {
-                    Result_::Refused(code) => OutcomeResult::Refused(code),
-                    Result_::Diverged(code) => OutcomeResult::Diverged(code),
-                    _ => OutcomeResult::Applied,
-                } });
+                core.record(
+                    &c,
+                    &crate::exec_core::Outcome {
+                        id: o.id.clone(),
+                        lane: c.lane,
+                        tool: o.tool.clone(),
+                        hour,
+                        result: res.clone(),
+                    },
+                );
+                outcomes.push(Outcome {
+                    id: o.id.clone(),
+                    result: match res {
+                        Result_::Refused(code) => OutcomeResult::Refused(code),
+                        Result_::Diverged(code) => OutcomeResult::Diverged(code),
+                        _ => OutcomeResult::Applied,
+                    },
+                });
             }
             run.records.extend(r.records);
         }
@@ -1589,7 +2667,12 @@ fn a_front_refused_by_a_busy_route_goes_again_through_the_core_s_gate() {
         let mut busy: Vec<(i64, String)> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let run = run_war_bed_gated(bed, &mut |h, o| {
-            if o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group")) && seen.insert(o.args["army"].as_str().unwrap().to_string()) {
+            if o.tool == "hoi4_army_front"
+                && o.args["army"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("Army Group"))
+                && seen.insert(o.args["army"].as_str().unwrap().to_string())
+            {
                 busy.push((h, o.args["army"].as_str().unwrap().to_string()));
                 return Some("input_busy".into());
             }
@@ -1597,11 +2680,24 @@ fn a_front_refused_by_a_busy_route_goes_again_through_the_core_s_gate() {
         });
         assert!(!busy.is_empty(), "bed {i}: a group front was sent");
         for (h, g) in &busy {
-            let again = run.sent.iter().find(|(t, o)| t > h && o.tool == "hoi4_army_front" && o.args["army"] == g.as_str()).map(|(t, _)| *t);
+            let again = run
+                .sent
+                .iter()
+                .find(|(t, o)| t > h && o.tool == "hoi4_army_front" && o.args["army"] == g.as_str())
+                .map(|(t, _)| *t);
             eprintln!("[busy bed {i}] {g} refused input_busy at {h}, sent again at {again:?}");
-            assert!(again.is_some_and(|t| t - h <= 2), "bed {i}: {g} front sent again within two hours: {again:?}");
+            assert!(
+                again.is_some_and(|t| t - h <= 2),
+                "bed {i}: {g} front sent again within two hours: {again:?}"
+            );
         }
-        assert!(run.gate.iter().all(|(_, _, why)| !why.contains("input_busy")), "{:?}", run.gate);
+        assert!(
+            run.gate
+                .iter()
+                .all(|(_, _, why)| !why.contains("input_busy")),
+            "{:?}",
+            run.gate
+        );
         assert!(run.blocked.is_empty() && run.passed.is_empty());
     }
 }
@@ -1621,15 +2717,32 @@ fn no_order_moves_an_army_of_a_planned_group_over_two_beds_of_reads() {
     for (n, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
         let (blocked, passed, all, records) = run_war_bed(bed);
         // (each bed's one root faces the enemy: no rear row)
-        assert!(records.iter().all(|r| r["kind"] != "rear_root"), "bed {n}: a root facing the enemy read as rear");
+        assert!(
+            records.iter().all(|r| r["kind"] != "rear_root"),
+            "bed {n}: a root facing the enemy read as rear"
+        );
         let mut by_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for b in &blocked {
-            let rule = b["rule"].as_str().unwrap_or("").chars().filter(|c| !c.is_ascii_digit()).take(60).collect::<String>();
-            *by_rule.entry(format!("{} {rule}", b["order"]["tool"].as_str().unwrap_or(""))).or_default() += 1;
+            let rule = b["rule"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_ascii_digit())
+                .take(60)
+                .collect::<String>();
+            *by_rule
+                .entry(format!(
+                    "{} {rule}",
+                    b["order"]["tool"].as_str().unwrap_or("")
+                ))
+                .or_default() += 1;
         }
         eprintln!("[war bed {n}] {} orders; refused at the emit {} by rule {by_rule:?}; passed beside a group plan {}", all.len(), blocked.len(), passed.len());
         assert!(passed.is_empty(), "bed {n}: {passed:?}");
-        assert!(blocked.is_empty(), "bed {n}: rules still propose orders the guard refuses: {by_rule:?}");
+        assert!(
+            blocked.is_empty(),
+            "bed {n}: rules still propose orders the guard refuses: {by_rule:?}"
+        );
     }
 }
 
@@ -1646,38 +2759,122 @@ fn the_declared_enemy_is_the_first_operation_on_two_beds_of_reads() {
     for (n, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
         let declared = super::ops::declared_enemies(&bed["plan"]);
         let first = declared.first().cloned().expect("the plan declares a war");
-        let at_war = bed["reads"].as_array().unwrap().iter()
-            .find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"].as_array().is_some_and(|e| e.iter().any(|x| x.as_str() == Some(first.as_str()) || x["tag"].as_str() == Some(first.as_str()))))
-            .and_then(|r| r["hour"].as_i64()).expect("the bed is at war with the declared enemy");
+        let at_war = bed["reads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"]
+                    .as_array()
+                    .is_some_and(|e| {
+                        e.iter().any(|x| {
+                            x.as_str() == Some(first.as_str())
+                                || x["tag"].as_str() == Some(first.as_str())
+                        })
+                    })
+            })
+            .and_then(|r| r["hour"].as_i64())
+            .expect("the bed is at war with the declared enemy");
         let (_, _, all, records) = run_war_bed(bed);
-        let started: Vec<&Value> = records.iter().filter(|r| r["kind"] == "operation" && r["chosen"] == "start").collect();
+        let started: Vec<&Value> = records
+            .iter()
+            .filter(|r| r["kind"] == "operation" && r["chosen"] == "start")
+            .collect();
         eprintln!("[decl bed {n}] declared {declared:?}, at war from hour {at_war}; operations started {:?}",
             started.iter().map(|r| (r["hour"].as_i64(), r["operation"].as_str().map(str::to_string), r["reason"].as_str().map(|s| s.chars().take(90).collect::<String>()))).collect::<Vec<_>>());
-        assert!(started.first().is_some_and(|r| r["operation"].as_str().is_some_and(|o| o.ends_with(&first))), "bed {n}: the first operation is the declared war");
-        let groups: BTreeSet<String> = bed["reads"].as_array().unwrap().iter()
-            .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
-            .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
-        let group_order = |tool: &str| all.iter().find(|(_, o)| o.tool == tool && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && o.cause.contains(&first)).map(|(h, o)| (*h, o.args.clone()));
+        assert!(
+            started
+                .first()
+                .is_some_and(|r| r["operation"].as_str().is_some_and(|o| o.ends_with(&first))),
+            "bed {n}: the first operation is the declared war"
+        );
+        let groups: BTreeSet<String> = bed["reads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|r| {
+                r["armies"]["army_groups"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter_map(|g| g["army_group"].as_str().map(String::from))
+            .collect();
+        let group_order = |tool: &str| {
+            all.iter()
+                .find(|(_, o)| {
+                    o.tool == tool
+                        && o.args["army"].as_str().is_some_and(|a| groups.contains(a))
+                        && o.cause.contains(&first)
+                })
+                .map(|(h, o)| (*h, o.args.clone()))
+        };
         // (a recorded group holding another border's cover is never given the group front: when
         // its split does not show in the reads, its attacking armies front and attack on their own
         // under the same operation)
-        let held = |tool: &str| all.iter().find(|(_, o)| o.tool == tool && o.cause.contains(&first) && o.cause.contains(":held_group_")).map(|(h, o)| (*h, o.args.clone()));
+        let held = |tool: &str| {
+            all.iter()
+                .find(|(_, o)| {
+                    o.tool == tool && o.cause.contains(&first) && o.cause.contains(":held_group_")
+                })
+                .map(|(h, o)| (*h, o.args.clone()))
+        };
         // (the hold's own orders go once the split has not shown within its settle: a game day)
         let settle = 24;
-        let in_time = |x: &Option<(i64, Value)>, h_held: &Option<(i64, Value)>| x.as_ref().is_some_and(|(h, _)| *h < at_war + 24)
-            || h_held.as_ref().is_some_and(|(h, _)| *h < at_war + 24 + settle);
+        let in_time = |x: &Option<(i64, Value)>, h_held: &Option<(i64, Value)>| {
+            x.as_ref().is_some_and(|(h, _)| *h < at_war + 24)
+                || h_held
+                    .as_ref()
+                    .is_some_and(|(h, _)| *h < at_war + 24 + settle)
+        };
         let (front, held_front) = (group_order("hoi4_army_front"), held("hoi4_army_front"));
-        let (off, held_off) = (group_order("hoi4_army_offensive"), held("hoi4_army_offensive"));
+        let (off, held_off) = (
+            group_order("hoi4_army_offensive"),
+            held("hoi4_army_offensive"),
+        );
         eprintln!("[decl bed {n}] group front {front:?}; group offensive {off:?}; held {held_front:?} {held_off:?}");
-        assert!(front.as_ref().is_none_or(|(_, a)| a["against"].to_string().contains(&first)) && held_front.as_ref().is_none_or(|(_, a)| a["against"].to_string().contains(&first)));
+        assert!(
+            front
+                .as_ref()
+                .is_none_or(|(_, a)| a["against"].to_string().contains(&first))
+                && held_front
+                    .as_ref()
+                    .is_none_or(|(_, a)| a["against"].to_string().contains(&first))
+        );
         // (a held army's offensive goes only from a front of its own standing on that border)
-        assert!(in_time(&front, &held_front) || in_time(&None, &held_off), "bed {n}: group front at {first} in the first war day");
-        assert!(in_time(&off, &held_off), "bed {n}: group offensive in the first war day");
+        assert!(
+            in_time(&front, &held_front) || in_time(&None, &held_off),
+            "bed {n}: group front at {first} in the first war day"
+        );
+        assert!(
+            in_time(&off, &held_off),
+            "bed {n}: group offensive in the first war day"
+        );
         // (while the declared war's operation runs: once it ended, the next war is ranked on its own)
-        let ended = records.iter().filter(|r| r["kind"] == "operation_phase" && r["chosen"] == "Done" && r["operation"].as_str().is_some_and(|o| o.ends_with(&first)))
-            .filter_map(|r| r["hour"].as_i64()).min().unwrap_or(i64::MAX);
-        let other: Vec<&(i64, super::core_draft::Order)> = all.iter().filter(|(h, o)| *h < ended && o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && !o.cause.contains(&first)).collect();
-        assert!(other.is_empty(), "bed {n}: a group offensive at another enemy: {:?}", other.iter().map(|(h, o)| (h, &o.cause)).collect::<Vec<_>>());
+        let ended = records
+            .iter()
+            .filter(|r| {
+                r["kind"] == "operation_phase"
+                    && r["chosen"] == "Done"
+                    && r["operation"].as_str().is_some_and(|o| o.ends_with(&first))
+            })
+            .filter_map(|r| r["hour"].as_i64())
+            .min()
+            .unwrap_or(i64::MAX);
+        let other: Vec<&(i64, super::core_draft::Order)> = all
+            .iter()
+            .filter(|(h, o)| {
+                *h < ended
+                    && o.tool == "hoi4_army_offensive"
+                    && o.args["army"].as_str().is_some_and(|a| groups.contains(a))
+                    && !o.cause.contains(&first)
+            })
+            .collect();
+        assert!(
+            other.is_empty(),
+            "bed {n}: a group offensive at another enemy: {:?}",
+            other.iter().map(|(h, o)| (h, &o.cause)).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -1691,33 +2888,76 @@ fn the_declared_enemy_is_the_first_operation_on_two_beds_of_reads() {
 fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective() {
     use super::control::{AttackDay, Ledger, Sent, SentState};
     use super::lines::{simple_war, war_objective, GroupPlan};
-    let f: Value = serde_json::from_str(include_str!("fixtures/offensive_ended_1939.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/offensive_ended_1939.json")).unwrap();
     let before = &f["reads"][0];
     let after = &f["reads"][1];
     let t1 = after["hour"].as_i64().unwrap();
-    let g = after["armies"]["army_groups"][0]["army_group"].as_str().unwrap().to_string();
+    let g = after["armies"]["army_groups"][0]["army_group"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let mut ledger = Ledger::default();
     // the group's front and offensive at the capital went weeks before; the attack ran since
-    for (k, cause) in [("front", "op_pol:group_front"), ("offensive", "op_pol:offensive:10")] {
-        ledger.sent.insert(format!("group:{g}|{k}"), Sent { hour: t1 - 34 * 24, cause: cause.into(), state: SentState::Applied, order_id: format!("x{k}") });
+    for (k, cause) in [
+        ("front", "op_pol:group_front"),
+        ("offensive", "op_pol:offensive:10"),
+    ] {
+        ledger.sent.insert(
+            format!("group:{g}|{k}"),
+            Sent {
+                hour: t1 - 34 * 24,
+                cause: cause.into(),
+                state: SentState::Applied,
+                order_id: format!("x{k}"),
+            },
+        );
     }
-    ledger.attack_day.insert(g.clone(), AttackDay { start: t1 - 12, ..Default::default() });
+    ledger.attack_day.insert(
+        g.clone(),
+        AttackDay {
+            start: t1 - 12,
+            ..Default::default()
+        },
+    );
     let mut sends: Vec<(i64, Value, String)> = Vec::new();
     let mut picked = None;
     let mut faults_not_attached = 0;
     for (read, hours) in [(before, 1i64), (after, 30)] {
         for h in 0..hours {
-            let hour = if std::ptr::eq(read, before) { t1 - 1 } else { t1 + h };
+            let hour = if std::ptr::eq(read, before) {
+                t1 - 1
+            } else {
+                t1 + h
+            };
             let pic = read_picture(hour, &read["armies"], &read["wars"], Some(&f["states"]));
             let (w, m) = front(&pic);
             let grp = w.groups.iter().find(|x| x.name == g).unwrap();
-            let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
+            let border: BTreeSet<u32> = m
+                .segments
+                .iter()
+                .filter(|s| s.relation == Relation::War && s.tag == "POL")
+                .map(|s| s.own_state)
+                .collect();
             let obj = war_objective(&w, &m, &["POL".to_string()]);
             picked.get_or_insert(obj);
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: grp.armies.iter().cloned().collect(),
-                border, objective: obj, deadline: Some(t1 + 10 * 24) };
+            let p = GroupPlan {
+                op: "op_pol".into(),
+                group: g.clone(),
+                enemies: vec!["POL".into()],
+                ahead: false,
+                covers: Vec::new(),
+                execute_ahead: None,
+                armies: grp.armies.iter().cloned().collect(),
+                border,
+                objective: obj,
+                deadline: Some(t1 + 10 * 24),
+            };
             let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, hour);
-            faults_not_attached += recs.iter().filter(|r| r["fault"] == "group_offensive_not_attached").count();
+            faults_not_attached += recs
+                .iter()
+                .filter(|r| r["fault"] == "group_offensive_not_attached")
+                .count();
             for o in orders.iter().filter(|o| o.tool == "hoi4_army_offensive") {
                 sends.push((hour - t1, o.args.clone(), o.cause.clone()));
             }
@@ -1727,32 +2967,90 @@ fn an_ended_offensive_is_followed_by_one_group_offensive_at_the_next_objective()
         }
     }
     // the states read's order of victory points still to take
-    let mut left: Vec<(f64, u64)> = f["states"]["states"].as_array().unwrap().iter()
+    let mut left: Vec<(f64, u64)> = f["states"]["states"]
+        .as_array()
+        .unwrap()
+        .iter()
         .filter(|s| s["owner"] == "POL")
-        .map(|s| (s["victory_points"].as_array().into_iter().flatten().filter(|v| v["controller"] != "GER").filter_map(|v| v["victory_points"].as_f64()).sum::<f64>(), s["state_id"].as_u64().unwrap()))
+        .map(|s| {
+            (
+                s["victory_points"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| v["controller"] != "GER")
+                    .filter_map(|v| v["victory_points"].as_f64())
+                    .sum::<f64>(),
+                s["state_id"].as_u64().unwrap(),
+            )
+        })
         .collect();
     left.sort_by(|a, b| b.0.total_cmp(&a.0));
-    eprintln!("[ended] objective {picked:?}; by points still to take {:?}; offensives sent {sends:?}", &left[..3]);
-    assert!(sends.iter().all(|s| s.0 >= 0), "nothing while the offensive still stands");
+    eprintln!(
+        "[ended] objective {picked:?}; by points still to take {:?}; offensives sent {sends:?}",
+        &left[..3]
+    );
+    assert!(
+        sends.iter().all(|s| s.0 >= 0),
+        "nothing while the offensive still stands"
+    );
     // one call; the read here never changes, so after a game day the call goes again with a fault
     // row (once a day at most)
-    assert_eq!(sends.iter().filter(|s| s.0 < 24).count(), 1, "one call: {sends:?}");
+    assert_eq!(
+        sends.iter().filter(|s| s.0 < 24).count(),
+        1,
+        "one call: {sends:?}"
+    );
     assert!(sends.len() <= 2, "{sends:?}");
-    assert!(faults_not_attached > 0, "a fault row when the read does not show it after a day");
+    assert!(
+        faults_not_attached > 0,
+        "a fault row when the read does not show it after a day"
+    );
     assert!(sends[0].0 <= 1, "within the hour the read shows it ended");
-    assert!(sends[0].1.get("root").is_none() && sends[0].1["army"] == g.as_str(), "the whole group");
+    assert!(
+        sends[0].1.get("root").is_none() && sends[0].1["army"] == g.as_str(),
+        "the whole group"
+    );
     // the capital's points still to take (provinces 3544 and 402) lie on the group's own line on
     // this read (the bridge: the game draws no offensive to a province on the line): the line
     // sent lies beyond it: behind it, or the next state by points
-    let line: BTreeSet<u64> = after["armies"]["army_groups"][0]["plan"].as_array().unwrap().iter()
-        .flat_map(|o| o["line"]["ids"].as_array().cloned().unwrap_or_default()).filter_map(|x| x.as_u64()).collect();
+    let line: BTreeSet<u64> = after["armies"]["army_groups"][0]["plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|o| o["line"]["ids"].as_array().cloned().unwrap_or_default())
+        .filter_map(|x| x.as_u64())
+        .collect();
     let cap = left[0].1;
-    let cap_left: Vec<u64> = f["states"]["states"].as_array().unwrap().iter().filter(|s| s["state_id"] == json!(cap))
-        .flat_map(|s| s["victory_points"].as_array().cloned().unwrap_or_default()).filter(|v| v["controller"] != "GER").filter_map(|v| v["province"].as_u64()).collect();
-    assert!(!cap_left.is_empty() && cap_left.iter().all(|p| line.contains(p)), "the read: the capital's provinces are on our line {cap_left:?}");
-    let sent_states: Vec<u64> = sends[0].1["states"].as_array().cloned().unwrap_or_default().iter().filter_map(|x| x.as_u64()).collect();
-    assert_ne!(sends[0].1["state_id"].as_u64(), Some(cap), "never the state whose remaining provinces are on our line");
-    assert!(!sent_states.contains(&cap), "the line lies beyond the capital: {sent_states:?}");
+    let cap_left: Vec<u64> = f["states"]["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["state_id"] == json!(cap))
+        .flat_map(|s| s["victory_points"].as_array().cloned().unwrap_or_default())
+        .filter(|v| v["controller"] != "GER")
+        .filter_map(|v| v["province"].as_u64())
+        .collect();
+    assert!(
+        !cap_left.is_empty() && cap_left.iter().all(|p| line.contains(p)),
+        "the read: the capital's provinces are on our line {cap_left:?}"
+    );
+    let sent_states: Vec<u64> = sends[0].1["states"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|x| x.as_u64())
+        .collect();
+    assert_ne!(
+        sends[0].1["state_id"].as_u64(),
+        Some(cap),
+        "never the state whose remaining provinces are on our line"
+    );
+    assert!(
+        !sent_states.contains(&cap),
+        "the line lies beyond the capital: {sent_states:?}"
+    );
     eprintln!("[ended] sent {} ({})", sends[0].1, sends[0].2);
 }
 
@@ -1772,18 +3070,43 @@ fn the_declared_war_is_prepared_ahead_of_its_date_on_two_beds_of_reads() {
         let plan = &bed["plan"];
         let first = super::ops::declared_enemies(plan).first().cloned().unwrap();
         let reads = bed["reads"].as_array().unwrap();
-        let at_war = |r: &Value| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"].as_array()
-            .is_some_and(|e| e.iter().any(|x| x.as_str() == Some(first.as_str()) || x["tag"].as_str() == Some(first.as_str())));
+        let at_war = |r: &Value| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"]
+                .as_array()
+                .is_some_and(|e| {
+                    e.iter().any(|x| {
+                        x.as_str() == Some(first.as_str())
+                            || x["tag"].as_str() == Some(first.as_str())
+                    })
+                })
+        };
         let war_read = reads.iter().find(|r| at_war(r)).unwrap();
         let war_hour = war_read["hour"].as_i64().unwrap();
         // (1) the reads as they were: the operation and the group's forming in peace
         let (_, _, all, records) = run_war_bed(bed);
-        let start = records.iter().find(|r| r["kind"] == "operation" && r["chosen"] == "start").unwrap();
-        let formed = all.iter().find(|(_, o)| o.tool == "hoi4_army_group_create").map(|(h, _)| *h);
+        let start = records
+            .iter()
+            .find(|r| r["kind"] == "operation" && r["chosen"] == "start")
+            .unwrap();
+        let formed = all
+            .iter()
+            .find(|(_, o)| o.tool == "hoi4_army_group_create")
+            .map(|(h, _)| *h);
         eprintln!("[ahead bed {n}] war from {war_hour}; operation start {} {}; group formed at {formed:?}", start["hour"], start["reason"]);
-        assert!(start["hour"].as_i64().unwrap() < war_hour && start["operation"].as_str().unwrap().ends_with(&first), "bed {n}: the operation starts in peace");
-        assert!(formed.is_some_and(|h| h < war_hour), "bed {n}: the group forms in peace");
-        assert!(all.iter().all(|(h, o)| *h >= war_hour || !(o.tool == "hoi4_army_plan" && o.args["execute"] == json!(true))), "bed {n}: nothing executes in peace");
+        assert!(
+            start["hour"].as_i64().unwrap() < war_hour
+                && start["operation"].as_str().unwrap().ends_with(&first),
+            "bed {n}: the operation starts in peace"
+        );
+        assert!(
+            formed.is_some_and(|h| h < war_hour),
+            "bed {n}: the group forms in peace"
+        );
+        assert!(
+            all.iter().all(|(h, o)| *h >= war_hour
+                || !(o.tool == "hoi4_army_plan" && o.args["execute"] == json!(true))),
+            "bed {n}: nothing executes in peace"
+        );
         // (2) the group in the read, the wars still at peace: front and offensive, no execute;
         // then the war's own read: the execute
         let peace_wars = &bed["wars"][reads[0]["wars"].as_u64().unwrap() as usize];
@@ -1801,30 +3124,70 @@ fn the_declared_war_is_prepared_ahead_of_its_date_on_two_beds_of_reads() {
             a["plan_executing"] = json!(false);
         }
         let t0 = war_hour - 3 * 24;
-        for (hour, wars) in (t0..war_hour).map(|h| (h, peace_wars)).chain((war_hour..war_hour + 6).map(|h| (h, war_wars))) {
+        for (hour, wars) in (t0..war_hour)
+            .map(|h| (h, peace_wars))
+            .chain((war_hour..war_hour + 6).map(|h| (h, war_wars)))
+        {
             let pic = read_picture(hour, &armies, wars, Some(&bed["states"]));
             let r = lane.decide(&pic, plan, &outcomes);
             outcomes.clear();
             for o in &r.orders {
-                outcomes.push(super::core_draft::Outcome { id: o.id.clone(), result: super::core_draft::OutcomeResult::Applied });
+                outcomes.push(super::core_draft::Outcome {
+                    id: o.id.clone(),
+                    result: super::core_draft::OutcomeResult::Applied,
+                });
                 sent.push((hour, o.clone()));
             }
         }
-        let groups: BTreeSet<String> = armies["army_groups"].as_array().unwrap().iter().filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
-        let by = |tool: &str, f: &dyn Fn(&Value) -> bool| sent.iter().find(|(_, o)| o.tool == tool && o.args["army"].as_str().is_some_and(|a| groups.contains(a)) && f(&o.args)).map(|(h, o)| (*h, o.args.clone()));
+        let groups: BTreeSet<String> = armies["army_groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|g| g["army_group"].as_str().map(String::from))
+            .collect();
+        let by = |tool: &str, f: &dyn Fn(&Value) -> bool| {
+            sent.iter()
+                .find(|(_, o)| {
+                    o.tool == tool
+                        && o.args["army"].as_str().is_some_and(|a| groups.contains(a))
+                        && f(&o.args)
+                })
+                .map(|(h, o)| (*h, o.args.clone()))
+        };
         // (a group holding another border's cover: its attacking armies instead, by the hold's orders)
-        let held = |tool: &str| sent.iter().find(|(_, o)| o.tool == tool && o.cause.contains(":held_group_")).map(|(h, o)| (*h, o.args.clone()));
-        let fr = by("hoi4_army_front", &|a| a["against"].to_string().contains(&first)).or_else(|| held("hoi4_army_front").filter(|(_, a)| a["against"].to_string().contains(&first)));
+        let held = |tool: &str| {
+            sent.iter()
+                .find(|(_, o)| o.tool == tool && o.cause.contains(":held_group_"))
+                .map(|(h, o)| (*h, o.args.clone()))
+        };
+        let fr = by("hoi4_army_front", &|a| {
+            a["against"].to_string().contains(&first)
+        })
+        .or_else(|| {
+            held("hoi4_army_front").filter(|(_, a)| a["against"].to_string().contains(&first))
+        });
         let off = by("hoi4_army_offensive", &|_| true).or_else(|| held("hoi4_army_offensive"));
-        let ex = by("hoi4_army_plan", &|a| a["execute"] == json!(true)).or_else(|| held("hoi4_army_plan"));
+        let ex = by("hoi4_army_plan", &|a| a["execute"] == json!(true))
+            .or_else(|| held("hoi4_army_plan"));
         eprintln!("[ahead bed {n}] front {fr:?}; offensive {off:?}; execute {ex:?}");
-        assert!(fr.is_some_and(|(h, _)| h < war_hour), "bed {n}: the group front before the war");
-        assert!(off.as_ref().is_some_and(|(h, _)| *h < war_hour), "bed {n}: the group offensive before the war");
+        assert!(
+            fr.is_some_and(|(h, _)| h < war_hour),
+            "bed {n}: the group front before the war"
+        );
+        assert!(
+            off.as_ref().is_some_and(|(h, _)| *h < war_hour),
+            "bed {n}: the group offensive before the war"
+        );
         // the plan's date is past at these hours: the prepared plan executes as soon as its
         // offensive stands, before the war (the declaration waits for it), never before the date
         // less an execute's read-back
-        let date = plan["diplomacy"].as_array().unwrap().iter().find(|r| r["action"] == "declare" && r["target"] == first.as_str())
-            .and_then(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?)).unwrap();
+        let date = plan["diplomacy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["action"] == "declare" && r["target"] == first.as_str())
+            .and_then(|r| crate::plan_predicate::date_hour(r["expect"].as_str()?))
+            .unwrap();
         assert!(ex.as_ref().is_some_and(|(h, _)| *h < war_hour && *h >= date - super::lines::EXECUTE_SETTLE && off.as_ref().is_some_and(|(o, _)| o <= h)),
             "bed {n}: the execute before the war, from the date less its read-back, after the offensive: {ex:?}");
     }
@@ -1842,8 +3205,16 @@ fn the_cover_report_counts_the_prepared_target_and_the_divisions_on_the_way() {
         let plan = &bed["plan"];
         let first = super::ops::declared_enemies(plan).first().cloned().unwrap();
         let reads = bed["reads"].as_array().unwrap();
-        let at_war = |r: &Value| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"].as_array()
-            .is_some_and(|e| e.iter().any(|x| x.as_str() == Some(first.as_str()) || x["tag"].as_str() == Some(first.as_str())));
+        let at_war = |r: &Value| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["enemies"]
+                .as_array()
+                .is_some_and(|e| {
+                    e.iter().any(|x| {
+                        x.as_str() == Some(first.as_str())
+                            || x["tag"].as_str() == Some(first.as_str())
+                    })
+                })
+        };
         let war_read = reads.iter().find(|r| at_war(r)).unwrap();
         let war_hour = war_read["hour"].as_i64().unwrap();
         let peace_wars = &bed["wars"][reads[0]["wars"].as_u64().unwrap() as usize];
@@ -1863,7 +3234,14 @@ fn the_cover_report_counts_the_prepared_target_and_the_divisions_on_the_way() {
         for hour in war_hour - 3 * 24..war_hour {
             let pic = read_picture(hour, &armies, peace_wars, Some(&bed["states"]));
             let r = lane.decide(&pic, plan, &outcomes);
-            outcomes = r.orders.iter().map(|o| super::core_draft::Outcome { id: o.id.clone(), result: super::core_draft::OutcomeResult::Applied }).collect();
+            outcomes = r
+                .orders
+                .iter()
+                .map(|o| super::core_draft::Outcome {
+                    id: o.id.clone(),
+                    result: super::core_draft::OutcomeResult::Applied,
+                })
+                .collect();
             for (k, v) in &r.writes {
                 if k == &format!("units:coverage:{first}") {
                     if v["prepared"] == true && v["missing"] == 0 {
@@ -1873,8 +3251,20 @@ fn the_cover_report_counts_the_prepared_target_and_the_divisions_on_the_way() {
                     }
                 } else if k.starts_with("units:coverage:") {
                     // every other border: missing net of the divisions on the way, never below 0
-                    let need: u64 = v["segments"].as_array().unwrap().iter().map(|s| s[3].as_u64().unwrap().saturating_sub(s[2].as_u64().unwrap())).sum();
-                    assert!(v["en_route"].is_u64() && v["missing"].as_u64().unwrap() <= need, "{k}: {v}");
+                    let need: u64 = v["segments"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| {
+                            s[3].as_u64()
+                                .unwrap()
+                                .saturating_sub(s[2].as_u64().unwrap())
+                        })
+                        .sum();
+                    assert!(
+                        v["en_route"].is_u64() && v["missing"].as_u64().unwrap() <= need,
+                        "{k}: {v}"
+                    );
                     if v["en_route"].as_u64().unwrap() > 0 {
                         screens.push(json!({"tag": k, "missing": v["missing"], "en_route": v["en_route"], "short_standing": need}));
                     }
@@ -1883,7 +3273,10 @@ fn the_cover_report_counts_the_prepared_target_and_the_divisions_on_the_way() {
         }
         eprintln!("[cover bed {n}] war {war_hour}; {first} prepared at {prepared_at:?} (short {short_before} before); screens with divisions on the way {}",
             screens.iter().take(3).map(|v| v.to_string()).collect::<Vec<_>>().join(" "));
-        assert!(prepared_at.is_some_and(|h| h < war_hour), "bed {n}: the target reads prepared before the war");
+        assert!(
+            prepared_at.is_some_and(|h| h < war_hour),
+            "bed {n}: the target reads prepared before the war"
+        );
     }
 }
 
@@ -1897,35 +3290,93 @@ fn the_cover_report_counts_the_prepared_target_and_the_divisions_on_the_way() {
 fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
     use super::control::{AttackDay, Ledger, Sent, SentState};
     use super::lines::{simple_war, war_objective, GroupPlan};
-    let f: Value = serde_json::from_str(include_str!("fixtures/offensive_ended_1939.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/offensive_ended_1939.json")).unwrap();
     let read = &f["reads"][0];
     let t0 = read["hour"].as_i64().unwrap();
-    let g = read["armies"]["army_groups"][0]["army_group"].as_str().unwrap().to_string();
-    let small = read["armies"]["army_groups"][0]["plan"][3]["id"].as_i64().unwrap();
+    let g = read["armies"]["army_groups"][0]["army_group"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let small = read["armies"]["army_groups"][0]["plan"][3]["id"]
+        .as_i64()
+        .unwrap();
     let run = |armies: &Value| -> Vec<Value> {
         let mut ledger = Ledger::default();
-        for (k, cause) in [("front", "op_pol:group_front"), ("offensive", "op_pol:offensive:10")] {
-            ledger.sent.insert(format!("group:{g}|{k}"), Sent { hour: t0 - 3 * 24, cause: cause.into(), state: SentState::Applied, order_id: format!("x{k}") });
+        for (k, cause) in [
+            ("front", "op_pol:group_front"),
+            ("offensive", "op_pol:offensive:10"),
+        ] {
+            ledger.sent.insert(
+                format!("group:{g}|{k}"),
+                Sent {
+                    hour: t0 - 3 * 24,
+                    cause: cause.into(),
+                    state: SentState::Applied,
+                    order_id: format!("x{k}"),
+                },
+            );
         }
-        ledger.root_answers.insert(format!("{g}|{small}"), (2, t0 - 3 * 24));
-        ledger.attack_day.insert(g.clone(), AttackDay { start: t0 - 1, ..Default::default() });
+        ledger
+            .root_answers
+            .insert(format!("{g}|{small}"), (2, t0 - 3 * 24));
+        ledger.attack_day.insert(
+            g.clone(),
+            AttackDay {
+                start: t0 - 1,
+                ..Default::default()
+            },
+        );
         let mut rows = Vec::new();
         for h in 0..30 {
             let pic = read_picture(t0 + h, armies, &read["wars"], Some(&f["states"]));
             let (w, m) = front(&pic);
             let grp = w.groups.iter().find(|x| x.name == g).unwrap();
-            let border: BTreeSet<u32> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "POL").map(|s| s.own_state).collect();
-            let p = GroupPlan { op: "op_pol".into(), group: g.clone(), enemies: vec!["POL".into()], ahead: false, covers: Vec::new(), execute_ahead: None, armies: grp.armies.iter().cloned().collect(),
-                border, objective: war_objective(&w, &m, &["POL".to_string()]), deadline: Some(t0 + 10 * 24) };
+            let border: BTreeSet<u32> = m
+                .segments
+                .iter()
+                .filter(|s| s.relation == Relation::War && s.tag == "POL")
+                .map(|s| s.own_state)
+                .collect();
+            let p = GroupPlan {
+                op: "op_pol".into(),
+                group: g.clone(),
+                enemies: vec!["POL".into()],
+                ahead: false,
+                covers: Vec::new(),
+                execute_ahead: None,
+                armies: grp.armies.iter().cloned().collect(),
+                border,
+                objective: war_objective(&w, &m, &["POL".to_string()]),
+                deadline: Some(t0 + 10 * 24),
+            };
             rows.extend(simple_war(std::slice::from_ref(&p), &w, &mut ledger, t0 + h).1);
         }
         rows
     };
-    let total: u64 = read["armies"]["army_groups"][0]["plan"].as_array().unwrap().iter().filter_map(|o| o["divisions"].as_u64()).sum();
+    let total: u64 = read["armies"]["army_groups"][0]["plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["divisions"].as_u64())
+        .sum();
     let as_read = run(&read["armies"]);
-    assert!(as_read.iter().all(|r| r["kind"] != "rear_root"), "every recorded root faces the enemy");
-    assert!(as_read.iter().any(|r| r["kind"] == "root_held" && r["root"] == small), "as read, the bare root is held");
-    let share = |rows: &[Value]| rows.iter().find(|r| r["kind"] == "attack_read").map(|r| r["divisions"].as_u64().unwrap()).unwrap();
+    assert!(
+        as_read.iter().all(|r| r["kind"] != "rear_root"),
+        "every recorded root faces the enemy"
+    );
+    assert!(
+        as_read
+            .iter()
+            .any(|r| r["kind"] == "root_held" && r["root"] == small),
+        "as read, the bare root is held"
+    );
+    let share = |rows: &[Value]| {
+        rows.iter()
+            .find(|r| r["kind"] == "attack_read")
+            .map(|r| r["divisions"].as_u64().unwrap())
+            .unwrap()
+    };
     assert_eq!(share(&as_read), total);
     let mut moved = read["armies"].clone();
     let root = &mut moved["army_groups"][0]["plan"][3];
@@ -1936,9 +3387,21 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
     eprintln!("[rear] {rows:?}");
     assert_eq!(rows.len(), 1, "one row for the rear root");
     assert_eq!(rows[0]["root"], small);
-    assert!(rear.iter().all(|r| !(r["kind"] == "root_held" && r["root"] == small)), "no root_held for a rear root");
-    assert!(rear.iter().all(|r| r["fault"].is_null() || !r.to_string().contains(&format!("\"root\":{small}"))), "no fault names it");
-    assert_eq!(share(&rear), total - small_divs, "the attack share counts only roots facing the enemy");
+    assert!(
+        rear.iter()
+            .all(|r| !(r["kind"] == "root_held" && r["root"] == small)),
+        "no root_held for a rear root"
+    );
+    assert!(
+        rear.iter()
+            .all(|r| r["fault"].is_null() || !r.to_string().contains(&format!("\"root\":{small}"))),
+        "no fault names it"
+    );
+    assert_eq!(
+        share(&rear),
+        total - small_divs,
+        "the attack share counts only roots facing the enemy"
+    );
 }
 
 /// THE PLANNING FIGURE COMES FROM THE GAME'S DEFINES (a mod changes them): the cap and the daily
@@ -1950,12 +3413,19 @@ fn a_rear_root_is_exempt_from_the_group_attack_on_a_recorded_read() {
 fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
     use super::ops::{planning_figure, planning_lead};
     let plan = json!({});
-    let read = planning_figure(Some(&json!({"values": {"PLANNING_MAX": 0.5, "PLANNING_GAIN": null}, "file": {"PLANNING_MAX": "zz_mod.lua", "PLANNING_GAIN": null}, "content": "/game"})));
+    let read = planning_figure(Some(
+        &json!({"values": {"PLANNING_MAX": 0.5, "PLANNING_GAIN": null}, "file": {"PLANNING_MAX": "zz_mod.lua", "PLANNING_GAIN": null}, "content": "/game"}),
+    ));
     assert_eq!((read.max, read.gain, read.read), (0.5, 0.02, true));
     assert_eq!(read.used["PLANNING_MAX"]["used"], "read");
-    assert_eq!(read.used["PLANNING_MAX"]["source"], json!({"file": "zz_mod.lua", "folder": "/game"}));
+    assert_eq!(
+        read.used["PLANNING_MAX"]["source"],
+        json!({"file": "zz_mod.lua", "folder": "/game"})
+    );
     assert_eq!(read.used["PLANNING_GAIN"]["used"], "vanilla");
-    let nested = planning_figure(Some(&json!({"PLANNING_MAX": {"value": 0.3, "source": "a.lua"}, "PLANNING_GAIN": {"value": 0.05, "source": "b.lua"}})));
+    let nested = planning_figure(Some(
+        &json!({"PLANNING_MAX": {"value": 0.3, "source": "a.lua"}, "PLANNING_GAIN": {"value": 0.05, "source": "b.lua"}}),
+    ));
     assert_eq!((nested.max, nested.gain), (0.3, 0.05));
     let none = planning_figure(None);
     assert!(!none.read && none.used["PLANNING_GAIN"]["used"] == "vanilla");
@@ -1973,25 +3443,56 @@ fn the_planning_lead_is_read_from_the_defines_and_adds_the_march() {
         let wars = &bed["wars"][r0["wars"].as_u64().unwrap() as usize];
         let mut lane = UnitsLane::default();
         let pic = read_picture(h0, &r0["armies"], wars, Some(&bed["states"]));
-        let asks = |lane: &UnitsLane, pic: &Picture| lane.extra_reads(pic).iter().filter(|(t, _)| t == "hoi4_defines").count();
+        let asks = |lane: &UnitsLane, pic: &Picture| {
+            lane.extra_reads(pic)
+                .iter()
+                .filter(|(t, _)| t == "hoi4_defines")
+                .count()
+        };
         assert_eq!(asks(&lane, &pic), 1, "bed {n}: asked in the first hour");
         let r = lane.decide(&pic, &bed["plan"], &[]);
-        let row = r.records.iter().find(|x| x["kind"] == "planning_figure").expect("a row");
+        let row = r
+            .records
+            .iter()
+            .find(|x| x["kind"] == "planning_figure")
+            .expect("a row");
         assert_eq!(row["defines"]["PLANNING_MAX"]["used"], "vanilla", "{row}");
         let pic1 = read_picture(h0 + 1, &r0["armies"], wars, Some(&bed["states"]));
-        assert_eq!(asks(&lane, &pic1), 0, "bed {n}: not again within the game day");
+        assert_eq!(
+            asks(&lane, &pic1),
+            0,
+            "bed {n}: not again within the game day"
+        );
         // the read answers in the next hour: a row, and never asked again
         let mut pic2 = read_picture(h0 + 24, &r0["armies"], wars, Some(&bed["states"]));
         assert_eq!(asks(&lane, &pic2), 1);
         pic2.extra.insert(super::core_draft::extra_key("hoi4_defines", &json!({"names": super::ops::PLANNING_DEFINES})), std::sync::Arc::new(json!({"values": {"PLANNING_MAX": 0.3, "PLANNING_GAIN": 0.02}, "file": {"PLANNING_MAX": "00_defines.lua", "PLANNING_GAIN": "00_defines.lua"}, "content": "/game"})));
         let r = lane.decide(&pic2, &bed["plan"], &[]);
-        let row = r.records.iter().find(|x| x["kind"] == "planning_figure").expect("a row for the read");
+        let row = r
+            .records
+            .iter()
+            .find(|x| x["kind"] == "planning_figure")
+            .expect("a row for the read");
         assert_eq!(row["defines"]["PLANNING_GAIN"]["used"], "read", "{row}");
-        let g = r.records.iter().find(|x| x["kind"] == "ground_rules").expect("a ground rules row for the read");
+        let g = r
+            .records
+            .iter()
+            .find(|x| x["kind"] == "ground_rules")
+            .expect("a ground rules row for the read");
         assert_eq!(g["source"], "defines", "{g}");
-        assert_eq!(asks(&lane, &read_picture(h0 + 72, &r0["armies"], wars, Some(&bed["states"]))), 0, "bed {n}: once a run");
+        assert_eq!(
+            asks(
+                &lane,
+                &read_picture(h0 + 72, &r0["armies"], wars, Some(&bed["states"]))
+            ),
+            0,
+            "bed {n}: once a run"
+        );
         // the march to the declared enemy's border on the first read
-        let first = super::ops::declared_enemies(&bed["plan"]).first().cloned().unwrap();
+        let first = super::ops::declared_enemies(&bed["plan"])
+            .first()
+            .cloned()
+            .unwrap();
         let (w, m) = front(&pic);
         let (march, farthest) = super::ops::march_to_border(&w, &m, &first);
         eprintln!("[defines bed {n}] missing on the {first} border {}, march {march} h, farthest {farthest:?}", m.missing(&[first.as_str()]));
@@ -2007,20 +3508,43 @@ fn stretch_bed(bed: &Value) -> Value {
     let mut own: BTreeSet<u64> = BTreeSet::new();
     for r in bed["reads"].as_array().unwrap() {
         for a in r["armies"]["armies"].as_array().unwrap() {
-            own.extend(a["states"].as_object().unwrap().keys().filter_map(|k| k.parse::<u64>().ok()));
+            own.extend(
+                a["states"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .filter_map(|k| k.parse::<u64>().ok()),
+            );
         }
     }
     for w in bed["wars"].as_array().unwrap() {
         for b in w["borders"].as_array().unwrap() {
-            own.extend(b["own_border_states"].as_array().unwrap().iter().filter_map(Value::as_u64));
+            own.extend(
+                b["own_border_states"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_u64),
+            );
         }
     }
-    let main: Vec<u64> = own.iter().copied().filter(|s| !exclave.contains(s)).collect();
+    let main: Vec<u64> = own
+        .iter()
+        .copied()
+        .filter(|s| !exclave.contains(s))
+        .collect();
     let mut provinces = Vec::new();
     // (a star around one border state of ours: a chain through a state another holds would break)
     let hub = 63u64;
     for s in &main {
-        let n: Vec<u64> = if *s == hub { main.iter().filter(|t| **t != hub).map(|t| t * 10 + 1).collect() } else { vec![hub * 10 + 1] };
+        let n: Vec<u64> = if *s == hub {
+            main.iter()
+                .filter(|t| **t != hub)
+                .map(|t| t * 10 + 1)
+                .collect()
+        } else {
+            vec![hub * 10 + 1]
+        };
         provinces.push(json!({"province": s * 10 + 1, "state_id": s, "neighbours": n}));
     }
     provinces.push(json!({"province": 51, "state_id": 5, "neighbours": [7631], "coastal": true}));
@@ -2044,49 +3568,154 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
     let bed = stretch_bed(&f["beds"][0]);
     let exclave: BTreeSet<u64> = [5, 763].into();
     let (blocked, passed, all, records) = run_war_bed(&bed);
-    let rows: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_split").collect();
-    eprintln!("[stretch] {:?}", rows.iter().map(|r| (r["hour"].clone(), r["army"].clone(), r["need"].clone(), r["frontage_need"].clone(), r["enemy_divisions"].clone())).collect::<Vec<_>>());
+    let rows: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["kind"] == "stretch_split")
+        .collect();
+    eprintln!(
+        "[stretch] {:?}",
+        rows.iter()
+            .map(|r| (
+                r["hour"].clone(),
+                r["army"].clone(),
+                r["need"].clone(),
+                r["frontage_need"].clone(),
+                r["enemy_divisions"].clone()
+            ))
+            .collect::<Vec<_>>()
+    );
     assert!(!rows.is_empty(), "a row names the stretch");
     assert_eq!(rows[0]["states"], json!([5, 763]));
     let need = rows[0]["need"].as_u64().unwrap();
     let enemy = rows[0]["enemy_divisions"].as_f64().unwrap();
-    assert!(enemy > 0.0 && (need as f64) < 2.0 * enemy && need < rows[0]["frontage_need"].as_u64().unwrap(), "the need follows the enemy, not the length: {}", rows[0]);
-    let holder = rows[0]["army"].as_str().expect("an army holds it").to_string();
+    assert!(
+        enemy > 0.0
+            && (need as f64) < 2.0 * enemy
+            && need < rows[0]["frontage_need"].as_u64().unwrap(),
+        "the need follows the enemy, not the length: {}",
+        rows[0]
+    );
+    let holder = rows[0]["army"]
+        .as_str()
+        .expect("an army holds it")
+        .to_string();
     // a holder changes only when the read no longer shows it with divisions
     let reads = bed["reads"].as_array().unwrap();
     for pair in rows.windows(2) {
         if pair[1]["army"] != pair[0]["army"] {
             let h = pair[1]["hour"].as_i64().unwrap();
-            let read = reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
-            let shown = read["armies"]["armies"].as_array().unwrap().iter().any(|a| a["army"] == pair[0]["army"] && a["division_count"].as_u64().unwrap_or(0) > 0);
+            let read = reads
+                .iter()
+                .rev()
+                .find(|r| r["hour"].as_i64().unwrap() <= h)
+                .unwrap();
+            let shown = read["armies"]["armies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| {
+                    a["army"] == pair[0]["army"] && a["division_count"].as_u64().unwrap_or(0) > 0
+                });
             assert!(!shown, "the holder is kept while it stands: {pair:?}");
         }
     }
     let war_hour = reads[1]["hour"].as_i64().unwrap();
-    let sized: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_sized").collect();
+    let sized: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["kind"] == "stretch_sized")
+        .collect();
     // the holder is topped up by exactly what its war need asks over what stands there (with the
     // fitted odds the 11 standing there need one more against the enemy across), never more
     let s0 = sized[0];
     let topped = s0["taken"].as_u64().unwrap();
-    assert!(s0["hour"].as_i64().unwrap() < war_hour && s0["short"] == 0, "{s0}");
+    assert!(
+        s0["hour"].as_i64().unwrap() < war_hour && s0["short"] == 0,
+        "{s0}"
+    );
     assert!(topped <= 2, "a top-up, not a new army: {s0}");
     // every division moved into the holder before the war is a top-up a sizing row asked for (a
     // replay's reads never show the move, so the same order is re-sent: divisions are counted once)
-    let asked: u64 = sized.iter().filter(|r| r["hour"].as_i64().unwrap() < war_hour && r["army"] == holder.as_str()).map(|r| r["taken"].as_u64().unwrap_or(0)).sum();
-    let into: BTreeSet<String> = all.iter().filter(|(h, o)| *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == holder.as_str())
-        .flat_map(|(_, o)| o.args["divisions"].as_array().cloned().unwrap_or_default()).filter_map(|d| d.as_str().map(String::from)).collect();
-    assert!(into.len() as u64 <= asked, "nothing moved into the holder beyond its top-ups: {into:?} > {asked}");
-    assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
-    assert!(all.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == holder.as_str() && o.args["own_states"] == json!([5, 763])), "its own front over the whole stretch");
-    assert!(all.iter().all(|(_, o)| o.tool != "hoi4_army_group_create" || !o.args["armies"].as_array().unwrap().iter().any(|a| a == holder.as_str())), "never grouped");
-    let groups: BTreeSet<String> = reads.iter()
-        .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
-        .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
-    let group_fronts: Vec<&Value> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| groups.contains(a))).map(|(_, o)| &o.args).collect();
+    let asked: u64 = sized
+        .iter()
+        .filter(|r| r["hour"].as_i64().unwrap() < war_hour && r["army"] == holder.as_str())
+        .map(|r| r["taken"].as_u64().unwrap_or(0))
+        .sum();
+    let into: BTreeSet<String> = all
+        .iter()
+        .filter(|(h, o)| {
+            *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == holder.as_str()
+        })
+        .flat_map(|(_, o)| o.args["divisions"].as_array().cloned().unwrap_or_default())
+        .filter_map(|d| d.as_str().map(String::from))
+        .collect();
+    assert!(
+        into.len() as u64 <= asked,
+        "nothing moved into the holder beyond its top-ups: {into:?} > {asked}"
+    );
+    assert!(
+        blocked.is_empty() && passed.is_empty(),
+        "{blocked:?} {passed:?}"
+    );
+    assert!(
+        all.iter().any(|(_, o)| o.tool == "hoi4_army_front"
+            && o.args["army"] == holder.as_str()
+            && o.args["own_states"] == json!([5, 763])),
+        "its own front over the whole stretch"
+    );
+    assert!(
+        all.iter().all(|(_, o)| o.tool != "hoi4_army_group_create"
+            || !o.args["armies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a == holder.as_str())),
+        "never grouped"
+    );
+    let groups: BTreeSet<String> = reads
+        .iter()
+        .flat_map(|r| {
+            r["armies"]["army_groups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|g| g["army_group"].as_str().map(String::from))
+        .collect();
+    let group_fronts: Vec<&Value> = all
+        .iter()
+        .filter(|(_, o)| {
+            o.tool == "hoi4_army_front"
+                && o.args["army"].as_str().is_some_and(|a| groups.contains(a))
+        })
+        .map(|(_, o)| &o.args)
+        .collect();
     assert!(!group_fronts.is_empty());
-    let at: Vec<(i64, &Value)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| groups.contains(a))).map(|(h, o)| (*h, &o.args)).collect();
-    assert!(group_fronts.iter().all(|a| a["own_states"].as_array().unwrap().iter().all(|s| !exclave.contains(&s.as_u64().unwrap()))), "{at:?} {:?}",
-        records.iter().filter(|r| r["kind"] == "stretch_sized" || r["kind"] == "group_front_held").map(|r| (r["hour"].clone(), r["kind"].clone(), r["army"].clone(), r["covers"].clone())).collect::<Vec<_>>());
+    let at: Vec<(i64, &Value)> = all
+        .iter()
+        .filter(|(_, o)| {
+            o.tool == "hoi4_army_front"
+                && o.args["army"].as_str().is_some_and(|a| groups.contains(a))
+        })
+        .map(|(h, o)| (*h, &o.args))
+        .collect();
+    assert!(
+        group_fronts.iter().all(|a| a["own_states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| !exclave.contains(&s.as_u64().unwrap()))),
+        "{at:?} {:?}",
+        records
+            .iter()
+            .filter(|r| r["kind"] == "stretch_sized" || r["kind"] == "group_front_held")
+            .map(|r| (
+                r["hour"].clone(),
+                r["kind"].clone(),
+                r["army"].clone(),
+                r["covers"].clone()
+            ))
+            .collect::<Vec<_>>()
+    );
     // without the graph: nothing split
     let (_, _, _, plain) = run_war_bed(&f["beds"][0]);
     assert!(plain.iter().all(|r| r["kind"] != "stretch_split"));
@@ -2113,9 +3742,18 @@ fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
             }
             if a["army"] == "Army 11" {
                 let n = a["division_count"].as_u64().unwrap() + 8;
-                a["divisions"].as_array_mut().unwrap().extend(moved.iter().cloned());
+                a["divisions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(moved.iter().cloned());
                 a["division_count"] = json!(n);
-                let st = a["states"].as_object().unwrap().keys().next().unwrap().clone();
+                let st = a["states"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .next()
+                    .unwrap()
+                    .clone();
                 a["states"][&st] = json!(a["states"][&st].as_u64().unwrap() + 8);
             }
         }
@@ -2123,28 +3761,67 @@ fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
     let lead0 = bed["reads"][0]["hour"].as_i64().unwrap();
     let war_hour = bed["reads"][1]["hour"].as_i64().unwrap();
     let (blocked, passed, all, records) = run_war_bed(&bed);
-    assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
-    let sized: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_sized").collect();
+    assert!(
+        blocked.is_empty() && passed.is_empty(),
+        "{blocked:?} {passed:?}"
+    );
+    let sized: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["kind"] == "stretch_sized")
+        .collect();
     eprintln!("[sized] {}", sized[0]);
-    let need = records.iter().find(|r| r["kind"] == "stretch_split").unwrap()["need"].as_u64().unwrap();
+    let need = records
+        .iter()
+        .find(|r| r["kind"] == "stretch_split")
+        .unwrap()["need"]
+        .as_u64()
+        .unwrap();
     assert_eq!(sized[0]["hour"].as_i64().unwrap(), lead0);
     assert_eq!(sized[0]["taken"].as_u64().unwrap(), need - 3);
     assert_eq!(sized[0]["short"], 0);
-    let into: Vec<&super::core_draft::Order> = all.iter().filter(|(h, o)| *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == "Army 1").map(|(_, o)| o).collect();
-    let sent: BTreeSet<String> = into.iter().flat_map(|o| o.args["divisions"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string())).collect();
+    let into: Vec<&super::core_draft::Order> = all
+        .iter()
+        .filter(|(h, o)| {
+            *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == "Army 1"
+        })
+        .map(|(_, o)| o)
+        .collect();
+    let sent: BTreeSet<String> = into
+        .iter()
+        .flat_map(|o| {
+            o.args["divisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d.as_str().unwrap().to_string())
+        })
+        .collect();
     assert_eq!(sent.len() as u64, need - 3);
     let read0 = bed["reads"][0]["armies"]["armies"].as_array().unwrap();
     for o in &into {
         let from = read0.iter().find(|a| a["army"] == o.args["army"]).unwrap();
-        assert!(from["army_group"].is_null(), "only from armies outside any group");
-        assert!(o.args["divisions"].as_array().unwrap().len() < from["division_count"].as_u64().unwrap() as usize, "a donor stays an army");
+        assert!(
+            from["army_group"].is_null(),
+            "only from armies outside any group"
+        );
+        assert!(
+            o.args["divisions"].as_array().unwrap().len()
+                < from["division_count"].as_u64().unwrap() as usize,
+            "a donor stays an army"
+        );
     }
     // the read two days on shows them in the holder: nothing is sent again
     let mut seen = bed.clone();
     let mut read = seen["reads"][0].clone();
     read["hour"] = json!(lead0 + 48);
     for a in read["armies"]["armies"].as_array_mut().unwrap() {
-        let mine: Vec<Value> = a["divisions"].as_array().unwrap().iter().filter(|d| !sent.contains(d.as_str().unwrap())).cloned().collect();
+        let mine: Vec<Value> = a["divisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|d| !sent.contains(d.as_str().unwrap()))
+            .cloned()
+            .collect();
         if a["army"] == "Army 1" {
             let mut all_d = mine.clone();
             all_d.extend(sent.iter().map(|d| json!(d)));
@@ -2153,7 +3830,14 @@ fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
             a["divisions"] = json!(all_d);
         } else if mine.len() != a["divisions"].as_array().unwrap().len() {
             let gone = a["divisions"].as_array().unwrap().len() - mine.len();
-            let st = a["states"].as_object().unwrap().iter().max_by_key(|(_, v)| v.as_u64().unwrap()).unwrap().0.clone();
+            let st = a["states"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .max_by_key(|(_, v)| v.as_u64().unwrap())
+                .unwrap()
+                .0
+                .clone();
             a["states"][&st] = json!(a["states"][&st].as_u64().unwrap() - gone as u64);
             a["division_count"] = json!(mine.len());
             a["divisions"] = json!(mine);
@@ -2161,11 +3845,25 @@ fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
     }
     seen["reads"].as_array_mut().unwrap().insert(1, read);
     let (_, _, all2, _) = run_war_bed(&seen);
-    let later: Vec<&(i64, super::core_draft::Order)> = all2.iter().filter(|(h, o)| *h >= lead0 + 48 && *h < war_hour && o.tool == "hoi4_army_detach" && o.args["into"] == "Army 1").collect();
-    assert!(later.is_empty(), "a transfer seen done is never sent again: {later:?}");
+    let later: Vec<&(i64, super::core_draft::Order)> = all2
+        .iter()
+        .filter(|(h, o)| {
+            *h >= lead0 + 48
+                && *h < war_hour
+                && o.tool == "hoi4_army_detach"
+                && o.args["into"] == "Army 1"
+        })
+        .collect();
+    assert!(
+        later.is_empty(),
+        "a transfer seen done is never sent again: {later:?}"
+    );
     // short: a general's limit of 4
     let mut short = bed.clone();
-    for a in short["reads"][0]["armies"]["armies"].as_array_mut().unwrap() {
+    for a in short["reads"][0]["armies"]["armies"]
+        .as_array_mut()
+        .unwrap()
+    {
         if a["army"] == "Army 1" {
             a["division_limit"] = json!(4);
         }
@@ -2174,22 +3872,36 @@ fn a_stretch_holder_is_sized_in_the_lead_and_never_sent_a_transfer_twice() {
     let s3 = rec3.iter().find(|r| r["kind"] == "stretch_sized").unwrap();
     eprintln!("[short] {s3}");
     assert_eq!(s3["short"].as_u64().unwrap(), need - 4);
-    assert_eq!(s3["front_states"], json!([5, 763]), "short, the front still covers every state of the stretch");
+    assert_eq!(
+        s3["front_states"],
+        json!([5, 763]),
+        "short, the front still covers every state of the stretch"
+    );
     assert_eq!(s3["left"], json!([]), "no state is left unlined");
-    assert!(all3.iter().any(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == "Army 1" && o.args["own_states"] == json!([5, 763])));
+    assert!(all3.iter().any(|(_, o)| o.tool == "hoi4_army_front"
+        && o.args["army"] == "Army 1"
+        && o.args["own_states"] == json!([5, 763])));
     // a live bed: the holder stood on a one-province front over one state of the stretch for 20
     // days; a front over part of the stretch is drawn again over all of it
     let mut part = bed.clone();
     for r in part["reads"].as_array_mut().unwrap() {
         for a in r["armies"]["armies"].as_array_mut().unwrap() {
             if a["army"] == "Army 1" {
-                a["plan"] = json!([{"id": 3, "kind": "front", "line": {"states": [763], "ids": [3384]}}]);
+                a["plan"] =
+                    json!([{"id": 3, "kind": "front", "line": {"states": [763], "ids": [3384]}}]);
             }
         }
     }
     let (_, _, all4, _) = run_war_bed(&part);
-    let fronts: Vec<&Value> = all4.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == "Army 1").map(|(_, o)| &o.args["own_states"]).collect();
-    assert!(!fronts.is_empty() && fronts.iter().all(|s| **s == json!([5, 763])), "the partial front is redrawn over the whole stretch: {fronts:?}");
+    let fronts: Vec<&Value> = all4
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"] == "Army 1")
+        .map(|(_, o)| &o.args["own_states"])
+        .collect();
+    assert!(
+        !fronts.is_empty() && fronts.iter().all(|s| **s == json!([5, 763])),
+        "the partial front is redrawn over the whole stretch: {fronts:?}"
+    );
 }
 
 /// THE ATTRIBUTION ROWS AND THE DIAGNOSTIC PLAIN WAR PATH, on both recorded war beds' full read
@@ -2206,32 +3918,72 @@ fn every_rule_acting_at_war_is_counted_and_the_diagnostic_sends_only_the_group_p
     for (i, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
         let war_hour = bed["reads"][1]["hour"].as_i64().unwrap();
         let (blocked, passed, all, records) = run_war_bed(bed);
-        assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
-        let rows: Vec<&Value> = records.iter().filter(|r| r["kind"] == "orders_by_rule").collect();
+        assert!(
+            blocked.is_empty() && passed.is_empty(),
+            "{blocked:?} {passed:?}"
+        );
+        let rows: Vec<&Value> = records
+            .iter()
+            .filter(|r| r["kind"] == "orders_by_rule")
+            .collect();
         assert!(!rows.is_empty(), "a row a game day at war");
         let mut by: BTreeMap<String, (u64, u64)> = BTreeMap::new();
         for r in &rows {
             for x in r["rules"].as_array().unwrap() {
-                let e = by.entry(x["rule"].as_str().unwrap().to_string()).or_default();
+                let e = by
+                    .entry(x["rule"].as_str().unwrap().to_string())
+                    .or_default();
                 e.0 += x["orders"].as_u64().unwrap();
                 e.1 += x["war_path"].as_u64().unwrap();
             }
         }
         let at_war: usize = all.iter().filter(|(h, _)| *h >= war_hour).count();
-        assert_eq!(by.values().map(|v| v.0).sum::<u64>() as usize, at_war - all.iter().filter(|(h, _)| *h >= war_hour && rows.last().is_some_and(|r| *h > r["hour"].as_i64().unwrap())).count(), "the rows count every order at war (a row counts its own hour's orders)");
+        assert_eq!(
+            by.values().map(|v| v.0).sum::<u64>() as usize,
+            at_war
+                - all
+                    .iter()
+                    .filter(|(h, _)| *h >= war_hour
+                        && rows
+                            .last()
+                            .is_some_and(|r| *h > r["hour"].as_i64().unwrap()))
+                    .count(),
+            "the rows count every order at war (a row counts its own hour's orders)"
+        );
         eprintln!("[attribution bed {i}] full lane, orders at war by rule (all, war path): {by:?}");
         // the diagnostic
         let mut plain = bed.clone();
         plain["plan"]["units"]["diagnostic_group_only"] = json!(true);
         let (blocked, passed, all, records) = run_war_bed(&plain);
-        assert!(blocked.is_empty() && passed.is_empty(), "{blocked:?} {passed:?}");
-        let after: Vec<&super::core_draft::Order> = all.iter().filter(|(h, _)| *h > war_hour).map(|(_, o)| o).collect();
+        assert!(
+            blocked.is_empty() && passed.is_empty(),
+            "{blocked:?} {passed:?}"
+        );
+        let after: Vec<&super::core_draft::Order> = all
+            .iter()
+            .filter(|(h, _)| *h > war_hour)
+            .map(|(_, o)| o)
+            .collect();
         let kinds: BTreeSet<String> = after.iter().map(|o| super::lane::rule_of(o)).collect();
-        eprintln!("[plain bed {i}] orders after the war's first hour: {} of kinds {kinds:?}", after.len());
-        assert!(after.iter().all(|o| ["hoi4_army_front", "hoi4_army_offensive", "hoi4_army_plan", "hoi4_army_group_create"].contains(&o.tool.as_str())), "{kinds:?}");
+        eprintln!(
+            "[plain bed {i}] orders after the war's first hour: {} of kinds {kinds:?}",
+            after.len()
+        );
+        assert!(
+            after.iter().all(|o| [
+                "hoi4_army_front",
+                "hoi4_army_offensive",
+                "hoi4_army_plan",
+                "hoi4_army_group_create"
+            ]
+            .contains(&o.tool.as_str())),
+            "{kinds:?}"
+        );
         let mut silenced: BTreeMap<String, u64> = BTreeMap::new();
         for r in records.iter().filter(|r| r["kind"] == "silenced") {
-            let e = silenced.entry(r["rule"].as_str().unwrap().to_string()).or_default();
+            let e = silenced
+                .entry(r["rule"].as_str().unwrap().to_string())
+                .or_default();
             *e = (*e).max(r["wanted"].as_u64().unwrap());
         }
         eprintln!("[plain bed {i}] silenced rules (orders each wanted): {silenced:?}");
@@ -2251,18 +4003,44 @@ fn one_structure_set_an_hour_and_one_stop_row_a_day_on_two_beds() {
         let mut by_hour: BTreeMap<i64, Vec<String>> = BTreeMap::new();
         for (h, o) in &run.sent {
             let armies: Vec<String> = match o.tool.as_str() {
-                "hoi4_army_merge" => vec![o.args["source"].as_str().unwrap().into(), o.args["target"].as_str().unwrap().into()],
-                "hoi4_army_group_create" => o.args["armies"].as_array().unwrap().iter().filter_map(|a| a.as_str().map(String::from)).chain(o.args["group"].as_str().map(String::from)).collect(),
-                "hoi4_army_detach" if o.cause.contains("stretch") || !o.args["into"].is_null() && o.objects.is_empty() => vec![o.args["army"].as_str().unwrap().into(), o.args["into"].as_str().unwrap().into()],
+                "hoi4_army_merge" => vec![
+                    o.args["source"].as_str().unwrap().into(),
+                    o.args["target"].as_str().unwrap().into(),
+                ],
+                "hoi4_army_group_create" => o.args["armies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|a| a.as_str().map(String::from))
+                    .chain(o.args["group"].as_str().map(String::from))
+                    .collect(),
+                "hoi4_army_detach"
+                    if o.cause.contains("stretch")
+                        || !o.args["into"].is_null() && o.objects.is_empty() =>
+                {
+                    vec![
+                        o.args["army"].as_str().unwrap().into(),
+                        o.args["into"].as_str().unwrap().into(),
+                    ]
+                }
                 _ => continue,
             };
             let seen = by_hour.entry(*h).or_default();
-            assert!(armies.iter().all(|a| !seen.contains(a)), "hour {h}: {armies:?} after {seen:?}");
+            assert!(
+                armies.iter().all(|a| !seen.contains(a)),
+                "hour {h}: {armies:?} after {seen:?}"
+            );
             seen.extend(armies);
         }
         let mut stops: BTreeMap<(String, String, i64), u32> = BTreeMap::new();
         for r in run.records.iter().filter(|r| r["kind"] == "operation_stop") {
-            *stops.entry((r["army"].to_string(), r["reason"].to_string(), r["hour"].as_i64().unwrap().div_euclid(24))).or_default() += 1;
+            *stops
+                .entry((
+                    r["army"].to_string(),
+                    r["reason"].to_string(),
+                    r["hour"].as_i64().unwrap().div_euclid(24),
+                ))
+                .or_default() += 1;
         }
         assert!(stops.values().all(|n| *n == 1), "{stops:?}");
     }
@@ -2277,10 +4055,24 @@ fn one_structure_set_an_hour_and_one_stop_row_a_day_on_two_beds() {
 #[test]
 fn a_front_whose_receipt_was_lost_is_judged_by_the_read_not_re_sent_blind() {
     use crate::exec_rules::{never_reached_game, unknown_if_reached};
-    for c in ["input_busy", "events_open", "ui_blocked", "journal_busy", "never_ran:inproc_route_unavailable"] {
+    for c in [
+        "input_busy",
+        "events_open",
+        "ui_blocked",
+        "journal_busy",
+        "never_ran:inproc_route_unavailable",
+    ] {
         assert!(never_reached_game(c) && !unknown_if_reached(c), "{c}");
     }
-    for c in ["timeout", "transport_timeout", "wall_timeout", "no_receipt", "input_readback_failed", "never_ran", "never_ran:run_call_ended"] {
+    for c in [
+        "timeout",
+        "transport_timeout",
+        "wall_timeout",
+        "no_receipt",
+        "input_readback_failed",
+        "never_ran",
+        "never_ran:run_call_ended",
+    ] {
         assert!(unknown_if_reached(c) && !never_reached_game(c), "{c}");
     }
     assert!(!never_reached_game("action_not_applied") && !unknown_if_reached("action_not_applied"));
@@ -2289,7 +4081,12 @@ fn a_front_whose_receipt_was_lost_is_judged_by_the_read_not_re_sent_blind() {
         let mut lost: Vec<(i64, String)> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let run = run_war_bed_gated(bed, &mut |h, o| {
-            if o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group")) && seen.insert(o.args["army"].as_str().unwrap().to_string()) {
+            if o.tool == "hoi4_army_front"
+                && o.args["army"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("Army Group"))
+                && seen.insert(o.args["army"].as_str().unwrap().to_string())
+            {
                 lost.push((h, o.args["army"].as_str().unwrap().to_string()));
                 return Some("no_receipt".into());
             }
@@ -2298,18 +4095,41 @@ fn a_front_whose_receipt_was_lost_is_judged_by_the_read_not_re_sent_blind() {
         assert!(!lost.is_empty());
         let reads = bed["reads"].as_array().unwrap();
         for (h, g) in &lost {
-            let again = run.sent.iter().find(|(t, o)| t > h && o.tool == "hoi4_army_front" && o.args["army"] == g.as_str()).map(|(t, _)| *t);
+            let again = run
+                .sent
+                .iter()
+                .find(|(t, o)| t > h && o.tool == "hoi4_army_front" && o.args["army"] == g.as_str())
+                .map(|(t, _)| *t);
             eprintln!("[lost bed {i}] {g} receipt lost at {h}, sent again at {again:?}");
             if let Some(t) = again {
                 assert!(t - h >= 24, "bed {i}: re-sent blind after {} h", t - h);
                 // the read at that hour lacks the group's front
-                let read = reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= t).unwrap();
-                let shows = read["armies"]["army_groups"].as_array().into_iter().flatten()
-                    .any(|x| x["army_group"] == g.as_str() && x["plan"].as_array().is_some_and(|p| p.iter().any(|o| o["kind"] == "front" || o["type"] == "front")));
+                let read = reads
+                    .iter()
+                    .rev()
+                    .find(|r| r["hour"].as_i64().unwrap() <= t)
+                    .unwrap();
+                let shows = read["armies"]["army_groups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| {
+                        x["army_group"] == g.as_str()
+                            && x["plan"].as_array().is_some_and(|p| {
+                                p.iter()
+                                    .any(|o| o["kind"] == "front" || o["type"] == "front")
+                            })
+                    });
                 assert!(!shows, "bed {i}: re-sent while the read shows the front");
             }
         }
-        assert!(run.gate.iter().all(|(_, _, why)| !why.contains("no_receipt")), "{:?}", run.gate);
+        assert!(
+            run.gate
+                .iter()
+                .all(|(_, _, why)| !why.contains("no_receipt")),
+            "{:?}",
+            run.gate
+        );
     }
 }
 
@@ -2321,34 +4141,78 @@ fn a_front_whose_receipt_was_lost_is_judged_by_the_read_not_re_sent_blind() {
 /// offensive goes to an army group of ours (prepared before the declaration).
 #[test]
 fn the_target_of_an_operation_prepared_in_peace_is_read() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
     let bed = &f["beds"][0];
     assert_eq!(bed["reads_on_ask"].as_bool(), Some(true));
-    assert!(bed["wars"].as_array().unwrap().iter().all(|w| w["wars"]["enemies"].as_array().is_none_or(|e| e.is_empty())), "the bed is at peace");
+    assert!(
+        bed["wars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["wars"]["enemies"].as_array().is_none_or(|e| e.is_empty())),
+        "the bed is at peace"
+    );
     let run = run_war_bed_gated(bed, &mut |_, _| None);
-    let faults = run.records.iter().filter(|r| r["fault"] == "group_without_objective").count();
+    let faults = run
+        .records
+        .iter()
+        .filter(|r| r["fault"] == "group_without_objective")
+        .count();
     assert_eq!(faults, 0, "group_without_objective rows: {faults}");
     let groups: BTreeSet<String> = bed["reads"]
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|r| r["armies"]["armies"].as_array().cloned().unwrap_or_default())
+        .flat_map(|r| {
+            r["armies"]["armies"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
         .filter_map(|a| a["army_group"].as_str().map(str::to_string))
-        .chain(run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_group_create").filter_map(|(_, o)| o.args["name"].as_str().map(str::to_string)))
+        .chain(
+            run.sent
+                .iter()
+                .filter(|(_, o)| o.tool == "hoi4_army_group_create")
+                .filter_map(|(_, o)| o.args["name"].as_str().map(str::to_string)),
+        )
         .collect();
-    let offensive = run.sent.iter().find(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| groups.contains(a)));
-    assert!(offensive.is_some(), "no offensive to a group of {groups:?}; offensives {:?}", run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive").map(|(_, o)| o.args.to_string()).take(5).collect::<Vec<_>>());
+    let offensive = run.sent.iter().find(|(_, o)| {
+        o.tool == "hoi4_army_offensive"
+            && o.args["army"].as_str().is_some_and(|a| groups.contains(a))
+    });
+    assert!(
+        offensive.is_some(),
+        "no offensive to a group of {groups:?}; offensives {:?}",
+        run.sent
+            .iter()
+            .filter(|(_, o)| o.tool == "hoi4_army_offensive")
+            .map(|(_, o)| o.args.to_string())
+            .take(5)
+            .collect::<Vec<_>>()
+    );
 }
 
 /// Each division's state in an armies read (as `read_picture` places them) and its army.
 fn division_places(armies: &Value) -> std::collections::BTreeMap<String, (u64, String)> {
     let mut out = std::collections::BTreeMap::new();
     for a in armies["armies"].as_array().into_iter().flatten() {
-        let mut ids = a["divisions"].as_array().cloned().unwrap_or_default().into_iter();
+        let mut ids = a["divisions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter();
         for (st, n) in a["states"].as_object().into_iter().flatten() {
             for _ in 0..n.as_u64().unwrap_or(0) {
                 if let Some(id) = ids.next().and_then(|x| x.as_str().map(str::to_string)) {
-                    out.insert(id, (st.parse::<u64>().unwrap_or(0), a["army"].as_str().unwrap_or("").to_string()));
+                    out.insert(
+                        id,
+                        (
+                            st.parse::<u64>().unwrap_or(0),
+                            a["army"].as_str().unwrap_or("").to_string(),
+                        ),
+                    );
                 }
             }
         }
@@ -2369,22 +4233,40 @@ fn division_places(armies: &Value) -> std::collections::BTreeMap<String, (u64, S
 /// was detached out of it.
 #[test]
 fn an_operation_never_uncovers_another_border() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
     let bed = &f["beds"][0];
-    let target = super::ops::declared_enemies(&bed["plan"]).first().cloned().unwrap();
+    let target = super::ops::declared_enemies(&bed["plan"])
+        .first()
+        .cloned()
+        .unwrap();
     let reads = bed["reads"].as_array().unwrap();
     let run = run_war_bed_gated(bed, &mut |_, _| None);
-    let at = |h: i64| reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
+    let at = |h: i64| {
+        reads
+            .iter()
+            .rev()
+            .find(|r| r["hour"].as_i64().unwrap() <= h)
+            .unwrap()
+    };
     // the read's sides: own states on the target's border; own states covering another armed
     // neighbour (and not on the target's border)
     let sides = |r: &Value| -> (BTreeSet<u64>, BTreeSet<u64>) {
         let wars = &bed["wars"][r["wars"].as_u64().unwrap() as usize];
         let (mut att, mut cov) = (BTreeSet::new(), BTreeSet::new());
         for b in wars["borders"].as_array().into_iter().flatten() {
-            let own = b["own_border_states"].as_array().into_iter().flatten().filter_map(Value::as_u64);
+            let own = b["own_border_states"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64);
             if b["neighbour_tag"] == target.as_str() {
                 att.extend(own);
-            } else if b["neighbour_divisions_in_border_states"].as_f64().unwrap_or(0.0) > 0.0 {
+            } else if b["neighbour_divisions_in_border_states"]
+                .as_f64()
+                .unwrap_or(0.0)
+                > 0.0
+            {
                 cov.extend(own);
             }
         }
@@ -2394,9 +4276,21 @@ fn an_operation_never_uncovers_another_border() {
     let majority = |r: &Value, army: &str| -> &'static str {
         let (att, cov) = sides(r);
         let places = division_places(&r["armies"]);
-        let a = places.values().filter(|(s, x)| x == army && att.contains(s)).count();
-        let c = places.values().filter(|(s, x)| x == army && cov.contains(s)).count();
-        if a == 0 && c == 0 { "interior" } else if a > c { "attack" } else { "cover" }
+        let a = places
+            .values()
+            .filter(|(s, x)| x == army && att.contains(s))
+            .count();
+        let c = places
+            .values()
+            .filter(|(s, x)| x == army && cov.contains(s))
+            .count();
+        if a == 0 && c == 0 {
+            "interior"
+        } else if a > c {
+            "attack"
+        } else {
+            "cover"
+        }
     };
     // (a) per read: divisions moved out of each cover state into armies of the attack
     // (an order sent again while the read still shows it not applied, as the bed's read stands
@@ -2405,18 +4299,33 @@ fn an_operation_never_uncovers_another_border() {
     let mut seen: BTreeSet<(i64, String)> = BTreeSet::new();
     for (h, o) in &run.sent {
         let r = at(*h);
-        if !seen.insert((r["hour"].as_i64().unwrap(), format!("{} {}", o.tool, o.args))) {
+        if !seen.insert((
+            r["hour"].as_i64().unwrap(),
+            format!("{} {}", o.tool, o.args),
+        )) {
             continue;
         }
         let (_, cov) = sides(r);
         let places = division_places(&r["armies"]);
-        let into = o.args["into"].as_str().or(o.args["target"].as_str()).unwrap_or("");
+        let into = o.args["into"]
+            .as_str()
+            .or(o.args["target"].as_str())
+            .unwrap_or("");
         if into.is_empty() || majority(r, into) != "attack" {
             continue;
         }
         let ids: Vec<String> = match o.tool.as_str() {
-            "hoi4_army_detach" => o.args["divisions"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect(),
-            "hoi4_army_merge" => places.iter().filter(|(_, (_, a))| o.args["source"] == a.as_str()).map(|(d, _)| d.clone()).collect(),
+            "hoi4_army_detach" => o.args["divisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d.as_str().map(str::to_string))
+                .collect(),
+            "hoi4_army_merge" => places
+                .iter()
+                .filter(|(_, (_, a))| o.args["source"] == a.as_str())
+                .map(|(d, _)| d.clone())
+                .collect(),
             _ => continue,
         };
         for d in ids {
@@ -2427,37 +4336,97 @@ fn an_operation_never_uncovers_another_border() {
     }
     for ((rh, s), n) in &moved {
         let r = at(*rh);
-        let there = division_places(&r["armies"]).values().filter(|(x, _)| x == s).count();
+        let there = division_places(&r["armies"])
+            .values()
+            .filter(|(x, _)| x == s)
+            .count();
         eprintln!("[cover] read {rh}: {n} of {there} moved out of cover state {s} to the attack");
-        assert!(*n < there, "read {rh}: every division of cover state {s} moved to the attack");
+        assert!(
+            *n < there,
+            "read {rh}: every division of cover state {s} moved to the attack"
+        );
     }
     // (b) groups of one side
-    for (h, o) in run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_group_create") {
+    for (h, o) in run
+        .sent
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_group_create")
+    {
         let r = at(*h);
-        let kinds: BTreeSet<&str> = o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).map(|a| majority(r, a)).collect();
-        assert!(!(kinds.contains("attack") && kinds.contains("cover")), "hour {h}: a group of both sides {}", o.args);
+        let kinds: BTreeSet<&str> = o.args["armies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str())
+            .map(|a| majority(r, a))
+            .collect();
+        assert!(
+            !(kinds.contains("attack") && kinds.contains("cover")),
+            "hour {h}: a group of both sides {}",
+            o.args
+        );
     }
     // (c) the operation's armies
     for rec in run.records.iter().filter(|x| x["kind"] == "operation") {
         let r = at(rec["hour"].as_i64().unwrap());
-        for a in rec["value"]["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str()) {
-            assert_ne!(majority(r, a), "cover", "{a} covers another border and was taken into {}", rec["operation"]);
+        for a in rec["value"]["armies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str())
+        {
+            assert_ne!(
+                majority(r, a),
+                "cover",
+                "{a} covers another border and was taken into {}",
+                rec["operation"]
+            );
         }
     }
     // (d) cover detached before the group's front
     let mut fronts = 0;
-    for (h, o) in run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))) {
+    for (h, o) in run.sent.iter().filter(|(_, o)| {
+        o.tool == "hoi4_army_front"
+            && o.args["army"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("Army Group"))
+    }) {
         fronts += 1;
         let r = at(*h);
         let (_, cov) = sides(r);
         let places = division_places(&r["armies"]);
-        let members: Vec<&str> = r["armies"]["armies"].as_array().into_iter().flatten().filter(|a| a["army_group"] == o.args["army"]).filter_map(|a| a["army"].as_str()).collect();
+        let members: Vec<&str> = r["armies"]["armies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["army_group"] == o.args["army"])
+            .filter_map(|a| a["army"].as_str())
+            .collect();
         for m in members {
-            let cover: BTreeSet<&String> = places.iter().filter(|(_, (s, a))| a == m && cov.contains(s)).map(|(d, _)| d).collect();
-            let out: BTreeSet<String> = run.sent.iter().filter(|(t, x)| t <= h && x.tool == "hoi4_army_detach" && x.args["army"] == m && x.args["into"].is_null())
-                .flat_map(|(_, x)| x.args["divisions"].as_array().cloned().unwrap_or_default()).filter_map(|d| d.as_str().map(str::to_string)).collect();
+            let cover: BTreeSet<&String> = places
+                .iter()
+                .filter(|(_, (s, a))| a == m && cov.contains(s))
+                .map(|(d, _)| d)
+                .collect();
+            let out: BTreeSet<String> = run
+                .sent
+                .iter()
+                .filter(|(t, x)| {
+                    t <= h
+                        && x.tool == "hoi4_army_detach"
+                        && x.args["army"] == m
+                        && x.args["into"].is_null()
+                })
+                .flat_map(|(_, x)| x.args["divisions"].as_array().cloned().unwrap_or_default())
+                .filter_map(|d| d.as_str().map(str::to_string))
+                .collect();
             let left: Vec<&&String> = cover.iter().filter(|d| !out.contains(d.as_str())).collect();
-            assert!(left.is_empty(), "hour {h}: {} front sent with {} cover divisions of {m} still in it", o.args["army"], left.len());
+            assert!(
+                left.is_empty(),
+                "hour {h}: {} front sent with {} cover divisions of {m} still in it",
+                o.args["army"],
+                left.len()
+            );
         }
     }
     eprintln!("[cover] group fronts {fronts}; orders {}", run.sent.len());
@@ -2470,7 +4439,8 @@ fn an_operation_never_uncovers_another_border() {
 /// hour, when the ledger forgot each group row the next hour as naming an unknown army "A+B").
 #[test]
 fn a_group_create_not_yet_seen_is_pending_never_sent_again() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/prepared_war_armed_neighbours.json")).unwrap();
     let bed = &f["beds"][0];
     let t0 = bed["reads"][0]["hour"].as_i64().unwrap();
     let run = run_war_bed_gated(bed, &mut |_, _| None);
@@ -2478,9 +4448,24 @@ fn a_group_create_not_yet_seen_is_pending_never_sent_again() {
         .sent
         .iter()
         .filter(|(_, o)| o.tool == "hoi4_army_group_create" && o.args["group"].is_null())
-        .map(|(h, o)| (h - t0, o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect(), o.args.clone()))
+        .map(|(h, o)| {
+            (
+                h - t0,
+                o.args["armies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a.as_str().map(str::to_string))
+                    .collect(),
+                o.args.clone(),
+            )
+        })
         .collect();
-    eprintln!("[groups] {} creates at hours {:?}", creates.len(), creates.iter().map(|c| c.0).take(20).collect::<Vec<_>>());
+    eprintln!(
+        "[groups] {} creates at hours {:?}",
+        creates.len(),
+        creates.iter().map(|c| c.0).take(20).collect::<Vec<_>>()
+    );
     for (i, (h, a, args)) in creates.iter().enumerate() {
         for (h2, b, args2) in &creates[..i] {
             // (a create the read still does not show a game day later is judged not applied and
@@ -2488,7 +4473,10 @@ fn a_group_create_not_yet_seen_is_pending_never_sent_again() {
             assert!(a.is_disjoint(b) || h - h2 >= 24, "hour {h}: create {args} names an army of the create at hour {h2}, still pending: {args2}");
         }
     }
-    assert!(!creates.is_empty(), "the prepared operation's group is created");
+    assert!(
+        !creates.is_empty(),
+        "the prepared operation's group is created"
+    );
 }
 
 /// EVERY GROUP ON THE ENEMY'S BORDER EXECUTES ITS OFFENSIVE: a declared war's first 12 game days
@@ -2499,7 +4487,8 @@ fn a_group_create_not_yet_seen_is_pending_never_sent_again() {
 /// adjoin (no own state on two groups' fronts drawn in one pass).
 #[test]
 fn every_group_on_the_enemy_s_border_executes_its_offensive() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_three_groups_one_enemy.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/war_three_groups_one_enemy.json")).unwrap();
     let bed = &f["beds"][0];
     let run = run_war_bed_gated(bed, &mut |_, _| None);
     let reads = bed["reads"].as_array().unwrap();
@@ -2514,30 +4503,68 @@ fn every_group_on_the_enemy_s_border_executes_its_offensive() {
         first_war.get_or_insert(h);
         for g in r["armies"]["army_groups"].as_array().unwrap() {
             let name = g["army_group"].as_str().unwrap().to_string();
-            let roots: Vec<&Value> = g["plan"].as_array().map(|p| p.iter().filter(|o| o["kind"] == "front").collect()).unwrap_or_default();
-            let off_idle = roots.iter().any(|o| o["offensives"].as_array().is_some_and(|x| !x.is_empty()) && o["executing"] != true);
+            let roots: Vec<&Value> = g["plan"]
+                .as_array()
+                .map(|p| p.iter().filter(|o| o["kind"] == "front").collect())
+                .unwrap_or_default();
+            let off_idle = roots.iter().any(|o| {
+                o["offensives"].as_array().is_some_and(|x| !x.is_empty()) && o["executing"] != true
+            });
             if !off_idle {
                 continue;
             }
-            let ex = run.sent.iter().find(|(t, o)| *t >= h && o.tool == "hoi4_army_plan" && o.args["army"] == name.as_str() && o.args["execute"] == true).map(|(t, _)| *t);
+            let ex = run
+                .sent
+                .iter()
+                .find(|(t, o)| {
+                    *t >= h
+                        && o.tool == "hoi4_army_plan"
+                        && o.args["army"] == name.as_str()
+                        && o.args["execute"] == true
+                })
+                .map(|(t, _)| *t);
             let wait = ex.map_or(i64::MAX, |t| t - h);
             idle.push((h, name, wait));
         }
     }
     eprintln!("first war read {first_war:?}; groups with an idle offensive and the hours to their execute: {idle:?}");
-    assert!(!idle.is_empty(), "the bed shows a group whose offensive does not execute");
+    assert!(
+        !idle.is_empty(),
+        "the bed shows a group whose offensive does not execute"
+    );
     for (h, g, wait) in &idle {
         assert!(*wait <= super::lines::EXECUTE_SETTLE, "{g} read at hour {h} with an offensive that does not execute: its execute came {wait} hours later");
     }
     // the group fronts drawn in one pass adjoin: no own state on two of them
-    let fronts: Vec<(i64, String, BTreeSet<u64>)> = run.sent.iter()
-        .filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group")))
-        .map(|(h, o)| (*h, o.args["army"].as_str().unwrap().to_string(), o.args["own_states"].as_array().unwrap().iter().filter_map(|s| s.as_u64()).collect()))
+    let fronts: Vec<(i64, String, BTreeSet<u64>)> = run
+        .sent
+        .iter()
+        .filter(|(_, o)| {
+            o.tool == "hoi4_army_front"
+                && o.args["army"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("Army Group"))
+        })
+        .map(|(h, o)| {
+            (
+                *h,
+                o.args["army"].as_str().unwrap().to_string(),
+                o.args["own_states"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|s| s.as_u64())
+                    .collect(),
+            )
+        })
         .collect();
     eprintln!("group fronts: {fronts:?}");
     for (i, (h, g, s)) in fronts.iter().enumerate() {
         for (h2, g2, s2) in &fronts[i + 1..] {
-            assert!(g == g2 || h != h2 || s.is_disjoint(s2), "{g} and {g2} at hour {h} draw fronts over the same own states: {s:?} / {s2:?}");
+            assert!(
+                g == g2 || h != h2 || s.is_disjoint(s2),
+                "{g} and {g2} at hour {h} draw fronts over the same own states: {s:?} / {s2:?}"
+            );
         }
     }
 }
@@ -2548,44 +4575,135 @@ fn every_group_on_the_enemy_s_border_executes_its_offensive() {
 /// answered within a game day by a new group offensive, first the nearest line (one facing state:
 /// a group's offensive takes one objective), and the stalled offensive is removed only after the new one is applied; the next
 /// re-plan is judged on a day after the last one was complete.
+/// The ids of the group arrows a bed's reads show holding divisions.
+fn reads_manned_arrows(bed: &Value) -> BTreeSet<i64> {
+    bed["reads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| {
+            r["armies"]["army_groups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .flat_map(|g| g["plan"].as_array().cloned().unwrap_or_default())
+        .flat_map(|o| o["offensives"].as_array().cloned().unwrap_or_default())
+        .filter(|a| a["divisions"].as_u64().unwrap_or(0) > 0)
+        .filter_map(|a| a["id"].as_i64())
+        .collect()
+}
+
 #[test]
 fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_stalled_far_objective.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/war_stalled_far_objective.json")).unwrap();
     let bed = &f["beds"][0];
     let run = run_war_bed_gated(bed, &mut |_, _| None);
-    let stalls: Vec<(i64, String)> = run.records.iter().filter(|r| r["fault"] == "attack_stalled")
-        .map(|r| (r["hour"].as_i64().unwrap(), r["group"].as_str().unwrap_or("").to_string())).collect();
-    let offs: Vec<(i64, Value)> = run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive").map(|(h, o)| (*h, o.args.clone())).collect();
-    let dels: Vec<(i64, Value)> = run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_plan" && o.args.get("delete_order").is_some()).map(|(h, o)| (*h, o.args.clone())).collect();
-    let done: Vec<i64> = run.records.iter().filter(|r| r["kind"] == "replan_done").filter_map(|r| r["hour"].as_i64()).collect();
+    let stalls: Vec<(i64, String)> = run
+        .records
+        .iter()
+        .filter(|r| r["fault"] == "attack_stalled")
+        .map(|r| {
+            (
+                r["hour"].as_i64().unwrap(),
+                r["group"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    let offs: Vec<(i64, Value)> = run
+        .sent
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_offensive")
+        .map(|(h, o)| (*h, o.args.clone()))
+        .collect();
+    let dels: Vec<(i64, Value)> = run
+        .sent
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_plan" && o.args.get("delete_order").is_some())
+        .map(|(h, o)| (*h, o.args.clone()))
+        .collect();
+    let done: Vec<i64> = run
+        .records
+        .iter()
+        .filter(|r| r["kind"] == "replan_done")
+        .filter_map(|r| r["hour"].as_i64())
+        .collect();
     eprintln!("stalls {stalls:?}");
-    eprintln!("offensives {:?}", offs.iter().map(|(h, a)| format!("{h} {a}")).collect::<Vec<_>>());
+    eprintln!(
+        "offensives {:?}",
+        offs.iter()
+            .map(|(h, a)| format!("{h} {a}"))
+            .collect::<Vec<_>>()
+    );
     eprintln!("removals {dels:?}; re-plans complete {done:?}");
     assert!(!stalls.is_empty(), "the bed's attack stalls");
     let (h0, g) = &stalls[0];
-    let first = offs.iter().find(|(h, a)| h >= h0 && a["army"] == g.as_str()).expect("a re-planned offensive");
-    assert!(first.0 - h0 < 24, "the re-plan goes within a game day: stall {h0}, offensive {}", first.0);
+    let first = offs
+        .iter()
+        .find(|(h, a)| h >= h0 && a["army"] == g.as_str())
+        .expect("a re-planned offensive");
+    assert!(
+        first.0 - h0 < 24,
+        "the re-plan goes within a game day: stall {h0}, offensive {}",
+        first.0
+    );
     // a group's offensive carries ONE objective (five live wars: the broad line's states list was
     // refused army_group_not_army and every later copy refused by the unchanged cause)
-    assert!(first.1.get("states").is_none() && first.1["state_id"].is_u64(), "the first re-plan is one objective: {}", first.1);
-    for (h, a) in offs.iter().filter(|(_, a)| a["army"].as_str().is_some_and(|x| x.starts_with("Army Group"))) {
-        assert!(a.get("states").is_none(), "a group offensive with a states list at {h}: {a}");
+    assert!(
+        first.1.get("states").is_none() && first.1["state_id"].is_u64(),
+        "the first re-plan is one objective: {}",
+        first.1
+    );
+    for (h, a) in offs.iter().filter(|(_, a)| {
+        a["army"]
+            .as_str()
+            .is_some_and(|x| x.starts_with("Army Group"))
+    }) {
+        assert!(
+            a.get("states").is_none(),
+            "a group offensive with a states list at {h}: {a}"
+        );
     }
-    // break before make (a live bed: a new arrow beside the stalled one holding the front's
-    // divisions was made empty 55 times): the stalled offensive goes first
-    let del = dels.iter().find(|(h, _)| h >= h0).expect("the stalled offensive is removed");
-    assert!(del.0 <= first.0, "removed before the new one: {} vs {}", del.0, first.0);
+    // A MANNED STALLED ARROW STAYS UNTIL ITS SUCCESSOR STANDS (a live Poland bed: removed first,
+    // every re-plan left the group without an attacking arrow, 6 provinces taken against 25): the
+    // bed's reads never show the new arrow, so the stalled one is never removed and each re-plan
+    // ends with the attack as it stands
+    let manned: BTreeSet<i64> = reads_manned_arrows(bed);
+    assert!(
+        !dels.iter().any(|(_, a)| a["delete_order"]
+            .as_i64()
+            .is_some_and(|id| manned.contains(&id))),
+        "a manned arrow was removed while no successor stood: {dels:?}"
+    );
+    assert!(
+        run.records
+            .iter()
+            .any(|r| r["kind"] == "replan_done" && r["hour"].as_i64().is_some_and(|h| h > first.0)),
+        "the re-plan ends"
+    );
     // a stall after a complete re-plan is judged on a later day, never in the same one
     for (h, _) in stalls.iter().skip(1) {
         let last = done.iter().filter(|d| **d < *h).max().copied();
-        assert!(last.is_some_and(|d| h - d >= 24), "stall at {h} judged a game day after the last re-plan ({last:?})");
+        assert!(
+            last.is_some_and(|d| h - d >= 24),
+            "stall at {h} judged a game day after the last re-plan ({last:?})"
+        );
     }
     // a second stall, if the bed shows one, goes to the next objective (a state, not the stalled one)
     if stalls.len() >= 2 {
         let h1 = stalls[1].0;
-        let second = offs.iter().find(|(h, a)| *h >= h1 && a["army"] == g.as_str()).expect("the second re-plan");
+        let second = offs
+            .iter()
+            .find(|(h, a)| *h >= h1 && a["army"] == g.as_str())
+            .expect("the second re-plan");
         let stalled_obj = offs.first().and_then(|(_, a)| a["state_id"].as_u64());
-        assert_ne!(second.1["state_id"].as_u64(), stalled_obj, "the next objective: {}", second.1);
+        assert_ne!(
+            second.1["state_id"].as_u64(),
+            stalled_obj,
+            "the next objective: {}",
+            second.1
+        );
     }
 }
 
@@ -2597,29 +4715,76 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
 /// holding an army whose divisions stand mostly on another hostile border.
 #[test]
 fn a_group_holding_another_border_s_cover_is_split_and_never_given_the_group_front() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let f: Value = serde_json::from_str(include_str!(
+        "fixtures/war_group_holding_another_border_s_cover.json"
+    ))
+    .unwrap();
     let bed = &f["beds"][0];
     let run = run_war_bed_gated(bed, &mut |_, _| None);
     let reads = bed["reads"].as_array().unwrap();
-    let at = |h: i64| reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
+    let at = |h: i64| {
+        reads
+            .iter()
+            .rev()
+            .find(|r| r["hour"].as_i64().unwrap() <= h)
+            .unwrap()
+    };
     let world_at = |h: i64| {
         let r = at(h);
-        let p = read_picture(h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+        let p = read_picture(
+            h,
+            &r["armies"],
+            &bed["wars"][r["wars"].as_u64().unwrap() as usize],
+            Some(&bed["states"]),
+        );
         front(&p)
     };
-    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
-    let count = |tool: &str, peace: bool| run.sent.iter().filter(|(h, o)| o.tool == tool && (*h < war) == peace).count();
-    eprintln!("peace: creates {} merges {} detaches {} groups {}; war: merges {} detaches {} groups {}",
-        count("hoi4_army_create", true), count("hoi4_army_merge", true), count("hoi4_army_detach", true), count("hoi4_army_group_create", true),
-        count("hoi4_army_merge", false), count("hoi4_army_detach", false), count("hoi4_army_group_create", false));
+    let war = reads
+        .iter()
+        .find(|r| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool()
+                == Some(true)
+        })
+        .map(|r| r["hour"].as_i64().unwrap())
+        .unwrap();
+    let count = |tool: &str, peace: bool| {
+        run.sent
+            .iter()
+            .filter(|(h, o)| o.tool == tool && (*h < war) == peace)
+            .count()
+    };
+    eprintln!(
+        "peace: creates {} merges {} detaches {} groups {}; war: merges {} detaches {} groups {}",
+        count("hoi4_army_create", true),
+        count("hoi4_army_merge", true),
+        count("hoi4_army_detach", true),
+        count("hoi4_army_group_create", true),
+        count("hoi4_army_merge", false),
+        count("hoi4_army_detach", false),
+        count("hoi4_army_group_create", false)
+    );
     // the split: a group order in peace naming armies of a group the read shows mixed
     let mut split = None;
-    for (h, o) in run.sent.iter().filter(|(h, o)| *h < war && o.tool == "hoi4_army_group_create") {
+    for (h, o) in run
+        .sent
+        .iter()
+        .filter(|(h, o)| *h < war && o.tool == "hoi4_army_group_create")
+    {
         let (w, m) = world_at(*h);
         let sides = super::alloc::state_sides(&m, &BTreeSet::from(["POL".to_string()]));
         let mixed = super::alloc::mixed_groups(&w, &sides);
-        let named: Vec<&str> = o.args["armies"].as_array().unwrap().iter().filter_map(|a| a.as_str()).collect();
-        if named.iter().any(|a| w.army_index.get(*a).and_then(|i| w.armies[*i].group.as_ref()).is_some_and(|g| mixed.contains(g))) {
+        let named: Vec<&str> = o.args["armies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a.as_str())
+            .collect();
+        if named.iter().any(|a| {
+            w.army_index
+                .get(*a)
+                .and_then(|i| w.armies[*i].group.as_ref())
+                .is_some_and(|g| mixed.contains(g))
+        }) {
             split = Some((*h, o.args.clone()));
             break;
         }
@@ -2627,16 +4792,38 @@ fn a_group_holding_another_border_s_cover_is_split_and_never_given_the_group_fro
     eprintln!("war read {war}; split {split:?}");
     assert!(split.is_some(), "the mixed group is split in peace");
     // no group front on a group holding a cover
-    for (h, o) in run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))) {
+    for (h, o) in run.sent.iter().filter(|(_, o)| {
+        o.tool == "hoi4_army_front"
+            && o.args["army"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("Army Group"))
+    }) {
         let (w, m) = world_at(*h);
         let targets: BTreeSet<String> = match &o.args["against"] {
             Value::String(s) => BTreeSet::from([s.clone()]),
-            v => v.as_array().unwrap().iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            v => v
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
         };
         let sides = super::alloc::state_sides(&m, &targets);
         let g = o.args["army"].as_str().unwrap();
-        let covers: Vec<&str> = w.armies.iter().filter(|a| a.group.as_deref() == Some(g) && !a.divs.is_empty() && super::alloc::army_side(&w, a, &sides) == super::alloc::Side::Screen).map(|a| a.name.as_str()).collect();
-        assert!(covers.is_empty(), "hour {h}: group front on {g} while {covers:?} cover another border");
+        let covers: Vec<&str> = w
+            .armies
+            .iter()
+            .filter(|a| {
+                a.group.as_deref() == Some(g)
+                    && !a.divs.is_empty()
+                    && super::alloc::army_side(&w, a, &sides) == super::alloc::Side::Screen
+            })
+            .map(|a| a.name.as_str())
+            .collect();
+        assert!(
+            covers.is_empty(),
+            "hour {h}: group front on {g} while {covers:?} cover another border"
+        );
     }
 }
 
@@ -2648,32 +4835,79 @@ fn a_group_holding_another_border_s_cover_is_split_and_never_given_the_group_fro
 /// is applied, so the declaration follows the execute and the divisions move in its hour.
 #[test]
 fn the_prepared_operation_executes_before_the_declaration_and_the_declaration_waits_for_it() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let f: Value = serde_json::from_str(include_str!(
+        "fixtures/war_group_holding_another_border_s_cover.json"
+    ))
+    .unwrap();
     let bed = &f["beds"][0];
     let run = run_war_bed_gated(bed, &mut |_, _| None);
     let reads = bed["reads"].as_array().unwrap();
-    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
-    let date = crate::plan_predicate::date_hour(bed["plan"]["diplomacy"][0]["expect"].as_str().unwrap()).unwrap();
-    let ex: Vec<(i64, &super::core_draft::Order)> = run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_plan" && o.args["execute"] == true).map(|(h, o)| (*h, o)).collect();
-    let first = ex.first().map(|(h, o)| (*h, o.args.clone(), o.cause.clone()));
-    let prepared = run.coverage.iter().find(|(_, k, v)| k == "units:coverage:POL" && v["prepared"] == true).map(|(h, _, v)| (*h, v.clone()));
-    let rows: Vec<&Value> = run.records.iter().filter(|r| r["kind"] == "execute_ahead").collect();
-    eprintln!("date {date} war read {war}; first execute {first:?}; prepared {:?}; execute_ahead rows {}", prepared.as_ref().map(|p| p.0), rows.len());
+    let war = reads
+        .iter()
+        .find(|r| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool()
+                == Some(true)
+        })
+        .map(|r| r["hour"].as_i64().unwrap())
+        .unwrap();
+    let date =
+        crate::plan_predicate::date_hour(bed["plan"]["diplomacy"][0]["expect"].as_str().unwrap())
+            .unwrap();
+    let ex: Vec<(i64, &super::core_draft::Order)> = run
+        .sent
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_plan" && o.args["execute"] == true)
+        .map(|(h, o)| (*h, o))
+        .collect();
+    let first = ex
+        .first()
+        .map(|(h, o)| (*h, o.args.clone(), o.cause.clone()));
+    let prepared = run
+        .coverage
+        .iter()
+        .find(|(_, k, v)| k == "units:coverage:POL" && v["prepared"] == true)
+        .map(|(h, _, v)| (*h, v.clone()));
+    let rows: Vec<&Value> = run
+        .records
+        .iter()
+        .filter(|r| r["kind"] == "execute_ahead")
+        .collect();
+    eprintln!(
+        "date {date} war read {war}; first execute {first:?}; prepared {:?}; execute_ahead rows {}",
+        prepared.as_ref().map(|p| p.0),
+        rows.len()
+    );
     if let Some(r) = rows.first() {
         eprintln!("row {r}");
     }
     let (h, _, cause) = first.expect("an execute is sent");
-    assert!(h < war, "the first execute at {h}, before the war read at {war}");
+    assert!(
+        h < war,
+        "the first execute at {h}, before the war read at {war}"
+    );
     assert!(cause.contains("execute_ahead"), "{cause}");
-    assert!(h >= date - super::lines::EXECUTE_SETTLE, "not before the date less the settle: {h} vs {date}");
+    assert!(
+        h >= date - super::lines::EXECUTE_SETTLE,
+        "not before the date less the settle: {h} vs {date}"
+    );
     let (ph, _) = prepared.expect("the target reads prepared");
     assert!(ph >= h, "prepared at {ph} only after the execute at {h}");
     // before the execute, the operation's target is never reported held
-    let early: Vec<(i64, &Value)> = run.coverage.iter().filter(|(t, k, v)| *t < h && k == "units:coverage:POL" && v.get("groups").is_some()).map(|(t, _, v)| (*t, v)).collect();
+    let early: Vec<(i64, &Value)> = run
+        .coverage
+        .iter()
+        .filter(|(t, k, v)| *t < h && k == "units:coverage:POL" && v.get("groups").is_some())
+        .map(|(t, _, v)| (*t, v))
+        .collect();
     assert!(!early.is_empty());
-    assert!(early.iter().all(|(_, v)| v["missing"].as_i64().unwrap_or(0) > 0), "{:?}", early.iter().find(|(_, v)| v["missing"] == 0));
+    assert!(
+        early
+            .iter()
+            .all(|(_, v)| v["missing"].as_i64().unwrap_or(0) > 0),
+        "{:?}",
+        early.iter().find(|(_, v)| v["missing"] == 0)
+    );
 }
-
 
 /// EVERY ARMY ON THE ATTACKING SIDE ATTACKS: the recorded war bed of a dated declaration, whose
 /// live run kept a 20-division army on the target's border outside every group plan holding its
@@ -2684,40 +4918,127 @@ fn the_prepared_operation_executes_before_the_declaration_and_the_declaration_wa
 /// never one of them.
 #[test]
 fn an_army_on_the_attacking_side_outside_every_group_plan_attacks_and_executes() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let f: Value = serde_json::from_str(include_str!(
+        "fixtures/war_group_holding_another_border_s_cover.json"
+    ))
+    .unwrap();
     let bed = &f["beds"][0];
     let run = run_war_bed_gated(bed, &mut |_, _| None);
     let reads = bed["reads"].as_array().unwrap();
-    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
-    let r = reads.iter().find(|r| r["hour"].as_i64() == Some(war)).unwrap();
-    let p = read_picture(war, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+    let war = reads
+        .iter()
+        .find(|r| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool()
+                == Some(true)
+        })
+        .map(|r| r["hour"].as_i64().unwrap())
+        .unwrap();
+    let r = reads
+        .iter()
+        .find(|r| r["hour"].as_i64() == Some(war))
+        .unwrap();
+    let p = read_picture(
+        war,
+        &r["armies"],
+        &bed["wars"][r["wars"].as_u64().unwrap() as usize],
+        Some(&bed["states"]),
+    );
     let (w, m) = front(&p);
     let sides = super::alloc::state_sides(&m, &BTreeSet::from(["POL".to_string()]));
-    let grouped_front = |a: &super::world::Army| a.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front")));
-    let outside: Vec<&super::world::Army> = w.armies.iter().filter(|a| !a.divs.is_empty() && a.group.is_none() && !grouped_front(a)
-        && super::alloc::army_side(&w, a, &sides) == super::alloc::Side::Attack).collect();
+    let grouped_front = |a: &super::world::Army| {
+        a.group.as_ref().is_some_and(|g| {
+            w.groups
+                .iter()
+                .any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))
+        })
+    };
+    let outside: Vec<&super::world::Army> = w
+        .armies
+        .iter()
+        .filter(|a| {
+            !a.divs.is_empty()
+                && a.group.is_none()
+                && !grouped_front(a)
+                && super::alloc::army_side(&w, a, &sides) == super::alloc::Side::Attack
+        })
+        .collect();
     let names: Vec<&str> = outside.iter().map(|a| a.name.as_str()).collect();
     eprintln!("war read {war}; ungrouped attacking armies {names:?}");
-    assert!(!names.is_empty(), "the bed holds an ungrouped army on the attacking side at war");
+    assert!(
+        !names.is_empty(),
+        "the bed holds an ungrouped army on the attacking side at war"
+    );
     for a in &outside {
-        let off = run.sent.iter().find(|(h, o)| *h >= war && o.tool == "hoi4_army_offensive" && o.args["army"] == a.name.as_str()).map(|(h, o)| (*h, o.args.clone()));
-        let ex = run.sent.iter().find(|(h, o)| *h >= war && o.tool == "hoi4_army_plan" && o.args["army"] == a.name.as_str() && o.args["execute"] == true).map(|(h, _)| *h);
-        let hold = run.records.iter().find(|x| x["hold"] == true && x["args"]["army"] == a.name.as_str() && x["hour"].as_i64().is_some_and(|h| h >= war));
-        eprintln!("  {}: {} divisions, offensive {off:?}, execute {ex:?}", a.name, a.divs.len());
+        let off = run
+            .sent
+            .iter()
+            .find(|(h, o)| {
+                *h >= war && o.tool == "hoi4_army_offensive" && o.args["army"] == a.name.as_str()
+            })
+            .map(|(h, o)| (*h, o.args.clone()));
+        let ex = run
+            .sent
+            .iter()
+            .find(|(h, o)| {
+                *h >= war
+                    && o.tool == "hoi4_army_plan"
+                    && o.args["army"] == a.name.as_str()
+                    && o.args["execute"] == true
+            })
+            .map(|(h, _)| *h);
+        let hold = run.records.iter().find(|x| {
+            x["hold"] == true
+                && x["args"]["army"] == a.name.as_str()
+                && x["hour"].as_i64().is_some_and(|h| h >= war)
+        });
+        eprintln!(
+            "  {}: {} divisions, offensive {off:?}, execute {ex:?}",
+            a.name,
+            a.divs.len()
+        );
         assert!(hold.is_none(), "{} given a hold front: {:?}", a.name, hold);
         let (oh, args) = off.unwrap_or_else(|| panic!("{} gets an offensive", a.name));
-        assert!(oh - war < DAY_H, "{}: offensive within the war's first day ({oh})", a.name);
-        assert!(!w.is_own(args["state_id"].as_u64().unwrap() as u32), "the offensive aims at enemy land: {args}");
-        assert!(ex.is_some_and(|h| h >= oh && h - war < DAY_H), "{}: executes after its offensive in the first day: {ex:?}", a.name);
+        assert!(
+            oh - war < DAY_H,
+            "{}: offensive within the war's first day ({oh})",
+            a.name
+        );
+        assert!(
+            !w.is_own(args["state_id"].as_u64().unwrap() as u32),
+            "the offensive aims at enemy land: {args}"
+        );
+        assert!(
+            ex.is_some_and(|h| h >= oh && h - war < DAY_H),
+            "{}: executes after its offensive in the first day: {ex:?}",
+            a.name
+        );
     }
     // a cover of another border is never made an attacker
-    for (h, o) in run.sent.iter().filter(|(h, o)| *h >= war && o.cause.ends_with(":attacker_execute")) {
-        let r = reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= *h).unwrap();
-        let p = read_picture(*h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+    for (h, o) in run
+        .sent
+        .iter()
+        .filter(|(h, o)| *h >= war && o.cause.ends_with(":attacker_execute"))
+    {
+        let r = reads
+            .iter()
+            .rev()
+            .find(|r| r["hour"].as_i64().unwrap() <= *h)
+            .unwrap();
+        let p = read_picture(
+            *h,
+            &r["armies"],
+            &bed["wars"][r["wars"].as_u64().unwrap() as usize],
+            Some(&bed["states"]),
+        );
         let (w, m) = front(&p);
         let sides = super::alloc::state_sides(&m, &BTreeSet::from(["POL".to_string()]));
         let a = &w.armies[w.army_index[o.args["army"].as_str().unwrap()]];
-        assert_eq!(super::alloc::army_side(&w, a, &sides), super::alloc::Side::Attack, "hour {h}: {}", a.name);
+        assert_eq!(
+            super::alloc::army_side(&w, a, &sides),
+            super::alloc::Side::Attack,
+            "hour {h}: {}",
+            a.name
+        );
     }
 }
 const DAY_H: i64 = 24;
@@ -2730,41 +5051,110 @@ const DAY_H: i64 = 24;
 /// are held with a row naming the comparison.
 #[test]
 fn at_war_a_structure_order_goes_only_when_it_gains_more_than_it_resets() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_holding_another_border_s_cover.json")).unwrap();
+    let f: Value = serde_json::from_str(include_str!(
+        "fixtures/war_group_holding_another_border_s_cover.json"
+    ))
+    .unwrap();
     let bed = &f["beds"][0];
     let run = run_war_bed_gated(bed, &mut |_, _| None);
     let reads = bed["reads"].as_array().unwrap();
-    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
-    let structure = |t: &str| t == "hoi4_army_merge" || t == "hoi4_army_detach" || t == "hoi4_army_group_create";
-    let at_war: Vec<&(i64, super::core_draft::Order)> = run.sent.iter().filter(|(h, o)| *h >= war && *h < war + 14 * 24 && structure(&o.tool)).collect();
-    let held: Vec<&Value> = run.records.iter().filter(|r| r["kind"] == "structure_at_war" && r["chosen"] == "hold").collect();
-    let sent_rows: Vec<&Value> = run.records.iter().filter(|r| r["kind"] == "structure_at_war" && r["chosen"] == "send").collect();
-    eprintln!("war {war}: structure orders sent in war days 0-14: {}; rows held {} sent {}", at_war.len(), held.len(), sent_rows.len());
+    let war = reads
+        .iter()
+        .find(|r| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool()
+                == Some(true)
+        })
+        .map(|r| r["hour"].as_i64().unwrap())
+        .unwrap();
+    let structure = |t: &str| {
+        t == "hoi4_army_merge" || t == "hoi4_army_detach" || t == "hoi4_army_group_create"
+    };
+    let at_war: Vec<&(i64, super::core_draft::Order)> = run
+        .sent
+        .iter()
+        .filter(|(h, o)| *h >= war && *h < war + 14 * 24 && structure(&o.tool))
+        .collect();
+    let held: Vec<&Value> = run
+        .records
+        .iter()
+        .filter(|r| r["kind"] == "structure_at_war" && r["chosen"] == "hold")
+        .collect();
+    let sent_rows: Vec<&Value> = run
+        .records
+        .iter()
+        .filter(|r| r["kind"] == "structure_at_war" && r["chosen"] == "send")
+        .collect();
+    eprintln!(
+        "war {war}: structure orders sent in war days 0-14: {}; rows held {} sent {}",
+        at_war.len(),
+        held.len(),
+        sent_rows.len()
+    );
     for r in held.iter().take(5) {
         eprintln!("  held {r}");
     }
     for (h, o) in &at_war {
         eprintln!("  sent {h} {} {} {}", o.tool, o.args, o.cause);
     }
-    assert!(!held.is_empty(), "the bed's war reshaping is held by the comparison");
+    assert!(
+        !held.is_empty(),
+        "the bed's war reshaping is held by the comparison"
+    );
     for r in &sent_rows {
         // (a gain of "the group plan": the order forms the operation's group, worth any reset)
-        assert!(r["gains"].as_f64().is_none_or(|g| g > r["resets"].as_f64().unwrap()), "{r}");
+        assert!(
+            r["gains"]
+                .as_f64()
+                .is_none_or(|g| g > r["resets"].as_f64().unwrap()),
+            "{r}"
+        );
     }
     // no structure order at war moves divisions of an army on a plan without its row
     for (h, o) in &at_war {
-        let r = reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= *h).unwrap();
-        let p = read_picture(*h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+        let r = reads
+            .iter()
+            .rev()
+            .find(|r| r["hour"].as_i64().unwrap() <= *h)
+            .unwrap();
+        let p = read_picture(
+            *h,
+            &r["armies"],
+            &bed["wars"][r["wars"].as_u64().unwrap() as usize],
+            Some(&bed["states"]),
+        );
         let (w, _) = front(&p);
-        let names: Vec<String> = ["army", "source"].iter().filter_map(|k| o.args[*k].as_str().map(String::from))
-            .chain(o.args["armies"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from))).collect();
+        let names: Vec<String> = ["army", "source"]
+            .iter()
+            .filter_map(|k| o.args[*k].as_str().map(String::from))
+            .chain(
+                o.args["armies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a.as_str().map(String::from)),
+            )
+            .collect();
         for n in names {
-            let Some(a) = w.army_index.get(&n).map(|i| &w.armies[*i]) else { continue };
-            let planned = a.executing || a.orders.iter().any(|x| x.kind == "front")
-                || a.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|y| y.kind == "front")));
+            let Some(a) = w.army_index.get(&n).map(|i| &w.armies[*i]) else {
+                continue;
+            };
+            let planned = a.executing
+                || a.orders.iter().any(|x| x.kind == "front")
+                || a.group.as_ref().is_some_and(|g| {
+                    w.groups
+                        .iter()
+                        .any(|x| &x.name == g && x.orders.iter().any(|y| y.kind == "front"))
+                });
             if planned {
-                assert!(sent_rows.iter().any(|r| r["army"].as_str().is_some_and(|x| x.split('+').any(|y| y == n)) && r["hour"].as_i64().is_some_and(|t| t / 24 == *h / 24)),
-                    "hour {h}: {} {} moves {n} on a plan with no row that weighs it", o.tool, o.args);
+                assert!(
+                    sent_rows.iter().any(|r| r["army"]
+                        .as_str()
+                        .is_some_and(|x| x.split('+').any(|y| y == n))
+                        && r["hour"].as_i64().is_some_and(|t| t / 24 == *h / 24)),
+                    "hour {h}: {} {} moves {n} on a plan with no row that weighs it",
+                    o.tool,
+                    o.args
+                );
             }
         }
     }
@@ -2780,7 +5170,10 @@ fn at_war_a_structure_order_goes_only_when_it_gains_more_than_it_resets() {
 /// have been ordered.
 #[test]
 fn a_structure_order_lost_before_the_war_is_decided_again_from_the_read() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_structure_orders_lost_before_the_war.json")).unwrap();
+    let f: Value = serde_json::from_str(include_str!(
+        "fixtures/war_structure_orders_lost_before_the_war.json"
+    ))
+    .unwrap();
     let bed = &f["beds"][0];
     let reads = bed["reads"].as_array().unwrap();
     let t0 = reads[0]["hour"].as_i64().unwrap();
@@ -2792,26 +5185,71 @@ fn a_structure_order_lost_before_the_war_is_decided_again_from_the_read() {
             first = false;
             return Some("action_not_applied".into());
         }
-        (h < lost_until && o.tool.starts_with("hoi4_army")).then(|| format!("stale_at_post:{h}:{}", h + 12))
+        (h < lost_until && o.tool.starts_with("hoi4_army"))
+            .then(|| format!("stale_at_post:{h}:{}", h + 12))
     });
-    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
-    let groups: Vec<i64> = run.sent.iter().filter(|(_, o)| o.tool == "hoi4_army_group_create").map(|(h, _)| *h).collect();
-    let group_front = run.sent.iter().find(|(_, o)| o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))).map(|(h, _)| *h);
-    let group_off = run.sent.iter().find(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))).map(|(h, _)| *h);
+    let war = reads
+        .iter()
+        .find(|r| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool()
+                == Some(true)
+        })
+        .map(|r| r["hour"].as_i64().unwrap())
+        .unwrap();
+    let groups: Vec<i64> = run
+        .sent
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_group_create")
+        .map(|(h, _)| *h)
+        .collect();
+    let group_front = run
+        .sent
+        .iter()
+        .find(|(_, o)| {
+            o.tool == "hoi4_army_front"
+                && o.args["army"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("Army Group"))
+        })
+        .map(|(h, _)| *h);
+    let group_off = run
+        .sent
+        .iter()
+        .find(|(_, o)| {
+            o.tool == "hoi4_army_offensive"
+                && o.args["army"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("Army Group"))
+        })
+        .map(|(h, _)| *h);
     eprintln!("[lost] t0 {t0} lost until {lost_until} war {war}; group orders at {:?}; group front {group_front:?} offensive {group_off:?}; again rows {}",
         groups.iter().map(|h| h - t0).collect::<Vec<_>>(), run.records.iter().filter(|r| r["kind"] == "structure_again").count());
     // never a game day and more without a group order while the losses last and until one applies
     let mut last = t0;
     for h in groups.iter().filter(|h| **h <= lost_until + 24) {
         // (a game day for the refusal, the structure step once a game day)
-        assert!(h - last <= 2 * 24, "no group order between hour {} and {}", last - t0, h - t0);
+        assert!(
+            h - last <= 2 * 24,
+            "no group order between hour {} and {}",
+            last - t0,
+            h - t0
+        );
         last = *h;
     }
-    assert!(groups.iter().any(|h| *h >= lost_until), "the group is ordered again once orders arrive: {groups:?}");
+    assert!(
+        groups.iter().any(|h| *h >= lost_until),
+        "the group is ordered again once orders arrive: {groups:?}"
+    );
     let gf = group_front.expect("a group front before the war");
-    assert!(gf < war, "the group front at {gf} before the war read at {war}");
+    assert!(
+        gf < war,
+        "the group front at {gf} before the war read at {war}"
+    );
     let go = group_off.expect("a group offensive before the war");
-    assert!(go < war, "the group offensive at {go} before the war read at {war}");
+    assert!(
+        go < war,
+        "the group offensive at {go} before the war read at {war}"
+    );
 }
 
 /// A GROUP'S ATTACKING ROOT IS NEVER REDRAWN: the recorded war bed
@@ -2823,31 +5261,78 @@ fn a_structure_order_lost_before_the_war_is_decided_again_from_the_read() {
 /// executing or carrying an offensive.
 #[test]
 fn a_group_s_attacking_root_is_never_redrawn() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_group_root_redrawn_at_war.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/war_group_root_redrawn_at_war.json")).unwrap();
     let bed = &f["beds"][0];
     let run = run_war_bed_gated(bed, &mut |_, o| {
-        (o.tool == "hoi4_army_front" && o.args["army"].as_str().is_some_and(|a| a.starts_with("Army Group"))).then(|| "posted_not_seen".to_string())
+        (o.tool == "hoi4_army_front"
+            && o.args["army"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("Army Group")))
+        .then(|| "posted_not_seen".to_string())
     });
     let reads = bed["reads"].as_array().unwrap();
-    let read_at = |h: i64| reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
-    let war = reads.iter().find(|r| bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool() == Some(true)).map(|r| r["hour"].as_i64().unwrap()).unwrap();
+    let read_at = |h: i64| {
+        reads
+            .iter()
+            .rev()
+            .find(|r| r["hour"].as_i64().unwrap() <= h)
+            .unwrap()
+    };
+    let war = reads
+        .iter()
+        .find(|r| {
+            bed["wars"][r["wars"].as_u64().unwrap() as usize]["wars"]["at_war"].as_bool()
+                == Some(true)
+        })
+        .map(|r| r["hour"].as_i64().unwrap())
+        .unwrap();
     let picture = |h: i64| {
         let r = read_at(h);
-        read_picture(h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]))
+        read_picture(
+            h,
+            &r["armies"],
+            &bed["wars"][r["wars"].as_u64().unwrap() as usize],
+            Some(&bed["states"]),
+        )
     };
     let mut redrawn = Vec::new();
-    for (h, o) in run.sent.iter().filter(|(h, o)| *h >= war && o.tool == "hoi4_army_front") {
-        let Some(g) = o.args["army"].as_str().filter(|a| a.starts_with("Army Group")) else { continue };
+    for (h, o) in run
+        .sent
+        .iter()
+        .filter(|(h, o)| *h >= war && o.tool == "hoi4_army_front")
+    {
+        let Some(g) = o.args["army"]
+            .as_str()
+            .filter(|a| a.starts_with("Army Group"))
+        else {
+            continue;
+        };
         let (w, _) = front(&picture(*h));
-        let attacking = w.groups.iter().filter(|x| x.name == g).flat_map(|x| x.orders.iter())
-            .any(|o| o.kind == "front" && o.divisions > 0 && (o.executing || o.children.iter().any(|c| c.kind == "offensive")));
+        let attacking = w
+            .groups
+            .iter()
+            .filter(|x| x.name == g)
+            .flat_map(|x| x.orders.iter())
+            .any(|o| {
+                o.kind == "front"
+                    && o.divisions > 0
+                    && (o.executing || o.children.iter().any(|c| c.kind == "offensive"))
+            });
         if attacking {
             redrawn.push((*h, g.to_string()));
         }
     }
-    let fronts = run.sent.iter().filter(|(h, o)| *h >= war && o.tool == "hoi4_army_front").count();
+    let fronts = run
+        .sent
+        .iter()
+        .filter(|(h, o)| *h >= war && o.tool == "hoi4_army_front")
+        .count();
     eprintln!("[roots] war {war}; fronts at war {fronts}; group fronts over an attacking root {redrawn:?}");
-    assert!(redrawn.is_empty(), "a group front over an attacking root: {redrawn:?}");
+    assert!(
+        redrawn.is_empty(),
+        "a group front over an attacking root: {redrawn:?}"
+    );
 }
 
 /// Only the game's answer holds an order for an unchanged cause: a core drop (stale before its
@@ -2859,24 +5344,53 @@ fn only_the_game_s_answer_holds_an_order_for_its_cause() {
     use super::core_draft::{Outcome, OutcomeResult};
     let mut l = Ledger::default();
     let put = |l: &mut Ledger, k: &str, id: &str| {
-        l.sent.insert(k.into(), Sent { hour: 100, cause: "c".into(), state: SentState::Pending, order_id: id.into() });
+        l.sent.insert(
+            k.into(),
+            Sent {
+                hour: 100,
+                cause: "c".into(),
+                state: SentState::Pending,
+                order_id: id.into(),
+            },
+        );
     };
     put(&mut l, "army:A|group", "1");
     put(&mut l, "army:B|group", "2");
     put(&mut l, "army:C|group", "3");
     l.absorb(&[
-        Outcome { id: "1".into(), result: OutcomeResult::Diverged("stale_at_post:90:100".into()) },
-        Outcome { id: "2".into(), result: OutcomeResult::Refused("action_not_applied".into()) },
-        Outcome { id: "3".into(), result: OutcomeResult::Diverged("superseded".into()) },
+        Outcome {
+            id: "1".into(),
+            result: OutcomeResult::Diverged("stale_at_post:90:100".into()),
+        },
+        Outcome {
+            id: "2".into(),
+            result: OutcomeResult::Refused("action_not_applied".into()),
+        },
+        Outcome {
+            id: "3".into(),
+            result: OutcomeResult::Diverged("superseded".into()),
+        },
     ]);
-    assert!(l.may_send("army:A|group", "c", 101, 7 * 24), "a stale drop goes again");
-    assert!(l.may_send("army:C|group", "c", 101, 7 * 24), "a superseded order goes again");
-    assert!(!l.may_send("army:B|group", "c", 101, 7 * 24), "the game's not-applied holds its cause");
+    assert!(
+        l.may_send("army:A|group", "c", 101, 7 * 24),
+        "a stale drop goes again"
+    );
+    assert!(
+        l.may_send("army:C|group", "c", 101, 7 * 24),
+        "a superseded order goes again"
+    );
+    assert!(
+        !l.may_send("army:B|group", "c", 101, 7 * 24),
+        "the game's not-applied holds its cause"
+    );
     assert_eq!(l.retry_rows.len(), 2);
     // the bound: past RETRIES_A_DAY drops in one game day the order stands refused for a day
     for i in 0..=RETRIES_A_DAY {
         put(&mut l, "army:D|group", &format!("d{i}"));
-        l.absorb(&[Outcome { id: format!("d{i}"), result: OutcomeResult::Diverged("superseded".into()) }]);
+        l.absorb(&[Outcome {
+            id: format!("d{i}"),
+            result: OutcomeResult::Diverged("superseded".into()),
+        }]);
     }
     assert!(!l.may_send("army:D|group", "c", 101, 7 * 24));
     assert!(l.may_send("army:D|group", "c", 124, 7 * 24));
@@ -2891,21 +5405,46 @@ fn only_the_game_s_answer_holds_an_order_for_its_cause() {
 /// the war.
 #[test]
 fn a_stretch_holder_attacks_from_the_war_s_first_read_when_its_odds_clear_the_confidence() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
     let bed = stretch_bed(&f["beds"][0]);
     let war_hour = bed["reads"][1]["hour"].as_i64().unwrap();
     let (blocked, _passed, all, records) = run_war_bed(&bed);
     assert!(blocked.is_empty(), "{blocked:?}");
-    let split = records.iter().find(|r| r["kind"] == "stretch_split").unwrap();
+    let split = records
+        .iter()
+        .find(|r| r["kind"] == "stretch_split")
+        .unwrap();
     assert_eq!(split["army"], "Army 21");
-    assert!(split["need"].as_u64().unwrap() <= 24, "the need is held by the holder: {split}");
-    let rows: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_attack").collect();
-    assert!(rows.iter().all(|r| r["hour"].as_i64().unwrap() >= war_hour), "no attack row before the war");
-    assert_eq!(rows.first().map(|r| r["chosen"].clone()), Some(json!("attack")), "{rows:?}");
-    let mine = |tool: &str| all.iter().filter(|(_, o)| o.tool == tool && o.args["army"] == "Army 21").map(|(h, _)| *h).min();
+    assert!(
+        split["need"].as_u64().unwrap() <= 24,
+        "the need is held by the holder: {split}"
+    );
+    let rows: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["kind"] == "stretch_attack")
+        .collect();
+    assert!(
+        rows.iter().all(|r| r["hour"].as_i64().unwrap() >= war_hour),
+        "no attack row before the war"
+    );
+    assert_eq!(
+        rows.first().map(|r| r["chosen"].clone()),
+        Some(json!("attack")),
+        "{rows:?}"
+    );
+    let mine = |tool: &str| {
+        all.iter()
+            .filter(|(_, o)| o.tool == tool && o.args["army"] == "Army 21")
+            .map(|(h, _)| *h)
+            .min()
+    };
     let off = mine("hoi4_army_offensive").expect("the holder's offensive");
     let exe = mine("hoi4_army_plan").expect("the holder's execute");
-    assert!(off >= war_hour && off < war_hour + 24, "offensive at {off}, war {war_hour}");
+    assert!(
+        off >= war_hour && off < war_hour + 24,
+        "offensive at {off}, war {war_hour}"
+    );
     assert!(exe >= off && exe < war_hour + 24, "execute at {exe}");
 }
 
@@ -2916,25 +5455,55 @@ fn a_stretch_holder_attacks_from_the_war_s_first_read_when_its_odds_clear_the_co
 /// group's objective is kept while the enemy holds it (never a second offensive for a new choice).
 #[test]
 fn each_group_goes_for_its_own_objective_by_points_per_cost() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
     let bed = stretch_bed(&f["beds"][0]);
-    let groups: BTreeSet<String> = bed["reads"].as_array().unwrap().iter()
-        .flat_map(|r| r["armies"]["army_groups"].as_array().cloned().unwrap_or_default())
-        .filter_map(|g| g["army_group"].as_str().map(String::from)).collect();
+    let groups: BTreeSet<String> = bed["reads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| {
+            r["armies"]["army_groups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|g| g["army_group"].as_str().map(String::from))
+        .collect();
     let (blocked, _passed, all, _records) = run_war_bed(&bed);
     assert!(blocked.is_empty(), "{blocked:?}");
-    let offs: Vec<(i64, String, Value)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive")
+    let offs: Vec<(i64, String, Value)> = all
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_offensive")
         .filter(|(_, o)| o.args["army"].as_str().is_some_and(|a| groups.contains(a)))
-        .map(|(h, o)| (*h, o.args["army"].as_str().unwrap().to_string(), o.args.clone())).collect();
-    eprintln!("[own objective] {:?}", offs.iter().map(|(h, g, a)| format!("{h} {g} {a}")).collect::<Vec<_>>());
+        .map(|(h, o)| {
+            (
+                *h,
+                o.args["army"].as_str().unwrap().to_string(),
+                o.args.clone(),
+            )
+        })
+        .collect();
+    eprintln!(
+        "[own objective] {:?}",
+        offs.iter()
+            .map(|(h, g, a)| format!("{h} {g} {a}"))
+            .collect::<Vec<_>>()
+    );
     let mut first: std::collections::BTreeMap<String, u64> = Default::default();
     for (_, g, a) in &offs {
         assert!(a.get("states").is_none(), "one objective: {a}");
-        first.entry(g.clone()).or_insert(a["state_id"].as_u64().unwrap());
+        first
+            .entry(g.clone())
+            .or_insert(a["state_id"].as_u64().unwrap());
     }
     assert!(first.len() >= 2, "two groups attack: {first:?}");
     let distinct: BTreeSet<u64> = first.values().copied().collect();
-    assert_eq!(distinct.len(), first.len(), "each group its own objective: {first:?}");
+    assert_eq!(
+        distinct.len(),
+        first.len(),
+        "each group its own objective: {first:?}"
+    );
 }
 
 /// AN OFFENSIVE THE READ NEVER SHOWS IS DRAWN AGAIN AT THE NEXT OBJECTIVE (a live bed: the stretch
@@ -2944,16 +5513,198 @@ fn each_group_goes_for_its_own_objective_by_points_per_cost() {
 /// state.
 #[test]
 fn an_offensive_the_read_never_shows_is_drawn_again_at_the_next_objective() {
-    let f: Value = serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/war_stretch_holder_idle.json")).unwrap();
     let bed = stretch_bed(&f["beds"][0]);
     let (_blocked, _passed, all, records) = run_war_bed(&bed);
-    let offs: Vec<(i64, u64)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"] == "Army 21")
-        .map(|(h, o)| (*h, o.args["state_id"].as_u64().unwrap())).collect();
-    let faults: Vec<&Value> = records.iter().filter(|r| r["fault"] == "offensive_not_drawn" && r["army"] == "Army 21").collect();
+    let offs: Vec<(i64, u64)> = all
+        .iter()
+        .filter(|(_, o)| o.tool == "hoi4_army_offensive" && o.args["army"] == "Army 21")
+        .map(|(h, o)| (*h, o.args["state_id"].as_u64().unwrap()))
+        .collect();
+    let faults: Vec<&Value> = records
+        .iter()
+        .filter(|r| r["fault"] == "offensive_not_drawn" && r["army"] == "Army 21")
+        .collect();
     eprintln!("[not drawn] offensives {offs:?}; faults {}", faults.len());
-    assert!(!faults.is_empty(), "a fault row once the read lacks the offensive a day after");
+    assert!(
+        !faults.is_empty(),
+        "a fault row once the read lacks the offensive a day after"
+    );
     let f0 = faults[0]["hour"].as_i64().unwrap();
-    assert!(f0 - offs[0].0 >= 24, "never before a game day: sent {}, fault {f0}", offs[0].0);
-    let next = offs.iter().find(|(h, _)| *h >= f0).expect("the next offensive");
-    assert_ne!(next.1, offs[0].1, "the next objective, not the one never drawn");
+    assert!(
+        f0 - offs[0].0 >= 24,
+        "never before a game day: sent {}, fault {f0}",
+        offs[0].0
+    );
+    let next = offs
+        .iter()
+        .find(|(h, _)| *h >= f0)
+        .expect("the next offensive");
+    assert_ne!(
+        next.1, offs[0].1,
+        "the next objective, not the one never drawn"
+    );
+}
+
+/// War day 1 of a live Poland bed (head 9e4b0326): the group's prewar arrow 7 at Warsaw (state 10)
+/// executes with 44 divisions. It is the group's live offensive, with the states read and without
+/// it (the hour's picture may lack it); neither the next-objective path nor a stall re-plan
+/// removes it before a successor stands in the read (there the arrow was removed in the war's
+/// first hour and every re-plan removed the next one: 6 provinces taken against 25).
+#[test]
+fn a_manned_arrow_into_the_enemy_is_never_removed_before_its_successor_stands() {
+    use super::control::{AttackDay, Ledger, Replan, Sent, SentState};
+    use super::lines::{group_offensive, simple_war, war_objective, GroupPlan};
+    let f: Value =
+        serde_json::from_str(include_str!("fixtures/war_day1_manned_arrow_1939.json")).unwrap();
+    let read = &f["reads"][0];
+    let t1 = read["hour"].as_i64().unwrap();
+    let g = "Army Group 2".to_string();
+    let deletes_of_7 = |orders: &[super::core_draft::Order]| {
+        orders
+            .iter()
+            .filter(|o| o.args["delete_order"].as_i64() == Some(7))
+            .count()
+    };
+    for states in [Some(&f["states"]), None] {
+        let plan_of = |armies: &Value, hour: i64| {
+            let pic = read_picture(hour, armies, &read["wars"], states);
+            let (w, m) = front(&pic);
+            let grp = w
+                .groups
+                .iter()
+                .find(|x| x.name == g)
+                .expect("the group")
+                .clone();
+            let border: BTreeSet<u32> = m
+                .segments
+                .iter()
+                .filter(|s| s.relation == Relation::War && s.tag == "POL")
+                .map(|s| s.own_state)
+                .collect();
+            let obj = war_objective(&w, &m, &["POL".to_string()]);
+            let p = GroupPlan {
+                op: "op_pol".into(),
+                group: g.clone(),
+                enemies: vec!["POL".into()],
+                ahead: false,
+                covers: Vec::new(),
+                execute_ahead: None,
+                armies: grp.armies.iter().cloned().collect(),
+                border,
+                objective: obj,
+                deadline: Some(t1 + 30 * 24),
+            };
+            (w, p)
+        };
+        let (w, p) = plan_of(&read["armies"], t1);
+        assert_eq!(
+            group_offensive(&w, &p),
+            Some(vec![10]),
+            "the executing 44-division arrow is the group's live offensive (states read: {})",
+            states.is_some()
+        );
+        // the next-objective path: the group's attack day runs, its prewar offensive went weeks ago
+        let mut ledger = Ledger::default();
+        for (k, cause) in [
+            ("front", "op_pol:group_front"),
+            ("offensive", "op_pol:offensive:10"),
+        ] {
+            ledger.sent.insert(
+                format!("group:{g}|{k}"),
+                Sent {
+                    hour: t1 - 12 * 24,
+                    cause: cause.into(),
+                    state: SentState::Applied,
+                    order_id: format!("x{k}"),
+                },
+            );
+        }
+        ledger.attack_day.insert(
+            g.clone(),
+            AttackDay {
+                start: t1 - 1,
+                ..Default::default()
+            },
+        );
+        for h in 0..6 {
+            let (orders, _) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + h);
+            assert_eq!(
+                deletes_of_7(&orders),
+                0,
+                "hour {h}: the manned arrow into the enemy was removed"
+            );
+            assert!(
+                !orders.iter().any(|o| o.tool == "hoi4_army_offensive"),
+                "hour {h}: a new arrow while the live one executes"
+            );
+            for s in ledger.sent.values_mut() {
+                s.state = SentState::Applied;
+            }
+        }
+        // a stall re-plan of the arrow: the new arrow goes, the stalled one stays until it stands
+        ledger.replan.insert(
+            g.clone(),
+            Replan {
+                hour: t1 + 6,
+                n: 1,
+                stalled: vec![7],
+                stalled_states: [10].into_iter().collect(),
+            },
+        );
+        let mut drawn = false;
+        let mut seen = Vec::new();
+        for h in 6..12 {
+            let (orders, recs) = simple_war(std::slice::from_ref(&p), &w, &mut ledger, t1 + h);
+            seen.extend(
+                recs.iter()
+                    .map(|r| format!("{h} {} {} {}", r["kind"], r["fault"], r["reason"])),
+            );
+            seen.extend(
+                orders
+                    .iter()
+                    .map(|o| format!("{h} order {} {} {}", o.tool, o.args, o.cause)),
+            );
+            drawn |= orders
+                .iter()
+                .any(|o| o.tool == "hoi4_army_offensive" && o.cause.starts_with("op_pol:replan1:"));
+            assert_eq!(
+                deletes_of_7(&orders),
+                0,
+                "hour {h}: the stalled manned arrow went before its successor stands"
+            );
+            for s in ledger.sent.values_mut() {
+                s.state = SentState::Applied;
+            }
+        }
+        assert!(
+            drawn,
+            "the re-plan draws its arrow beside the stalled one: {seen:#?}"
+        );
+        // the successor stands in the read (empty: the game hands it the divisions when the old goes)
+        let mut armies = read["armies"].clone();
+        for gr in armies["army_groups"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter(|x| x["army_group"] == "Army Group 2")
+        {
+            for fr in gr["plan"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .filter(|x| x["id"] == 4)
+            {
+                fr["offensives"].as_array_mut().unwrap().push(json!({"id": 99, "divisions": 0, "executing": false, "target": {"states": [72], "provinces": 1}}));
+            }
+        }
+        let (w2, p2) = plan_of(&armies, t1 + 12);
+        let (orders, _) = simple_war(std::slice::from_ref(&p2), &w2, &mut ledger, t1 + 12);
+        assert_eq!(
+            deletes_of_7(&orders),
+            1,
+            "the stalled arrow goes once its successor stands"
+        );
+    }
 }

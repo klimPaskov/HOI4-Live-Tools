@@ -655,10 +655,26 @@ mod tests {
     fn each_army_counts_its_divisions_under_half_and_under_seventy_percent_supply_and_their_need() {
         let v = shape_sample(true);
         let a = &v["armies"][0];
-        let pct: Vec<f64> = v["divisions"].as_array().unwrap().iter().filter_map(|d| d["supply_percent"].as_f64()).collect();
-        assert_eq!(a["below_50"], json!(pct.iter().filter(|p| **p < 50.0).count()));
-        assert_eq!(a["below_70"], json!(pct.iter().filter(|p| **p < 70.0).count()));
-        assert!(a["supply_need_per_division"].as_f64().is_some_and(|n| n > 0.0), "{a}");
+        let pct: Vec<f64> = v["divisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["supply_percent"].as_f64())
+            .collect();
+        assert_eq!(
+            a["below_50"],
+            json!(pct.iter().filter(|p| **p < 50.0).count())
+        );
+        assert_eq!(
+            a["below_70"],
+            json!(pct.iter().filter(|p| **p < 70.0).count())
+        );
+        assert!(
+            a["supply_need_per_division"]
+                .as_f64()
+                .is_some_and(|n| n > 0.0),
+            "{a}"
+        );
         assert!(a["supply_need_total"].as_f64() >= a["supply_need_per_division"].as_f64());
         assert!(a.get("supply_percent_mean").is_some() && a.get("supply_percent_lowest").is_some());
     }

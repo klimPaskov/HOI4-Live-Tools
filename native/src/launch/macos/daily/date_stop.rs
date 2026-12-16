@@ -469,7 +469,8 @@ impl Env for Live {
         }
         let epoch = guard.epoch.clone();
         // the module's pause when it serves (no key, no window), else the keys as before
-        let module = super::super::module_clock_channel(&[(id.to_string(), Action::SetPaused(true))]);
+        let module =
+            super::super::module_clock_channel(&[(id.to_string(), Action::SetPaused(true))]);
         let mut backend = super::super::ClockWriter::new(
             ClockBackend {
                 process: self.process.as_ref(),

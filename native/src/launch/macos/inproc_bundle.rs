@@ -64,7 +64,12 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     kept: None,
     decisions: None,
-    now: Asked { armies: false, decisions: false, targets: BTreeSet::new(), tags: BTreeSet::new() },
+    now: Asked {
+        armies: false,
+        decisions: false,
+        targets: BTreeSet::new(),
+        tags: BTreeSet::new(),
+    },
     past: VecDeque::new(),
     served: 0,
     alone: 0,
@@ -151,7 +156,10 @@ pub(super) fn plan(last: &Asked, past: &[Asked], armies_req: Option<&Value>) -> 
 
 /// Pure: the kept answers from the module's bundle reply (`armies_req`: the armies request the bundle carried).
 pub(super) fn keep(reply: &Value, armies_req: Option<&Value>, writes: u64) -> Kept {
-    let mut k = Kept { writes, ..Kept::default() };
+    let mut k = Kept {
+        writes,
+        ..Kept::default()
+    };
     if reply["ok"] != json!(true) {
         return k;
     }
@@ -199,21 +207,34 @@ fn answer(op: &str, body: &Value) -> Value {
 pub(super) fn answer_from(k: &Kept, req: &Value) -> Option<Value> {
     let (what, want) = kind(req)?;
     match what {
-        "armies" => k.armies.as_ref().filter(|(r, _)| r == req).map(|(_, a)| answer("armies", a)),
+        "armies" => k
+            .armies
+            .as_ref()
+            .filter(|(r, _)| r == req)
+            .map(|(_, a)| answer("armies", a)),
         "decisions" => k.decisions.as_ref().map(|a| answer("decisions", a)),
         "intel" | "intel1" => {
             let player = k.intel_player?;
-            let rows: Vec<Value> = want.iter().map(|t| k.intel.get(t).cloned()).collect::<Option<_>>()?;
+            let rows: Vec<Value> = want
+                .iter()
+                .map(|t| k.intel.get(t).cloned())
+                .collect::<Option<_>>()?;
             if what == "intel1" {
                 let mut one = rows.into_iter().next()?;
                 one["player_tag_id"] = json!(player);
                 return Some(answer("intel", &one));
             }
-            Some(answer("intel", &json!({"player_tag_id": player, "rows": rows})))
+            Some(answer(
+                "intel",
+                &json!({"player_tag_id": player, "rows": rows}),
+            ))
         }
         "surrender" => {
             let (player_tag, player) = k.surrender_head.clone()?;
-            let rows: Vec<Value> = want.iter().map(|t| k.surrender.get(t).cloned()).collect::<Option<_>>()?;
+            let rows: Vec<Value> = want
+                .iter()
+                .map(|t| k.surrender.get(t).cloned())
+                .collect::<Option<_>>()?;
             Some(answer(
                 "surrender",
                 &json!({"player_tag_id": player_tag, "player": player, "countries": rows}),
@@ -302,18 +323,25 @@ pub(super) fn prefetch(hour: Option<i32>) {
     if inproc::os_unavailable().is_some() {
         return;
     }
-    let Some(mut ch) = Channel::connect() else { return };
+    let Some(mut ch) = Channel::connect() else {
+        return;
+    };
     if ch.hello["bundle"].as_bool() != Some(true) {
         return;
     }
-    let armies_req = (ch.hello["armies_read"].as_bool() == Some(true))
-        .then(super::inproc_armies::next_request);
-    let Some(req) = plan(&last, &past, armies_req.as_ref()) else { return };
+    let armies_req =
+        (ch.hello["armies_read"].as_bool() == Some(true)).then(super::inproc_armies::next_request);
+    let Some(req) = plan(&last, &past, armies_req.as_ref()) else {
+        return;
+    };
     let writes = inproc::writes();
     let reply = match ch.call_raw(req.clone()) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("[bundle] {}", json!({"hour": hour, "error": e.code, "reason": e.message}));
+            eprintln!(
+                "[bundle] {}",
+                json!({"hour": hour, "error": e.code, "reason": e.message})
+            );
             return;
         }
     };
@@ -323,7 +351,13 @@ pub(super) fn prefetch(hour: Option<i32>) {
         .as_object()
         .map(|o| {
             o.iter()
-                .map(|(k, v)| if v["ok"] == json!(true) { k.clone() } else { format!("{k}:refused") })
+                .map(|(k, v)| {
+                    if v["ok"] == json!(true) {
+                        k.clone()
+                    } else {
+                        format!("{k}:refused")
+                    }
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -370,14 +404,19 @@ mod tests {
             json!({"op":"bundle","armies":1,"epoch":"5f2a","since":2,"targets":"25,31,40","tags":"25","decisions":1})
         );
         // ids older than the window are dropped
-        let past: Vec<Asked> = std::iter::repeat_n(Asked::default(), ID_WINDOWS - 1).chain([older]).collect();
+        let past: Vec<Asked> = std::iter::repeat_n(Asked::default(), ID_WINDOWS - 1)
+            .chain([older])
+            .collect();
         assert_eq!(plan(&last, &past, Some(&a)).unwrap()["tags"], Value::Null);
         // one read alone is no bundle; the first full armies read carries no tracker
         let mut one = Asked::default();
         note(&mut one, &json!({"op":"decisions"}));
         assert_eq!(plan(&one, &[], None), None);
         one.armies = true;
-        assert_eq!(plan(&one, &[], Some(&json!({"op":"armies"}))).unwrap(), json!({"op":"bundle","armies":1,"decisions":1}));
+        assert_eq!(
+            plan(&one, &[], Some(&json!({"op":"armies"}))).unwrap(),
+            json!({"op":"bundle","armies":1,"decisions":1})
+        );
         // posts and other reads are never noted
         let mut none = Asked::default();
         note(&mut none, &json!({"op":"post2","cmd":"orders.execute"}));
@@ -390,36 +429,91 @@ mod tests {
         let a = json!({"op":"armies","epoch":"5f2a","since":2});
         let k = keep(&reply(), Some(&a), 9);
         let got = answer_from(&k, &a).unwrap();
-        assert_eq!((got["op"].clone(), got["gen"].clone(), got["bundled"].clone()), (json!("armies"), json!(3), json!(true)));
+        assert_eq!(
+            (
+                got["op"].clone(),
+                got["gen"].clone(),
+                got["bundled"].clone()
+            ),
+            (json!("armies"), json!(3), json!(true))
+        );
         // another tracker generation is asked of the module
-        assert_eq!(answer_from(&k, &json!({"op":"armies","epoch":"5f2a","since":3})), None);
+        assert_eq!(
+            answer_from(&k, &json!({"op":"armies","epoch":"5f2a","since":3})),
+            None
+        );
         let i = answer_from(&k, &json!({"op":"intel","targets":"31"})).unwrap();
         assert_eq!(i["rows"].as_array().unwrap().len(), 1);
-        assert_eq!((i["player_tag_id"].clone(), i["rows"][0]["target"].clone()), (json!(7), json!(31)));
+        assert_eq!(
+            (i["player_tag_id"].clone(), i["rows"][0]["target"].clone()),
+            (json!(7), json!(31))
+        );
         let one = answer_from(&k, &json!({"op":"intel","target":25})).unwrap();
-        assert_eq!((one["target"].clone(), one["army_estimate"]["hi"].clone(), one["player_tag_id"].clone()), (json!(25), json!(14), json!(7)));
+        assert_eq!(
+            (
+                one["target"].clone(),
+                one["army_estimate"]["hi"].clone(),
+                one["player_tag_id"].clone()
+            ),
+            (json!(25), json!(14), json!(7))
+        );
         // a target the bundle did not read goes to the module
-        assert_eq!(answer_from(&k, &json!({"op":"intel","targets":"25,99"})), None);
+        assert_eq!(
+            answer_from(&k, &json!({"op":"intel","targets":"25,99"})),
+            None
+        );
         let s = answer_from(&k, &json!({"op":"surrender","tags":"25"})).unwrap();
-        assert_eq!((s["countries"][0]["progress"].clone(), s["player"]["limit"].clone()), (json!(13940), json!(80000)));
-        assert_eq!(answer_from(&k, &json!({"op":"surrender","tags":"26"})), None);
-        assert_eq!(answer_from(&k, &json!({"op":"decisions"})).unwrap()["decisions"][0]["key"], json!("k"));
+        assert_eq!(
+            (
+                s["countries"][0]["progress"].clone(),
+                s["player"]["limit"].clone()
+            ),
+            (json!(13940), json!(80000))
+        );
+        assert_eq!(
+            answer_from(&k, &json!({"op":"surrender","tags":"26"})),
+            None
+        );
+        assert_eq!(
+            answer_from(&k, &json!({"op":"decisions"})).unwrap()["decisions"][0]["key"],
+            json!("k")
+        );
         // a refused part keeps nothing
         let mut r = reply();
-        r["parts"]["decisions"] = json!({"ok":false,"reason":"the part does not fit the bundle's answer"});
-        assert_eq!(answer_from(&keep(&r, Some(&a), 9), &json!({"op":"decisions"})), None);
-        assert_eq!(answer_from(&keep(&json!({"ok":false}), Some(&a), 9), &a), None);
+        r["parts"]["decisions"] =
+            json!({"ok":false,"reason":"the part does not fit the bundle's answer"});
+        assert_eq!(
+            answer_from(&keep(&r, Some(&a), 9), &json!({"op":"decisions"})),
+            None
+        );
+        assert_eq!(
+            answer_from(&keep(&json!({"ok":false}), Some(&a), 9), &a),
+            None
+        );
     }
 
     #[test]
     fn a_write_or_age_ends_what_the_kept_answers_may_answer() {
         let a = json!({"op":"armies","epoch":"5f2a","since":2});
-        let mut st = State { kept: None, decisions: None, now: Asked::default(), past: VecDeque::new(), served: 0, alone: 0 };
+        let mut st = State {
+            kept: None,
+            decisions: None,
+            now: Asked::default(),
+            past: VecDeque::new(),
+            served: 0,
+            alone: 0,
+        };
         st.kept = Some((Instant::now(), keep(&reply(), Some(&a), 4)));
         assert!(serve_in(&mut st, &json!({"op":"decisions"}), 4, None).is_some());
-        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 5, None).is_none(), "a module write since the bundle: asked again");
+        assert!(
+            serve_in(&mut st, &json!({"op":"decisions"}), 5, None).is_none(),
+            "a module write since the bundle: asked again"
+        );
         st.kept.as_mut().unwrap().0 = Instant::now() - KEEP_WALL - Duration::from_millis(1);
-        assert!(serve_in(&mut st, &json!({"op":"decisions"}), 4, None).is_none(), "older than the keep bound: asked again");
+        assert!(
+            serve_in(&mut st, &json!({"op":"decisions"}), 4, None).is_none(),
+            "older than the keep bound: asked again"
+        );
         // every bundle-able read is noted for the next picture's bundle, and counted
         assert!(st.now.decisions);
         assert_eq!((st.served, st.alone), (1, 2));
@@ -428,18 +522,38 @@ mod tests {
     #[test]
     fn decisions_are_held_for_their_day_writes_and_alerts() {
         let a = json!({"op":"armies","epoch":"5f2a","since":2});
-        let mut st = State { kept: None, decisions: None, now: Asked::default(), past: VecDeque::new(), served: 0, alone: 0 };
+        let mut st = State {
+            kept: None,
+            decisions: None,
+            now: Asked::default(),
+            past: VecDeque::new(),
+            served: 0,
+            alone: 0,
+        };
         st.kept = Some((Instant::now(), keep(&reply(), Some(&a), 4)));
         let d = json!({"op":"decisions"});
         // the bundle's answer is taken and held for the key it was served under
         assert!(serve_in(&mut st, &d, 4, Some((10, 4, 7))).is_some());
         st.kept = None;
-        let held = serve_in(&mut st, &d, 4, Some((10, 4, 7))).expect("held past the bundle's wall bound");
+        let held =
+            serve_in(&mut st, &d, 4, Some((10, 4, 7))).expect("held past the bundle's wall bound");
         assert_eq!(held["decisions"][0]["key"], json!("k"));
         assert_eq!(held["bundled"], json!(true));
-        assert!(serve_in(&mut st, &d, 4, Some((11, 4, 7))).is_none(), "a new game day: judged again");
-        assert!(serve_in(&mut st, &d, 5, Some((10, 5, 7))).is_none(), "a write of ours: judged again");
-        assert!(serve_in(&mut st, &d, 4, Some((10, 4, 8))).is_none(), "an alert rose or cleared: judged again");
-        assert!(serve_in(&mut st, &d, 4, None).is_none(), "no image yet: never held");
+        assert!(
+            serve_in(&mut st, &d, 4, Some((11, 4, 7))).is_none(),
+            "a new game day: judged again"
+        );
+        assert!(
+            serve_in(&mut st, &d, 5, Some((10, 5, 7))).is_none(),
+            "a write of ours: judged again"
+        );
+        assert!(
+            serve_in(&mut st, &d, 4, Some((10, 4, 8))).is_none(),
+            "an alert rose or cleared: judged again"
+        );
+        assert!(
+            serve_in(&mut st, &d, 4, None).is_none(),
+            "no image yet: never held"
+        );
     }
 }

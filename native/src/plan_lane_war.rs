@@ -125,7 +125,13 @@ pub(crate) fn war_abroad(
 ///   (`against` + `host`; the tool narrows the line to T when T is that country's);
 /// - an offensive into state T: its target line is T's provinces an enemy of the host controls,
 ///   along the state's longer side (`target_provinces`).
-pub(super) fn abroad_args(tools: &dyn Tools, host: &str, enemies: &[String], name: &str, args: &mut Value) {
+pub(super) fn abroad_args(
+    tools: &dyn Tools,
+    host: &str,
+    enemies: &[String],
+    name: &str,
+    args: &mut Value,
+) {
     let Some(target) = args["state_id"].as_i64() else {
         return;
     };
@@ -2210,4 +2216,3 @@ pub(super) fn pocket_fall_back(
         army["threat"]["share"].as_f64().unwrap_or(0.0) * 100.0
     )))
 }
-

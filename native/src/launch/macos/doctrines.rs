@@ -158,21 +158,48 @@ pub(super) struct Catalog {
 
 /// The script keys of a doctrine that are not what it grants.
 const DOCTRINE_META: &[&str] = &[
-    "track", "tracks", "name", "description", "icon", "xp_cost", "xp_type", "available",
-    "ai_will_do", "rewards", "xor", "allow_in_multiple_tracks", "folder", "mastery", "visible",
-    "allowed", "priority", "sound", "gfx", "ledger",
+    "track",
+    "tracks",
+    "name",
+    "description",
+    "icon",
+    "xp_cost",
+    "xp_type",
+    "available",
+    "ai_will_do",
+    "rewards",
+    "xor",
+    "allow_in_multiple_tracks",
+    "folder",
+    "mastery",
+    "visible",
+    "allowed",
+    "priority",
+    "sound",
+    "gfx",
+    "ledger",
 ];
 
 /// What a doctrine (or one of its rewards) grants, from its script: every number in its body
 /// outside the meta keys, a nested block's numbers as `block.key` (unit categories and
 /// equipment stats); repeated keys add up. Nothing is named or weighted here.
-pub(super) fn doctrine_modifiers(body: &[script::Entry]) -> std::collections::BTreeMap<String, f64> {
-    fn walk(body: &[script::Entry], prefix: &str, out: &mut std::collections::BTreeMap<String, f64>) {
+pub(super) fn doctrine_modifiers(
+    body: &[script::Entry],
+) -> std::collections::BTreeMap<String, f64> {
+    fn walk(
+        body: &[script::Entry],
+        prefix: &str,
+        out: &mut std::collections::BTreeMap<String, f64>,
+    ) {
         for e in body {
             if prefix.is_empty() && DOCTRINE_META.contains(&e.key.as_str()) {
                 continue;
             }
-            let key = if prefix.is_empty() { e.key.clone() } else { format!("{prefix}.{}", e.key) };
+            let key = if prefix.is_empty() {
+                e.key.clone()
+            } else {
+                format!("{prefix}.{}", e.key)
+            };
             match &e.val {
                 script::Val::Block(b) => {
                     if prefix.is_empty() {
@@ -553,10 +580,22 @@ pub(super) fn held_ids(snapshot: &Snapshot, catalog: &Catalog) -> Vec<String> {
     let mut out = Vec::new();
     for folder in &snapshot.folders {
         if let Some(g) = &folder.grand {
-            out.extend(catalog.grand.iter().filter(|d| d.name_key == g.name_key).map(|d| d.id.clone()));
+            out.extend(
+                catalog
+                    .grand
+                    .iter()
+                    .filter(|d| d.name_key == g.name_key)
+                    .map(|d| d.id.clone()),
+            );
         }
         for t in folder.tracks.iter().filter_map(|t| t.subdoctrine.as_ref()) {
-            out.extend(catalog.sub.iter().filter(|d| d.name_key == t.name_key).map(|d| d.id.clone()));
+            out.extend(
+                catalog
+                    .sub
+                    .iter()
+                    .filter(|d| d.name_key == t.name_key)
+                    .map(|d| d.id.clone()),
+            );
         }
     }
     out
@@ -791,26 +830,50 @@ pub(super) fn tool() -> Value {
 mod tests {
     #[test]
     fn the_held_doctrine_ids_are_the_catalogs_ids_of_the_held_templates() {
-        let t = |k: &str| RawTemplate { name_key: k.into(), xp_cost: 0, xp_type: 0 };
+        let t = |k: &str| RawTemplate {
+            name_key: k.into(),
+            xp_cost: 0,
+            xp_type: 0,
+        };
         let snap = Snapshot {
             xp: [0.0; 3],
             folders: vec![RawFolder {
                 template: 1,
                 grand: Some(t("MOBILE_NAME")),
-                tracks: vec![RawTrack { subdoctrine: Some(t("SUB_NAME")), flag: false, mastery: 0.0, banked: 0.0 }],
+                tracks: vec![RawTrack {
+                    subdoctrine: Some(t("SUB_NAME")),
+                    flag: false,
+                    mastery: 0.0,
+                    banked: 0.0,
+                }],
             }],
             reductions: Vec::new(),
             mastery_bonuses: 0,
         };
         let catalog = Catalog {
             grand: vec![
-                GrandDef { id: "mobile_warfare".into(), name_key: "MOBILE_NAME".into(), ..Default::default() },
-                GrandDef { id: "grand_battleplan".into(), name_key: "PLAN_NAME".into(), ..Default::default() },
+                GrandDef {
+                    id: "mobile_warfare".into(),
+                    name_key: "MOBILE_NAME".into(),
+                    ..Default::default()
+                },
+                GrandDef {
+                    id: "grand_battleplan".into(),
+                    name_key: "PLAN_NAME".into(),
+                    ..Default::default()
+                },
             ],
-            sub: vec![SubDef { id: "sub_x".into(), name_key: "SUB_NAME".into(), ..Default::default() }],
+            sub: vec![SubDef {
+                id: "sub_x".into(),
+                name_key: "SUB_NAME".into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
-        assert_eq!(super::held_ids(&snap, &catalog), vec!["mobile_warfare".to_string(), "sub_x".to_string()]);
+        assert_eq!(
+            super::held_ids(&snap, &catalog),
+            vec!["mobile_warfare".to_string(), "sub_x".to_string()]
+        );
     }
 
     use super::super::mgmt::fake::Mem;

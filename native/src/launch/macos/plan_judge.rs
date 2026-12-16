@@ -33,13 +33,17 @@ pub(super) fn area_or_fallback(e: &Value, now: usize, area_states: Option<&[i32]
     if e["fallback"] != Value::Bool(true) {
         let asked: Vec<i64> = ints(&e["states"]);
         if let Some(held) = area_states {
-            if asked.iter().all(|s| held.iter().any(|h| i64::from(*h) == *s)) {
+            if asked
+                .iter()
+                .all(|s| held.iter().any(|h| i64::from(*h) == *s))
+            {
                 return Outcome::Reached(serde_json::json!({"army": army, "area_states": held}));
             }
         }
     }
     let before = count(&e["before"]);
-    super::settle::order_growth(before, now).outcome(serde_json::json!({"army": army, "plan_orders": now}))
+    super::settle::order_growth(before, now)
+        .outcome(serde_json::json!({"army": army, "plan_orders": now}))
 }
 
 /// A deleted order is gone from the army's orders.
@@ -65,7 +69,11 @@ pub(super) fn cleared(e: &Value, left: usize, kinds: Value) -> Outcome {
 
 /// Divisions wanted per order, as noted (order id -> division pointers).
 pub(super) fn sets_value(m: &BTreeMap<i32, BTreeSet<u64>>) -> Value {
-    Value::Object(m.iter().map(|(o, s)| (o.to_string(), serde_json::json!(s))).collect())
+    Value::Object(
+        m.iter()
+            .map(|(o, s)| (o.to_string(), serde_json::json!(s)))
+            .collect(),
+    )
 }
 
 pub(super) fn sets_of(v: &Value) -> BTreeMap<i32, BTreeSet<u64>> {
@@ -80,11 +88,17 @@ pub(super) fn sets_of(v: &Value) -> BTreeMap<i32, BTreeSet<u64>> {
 }
 
 pub(super) fn ints(v: &Value) -> Vec<i64> {
-    v.as_array().into_iter().flatten().filter_map(Value::as_i64).collect()
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect()
 }
 
 pub(super) fn count(v: &Value) -> usize {
-    v.as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
+    v.as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -94,20 +108,44 @@ mod tests {
 
     #[test]
     fn a_look_on_the_post_hour_settles_only_a_reached_target() {
-        assert!(matches!(in_mode(Outcome::Unchanged(json!(0)), true), Outcome::Unknown));
-        assert!(matches!(in_mode(Outcome::Diverged(json!(0)), true), Outcome::Unknown));
-        assert!(matches!(in_mode(Outcome::Reached(json!(0)), true), Outcome::Reached(_)));
-        assert!(matches!(in_mode(Outcome::Unchanged(json!(0)), false), Outcome::Unchanged(_)));
+        assert!(matches!(
+            in_mode(Outcome::Unchanged(json!(0)), true),
+            Outcome::Unknown
+        ));
+        assert!(matches!(
+            in_mode(Outcome::Diverged(json!(0)), true),
+            Outcome::Unknown
+        ));
+        assert!(matches!(
+            in_mode(Outcome::Reached(json!(0)), true),
+            Outcome::Reached(_)
+        ));
+        assert!(matches!(
+            in_mode(Outcome::Unchanged(json!(0)), false),
+            Outcome::Unchanged(_)
+        ));
     }
 
     #[test]
     fn an_area_order_is_its_states_and_a_fallback_its_orders_growing_from_the_noted_count() {
         let area = json!({"kind": KIND, "tool": "army_area_defense", "army": "A", "states": [5, 6], "before": 2});
-        assert!(matches!(area_or_fallback(&area, 2, Some(&[5, 6, 7])), Outcome::Reached(_)));
-        assert!(matches!(area_or_fallback(&area, 2, Some(&[5])), Outcome::Unchanged(_)));
+        assert!(matches!(
+            area_or_fallback(&area, 2, Some(&[5, 6, 7])),
+            Outcome::Reached(_)
+        ));
+        assert!(matches!(
+            area_or_fallback(&area, 2, Some(&[5])),
+            Outcome::Unchanged(_)
+        ));
         let fb = json!({"kind": KIND, "tool": "army_fallback", "army": "A", "fallback": true, "states": [5], "before": 2});
-        assert!(matches!(area_or_fallback(&fb, 3, None), Outcome::Reached(_)));
-        assert!(matches!(area_or_fallback(&fb, 2, None), Outcome::Unchanged(_)));
+        assert!(matches!(
+            area_or_fallback(&fb, 3, None),
+            Outcome::Reached(_)
+        ));
+        assert!(matches!(
+            area_or_fallback(&fb, 2, None),
+            Outcome::Unchanged(_)
+        ));
     }
 
     #[test]

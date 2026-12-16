@@ -36,11 +36,13 @@ struct KeptRow {
     front: Option<u64>,
     row: Value,
 }
-static KEPT: std::sync::Mutex<Option<std::collections::HashMap<i32, KeptRow>>> = std::sync::Mutex::new(None);
+static KEPT: std::sync::Mutex<Option<std::collections::HashMap<i32, KeptRow>>> =
+    std::sync::Mutex::new(None);
 
 /// The front fingerprint of each target the player is at war with or whose border the player's divisions hold
 /// (`attach_borders` sets it; target -> fingerprint of the border's states and the divisions in them).
-static FRONTS: std::sync::Mutex<Option<std::collections::HashMap<i32, u64>>> = std::sync::Mutex::new(None);
+static FRONTS: std::sync::Mutex<Option<std::collections::HashMap<i32, u64>>> =
+    std::sync::Mutex::new(None);
 
 /// The game day of a raw game hour (24-hour windows; the reuse key only).
 pub(super) fn day_of(hour: i32) -> i32 {
@@ -54,7 +56,12 @@ pub(super) const FRONT_MAX_HOURS: i32 = 6;
 /// row (a country at war with the player, or one whose border the player's divisions hold) is read again in every
 /// game hour in which its front changed (a province changed hands, divisions came or went on either side of it:
 /// battles start and end there) and at least every `FRONT_MAX_HOURS`; any other row once a game day.
-pub(super) fn row_reusable(kept: (i32, u64, Option<u64>), hour: i32, writes: u64, front: Option<u64>) -> bool {
+pub(super) fn row_reusable(
+    kept: (i32, u64, Option<u64>),
+    hour: i32,
+    writes: u64,
+    front: Option<u64>,
+) -> bool {
     let (kept_hour, kept_writes, kept_front) = kept;
     if kept_writes != writes || hour < kept_hour {
         return false;
@@ -106,9 +113,18 @@ pub(super) fn read_many_kept(
         return read_many(ch, &want);
     };
     let writes = inproc::writes();
-    let fronts = FRONTS.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or_default();
+    let fronts = FRONTS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .unwrap_or_default();
     // a war target with no border fingerprint is a front all the same: a fixed fingerprint keeps it to the hour limit
-    let front_of = |t: i32| fronts.get(&t).copied().or_else(|| at_war.contains(&t).then_some(0));
+    let front_of = |t: i32| {
+        fronts
+            .get(&t)
+            .copied()
+            .or_else(|| at_war.contains(&t).then_some(0))
+    };
     let mut out = std::collections::HashMap::new();
     let mut stale: Vec<i32> = Vec::new();
     {
@@ -131,7 +147,15 @@ pub(super) fn read_many_kept(
     for (t, mut r) in got {
         if let Ok(v) = r.as_mut() {
             v["read_hour"] = json!(hour);
-            kept.insert(t, KeptRow { hour, writes, front: front_of(t), row: v.clone() });
+            kept.insert(
+                t,
+                KeptRow {
+                    hour,
+                    writes,
+                    front: front_of(t),
+                    row: v.clone(),
+                },
+            );
         }
         out.insert(t, r);
     }
@@ -140,13 +164,20 @@ pub(super) fn read_many_kept(
 
 /// The module's answers for many target tag ids in one main-thread job (`intel` with `targets`); a module without it
 /// is asked one target at a time. Every target gets its answer or its error.
-pub(super) fn read_many(ch: &mut Channel, targets: &[i32]) -> std::collections::HashMap<i32, Result<Value>> {
+pub(super) fn read_many(
+    ch: &mut Channel,
+    targets: &[i32],
+) -> std::collections::HashMap<i32, Result<Value>> {
     let mut out = std::collections::HashMap::new();
     let mut want: Vec<i32> = targets.iter().copied().filter(|t| *t > 0).collect();
     want.sort_unstable();
     want.dedup();
     for part in want.chunks(64) {
-        let list = part.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+        let list = part
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         match ch.call_raw(json!({"op":"intel","targets":list})) {
             Ok(reply) if reply["ok"] == json!(true) => {
                 for row in reply["rows"].as_array().into_iter().flatten() {
@@ -156,7 +187,10 @@ pub(super) fn read_many(ch: &mut Channel, targets: &[i32]) -> std::collections::
                 }
                 for t in part {
                     out.entry(*t).or_insert_with(|| {
-                        Err(Error::new("torn_read", "the module's answer has no row for this target"))
+                        Err(Error::new(
+                            "torn_read",
+                            "the module's answer has no row for this target",
+                        ))
                     });
                 }
             }
@@ -179,7 +213,10 @@ pub(super) fn read_many(ch: &mut Channel, targets: &[i32]) -> std::collections::
                 for t in part {
                     out.insert(
                         *t,
-                        Err(Error::new("inproc_refused", format!("the module did not read the ledger: {why}"))),
+                        Err(Error::new(
+                            "inproc_refused",
+                            format!("the module did not read the ledger: {why}"),
+                        )),
                     );
                 }
             }
@@ -313,7 +350,9 @@ pub(super) fn attach_wars(wars: &mut Value) {
         };
         let got = match many.remove(&(target as i32)) {
             Some(got) => got,
-            None if ch.is_some() => Err(Error::new("torn_read", "no ledger answer for this target")),
+            None if ch.is_some() => {
+                Err(Error::new("torn_read", "no ledger answer for this target"))
+            }
             None => Err(Error::new(
                 "inproc_unavailable",
                 "the in-process module is not connected (the ledger estimate needs it)",
@@ -364,7 +403,10 @@ pub(super) fn ledger(process: &dyn crate::platform::Process, tags: &[String]) ->
         )
     })?;
     let mut rows = Vec::new();
-    let mut many = read_many(&mut ch, &ids.iter().filter_map(|(_, id)| *id).collect::<Vec<_>>());
+    let mut many = read_many(
+        &mut ch,
+        &ids.iter().filter_map(|(_, id)| *id).collect::<Vec<_>>(),
+    );
     for (tag, id) in ids {
         let Some(id) = id else {
             rows.push(json!({"tag": tag, "error": "unknown_tag"}));
@@ -401,14 +443,24 @@ pub(super) fn attach_borders(wars: &mut Value, ids: &std::collections::HashMap<S
     let wanted: Vec<i32> = rows
         .iter()
         .take(64)
-        .filter_map(|row| row["neighbour_tag"].as_str().and_then(|t| ids.get(t)).copied())
+        .filter_map(|row| {
+            row["neighbour_tag"]
+                .as_str()
+                .and_then(|t| ids.get(t))
+                .copied()
+        })
         .collect();
     // the fronts first: a front whose border changed is read again this hour
     let fronts: std::collections::HashMap<i32, u64> = rows
         .iter()
         .take(64)
         .filter(|row| is_front(row))
-        .filter_map(|row| Some((*row["neighbour_tag"].as_str().and_then(|t| ids.get(t))?, border_front(row))))
+        .filter_map(|row| {
+            Some((
+                *row["neighbour_tag"].as_str().and_then(|t| ids.get(t))?,
+                border_front(row),
+            ))
+        })
         .collect();
     *FRONTS.lock().unwrap_or_else(|p| p.into_inner()) = Some(fronts);
     let many = match ch.as_mut() {
@@ -518,10 +570,11 @@ mod tests {
 
     #[test]
     fn a_ledger_row_says_the_game_hour_it_was_read() {
-        let r = row_fields(&json!({"intel_level": [1, 2, 3, 4], "army_estimate": {"has_intel": false}, "read_hour": 60791051}));
+        let r = row_fields(
+            &json!({"intel_level": [1, 2, 3, 4], "army_estimate": {"has_intel": false}, "read_hour": 60791051}),
+        );
         assert_eq!(r["enemy_army_estimate"]["read_hour"], json!(60791051));
     }
-
 
     #[test]
     fn intel_rows_refresh_by_the_war_rule() {
@@ -531,9 +584,18 @@ mod tests {
         assert!(!row_reusable((h, w, None), h + 24, w, None));
         // a front: kept while unchanged, under 6 game hours
         assert!(row_reusable((h, w, Some(7)), h + 5, w, Some(7)));
-        assert!(!row_reusable((h, w, Some(7)), h + 6, w, Some(7)), "at least every 6 game hours");
-        assert!(!row_reusable((h, w, Some(7)), h + 1, w, Some(8)), "its front changed: read in this hour");
-        assert!(!row_reusable((h, w, None), h + 1, w, Some(7)), "it became a front");
+        assert!(
+            !row_reusable((h, w, Some(7)), h + 6, w, Some(7)),
+            "at least every 6 game hours"
+        );
+        assert!(
+            !row_reusable((h, w, Some(7)), h + 1, w, Some(8)),
+            "its front changed: read in this hour"
+        );
+        assert!(
+            !row_reusable((h, w, None), h + 1, w, Some(7)),
+            "it became a front"
+        );
         // any module write, or an hour before the read (a load): read again
         assert!(!row_reusable((h, w, None), h + 1, w + 1, None));
         assert!(!row_reusable((h, w, None), h - 1, w, None));
@@ -547,7 +609,11 @@ mod tests {
         let fp = border_front(&row);
         let mut est = row.clone();
         est["neighbour_army_estimate"] = json!({"divisions_low": 99});
-        assert_eq!(border_front(&est), fp, "the estimate itself is not the front");
+        assert_eq!(
+            border_front(&est),
+            fp,
+            "the estimate itself is not the front"
+        );
         let mut moved = row.clone();
         moved["neighbour_states"] = json!([980, 981]);
         assert_ne!(border_front(&moved), fp);
@@ -557,5 +623,4 @@ mod tests {
         assert!(is_front(&row));
         assert!(!is_front(&json!({"hostile": false, "covered": false})));
     }
-
 }

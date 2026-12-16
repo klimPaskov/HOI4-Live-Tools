@@ -1032,10 +1032,14 @@ fn invasion_fleet(
         // dominance decays per extra region, so longer routes keep patrolling)
         let contest = route.len() == 1
             && note_of(state, &format!("invasion_assess:{id}"))
-            .is_some_and(|n| n.contains("dominance"));
+                .is_some_and(|n| n.contains("dominance"));
         let strongest = surface
             .iter()
-            .max_by(|a, b| strength(a).unwrap_or(0.0).total_cmp(&strength(b).unwrap_or(0.0)))
+            .max_by(|a, b| {
+                strength(a)
+                    .unwrap_or(0.0)
+                    .total_cmp(&strength(b).unwrap_or(0.0))
+            })
             .map(|tf| text(&tf["task_force"]).to_string());
         for tf in surface {
             let name = text(&tf["task_force"]).to_string();
@@ -1469,7 +1473,12 @@ fn assess_inputs(
     let fleets = tools.call("hoi4_fleets", &json!({})).ok();
     let dominance = list(entry, "route_regions")
         .iter()
-        .map(|r| (assess::region_label(r), assess::dominance_of(fleets.as_ref(), r)))
+        .map(|r| {
+            (
+                assess::region_label(r),
+                assess::dominance_of(fleets.as_ref(), r),
+            )
+        })
         .collect();
     let regions: Vec<i64> = list(entry, "air_regions")
         .iter()
@@ -1498,8 +1507,14 @@ fn assess_inputs(
         }
         None => None,
     };
-    let worth = cached(state, tools, "hoi4_states", &json!({"query": target.to_string()}), now)
-        .and_then(|r| assess::worth(&r, target));
+    let worth = cached(
+        state,
+        tools,
+        "hoi4_states",
+        &json!({"query": target.to_string()}),
+        now,
+    )
+    .and_then(|r| assess::worth(&r, target));
     let prior = if entry["prior_when"].is_null() {
         Truth::True
     } else {
@@ -1569,7 +1584,13 @@ fn take_port(
         .call("hoi4_overview", &json!({}))
         .map(|o| text(&o["player"]).to_string())
         .unwrap_or_default();
-    let read = cached(state, tools, "hoi4_states", &json!({"query": target.to_string()}), now);
+    let read = cached(
+        state,
+        tools,
+        "hoi4_states",
+        &json!({"query": target.to_string()}),
+        now,
+    );
     let (Some(read), false) = (read, me.is_empty()) else {
         state.skip(now, "invport", id, DAY);
         return Ok(None);
@@ -1597,7 +1618,11 @@ fn take_port(
     } else {
         state.skip(now, "invport", id, DAY);
     }
-    note(state, &format!("invasion:{id}"), format!("{army} takes the port {port}: {ok}"));
+    note(
+        state,
+        &format!("invasion:{id}"),
+        format!("{army} takes the port {port}: {ok}"),
+    );
     Ok(Some(format!(
         "invasion {id}: {army} to the port {port} of state {target} first: {ok} {why}"
     )))
@@ -4642,7 +4667,11 @@ fn navy_step(
     // defaults (repair, a mission for an idle task force where a war is); "posture": "none" is
     // the plan's way to keep the navy still
     let empty = json!({});
-    let cfg = if plan["navy"].is_object() { &plan["navy"] } else { &empty };
+    let cfg = if plan["navy"].is_object() {
+        &plan["navy"]
+    } else {
+        &empty
+    };
     if cfg["posture"] == json!("none") {
         note(state, "navy", "posture none: no naval orders");
         return Ok(None);
@@ -4967,7 +4996,9 @@ fn navy_step(
                     state.done.remove(&since);
                 }
             }
-            let Some(i) = newest_holding(&holding) else { continue };
+            let Some(i) = newest_holding(&holding) else {
+                continue;
+            };
             let (key, m) = fp.missions[i].clone();
             let Some(mission) = m["mission"].as_str().filter(|s| !s.trim().is_empty()) else {
                 continue;
@@ -6228,7 +6259,10 @@ mod tests {
         // declaration, 31 days later
         let start: GameHour = 60_796_009;
         let declared = start + 31 * DAY;
-        assert_eq!(newest_holding(&[(start, 5), (start, 8), (declared, 9)]), Some(9));
+        assert_eq!(
+            newest_holding(&[(start, 5), (start, 8), (declared, 9)]),
+            Some(9)
+        );
         // the same hour: the plan's order
         assert_eq!(newest_holding(&[(start, 5), (start, 8)]), Some(5));
         assert_eq!(newest_holding(&[]), None);
@@ -9348,8 +9382,9 @@ mod tests {
             None
         );
         // the launch rule refuses the start: nothing on the map can land
-        assert!(state.military.notes["invasion:x"]
-            .starts_with("not yet: landable: no free division"));
+        assert!(
+            state.military.notes["invasion:x"].starts_with("not yet: landable: no free division")
+        );
         assert!(!state.done.contains_key("inv:x:start"));
         assert!(actions(&tools).is_empty());
     }

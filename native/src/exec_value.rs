@@ -58,7 +58,10 @@ impl Reads {
 /// The own factories of an hoi4_economy body.
 pub fn factories_of(economy: &Value) -> Option<f64> {
     let c = &economy["factory_trigger_count"];
-    let n: Vec<f64> = ["civilian", "military", "naval"].iter().filter_map(|k| c[*k].as_f64()).collect();
+    let n: Vec<f64> = ["civilian", "military", "naval"]
+        .iter()
+        .filter_map(|k| c[*k].as_f64())
+        .collect();
     (!n.is_empty()).then(|| n.iter().sum())
 }
 
@@ -74,7 +77,13 @@ pub fn vp_held(w: &World) -> Option<f64> {
     if w.states.is_empty() {
         return None;
     }
-    Some(w.states.values().filter(|s| s.controller.as_deref() == Some(me)).map(|s| s.vp).sum())
+    Some(
+        w.states
+            .values()
+            .filter(|s| s.controller.as_deref() == Some(me))
+            .map(|s| s.vp)
+            .sum(),
+    )
 }
 
 /// The mean war value over the wars the player fights (None: at peace or unread).
@@ -92,13 +101,23 @@ pub fn war_of(w: &World, wars: Option<&Value>, stats: Option<&Value>) -> Option<
 pub fn reads(pic: &crate::exec_core::Picture, plan: &Value) -> Reads {
     let draft: DraftPicture = crate::exec_units::core_lane::picture(pic);
     let w = World::from_picture(&draft, &TemplateBook::default(), plan);
-    let economy = pic.extra.iter().find(|(k, _)| k.starts_with("hoi4_economy")).map(|(_, v)| v.as_ref());
-    let war = war_of(&w, draft.body("wars"), draft.extra_of("hoi4_war_stats").next());
+    let economy = pic
+        .extra
+        .iter()
+        .find(|(k, _)| k.starts_with("hoi4_economy"))
+        .map(|(_, v)| v.as_ref());
+    let war = war_of(
+        &w,
+        draft.body("wars"),
+        draft.extra_of("hoi4_war_stats").next(),
+    );
     Reads {
         factories: economy.and_then(factories_of),
         vp: vp_held(&w),
         war,
-        manpower: pic.get("country").and_then(|c| c["fields"]["manpower"]["value"].as_f64()),
+        manpower: pic
+            .get("country")
+            .and_then(|c| c["fields"]["manpower"]["value"].as_f64()),
         equipment: pic.get("stockpile").and_then(equipment_of),
     }
 }
@@ -118,7 +137,12 @@ pub fn weights(base: &Reads, plan: &Value, kept: Option<&Value>) -> BTreeMap<Str
     let Some(f) = base.factories.filter(|f| *f > 0.0) else {
         return out;
     };
-    let prior = |t: &str| plan["value"]["weights"][t].as_f64().filter(|x| x.is_finite()).unwrap_or(1.0);
+    let prior = |t: &str| {
+        plan["value"]["weights"][t]
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .unwrap_or(1.0)
+    };
     for t in TERMS {
         if out.contains_key(t) {
             continue;
@@ -142,7 +166,11 @@ pub fn value(r: &Reads, w: &BTreeMap<String, f64>) -> (f64, Value) {
     let mut v = 0.0;
     for t in TERMS {
         // at peace the war term is zero, not missing
-        let x = if t == "war" { Some(r.war.unwrap_or(0.0)) } else { r.get(t) };
+        let x = if t == "war" {
+            Some(r.war.unwrap_or(0.0))
+        } else {
+            r.get(t)
+        };
         match (x, w.get(t)) {
             (Some(x), Some(k)) => {
                 v += x * k;
@@ -157,7 +185,10 @@ pub fn value(r: &Reads, w: &BTreeMap<String, f64>) -> (f64, Value) {
 /// An order's estimated change of V: its effect on each term (in the term's own unit) times the
 /// term's weight.
 pub fn dv(effect: &BTreeMap<String, f64>, w: &BTreeMap<String, f64>) -> f64 {
-    effect.iter().filter_map(|(t, x)| w.get(t).map(|k| x * k)).sum()
+    effect
+        .iter()
+        .filter_map(|(t, x)| w.get(t).map(|k| x * k))
+        .sum()
 }
 
 /// The change of V per unit of the pool spent (a free order: its change of V).
@@ -181,7 +212,13 @@ mod tests {
     use super::*;
 
     fn r(f: f64, vp: f64, war: Option<f64>, mp: f64, eq: f64) -> Reads {
-        Reads { factories: Some(f), vp: Some(vp), war, manpower: Some(mp), equipment: Some(eq) }
+        Reads {
+            factories: Some(f),
+            vp: Some(vp),
+            war,
+            manpower: Some(mp),
+            equipment: Some(eq),
+        }
     }
 
     /// At the baseline every held term is worth the economy; ground and men lost lower V.
@@ -208,7 +245,10 @@ mod tests {
         let kept = json!(w);
         let later = weights(&r(10.0, 5.0, None, 1.0, 1.0), &json!({}), Some(&kept));
         assert_eq!(later, w);
-        assert!(weights(&Reads::default(), &json!({}), None).is_empty(), "no economy read: no weight");
+        assert!(
+            weights(&Reads::default(), &json!({}), None).is_empty(),
+            "no economy read: no weight"
+        );
     }
 
     /// An order's change of V, and per unit of the pool spent.
@@ -223,7 +263,13 @@ mod tests {
         assert!(dv(&take, &w) > dv(&build, &w));
         assert!(per_spend(dv(&take, &w), 4.0) < per_spend(dv(&build, &w), 1.0));
         assert_eq!(per_spend(3.0, 0.0), 3.0);
-        let (v, d) = value(&Reads { factories: Some(100.0), ..Default::default() }, &w);
+        let (v, d) = value(
+            &Reads {
+                factories: Some(100.0),
+                ..Default::default()
+            },
+            &w,
+        );
         assert_eq!(v, 100.0);
         assert_eq!(d["missing"], json!(["vp", "manpower", "equipment"]));
     }

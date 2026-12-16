@@ -16,8 +16,23 @@ pub(super) const TOOL: &str = "hoi4_officer_corps_state";
 
 /// Script keys of a spirit that are not what it grants.
 const META: &[&str] = &[
-    "ledger", "available", "visible", "allowed", "ai_will_do", "cost", "removal_cost", "picture", "name",
-    "allowed_civil_war", "cancel", "on_add", "on_remove", "level", "traits", "do_effect", "custom_modifier_tooltip",
+    "ledger",
+    "available",
+    "visible",
+    "allowed",
+    "ai_will_do",
+    "cost",
+    "removal_cost",
+    "picture",
+    "name",
+    "allowed_civil_war",
+    "cancel",
+    "on_add",
+    "on_remove",
+    "level",
+    "traits",
+    "do_effect",
+    "custom_modifier_tooltip",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,19 +120,29 @@ pub(super) fn catalog(tags: &[Entry], ideas: &[Entry]) -> Vec<Category> {
             spirits: Vec::new(),
         });
     }
-    let at: HashMap<String, usize> = cats.iter().enumerate().map(|(i, c)| (c.key.clone(), i)).collect();
+    let at: HashMap<String, usize> = cats
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.key.clone(), i))
+        .collect();
     for top in ideas.iter().filter(|e| e.key == "ideas") {
         for category in top.val.block() {
             let Some(&i) = at.get(&category.key) else {
                 continue;
             };
-            for s in category.val.block().iter().filter(|e| matches!(e.val, Val::Block(_))) {
+            for s in category
+                .val
+                .block()
+                .iter()
+                .filter(|e| matches!(e.val, Val::Block(_)))
+            {
                 let b = s.val.block();
                 cats[i].spirits.push(Spirit {
                     key: s.key.clone(),
                     cost: b.number("cost"),
                     modifiers: grants(b),
-                    conditional: b.find_val("available").is_some() || b.find_val("visible").is_some(),
+                    conditional: b.find_val("available").is_some()
+                        || b.find_val("visible").is_some(),
                     needs_doctrines: doctrine_needs(b),
                 });
             }
@@ -133,10 +158,17 @@ pub(super) fn doctrine_needs(body: &[crate::script::Entry]) -> Vec<String> {
         return Vec::new();
     };
     let lines = available.val.block();
-    if lines.is_empty() || !lines.iter().all(|e| e.key == "has_doctrine" && e.val.scalar().is_some()) {
+    if lines.is_empty()
+        || !lines
+            .iter()
+            .all(|e| e.key == "has_doctrine" && e.val.scalar().is_some())
+    {
         return Vec::new();
     }
-    lines.iter().filter_map(|e| e.val.scalar().map(str::to_string)).collect()
+    lines
+        .iter()
+        .filter_map(|e| e.val.scalar().map(str::to_string))
+        .collect()
 }
 
 /// The spirits of the running install (cached per install).
@@ -150,17 +182,26 @@ pub(super) fn spirits(dir: &std::path::Path) -> std::sync::Arc<Vec<Category>> {
 }
 
 /// The names the spirit window shows, by spirit key (cached per install).
-pub(super) fn spirit_names(dir: &std::path::Path, cats: &[Category]) -> std::sync::Arc<HashMap<String, String>> {
+pub(super) fn spirit_names(
+    dir: &std::path::Path,
+    cats: &[Category],
+) -> std::sync::Arc<HashMap<String, String>> {
     crate::script::cached(dir, "officer_spirit_names", |d| {
-        let keys: std::collections::HashSet<String> =
-            cats.iter().flat_map(|c| c.spirits.iter().map(|s| s.key.clone())).collect();
+        let keys: std::collections::HashSet<String> = cats
+            .iter()
+            .flat_map(|c| c.spirits.iter().map(|s| s.key.clone()))
+            .collect();
         super::loc::table(d, &keys)
     })
 }
 
 /// The answer (pure): per category the taken spirit(s) among the active ideas and every spirit offered.
 #[cfg(test)]
-pub(super) fn assemble(cats: &[Category], active: Option<&[String]>, xp: Option<[f64; 3]>) -> Value {
+pub(super) fn assemble(
+    cats: &[Category],
+    active: Option<&[String]>,
+    xp: Option<[f64; 3]>,
+) -> Value {
     assemble_named(cats, active, xp, &HashMap::new())
 }
 
@@ -210,7 +251,12 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
     let names = spirit_names(&dir, &cats);
     let active = economy_detail::active_ideas(process);
     let xp = super::ui::read(process, |r, image| Ok(doctrines::snapshot(r, image)?.xp));
-    let mut out = assemble_named(&cats, active.as_ref().ok().map(Vec::as_slice), xp.as_ref().ok().copied(), &names);
+    let mut out = assemble_named(
+        &cats,
+        active.as_ref().ok().map(Vec::as_slice),
+        xp.as_ref().ok().copied(),
+        &names,
+    );
     if let Err(e) = &active {
         out["taken_reason"] = json!(format!("{}: {}", e.code, e.message));
     }
@@ -232,7 +278,10 @@ mod tests {
     fn a_spirit_asking_only_for_doctrines_names_them_and_any_other_trigger_names_none() {
         let parse = |t: &str| crate::script::parse(t);
         let only = parse("available = { has_doctrine = grand_battleplan }");
-        assert_eq!(super::doctrine_needs(&only), vec!["grand_battleplan".to_string()]);
+        assert_eq!(
+            super::doctrine_needs(&only),
+            vec!["grand_battleplan".to_string()]
+        );
         let other = parse("available = { has_doctrine = grand_battleplan has_war = yes }");
         assert!(super::doctrine_needs(&other).is_empty());
         assert!(super::doctrine_needs(&parse("cost = 35")).is_empty());
@@ -257,16 +306,25 @@ mod tests {
         let cats = catalog(&tags, &ideas);
         assert_eq!(cats.len(), 2);
         assert_eq!(cats[0].spirits.len(), 2);
-        let v = assemble(&cats, Some(&["best".to_string(), "war_economy".to_string()]), Some([120.0, 10.0, 40.5]));
+        let v = assemble(
+            &cats,
+            Some(&["best".to_string(), "war_economy".to_string()]),
+            Some([120.0, 10.0, 40.5]),
+        );
         assert_eq!(v["experience"]["air"], json!(40.5));
         assert_eq!(v["slots"][0]["taken"], json!(["best"]));
         assert_eq!(v["slots"][0]["offered"][0]["conditional"], true);
         assert_eq!(v["slots"][0]["offered"][0]["modifiers"], json!({}));
-        assert_eq!(v["slots"][0]["offered"][1]["modifiers"]["army_intel_to_others"], json!(-5.0));
+        assert_eq!(
+            v["slots"][0]["offered"][1]["modifiers"]["army_intel_to_others"],
+            json!(-5.0)
+        );
         assert_eq!(v["slots"][0]["offered"][1]["cost"], json!(20.0));
         assert_eq!(v["slots"][1]["offered"][0]["cost"], json!(10.0));
         assert_eq!(v["slots"][1]["taken"], json!([]));
-        let names: HashMap<String, String> = [("best".to_string(), "Best Officers".to_string())].into_iter().collect();
+        let names: HashMap<String, String> = [("best".to_string(), "Best Officers".to_string())]
+            .into_iter()
+            .collect();
         let v = assemble_named(&cats, None, None, &names);
         assert_eq!(v["slots"][0]["offered"][1]["name"], json!("Best Officers"));
         assert_eq!(v["slots"][0]["offered"][0]["name"], Value::Null);

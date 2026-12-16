@@ -277,7 +277,13 @@ fn reuse(hour: Option<i32>) -> Option<Snapshot> {
 }
 
 /// Pure: whether a read of `kept_hour` after `kept_writes` module writes, `age` old, may answer at `hour` after `writes`.
-pub(super) fn reusable(kept_hour: i32, kept_writes: u64, age: std::time::Duration, hour: i32, writes: u64) -> bool {
+pub(super) fn reusable(
+    kept_hour: i32,
+    kept_writes: u64,
+    age: std::time::Duration,
+    hour: i32,
+    writes: u64,
+) -> bool {
     kept_hour == hour && kept_writes == writes && age <= REUSE_WALL
 }
 
@@ -347,7 +353,8 @@ pub(super) fn token(hour: Option<i32>) -> Option<u64> {
 }
 
 /// province -> state of the running install (its history/states files, mods' included), noted by the armies reader.
-static PROVINCE_STATES: std::sync::OnceLock<std::collections::HashMap<i32, i32>> = std::sync::OnceLock::new();
+static PROVINCE_STATES: std::sync::OnceLock<std::collections::HashMap<i32, i32>> =
+    std::sync::OnceLock::new();
 /// Note the install's province -> state map once (the armies reader's first run; unreadable files leave it unset).
 pub(super) fn note_install(dir: &std::path::Path) {
     if PROVINCE_STATES.get().is_none() {
@@ -365,7 +372,10 @@ pub(super) fn rows_key(s: &Snapshot) -> u64 {
 /// Pure: the hash of the rows an armies body is built on. A division's place counts by its STATE when the map is
 /// known: the body shows each army's states, main state and the unassigned divisions by state, never a province, so a
 /// division stepping to the next province of the same state (every war hour, along every front) keeps the body.
-pub(super) fn rows_key_with(s: &Snapshot, states: Option<&std::collections::HashMap<i32, i32>>) -> u64 {
+pub(super) fn rows_key_with(
+    s: &Snapshot,
+    states: Option<&std::collections::HashMap<i32, i32>>,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.player.hash(&mut h);
@@ -475,12 +485,29 @@ mod tests {
             s
         };
         let base = rows_key(&snap(6521, 60));
-        assert_eq!(rows_key(&snap(6521, 12)), base, "organisation is not in the armies body");
-        assert_ne!(rows_key_with(&snap(6522, 60), None), rows_key_with(&snap(6521, 60), None), "without the map a move counts");
-        let states: std::collections::HashMap<i32, i32> = [(6521, 64), (6522, 64), (6523, 65)].into_iter().collect();
+        assert_eq!(
+            rows_key(&snap(6521, 12)),
+            base,
+            "organisation is not in the armies body"
+        );
+        assert_ne!(
+            rows_key_with(&snap(6522, 60), None),
+            rows_key_with(&snap(6521, 60), None),
+            "without the map a move counts"
+        );
+        let states: std::collections::HashMap<i32, i32> =
+            [(6521, 64), (6522, 64), (6523, 65)].into_iter().collect();
         let at = |p| rows_key_with(&snap(p, 60), Some(&states));
-        assert_eq!(at(6522), at(6521), "a step inside the same state keeps the body");
-        assert_ne!(at(6523), at(6521), "a division that changed state changes the body");
+        assert_eq!(
+            at(6522),
+            at(6521),
+            "a step inside the same state keeps the body"
+        );
+        assert_ne!(
+            at(6523),
+            at(6521),
+            "a division that changed state changes the body"
+        );
         let _ = base;
     }
 
@@ -678,9 +705,17 @@ mod tests {
         use std::time::Duration;
         let young = Duration::from_millis(100);
         assert!(reusable(10, 3, young, 10, 3));
-        assert!(!reusable(10, 3, young, 11, 3), "another game hour reads again");
-        assert!(!reusable(10, 3, young, 10, 4), "a module write since reads again");
-        assert!(!reusable(10, 3, Duration::from_millis(900), 10, 3), "a paused hour reads again after the wall limit");
+        assert!(
+            !reusable(10, 3, young, 11, 3),
+            "another game hour reads again"
+        );
+        assert!(
+            !reusable(10, 3, young, 10, 4),
+            "a module write since reads again"
+        );
+        assert!(
+            !reusable(10, 3, Duration::from_millis(900), 10, 3),
+            "a paused hour reads again after the wall limit"
+        );
     }
-
 }

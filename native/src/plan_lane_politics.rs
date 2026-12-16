@@ -58,12 +58,11 @@ pub(super) fn politics_step(
     // the pick next in line (the reserve's choice by value per power) first, then the plan's order
     let picks = list(plan, "politics");
     let mut order: Vec<usize> = (0..picks.len()).collect();
-    if let Some(at) = state
-        .manage
-        .pol_next
-        .as_ref()
-        .and_then(|next| order.iter().position(|i| &politics_key(*i, &picks[*i]) == next))
-    {
+    if let Some(at) = state.manage.pol_next.as_ref().and_then(|next| {
+        order
+            .iter()
+            .position(|i| &politics_key(*i, &picks[*i]) == next)
+    }) {
         let first = order.remove(at);
         order.insert(0, first);
     }
@@ -91,7 +90,10 @@ pub(super) fn politics_step(
             plan_manage::note(
                 state,
                 "politics",
-                format!("{} already holds its seat: done without an order", text(&pick["idea"])),
+                format!(
+                    "{} already holds its seat: done without an order",
+                    text(&pick["idea"])
+                ),
             );
             continue;
         }
@@ -160,7 +162,6 @@ pub(super) fn politics_step(
     plan_manage::politics_auto_step(state, tools, plan, lease, now)
 }
 
-
 #[cfg(test)]
 mod held_pick_tests {
     use super::*;
@@ -186,7 +187,9 @@ mod held_pick_tests {
 
     #[test]
     fn a_plan_pick_the_read_shows_held_is_done_without_an_order_and_the_next_pick_goes() {
-        let g = Game { calls: RefCell::new(Vec::new()) };
+        let g = Game {
+            calls: RefCell::new(Vec::new()),
+        };
         let plan = json!({"politics": [
             {"id": "a", "category": "political_advisor", "slot": 0, "idea": "adviser_a", "cost": 150},
             {"id": "b", "category": "political_advisor", "slot": 1, "idea": "adviser_b", "cost": 150}],
@@ -236,27 +239,60 @@ mod held_pick_tests {
             {"id": "c", "category": "industrial_concern", "slot": 0, "idea": "concern_c", "cost": 150},
             {"id": "s", "category": "political_advisor", "slot": 1, "idea": "adviser_s", "cost": 150},
             {"id": "m", "category": "manpower", "slot": 0, "idea": "law_m", "cost": 150}]});
-        let at = |pp: f64| Power { pp, calls: RefCell::new(Vec::new()) };
+        let at = |pp: f64| Power {
+            pp,
+            calls: RefCell::new(Vec::new()),
+        };
         let chosen = |g: &Power| -> Vec<String> {
-            g.calls.borrow().iter()
+            g.calls
+                .borrow()
+                .iter()
                 .filter(|(n, a)| n == "hoi4_politics_choose" && a.get("request_id").is_some())
-                .map(|(_, a)| a["idea"].as_str().unwrap_or("").to_string()).collect()
+                .map(|(_, a)| a["idea"].as_str().unwrap_or("").to_string())
+                .collect()
         };
         let now = 60_787_800;
         // no pick valued: the plan's first pick in line alone (not 550)
         let mut state = State::default();
         let (reserve, lines) = plan_manage::politics_reserve(&mut state, &at(41.0), &plan, now);
         assert_eq!(reserve, 100.0, "{lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("adviser_k holds 100 (next in line by the plan's order")), "{lines:?}");
-        assert!(lines.iter().any(|l| l == "law_far not held (its when does not hold)"), "{lines:?}");
-        assert_eq!(lines.iter().filter(|l| l.contains(" waits after adviser_k")).count(), 3, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("adviser_k holds 100 (next in line by the plan's order")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "law_far not held (its when does not hold)"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains(" waits after adviser_k"))
+                .count(),
+            3,
+            "{lines:?}"
+        );
         // every pick valued: the best value per power is next (the concern, 0.02 a power)
-        for (idea, v) in [("adviser_k", 0.5), ("concern_c", 3.0), ("adviser_s", 0.6), ("law_m", 1.2)] {
+        for (idea, v) in [
+            ("adviser_k", 0.5),
+            ("concern_c", 3.0),
+            ("adviser_s", 0.6),
+            ("law_m", 1.2),
+        ] {
             state.manage.pp_value.insert(idea.into(), v);
         }
         let (reserve, lines) = plan_manage::politics_reserve(&mut state, &at(41.0), &plan, now);
         assert_eq!(reserve, 150.0, "{lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("concern_c holds 150 (next in line by best value per power; worth +3.0")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with(
+                "concern_c holds 150 (next in line by best value per power; worth +3.0"
+            )),
+            "{lines:?}"
+        );
         // 41 power: nothing is bought, and nothing waits for 550
         let g = at(41.0);
         politics_step(&mut state, &g, &plan, "l", now).unwrap();

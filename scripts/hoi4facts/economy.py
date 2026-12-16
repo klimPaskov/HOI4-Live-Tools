@@ -24,6 +24,8 @@ then gives the most military factory-days over the plan's horizon, the civilian 
 game's own random targets of a focus are not modelled; each forecast lists what it left out.
 Stdlib only, Python 3.9+.
 """
+import copy
+import json
 import math
 import re
 from collections import defaultdict
@@ -909,6 +911,20 @@ def plan_switch(lint):
 
 
 def forecast(lint, tl, until=None, extra=(), marks=(), floors=None):
+    """Memoised per lint run: the key is every argument plus the plan's own content, so a plan changed under the
+    same Lint object (or a different timeline) never gets a stale forecast; a hit returns a private copy."""
+    try:
+        key = (id(tl), until, repr(extra), repr(sorted(marks)), repr(sorted((floors or {}).items())),
+               hash(json.dumps(lint.plan, sort_keys=True, default=str)))
+    except (TypeError, ValueError):
+        return _forecast(lint, tl, until, extra, marks, floors)
+    cache = lint.__dict__.setdefault("_forecast_memo", {})
+    if key not in cache:
+        cache[key] = (tl, _forecast(lint, tl, until, extra, marks, floors))  # tl kept: its id stays unique
+    return copy.deepcopy(cache[key][1])
+
+
+def _forecast(lint, tl, until=None, extra=(), marks=(), floors=None):
     """The plan's economy by arithmetic with the best switch date: {"switch", "war", "rows": [...], ...}.
     A plan that dates its own switch (plan_switch) is forecast on that date. Otherwise
     floors: {day: (civilian, military)} marks a switch should keep (the AI baseline): the switch that meets

@@ -17,7 +17,13 @@ pub(super) fn start(ch: &mut Channel, template: u64, slot: usize, exclusive: boo
     };
     // a technology of an exclusive pair is posted now even in a batch: the game's refusal sends it to the mouse path
     // (the pair switch) in this same call, which a batch's later answer could not
-    let post = |ch: &mut Channel, r| if exclusive { ch.post_now(r) } else { ch.post_raw(r) };
+    let post = |ch: &mut Channel, r| {
+        if exclusive {
+            ch.post_now(r)
+        } else {
+            ch.post_raw(r)
+        }
+    };
     match request("research.start", &[template], &[], &[slot], None).and_then(|r| post(ch, r)) {
         Ok(reply) => refusal_route(routed(reply, "this technology in this slot now"), exclusive),
         Err(e) => super::inproc::after_error(&e),
@@ -40,7 +46,8 @@ pub(super) fn in_exclusive_pair(metas: Option<&crate::tech_tree::Metas>, key: &s
     let Some(m) = metas else {
         return true;
     };
-    m.get(key).is_some_and(|t| !t.xor.is_empty()) || m.values().any(|t| t.xor.iter().any(|x| x == key))
+    m.get(key).is_some_and(|t| !t.xor.is_empty())
+        || m.values().any(|t| t.xor.iter().any(|x| x == key))
 }
 
 #[cfg(test)]
@@ -50,7 +57,10 @@ mod tests {
     #[test]
     fn a_refusal_is_the_answer_unless_the_technology_is_of_an_exclusive_pair() {
         let refused = || Routed::Refused("this technology in this slot now: no".into());
-        assert!(matches!(refusal_route(refused(), false), Routed::Refused(_)));
+        assert!(matches!(
+            refusal_route(refused(), false),
+            Routed::Refused(_)
+        ));
         assert!(matches!(refusal_route(refused(), true), Routed::Gui));
         let metas: crate::tech_tree::Metas = std::sync::Arc::new(
             crate::tech_tree::parse_meta("technologies = {\n  concentrated = {\n    XOR = { dispersed }\n  }\n  dispersed = { }\n  rifles = { }\n}\n")
@@ -58,9 +68,15 @@ mod tests {
                 .collect(),
         );
         assert!(in_exclusive_pair(Some(&metas), "concentrated"));
-        assert!(in_exclusive_pair(Some(&metas), "dispersed"), "named only on the other side");
+        assert!(
+            in_exclusive_pair(Some(&metas), "dispersed"),
+            "named only on the other side"
+        );
         assert!(!in_exclusive_pair(Some(&metas), "rifles"));
-        assert!(in_exclusive_pair(None, "rifles"), "files unread: the mouse path decides");
+        assert!(
+            in_exclusive_pair(None, "rifles"),
+            "files unread: the mouse path decides"
+        );
     }
 
     #[test]

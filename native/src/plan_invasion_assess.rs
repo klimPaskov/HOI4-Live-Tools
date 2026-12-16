@@ -38,7 +38,11 @@ pub(crate) struct Thresholds {
 impl Thresholds {
     pub fn from_plan(plan: &Value) -> Self {
         let m = &plan["manage"]["invasion_assess"];
-        let f = |k: &str, d: f64| m[k].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(d);
+        let f = |k: &str, d: f64| {
+            m[k].as_f64()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(d)
+        };
         Thresholds {
             landable_per_defender: f("landable_per_defender", 1.5),
             unseen_defenders: f("unseen_defenders", 3.0),
@@ -117,12 +121,17 @@ pub(crate) fn assess(i: &Inputs, t: &Thresholds, stage: Stage) -> Verdict {
     if let Err(why) = &i.defenders_seen {
         unread.push(format!("defenders: {why}"));
     }
-    let margin = if i.prior == Truth::True { 1.0 } else { t.prior_margin };
+    let margin = if i.prior == Truth::True {
+        1.0
+    } else {
+        t.prior_margin
+    };
     // at least one division sails even against an empty beach
     let needed = (def * t.landable_per_defender * margin).max(1.0);
     if i.landable <= 0 {
         short.push(if i.on_front.is_empty() {
-            "landable: no free division for the landing (transfer or train a landing force)".to_string()
+            "landable: no free division for the landing (transfer or train a landing force)"
+                .to_string()
         } else {
             format!(
                 "landable: the landing armies attack on land ({}): free divisions first",
@@ -135,7 +144,11 @@ pub(crate) fn assess(i: &Inputs, t: &Thresholds, stage: Stage) -> Verdict {
             i.landable,
             needed,
             def,
-            if margin > 1.0 { " (outside the prior: margin)" } else { "" }
+            if margin > 1.0 {
+                " (outside the prior: margin)"
+            } else {
+                ""
+            }
         ));
     }
     match i.worth {
@@ -168,7 +181,9 @@ pub(crate) fn assess(i: &Inputs, t: &Thresholds, stage: Stage) -> Verdict {
         }
         if let Some((free, need)) = i.convoys {
             if free < need {
-                short.push(format!("convoys {free} free < {need} needed (convoy production)"));
+                short.push(format!(
+                    "convoys {free} free < {need} needed (convoy production)"
+                ));
             }
         }
     }
@@ -249,7 +264,8 @@ pub(crate) fn port_to_take(states: &Value, target: i64, me: &str) -> Option<i64>
         .filter(|p| p["is_port"] == json!(true) && p["controller"].as_str() != Some(me))
         .max_by(|a, b| {
             let vp = |p: &Value| p["victory_points"].as_f64().unwrap_or(0.0);
-            vp(a).total_cmp(&vp(b))
+            vp(a)
+                .total_cmp(&vp(b))
                 .then_with(|| b["province"].as_i64().cmp(&a["province"].as_i64()))
         })
         .and_then(|p| p["province"].as_i64())
@@ -267,13 +283,19 @@ pub(crate) fn dominance_of(fleets: Option<&Value>, region: &Value) -> Result<f64
     let Some(rows) = fleets["sea_regions"].as_array() else {
         return Err(format!(
             "no sea region dominance read ({})",
-            fleets["sea_regions_reason"].as_str().unwrap_or("field missing")
+            fleets["sea_regions_reason"]
+                .as_str()
+                .unwrap_or("field missing")
         ));
     };
     let hit = rows.iter().find(|r| match &key {
         Value::Number(n) => r["region_id"].as_i64() == n.as_i64(),
         Value::String(s) => s.parse::<i64>().ok().map_or_else(
-            || r["name"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(s)),
+            || {
+                r["name"]
+                    .as_str()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(s))
+            },
             |n| r["region_id"].as_i64() == Some(n),
         ),
         _ => false,
@@ -326,7 +348,10 @@ mod tests {
         let p = json!({"manage": {"invasion_assess": {"min_dominance": 0.7, "prior_margin": 0.5}}});
         let x = Thresholds::from_plan(&p);
         assert_eq!(x.min_dominance, 0.7);
-        assert_eq!(x.prior_margin, 1.0, "a margin below 1 would make the prior a discount");
+        assert_eq!(
+            x.prior_margin, 1.0,
+            "a margin below 1 would make the prior a discount"
+        );
         assert_eq!(x.landable_per_defender, 1.5);
     }
 
@@ -349,7 +374,11 @@ mod tests {
         i.landable = 8;
         let v = assess(&i, &t(), Stage::Start);
         assert!(!v.go);
-        assert!(v.shortfall[0].contains("outside the prior"), "{:?}", v.shortfall);
+        assert!(
+            v.shortfall[0].contains("outside the prior"),
+            "{:?}",
+            v.shortfall
+        );
         i.landable = 10;
         assert!(assess(&i, &t(), Stage::Start).go);
     }
@@ -370,7 +399,10 @@ mod tests {
     #[test]
     fn the_route_and_the_air_hold_the_execution_not_the_start() {
         let mut i = ready();
-        i.dominance = vec![("English Channel".into(), Ok(0.35)), ("Dover Strait".into(), Err("unread".into()))];
+        i.dominance = vec![
+            ("English Channel".into(), Ok(0.35)),
+            ("Dover Strait".into(), Err("unread".into())),
+        ];
         i.air = Ok(0.4);
         i.convoys = Some((20.0, 60.0));
         assert!(assess(&i, &t(), Stage::Start).go);
@@ -382,7 +414,11 @@ mod tests {
         assert!(s.contains("convoy production"), "{s}");
         assert_eq!(v.unread, vec!["dominance Dover Strait: unread".to_string()]);
         let kinds: Vec<&str> = v.acts.iter().map(|(k, _)| *k).collect();
-        assert_eq!(kinds, vec!["dominance", "air", "convoys"], "every shortfall names its lane");
+        assert_eq!(
+            kinds,
+            vec!["dominance", "air", "convoys"],
+            "every shortfall names its lane"
+        );
     }
 
     /// The landing army attacked on land (its plan executing): no stripping an attack.
@@ -402,7 +438,10 @@ mod tests {
         i.worth = Some((0.0, false));
         assert!(!assess(&i, &t(), Stage::Start).go);
         i.worth = Some((0.0, true));
-        assert!(assess(&i, &t(), Stage::Start).go, "a port is worth a landing");
+        assert!(
+            assess(&i, &t(), Stage::Start).go,
+            "a port is worth a landing"
+        );
     }
 
     /// The reads as the tools answer them (shapes from the DENNOR q81 bed's raw reads and the
@@ -418,16 +457,29 @@ mod tests {
         assert_eq!(worth(&states, 110), Some((10.0, true)));
         assert_eq!(worth(&states, 111), None);
         let bare = json!({"states": [{"state_id": 120, "provinces": [{"province": 3320}]}]});
-        assert_eq!(worth(&bare, 120), None, "a read without port fields is unread, not worthless");
+        assert_eq!(
+            worth(&bare, 120),
+            None,
+            "a read without port fields is unread, not worthless"
+        );
         let fleets = json!({"sea_regions": [
             {"region_id": 7, "name": "Danish Belts", "own_dominance": 0.75},
             {"region_id": 8, "name": "Skagerrak", "own_dominance": null}]});
-        assert_eq!(dominance_of(Some(&fleets), &json!("danish belts")), Ok(0.75));
+        assert_eq!(
+            dominance_of(Some(&fleets), &json!("danish belts")),
+            Ok(0.75)
+        );
         assert_eq!(dominance_of(Some(&fleets), &json!(7)), Ok(0.75));
-        assert_eq!(dominance_of(Some(&fleets), &json!({"region": "Danish Belts"})), Ok(0.75));
+        assert_eq!(
+            dominance_of(Some(&fleets), &json!({"region": "Danish Belts"})),
+            Ok(0.75)
+        );
         assert!(dominance_of(Some(&fleets), &json!("Skagerrak")).is_err());
         assert!(dominance_of(Some(&json!({})), &json!(7)).is_err());
-        assert_eq!(region_label(&json!({"region": "Danish Belts"})), "Danish Belts");
+        assert_eq!(
+            region_label(&json!({"region": "Danish Belts"})),
+            "Danish Belts"
+        );
     }
 
     /// No hoi4_wars read: the force check falls back to one division and says the defence is unread.
@@ -438,7 +490,10 @@ mod tests {
         i.landable = 1;
         let v = assess(&i, &t(), Stage::Start);
         assert!(v.go);
-        assert_eq!(v.unread, vec!["defenders: hoi4_wars unreadable".to_string()]);
+        assert_eq!(
+            v.unread,
+            vec!["defenders: hoi4_wars unreadable".to_string()]
+        );
     }
 
     #[test]

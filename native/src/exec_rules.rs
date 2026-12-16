@@ -46,7 +46,15 @@ pub const NEVER_REACHED_GAME: &[&str] = &[
 /// ended with it in flight). Re-sent blind they make duplicates: the order counts as pending, and
 /// goes again only when a read taken after the answer shows its effect absent (the lane's ledger:
 /// `may_send_judged_by_world` / `judge_stale`); the core does not hold it for its cause either.
-pub const UNKNOWN_IF_REACHED: &[&str] = &["input_readback_failed", "timeout", "transport_timeout", "wall_timeout", "no_receipt", "no_result", "never_ran"];
+pub const UNKNOWN_IF_REACHED: &[&str] = &[
+    "input_readback_failed",
+    "timeout",
+    "transport_timeout",
+    "wall_timeout",
+    "no_receipt",
+    "no_result",
+    "never_ran",
+];
 
 /// Detail after the code that proves the send never started (a `never_ran:` whose route was not up).
 const NEVER_STARTED: &[&str] = &["inproc_route_unavailable"];
@@ -94,7 +102,11 @@ impl Ledger {
         if let Result_::Refused(code) | Result_::Diverged(code) = &out.result {
             if never_reached_game(code) || unknown_if_reached(code) {
                 let k = kind_key(&order.tool, &order.objects);
-                if self.last.get(&k).is_some_and(|(c, _, r)| *c == order.cause && *r == Result_::Pending) {
+                if self
+                    .last
+                    .get(&k)
+                    .is_some_and(|(c, _, r)| *c == order.cause && *r == Result_::Pending)
+                {
                     self.last.remove(&k);
                 }
                 return;
@@ -105,7 +117,10 @@ impl Ledger {
             (order.cause.clone(), out.hour, out.result.clone()),
         );
         if out.result == Result_::Applied {
-            self.stood.insert(kind_key(&order.tool, &order.objects), (order.args.clone(), out.hour));
+            self.stood.insert(
+                kind_key(&order.tool, &order.objects),
+                (order.args.clone(), out.hour),
+            );
             for o in &order.objects {
                 self.applied
                     .insert(o.clone(), (order.tool.clone(), out.hour));
@@ -119,7 +134,11 @@ impl Ledger {
     /// superseded, the run ended): its pending mark goes, so the same cause is never held by it.
     pub fn release(&mut self, order: &Order) {
         let k = kind_key(&order.tool, &order.objects);
-        if self.last.get(&k).is_some_and(|(c, _, r)| *c == order.cause && *r == Result_::Pending) {
+        if self
+            .last
+            .get(&k)
+            .is_some_and(|(c, _, r)| *c == order.cause && *r == Result_::Pending)
+        {
             self.last.remove(&k);
         }
     }
@@ -131,7 +150,11 @@ impl Ledger {
         if *args != order.args {
             return None;
         }
-        let untouched = order.objects.iter().all(|o| self.applied.get(o).is_none_or(|(t, h)| *t == order.tool && h == hour));
+        let untouched = order.objects.iter().all(|o| {
+            self.applied
+                .get(o)
+                .is_none_or(|(t, h)| *t == order.tool && h == hour)
+        });
         untouched.then_some(*hour)
     }
 }
@@ -150,14 +173,20 @@ impl Rule for AlreadyStands {
         "already_stands"
     }
     fn check(&self, order: &Order, pic: &Picture, ledger: &Ledger) -> Result<(), String> {
-        let Some(hour) = ledger.stands(order) else { return Ok(()) };
+        let Some(hour) = ledger.stands(order) else {
+            return Ok(());
+        };
         if pic.hour - hour >= STANDS_HOURS {
             return Ok(());
         }
         if order.expect.as_ref().and_then(|e| e.holds(pic)) == Some(false) {
             return Ok(());
         }
-        Err(format!("the same {} on {} was read back applied at {hour}, nothing changed it since", order.tool, order.objects.join(",")))
+        Err(format!(
+            "the same {} on {} was read back applied at {hour}, nothing changed it since",
+            order.tool,
+            order.objects.join(",")
+        ))
     }
 }
 
@@ -323,7 +352,11 @@ pub fn pool_available(pic: &Picture, pool: &str) -> Option<f64> {
 pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, String)>) {
     let per_unit = |o: &Order| {
         let spent: f64 = o.spends.iter().map(|(_, a)| a.max(0.0)).sum();
-        if spent > 0.0 { o.value / spent } else { f64::INFINITY }
+        if spent > 0.0 {
+            o.value / spent
+        } else {
+            f64::INFINITY
+        }
     };
     let mut by_value: Vec<usize> = (0..orders.len()).collect();
     by_value.sort_by(|&x, &y| per_unit(&orders[y]).total_cmp(&per_unit(&orders[x])));
@@ -340,7 +373,9 @@ pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, 
                 .or_insert_with(|| pool_available(pic, pool));
             match have {
                 Some(v) if v + 1e-9 < *amount => {
-                    over = Some(format!("batch_budget: {pool} left {v:.1}, needs {amount:.1}"));
+                    over = Some(format!(
+                        "batch_budget: {pool} left {v:.1}, needs {amount:.1}"
+                    ));
                 }
                 None if left.contains_key(&format!("spent:{pool}")) => {
                     over = Some(format!("batch_budget: {pool} unread; one spender an hour"));
@@ -348,7 +383,8 @@ pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, 
                 _ => {}
             }
             if let Some(w) = over.as_mut() {
-                if let Some((_, id)) = takers.get(pool).into_iter().flatten().find(|(i, _)| *i > k) {
+                if let Some((_, id)) = takers.get(pool).into_iter().flatten().find(|(i, _)| *i > k)
+                {
                     w.push_str(&format!("; lost on value to {id}"));
                 }
                 break;
@@ -364,7 +400,10 @@ pub fn fit_batch(orders: Vec<Order>, pic: &Picture) -> (Vec<Order>, Vec<(Order, 
             } else {
                 left.insert(format!("spent:{pool}"), None);
             }
-            takers.entry(pool.clone()).or_default().push((k, o.id.clone()));
+            takers
+                .entry(pool.clone())
+                .or_default()
+                .push((k, o.id.clone()));
         }
     }
     let mut keep = Vec::new();
@@ -408,31 +447,73 @@ mod tests {
     #[test]
     fn an_order_read_back_applied_is_not_sent_again_while_it_stands() {
         let cas = |state: i64| {
-            let mut o = Order::new("air", "air:hoi4_air_mission:cas:87:KG_3__Blitz_", "hoi4_air_mission",
-                json!({"wing": "KG 3 'Blitz'", "mission": "cas", "state_id": state}));
+            let mut o = Order::new(
+                "air",
+                "air:hoi4_air_mission:cas:87:KG_3__Blitz_",
+                "hoi4_air_mission",
+                json!({"wing": "KG 3 'Blitz'", "mission": "cas", "state_id": state}),
+            );
             o.objects = vec!["wing:KG 3 'Blitz'".into()];
             o.cause = "air:hoi4_air_mission:cas:87:KG 3 'Blitz':Some(-87)".into();
             o
         };
         let mut l = Ledger::default();
-        let applied = |o: &Order, hour| Outcome { id: o.id.clone(), lane: "air", tool: o.tool.clone(), hour, result: Result_::Applied };
+        let applied = |o: &Order, hour| Outcome {
+            id: o.id.clone(),
+            lane: "air",
+            tool: o.tool.clone(),
+            hour,
+            result: Result_::Applied,
+        };
         l.record(&cas(87), &applied(&cas(87), 60791334));
         let rules: Vec<Box<dyn Rule>> = vec![Box::new(AlreadyStands)];
         for h in [60791343, 60791353, 60791357] {
             let (ok, no) = check_all(vec![cas(87)], &pic(h, h), &l, &rules);
-            assert!(ok.is_empty() && no[0].1.starts_with("already_stands"), "{h}: {no:?}");
+            assert!(
+                ok.is_empty() && no[0].1.starts_with("already_stands"),
+                "{h}: {no:?}"
+            );
         }
         // a day on, another state, or another order applied on the wing since: it goes
-        assert_eq!(check_all(vec![cas(87)], &pic(60791334 + STANDS_HOURS, 0), &l, &rules).0.len(), 1);
-        assert_eq!(check_all(vec![cas(98)], &pic(60791343, 0), &l, &rules).0.len(), 1);
-        let mut rebase = Order::new("air", "rb", "hoi4_air_rebase", json!({"wing": "KG 3 'Blitz'", "state_id": 63}));
+        assert_eq!(
+            check_all(vec![cas(87)], &pic(60791334 + STANDS_HOURS, 0), &l, &rules)
+                .0
+                .len(),
+            1
+        );
+        assert_eq!(
+            check_all(vec![cas(98)], &pic(60791343, 0), &l, &rules)
+                .0
+                .len(),
+            1
+        );
+        let mut rebase = Order::new(
+            "air",
+            "rb",
+            "hoi4_air_rebase",
+            json!({"wing": "KG 3 'Blitz'", "state_id": 63}),
+        );
         rebase.objects = cas(87).objects;
         l.record(&rebase, &applied(&rebase, 60791350));
-        assert_eq!(check_all(vec![cas(87)], &pic(60791353, 0), &l, &rules).0.len(), 1);
+        assert_eq!(
+            check_all(vec![cas(87)], &pic(60791353, 0), &l, &rules)
+                .0
+                .len(),
+            1
+        );
         // the stood order released when pending is not touched; a pending mark of the cause is
         let mut p = cas(98);
         p.id = "p".into();
-        l.record(&p, &Outcome { id: "p".into(), lane: "air", tool: p.tool.clone(), hour: 60791360, result: Result_::Pending });
+        l.record(
+            &p,
+            &Outcome {
+                id: "p".into(),
+                lane: "air",
+                tool: p.tool.clone(),
+                hour: 60791360,
+                result: Result_::Pending,
+            },
+        );
         assert!(UnchangedCause.check(&p, &pic(60791361, 0), &l).is_err());
         l.release(&p);
         assert!(UnchangedCause.check(&p, &pic(60791361, 0), &l).is_ok());
@@ -522,7 +603,10 @@ mod tests {
     }
 
     fn with_country(xp_army: f64) -> Picture {
-        let mut p = Picture { hour: 50, ..Default::default() };
+        let mut p = Picture {
+            hour: 50,
+            ..Default::default()
+        };
         p.sections.insert(
             "country".into(),
             crate::exec_core::Section {
@@ -545,15 +629,30 @@ mod tests {
             o.spends = vec![("experience:army".into(), 30.0)];
             o
         };
-        let (ok, held) = fit_batch(vec![edit("a", "Inf"), edit("b", "Arm")], &with_country(50.0));
+        let (ok, held) = fit_batch(
+            vec![edit("a", "Inf"), edit("b", "Arm")],
+            &with_country(50.0),
+        );
         assert_eq!(ok.len(), 1);
         assert_eq!(ok[0].id, "a");
-        assert!(held[0].1.starts_with("batch_budget: experience:army left 20.0"), "{}", held[0].1);
+        assert!(
+            held[0]
+                .1
+                .starts_with("batch_budget: experience:army left 20.0"),
+            "{}",
+            held[0].1
+        );
         // enough for both: both go
-        let (ok, _) = fit_batch(vec![edit("a", "Inf"), edit("b", "Arm")], &with_country(60.0));
+        let (ok, _) = fit_batch(
+            vec![edit("a", "Inf"), edit("b", "Arm")],
+            &with_country(60.0),
+        );
         assert_eq!(ok.len(), 2);
         // a pool the picture does not show: one spender, the rest wait for the next picture
-        let (ok, held) = fit_batch(vec![edit("a", "Inf"), edit("b", "Arm")], &Picture::default());
+        let (ok, held) = fit_batch(
+            vec![edit("a", "Inf"), edit("b", "Arm")],
+            &Picture::default(),
+        );
         assert_eq!((ok.len(), held.len()), (1, 1));
     }
 
@@ -566,15 +665,46 @@ mod tests {
             o.spends = vec![("experience:army".into(), amount)];
             o
         };
-        let (ok, held) = fit_batch(vec![spend("first", 1.0, 30.0), spend("better", 9.0, 30.0)], &with_country(50.0));
-        assert_eq!(ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["better"]);
+        let (ok, held) = fit_batch(
+            vec![spend("first", 1.0, 30.0), spend("better", 9.0, 30.0)],
+            &with_country(50.0),
+        );
+        assert_eq!(
+            ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ["better"]
+        );
         assert_eq!(held[0].0.id, "first");
-        assert!(held[0].1.starts_with("batch_budget: experience:army left 20.0") && held[0].1.ends_with("lost on value to better"), "{}", held[0].1);
+        assert!(
+            held[0]
+                .1
+                .starts_with("batch_budget: experience:army left 20.0")
+                && held[0].1.ends_with("lost on value to better"),
+            "{}",
+            held[0].1
+        );
         // by value PER UNIT: 6 for 10 (0.6 a unit) beats 9 for 30 (0.3 a unit); the rest fits too
-        let (ok, held) = fit_batch(vec![spend("big", 9.0, 30.0), spend("small", 6.0, 10.0), spend("cheap", 0.1, 15.0)], &with_country(50.0));
-        assert_eq!(ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["big", "small"], "kept in the given order");
-        assert_eq!(held.iter().map(|h| h.0.id.as_str()).collect::<Vec<_>>(), ["cheap"]);
-        assert!(!held[0].1.contains("lost on value"), "nobody after it took it: {}", held[0].1);
+        let (ok, held) = fit_batch(
+            vec![
+                spend("big", 9.0, 30.0),
+                spend("small", 6.0, 10.0),
+                spend("cheap", 0.1, 15.0),
+            ],
+            &with_country(50.0),
+        );
+        assert_eq!(
+            ok.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ["big", "small"],
+            "kept in the given order"
+        );
+        assert_eq!(
+            held.iter().map(|h| h.0.id.as_str()).collect::<Vec<_>>(),
+            ["cheap"]
+        );
+        assert!(
+            !held[0].1.contains("lost on value"),
+            "nobody after it took it: {}",
+            held[0].1
+        );
     }
 
     #[test]
@@ -586,7 +716,8 @@ mod tests {
             o.value = v;
             o
         };
-        let (sent, held) = crate::exec_core::resolve_objects(vec![fleet("f1", 1.0), fleet("f2", 2.0)]);
+        let (sent, held) =
+            crate::exec_core::resolve_objects(vec![fleet("f1", 1.0), fleet("f2", 2.0)]);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].id, "f2");
         assert!(held[0].1.contains("task_force:TF1"), "{}", held[0].1);

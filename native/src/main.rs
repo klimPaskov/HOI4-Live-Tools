@@ -81,7 +81,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         Some("--start-probe") => {
             // every read of the start and input path, one JSON line each on stdout (read-only; no tool served)
-            let session = PathBuf::from(args.next().ok_or("--start-probe requires a session manifest")?);
+            let session = PathBuf::from(
+                args.next()
+                    .ok_or("--start-probe requires a session manifest")?,
+            );
             let directory = args.next().map(PathBuf::from);
             if args.next().is_some() {
                 return Err("Unexpected extra argument".into());
@@ -259,7 +262,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // HOI4_CORE_HOST=0 keeps the core inside plan-run calls
                 if std::env::var("HOI4_CORE_HOST").map_or(true, |v| v != "0") {
                     let (server, stop) = (&server, &stop);
-                    scope.spawn(move || hoi4_live_native::protocol::core_host(server, commands, stop));
+                    scope.spawn(move || {
+                        hoi4_live_native::protocol::core_host(server, commands, stop)
+                    });
                 }
                 let served = hoi4_live_native::framing::serve_lanes_idle(
                     stdin.lock(),
@@ -269,9 +274,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // the player's input-route calls take the process's one input lane
                         let p = &message["params"];
                         let input = message["method"] == "tools/call"
-                            && p["name"].as_str().is_some_and(|n| hoi4_live_native::exec_loop::is_input_call(n, &p["arguments"]));
+                            && p["name"].as_str().is_some_and(|n| {
+                                hoi4_live_native::exec_loop::is_input_call(n, &p["arguments"])
+                            });
                         if input {
-                            hoi4_live_native::exec_loop::with_input(|| server.handle_with_commands(message, Some(commands)))
+                            hoi4_live_native::exec_loop::with_input(|| {
+                                server.handle_with_commands(message, Some(commands))
+                            })
                         } else {
                             server.handle_with_commands(message, Some(commands))
                         }

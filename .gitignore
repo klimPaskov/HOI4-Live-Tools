@@ -17,3 +17,9 @@ docs/evidence/*
 # Rust build products; keep lockfile for the MCP executable
 native/target/
 build/
+
+# machine-local Claude Code files
+CLAUDE.local.md
+.claude/local.json
+.claude/settings.local.json
+.claude/worktrees/
