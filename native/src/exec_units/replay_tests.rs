@@ -2578,7 +2578,11 @@ fn every_group_on_the_enemy_s_border_executes_its_offensive() {
     eprintln!("first war read {first_war:?}; groups with an idle offensive and the hours to their execute: {idle:?}");
     assert!(!idle.is_empty(), "the bed shows a group whose offensive does not execute");
     for (h, g, wait) in &idle {
-        assert!(*wait <= super::lines::EXECUTE_SETTLE, "{g} read at hour {h} with an offensive that does not execute: its execute came {wait} hours later");
+        // (an execute its operation holds: the operation waits in Prepare with the border's odds
+        // under its attack line, one execute_held row a game day; the plan executes once it clears)
+        let held = run.records.iter().any(|r| r["kind"] == "execute_held" && r["group"] == g.as_str()
+            && r["hour"].as_i64().is_some_and(|x| x >= h - 24 && x <= h.saturating_add(*wait)));
+        assert!(*wait <= super::lines::EXECUTE_SETTLE || held, "{g} read at hour {h} with an offensive that does not execute: its execute came {wait} hours later");
     }
     // the group fronts drawn in one pass adjoin: no own state on two of them
     let fronts: Vec<(i64, String, BTreeSet<u64>)> = run.sent.iter()
@@ -2625,6 +2629,18 @@ fn a_stalled_attack_is_re_planned_by_a_broad_line_then_the_next_objective() {
     eprintln!("removals {dels:?}; re-plans complete {done:?}");
     assert!(!stalls.is_empty(), "the bed's attack stalls");
     let (h0, g) = &stalls[0];
+    // A RE-PLAN MUST BE WORTH ITS PLANNING LOSS (campaign game 5 on head 34585681): a stall whose
+    // new arrow would not clear the attack line with its planning gone, or whose cause is not the
+    // arrow, keeps the arrow with a replan_declined row; nothing is drawn for it
+    let declined: Vec<&Value> = run.records.iter().filter(|r| r["kind"] == "replan_declined" && r["group"] == g.as_str()).collect();
+    eprintln!("declined {:?}", declined.iter().map(|r| (r["hour"].clone(), r["cause"].clone(), r["odds_now"].clone(), r["odds_redrawn"].clone(), r["supply"].clone())).collect::<Vec<_>>());
+    if let Some(d) = declined.iter().find(|r| r["hour"].as_i64().is_some_and(|h| h >= *h0 && h - h0 < 24)) {
+        assert!(["front_short", "supply", "planning_loss", "unread_after_unmanned"].contains(&d["cause"].as_str().unwrap_or("")), "{d}");
+        let dh = d["hour"].as_i64().unwrap();
+        assert!(!offs.iter().any(|(h, a)| *h == dh && a["army"] == g.as_str()), "no new arrow in the hour a re-plan is declined");
+        assert!(run.records.iter().filter(|r| r["kind"] == "replan_done").count() <= declined.len(), "re-plans stay under the declined stalls");
+        return;
+    }
     let first = offs.iter().find(|(h, a)| h >= h0 && a["army"] == g.as_str()).expect("a re-planned offensive");
     assert!(first.0 - h0 < 24, "the re-plan goes within a game day: stall {h0}, offensive {}", first.0);
     // a group's offensive carries ONE objective (five live wars: the broad line's states list was
