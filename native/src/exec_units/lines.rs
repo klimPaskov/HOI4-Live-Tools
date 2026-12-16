@@ -2269,7 +2269,7 @@ pub(super) fn attack_read(p: &GroupPlan, w: &World, ledger: &mut Ledger, hour: G
     let axes: Vec<Value> = group_arrows(w, g).into_iter().filter(|o| arrow_live(w, p, o))
         .map(|o| json!({"id": o.id, "states": o.states, "divisions": o.divisions, "executing": o.executing})).collect();
     let advanced = day.line.iter().filter(|x| !line_now.contains(x)).count();
-    let attacks = battles_read.then(|| day.battles.len());
+    let attacks = battles_read.then_some(day.battles.len());
     records.push(json!({"kind": "offensive_shape", "operation": p.op, "group": g, "hour": hour, "days": days,
         "axes": axes.len(), "divisions_per_axis": axes.iter().map(|a| a["divisions"].clone()).collect::<Vec<_>>(), "arrows": axes,
         "divisions_on_offensive": on_off, "attacks": attacks,
