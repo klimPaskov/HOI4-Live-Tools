@@ -39,6 +39,9 @@ pub struct CapState {
     /// army group -> the plan order ids deleted on a capitulation: the guard passes its armies
     /// while the read still shows one of them
     pub released: BTreeMap<String, BTreeSet<i64>>,
+    /// (group, plan order id) already named in a `group_plan_released` row: a delete sent again
+    /// (it never reached the game, or the read still shows it) is not a second release
+    pub reported: BTreeSet<(String, i64)>,
 }
 
 fn all_capitulated(enemies: &[String], w: &World) -> bool {
@@ -49,9 +52,13 @@ fn all_capitulated(enemies: &[String], w: &World) -> bool {
 /// re-creation of one of them. Called after the plan's operations are read, before they step.
 pub fn end_operations(st: &mut CapState, ops: &mut Vec<Operation>, w: &World, hour: GameHour) {
     st.ended.retain(|_, en| all_capitulated(en, w));
-    ops.retain(|o| !(st.ended.contains_key(&o.id) && o.owns() && o.phase == Phase::Prepare && o.started == hour));
+    // the plan row re-created this hour (the ended operation was dropped from memory after its
+    // record days): due or not, it is not made again while its enemies stay capitulated (a live
+    // campaign: re-created not due, woken and ended again every 30 days, eight times)
+    ops.retain(|o| !(st.ended.contains_key(&o.id) && o.phase == Phase::Prepare && o.started == hour));
     for o in ops.iter_mut() {
-        if o.owns() && all_capitulated(&o.enemies, w) {
+        // a due operation, owning or waiting for its execute condition, ends with its enemies
+        if o.due && o.live() && all_capitulated(&o.enemies, w) {
             let by = format!("the capitulation of {}", o.enemies.join(","));
             o.displace(hour, &by);
             st.ended.insert(o.id.clone(), o.enemies.clone());
@@ -123,7 +130,9 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
                 expect: None,
                 undoes: vec![],
             });
-            deleted.push(json!({"id": o.id, "kind": o.kind, "states": o.states, "divisions": o.divisions}));
+            if st.reported.insert((grp.name.clone(), o.id)) {
+                deleted.push(json!({"id": o.id, "kind": o.kind, "states": o.states, "divisions": o.divisions}));
+            }
         }
         // the group's sent front no longer stands: it may be planned again on a live border
         let prefix = format!("group:{}|", grp.name);
