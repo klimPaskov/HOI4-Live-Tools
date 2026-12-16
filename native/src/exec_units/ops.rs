@@ -1378,6 +1378,24 @@ pub fn march_to_border(w: &World, m: &FrontModel, tag: &str) -> (GameHour, Optio
     (0, None)
 }
 
+/// The plan's next dated war on land: the target of the earliest dated `declare` row that we are not
+/// at war with, that has not capitulated and that we border. Before any operation exists, the
+/// command structure sides by it (a war bed: the first armies and the first group formed by state, one
+/// army holding 14 French-border and 9 Polish-border divisions, both in one group, and what still
+/// stood on France on the declaration day was chance: 8, 5, 9 and 0 in four beds).
+pub fn next_dated_war(plan: &Value, w: &World, m: &FrontModel) -> Option<String> {
+    let mut rows: Vec<(GameHour, String)> = plan["diplomacy"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["action"].as_str() == Some("declare"))
+        .filter_map(|r| Some((crate::plan_predicate::date_hour(r["expect"].as_str()?)?, r["target"].as_str()?.to_string())))
+        .filter(|(_, t)| !w.enemies.contains(t) && !w.capitulated.contains(t) && m.segments.iter().any(|s| &s.tag == t))
+        .collect();
+    rows.sort();
+    rows.into_iter().next().map(|(_, t)| t)
+}
+
 /// The plan's dated declarations due for preparation at `hour`: targets of `declare` rows whose
 /// expected date is at most `lead` hours away (or past), in date order; rows without a date are
 /// not prepared ahead (their war is fought when it comes).

@@ -1157,11 +1157,17 @@ pub enum Side {
 /// Each own border state's side: Attack where a segment faces one of `targets`, else Screen where
 /// a segment faces a neighbour with divisions across it (seen, or expected), else nothing (interior).
 pub fn state_sides(m: &FrontModel, targets: &BTreeSet<String>) -> BTreeMap<u32, Side> {
+    state_sides_covering(m, targets, &BTreeSet::new())
+}
+
+/// `state_sides` where a border of `cover` (a war due, a joiner of the war) is a Screen whatever
+/// stands across it: its holders never share an army with the attack.
+pub fn state_sides_covering(m: &FrontModel, targets: &BTreeSet<String>, cover: &BTreeSet<String>) -> BTreeMap<u32, Side> {
     let mut out: BTreeMap<u32, Side> = BTreeMap::new();
     for s in &m.segments {
         let side = if targets.contains(&s.tag) {
             Side::Attack
-        } else if s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0 {
+        } else if cover.contains(&s.tag) || s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0 {
             Side::Screen
         } else {
             continue;

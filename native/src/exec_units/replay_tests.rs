@@ -3283,3 +3283,78 @@ fn the_arrow_stop_holds_across_re_plans_while_the_stalled_arrow_holds_the_front(
     assert!(drawn.len() <= 2, "arrows drawn from one unchanged front: {drawn:?}");
     assert_eq!(faults, 1, "one fault row for the group and front");
 }
+
+/// THE COVER IS NEVER IN THE ATTACK'S ARMY: the trial war bed whose French border emptied before the
+/// Polish declaration (its first six game days of reads: two armies of 14, the rest unassigned by
+/// state). Live, the first layout joined French-border states into the army on the Polish border and
+/// the first group took both armies; by the declaration the group front had taken the French cover.
+/// From the same reads: no division of a French-border state joins an army standing on the Polish
+/// border (or the other way), and no group created holds an army of each side.
+#[test]
+fn the_first_layout_and_group_keep_the_cover_apart_from_the_attack() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_cover_by_side_1939.json")).unwrap();
+    let bed = &f["beds"][0];
+    let reads = bed["reads"].as_array().unwrap();
+    let run = run_war_bed_gated(bed, &mut |_, _| None);
+    let read_at = |h: i64| reads.iter().rev().find(|r| r["hour"].as_i64().unwrap() <= h).unwrap();
+    // a state's border tags (POL, FRA) and an army's side by the majority of its divisions' states
+    let side_of = |h: i64| {
+        let r = read_at(h);
+        let pic = read_picture(h, &r["armies"], &bed["wars"][r["wars"].as_u64().unwrap() as usize], Some(&bed["states"]));
+        let (w, m) = front(&pic);
+        let state = |s: u32| -> Option<&'static str> {
+            let tags: BTreeSet<&str> = m.segments.iter().filter(|x| x.own_state == s).map(|x| x.tag.as_str()).collect();
+            if tags.contains("POL") {
+                Some("POL")
+            } else if tags.contains("FRA") {
+                Some("FRA")
+            } else {
+                None
+            }
+        };
+        let armies: std::collections::BTreeMap<String, Option<&'static str>> = w
+            .armies
+            .iter()
+            .map(|a| {
+                let (mut p, mut fr) = (0, 0);
+                for &d in &a.divs {
+                    match w.divs[d].state.and_then(state) {
+                        Some("POL") => p += 1,
+                        Some(_) => fr += 1,
+                        None => {}
+                    }
+                }
+                (a.name.clone(), if p == 0 && fr == 0 { None } else if p > fr { Some("POL") } else { Some("FRA") })
+            })
+            .collect();
+        let states: std::collections::BTreeMap<u32, Option<&'static str>> = m.segments.iter().map(|x| (x.own_state, state(x.own_state))).collect();
+        (armies, states)
+    };
+    let t0 = reads[0]["hour"].as_i64().unwrap();
+    // the orders decided on the first two reads, before the read shows anything the lane ordered
+    let first = reads.get(2).map_or(t0 + 48, |r| r["hour"].as_i64().unwrap());
+    let mut joins = 0;
+    let mut mixed = Vec::new();
+    for (h, o) in run.sent.iter().filter(|(h, _)| *h < first) {
+        let (armies, states) = side_of(*h);
+        match o.tool.as_str() {
+            "hoi4_army_assign" => {
+                let (Some(army), Some(s)) = (o.args["army"].as_str(), o.args["state_id"].as_u64()) else { continue };
+                joins += 1;
+                let (Some(Some(a)), Some(Some(st))) = (armies.get(army), states.get(&(s as u32))) else { continue };
+                if a != st {
+                    mixed.push(format!("hour +{}: state {s} ({st}) joins {army} ({a})", h - t0));
+                }
+            }
+            "hoi4_army_group_create" => {
+                let sides: BTreeSet<&str> = o.args["armies"].as_array().into_iter().flatten().filter_map(|a| armies.get(a.as_str()?).copied().flatten()).collect();
+                if sides.len() > 1 {
+                    mixed.push(format!("hour +{}: a group of {} holds both sides", h - t0, o.args["armies"]));
+                }
+            }
+            _ => {}
+        }
+    }
+    eprintln!("[cover] t0 {t0}; joins {joins}; mixed {mixed:?}");
+    assert!(mixed.is_empty(), "the cover mixed with the attack: {mixed:?}");
+}

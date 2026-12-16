@@ -76,6 +76,15 @@ pub fn armies_wanted(w: &World, p: &LayoutParams) -> usize {
 /// The folds of this pass. `unsettled` is the creations posted and not yet seen in the read
 /// (they count as armies), `created_today` the creations posted in the last game day.
 pub fn unassigned(w: &World, p: &LayoutParams, unsettled: usize, created_today: usize) -> Vec<Fold> {
+    unassigned_sided(w, p, unsettled, created_today, &std::collections::BTreeMap::new())
+}
+
+/// `unassigned` by border side (`alloc::state_sides`): divisions on one side join only an army of
+/// that side (or an interior one), never an army of the other: a war bed's first layout put 14
+/// French-border and 9 Polish-border divisions into one army, and the cover went with the attack.
+/// With no army of its side with room, the state gets a new army while the day's creations allow.
+pub fn unassigned_sided(w: &World, p: &LayoutParams, unsettled: usize, created_today: usize, sides: &std::collections::BTreeMap<StateId, super::alloc::Side>) -> Vec<Fold> {
+    use super::alloc::{army_side, sides_join, Side};
     let mut states = super::theatre::unassigned_states(w);
     // the biggest stacks first: an army is formed where most divisions wait
     states.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -85,6 +94,7 @@ pub fn unassigned(w: &World, p: &LayoutParams, unsettled: usize, created_today: 
     let mut out = Vec::new();
     let mut joined: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (state, n) in states {
+        let side = sides.get(&state).copied().unwrap_or(Side::Interior);
         if w.armies.iter().any(|a| a.states.contains_key(&state) && !a.divs.is_empty()) {
             out.push(Fold::Assign(state));
             continue;
@@ -96,12 +106,18 @@ pub fn unassigned(w: &World, p: &LayoutParams, unsettled: usize, created_today: 
                 .armies
                 .iter()
                 .filter(|a| !a.divs.is_empty())
+                .filter(|a| sides_join(side, army_side(w, a, sides)))
                 .map(|a| (a, cap(a).saturating_sub(a.divs.len() + *joined.get(&a.name).unwrap_or(&0))))
                 .filter(|(_, room)| *room > 0)
                 .max_by(|(a, ra), (b, rb)| (!planned(w, &a.name)).cmp(&!planned(w, &b.name)).then(ra.cmp(rb)).then(b.name.cmp(&a.name)));
             if let Some((army, _)) = best {
                 *joined.entry(army.name.clone()).or_default() += n;
                 out.push(Fold::Join(state, army.name.clone()));
+            } else if side != Side::Interior && created_today + creates < p.creates_per_day {
+                creates += 1;
+                out.push(Fold::Create(state));
+            } else if side != Side::Interior {
+                out.push(Fold::Wait(state, format!("no army of its border side ({side:?}) has room and {} army creations today already (bound {})", created_today + creates, p.creates_per_day)));
             } else if complete {
                 out.push(Fold::Wait(state, format!("the layout is complete ({} armies for {} divisions at {} an army) and no army has room",
                     standing + unsettled + creates, w.divs.len(), p.divisions_per_army)));
@@ -201,6 +217,30 @@ mod tests {
         }
         assert!(sent.len() <= missing, "{} creations for {missing} missing armies", sent.len());
         assert!(planned(&w, "A0"));
+    }
+
+    /// A war bed's first layout: a cover state's divisions joined the army on the attack's border.
+    /// By side, each state joins an army of its own side; with none of its side with room, a new army
+    /// while the day's creations allow, else it waits; never an army of the other side.
+    #[test]
+    fn divisions_join_only_an_army_of_their_border_side() {
+        use crate::exec_units::alloc::Side;
+        let w = world(&[3, 3], 2, 5);
+        let p = LayoutParams::default();
+        let sides = std::collections::BTreeMap::from([(1, Side::Attack), (2, Side::Screen), (100, Side::Attack), (101, Side::Screen)]);
+        // the layout complete and no creation left today: joins only
+        let f = unassigned_sided(&w, &p, 10, p.creates_per_day, &sides);
+        assert!(f.contains(&Fold::Join(1, "A0".into())) && f.contains(&Fold::Join(2, "A1".into())), "{f:?}");
+        // without sides the bigger room takes both (the old layout)
+        let f = unassigned(&w, &p, 10, p.creates_per_day);
+        assert_eq!(f.iter().filter(|x| matches!(x, Fold::Join(..))).count(), 2, "{f:?}");
+        // only an attack army stands: the cover state gets its own army, or waits for one
+        let w = world(&[3, 3], 1, 5);
+        let f = unassigned_sided(&w, &p, 10, 0, &sides);
+        assert!(f.contains(&Fold::Join(1, "A0".into())) && f.contains(&Fold::Create(2)), "{f:?}");
+        let f = unassigned_sided(&w, &p, 10, p.creates_per_day, &sides);
+        assert!(f.iter().any(|x| matches!(x, Fold::Wait(2, _))), "{f:?}");
+        assert!(!f.contains(&Fold::Join(2, "A0".into())));
     }
 
     #[test]

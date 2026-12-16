@@ -497,6 +497,18 @@ impl UnitsLane {
 
     /// The group facts the guard and the lines decide on: a group released by a capitulation
     /// (its plan being deleted) is not a standing plan.
+    /// Each own border state's side for the command structure and the layout: the land operations'
+    /// targets are attacked; before any land operation, the plan's next dated war on land is (its armies
+    /// form apart from the first hour); the borders of a war due and of the war's joiners are covers.
+    fn structure_sides(&self, plan: &Value, w: &super::world::World, m: &super::front::FrontModel) -> BTreeMap<u32, alloc::Side> {
+        let mut targets: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+        if targets.is_empty() {
+            targets.extend(ops::next_dated_war(plan, w, m));
+        }
+        let cover: BTreeSet<String> = self.mem.war_due.iter().chain(&self.joiners).filter(|t| !targets.contains(*t)).cloned().collect();
+        alloc::state_sides_covering(m, &targets, &cover)
+    }
+
     fn group_facts(&self, pic: &Picture) -> super::emit_guard::GroupFacts {
         let mut f = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
         let released = super::capitulation::released_groups(&self.mem.cap);
@@ -1387,8 +1399,7 @@ impl UnitsLane {
             self.mem.structure_armies = army_set;
             // by border and role: the land operations' targets are attacked, every other
             // neighbour with divisions across keeps its cover
-            let targets: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == ops::Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
-            let sides = alloc::state_sides(&m, &targets);
+            let sides = self.structure_sides(plan, &w, &m);
             let mut sp = alloc::structure_sided(&w, &out.task_armies, &out.busy, &alloc::hold_needs(&w, &m), &sides);
             // at war the structure never strips a border: a merge or transfer out of an army on a
             // hostile border state goes only to an army on the same piece (a shared state);
@@ -1866,7 +1877,9 @@ impl UnitsLane {
             self.mem.creates.retain(|(h, _)| hour - *h < DAY.max(lp.recreate_hours()));
             let today = self.mem.creates.iter().filter(|(h, _)| hour - *h < DAY).count();
             let unsettled = self.mem.creates.iter().filter(|(h, s)| hour - *h < DAY && !shown(s)).count();
-            for fold in super::layout::unassigned(&w, &lp, unsettled, today) {
+            // by border side: a division on the cover never joins the attack's army (structure_sides)
+            let sides = self.structure_sides(plan, &w, &m);
+            for fold in super::layout::unassigned_sided(&w, &lp, unsettled, today, &sides) {
                 match fold {
                     super::layout::Fold::Assign(state) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}"),
                         "hoi4_army_assign", json!({"state_id": state}), vec![format!("state:{state}")], settle),
