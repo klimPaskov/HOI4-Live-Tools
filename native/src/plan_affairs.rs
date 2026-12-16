@@ -8013,7 +8013,7 @@ mod tests {
     fn r39h_declare1_the_poland_declaration_fires_on_its_date_with_the_beds_reads() {
         let at = crate::plan_predicate::date_hour("1939.09.01").unwrap();
         let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare", "target": "POL",
-            "joiners_ok": ["ENG", "FRA"], "expect": "1939.09.01", "latest": "1939.10.13", "when": {"all": ["date >= 1939.9.1"]}}]});
+            "joiners_ok": ["ENG", "FRA"], "expect": "1939.09.01", "latest": "1939.10.13"}]});
         let tools = fake(vec![("hoi4_diplomacy", declare_rows(true)),
             ("hoi4_war_risk", json!({"country": "POL", "would_join": ["ENG", "FRA"],
                 "borders_not_held": ["POL: 80 divisions in 7 border states, 1 empty", "FRA: 8 divisions against 18 facing them (need 9)"]}))]);
@@ -8082,7 +8082,7 @@ mod tests {
         // pure: no land border with the target (only another neighbour read): no operation needed
         let mut unit = BTreeMap::new();
         unit.insert("DEN".to_string(), unit_border(3, 3, None));
-        let item = json!({"target": "NOR", "expect": "1940.04.09"});
+        let item = json!({"target": "NOR", "expect": "1940.02.09"});
         let c = fire_check(&item, "dip_declare_nor", "NOR", &[], &unit, None, at, 0.0);
         assert_eq!((c.branch, c.fire), ("fire", true), "{}", c.row);
     }
