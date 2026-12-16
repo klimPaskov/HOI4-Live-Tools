@@ -163,7 +163,7 @@ class DriftSince(unittest.TestCase):
     def test_expectations_before_the_run_started_are_not_lateness(self):
         plan, start = self._plan(), day_of("1939.08.14")
         pstate = {"strategy": {"checkpoint_unmet": {"cp_q_1939_7_1": True, "cp_q_1938_10_1": True}}}
-        snap = {"day": start, "date": "1939.08.14"}
+        snap = {"day": start, "date": "1939.08.14", "player": "AAA", "factories_total": 150}  # measured unmet
         self.assertGreaterEqual(adapt.drift(plan, snap, pstate)[0], 30)     # unbounded: the old fault
         self.assertEqual(adapt.drift(plan, snap, pstate, since=start), (0, []))
         self.assertIsNone(adapt.adapt(plan, snap, None, [], pstate, since=start)[0])
@@ -173,7 +173,7 @@ class DriftSince(unittest.TestCase):
     def test_a_shift_answers_its_lateness_once(self):
         plan, start = self._plan(), day_of("1939.08.14")
         pstate = {"strategy": {"checkpoint_unmet": {"cp_q_1940_1_1": True}}}
-        snap = {"day": day_of("1940.03.01"), "date": "1940.03.01"}
+        snap = {"day": day_of("1940.03.01"), "date": "1940.03.01", "player": "AAA", "factories_total": 150}
         patch = adapt.adapt(plan, snap, None, [], pstate, since=start)[0]
         self.assertIsNotNone(patch)                                          # due while the run played: counts
         again = dict(snap, day=snap["day"] + 10)

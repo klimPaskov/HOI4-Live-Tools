@@ -2965,6 +2965,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "game days the army stays idle at war before the army_idle trigger asks the model (triggers.py); unset: 14"
+        },
+        "declare_lead_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "game days ahead of today a declaration is dated when the planner moves it earlier (adapt.advance: prepare atoms hold, the force is met or flat, the army idle at war or ready); unset: today"
         }
       }
     },

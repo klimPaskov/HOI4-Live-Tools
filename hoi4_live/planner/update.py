@@ -125,7 +125,15 @@ class ModelProposer:
         argv = [sys.executable, os.path.join(self.tools, "strategist", "run.py"), "--role", role, "--run", folder,
                 "--prompt", os.path.join(folder, "prompt.md"), "--timeout", str(self.timeout)]
         if escalated:
-            argv += ["--revision", "full"]
+            # sized to the call's bound like stage.StageProposer: the full revision (the strategist's configured
+            # effort, xhigh) only when the bound allows it. CAMP39 18b95510: 4 of 5 escalated calls ran full at xhigh
+            # under the 180 s cap and timed out (exit 124); the one that answered took 149.7 s, 12 turns, 19.7k
+            # output tokens, on a packet of ~8-11k tokens (the packet was not the cause)
+            from .stage import FULL_MINUTES, QUICK_EFFORT
+            if self.timeout >= FULL_MINUTES * 60:
+                argv += ["--revision", "full"]
+            else:
+                argv += ["--revision", "quick", "--effort", QUICK_EFFORT]
         if self.provider:
             argv += ["--provider", self.provider]
         t0 = time.time()
@@ -392,9 +400,15 @@ class Updater:
         # the drift counts only what fell due while this run played and after the last shift answered it
         since = max([d for d in (seen.get("_first_day"), seen.get("_drift_answered")) if isinstance(d, int)],
                     default=None)
+        report = []
         patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree,
-                                broken, self.facts, since=since)
-        if patch and any("dates moved" in str(n) for n in notes) and snap.get("day") is not None:
+                                broken, self.facts, since=since, report=report)
+        if report:
+            # checkpoints whose unmet atoms cannot be measured: reported, never lateness (RUN/planner/date_moves.jsonl)
+            entry["unmeasurable"] = [r.get("checkpoint") for r in report]
+            self._date_moves(report, entry)
+        if patch and (any("dates moved" in str(n) for n in notes) or patch.get("war_shifts")) \
+                and snap.get("day") is not None:
             self._expectations(plan, snap, drift_answered=snap["day"], war_shifts=patch.get("war_shifts"))
         entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
                           "offers": bool(offers), "defeated": ad.defeated(snap)}
@@ -408,12 +422,7 @@ class Updater:
             # every moved declaration with its reason row: which checkpoint or focus ran late, required vs measured
             # (RUN/planner/date_moves.jsonl; adapt.shift moves none without one)
             record["declaration_moves"] = patch["reasons"]
-            try:
-                with open(os.path.join(self.dir, "date_moves.jsonl"), "a", encoding="utf-8") as f:
-                    for r in patch["reasons"]:
-                        f.write(json.dumps(dict(r, update=entry.get("update")), ensure_ascii=False) + "\n")
-            except OSError:
-                pass
+            self._date_moves(patch["reasons"], entry)
         entry["proposals"].append(record)
         # the re-plan comes from what the game offers or refuses now: the game judges it (offers, refusals), with the
         # shape and the invariants; not the planning tools, whose simulation from the scenario start cannot judge a
@@ -433,6 +442,14 @@ class Updater:
         record.pop("_suffix", None)
         entry["latency"]["adapt_s"] = round(self.clock() - t0, 2)
         return record
+
+    def _date_moves(self, rows, entry):
+        try:
+            with open(os.path.join(self.dir, "date_moves.jsonl"), "a", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(dict(r, update=entry.get("update")), ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     # game hours the campaign layer has to answer a new-goals request before the computed default stands for good
     NEW_GOALS_DEADLINE_H = 48
