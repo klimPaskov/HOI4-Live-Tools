@@ -115,6 +115,9 @@ pub struct UnitsMemory {
     /// the province graph as read (kept: the map does not change) and every own state the own
     /// states read listed: the land links of our territory (the disconnected stretch)
     pub graph: super::stretch::Graph,
+    /// the province graph's rows as read (terrain, neighbours, rivers, forts), kept so every
+    /// hour's world knows each state's provinces, not only those asked this hour
+    pub graph_rows: BTreeMap<u32, Value>,
     pub own_read: BTreeSet<u32>,
     /// stretches split off already reported (operation and states)
     pub stretch_rows: BTreeSet<String>,
@@ -161,6 +164,16 @@ pub struct HourReport {
 /// The diagnostic plain war path (`units.diagnostic_group_only`, default off: the full lane).
 pub fn group_only(plan: &Value) -> bool {
     plan["units"]["diagnostic_group_only"].as_bool() == Some(true)
+}
+
+/// The plan's dated declarations: (target, hour).
+fn declare_rows(plan: &Value) -> impl Iterator<Item = (String, GameHour)> + '_ {
+    plan["diplomacy"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["action"].as_str() == Some("declare"))
+        .filter_map(|r| Some((r["target"].as_str()?.to_string(), crate::plan_predicate::date_hour(r["expect"].as_str()?)?)))
 }
 
 /// The rule an order came from, for the silenced rows (its tool, and the head of its cause).
@@ -411,6 +424,11 @@ impl UnitsLane {
                 }
             }
             super::stretch::keep(&mut self.mem.graph, &mut self.mem.ports, g);
+            for p in g["provinces"].as_array().into_iter().flatten() {
+                if let Some(id) = p["province"].as_u64() {
+                    self.mem.graph_rows.insert(id as u32, p.clone());
+                }
+            }
             // a state asked and answered with no province is read too (never asked again)
             if let Some(a) = g["states"].as_array() {
                 self.mem.graph_states.extend(a.iter().filter_map(|x| x.as_u64().map(|v| v as u32)));
@@ -537,6 +555,7 @@ impl UnitsLane {
         rep.records.extend(std::mem::take(&mut self.mem.ledger.retry_rows));
         super::mobile::absorb(&mut self.book, pic, plan);
         let mut w = World::from_picture(pic, &self.book, plan);
+        w.add_kept_graph(&self.mem.graph_rows);
         // the reserve's place (the last allocation's) decides whether the enemy's worst case counts
         w.reserve_state = self
             .mem
@@ -991,7 +1010,12 @@ impl UnitsLane {
                     }
                 }
             }
-            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines);
+            // the countries a declaration is due against: the land operations' enemies and the
+            // targets of the plan's next dated declaration (their border states' holds are delivered)
+            let next_at = declare_rows(plan).filter(|(_, at)| *at >= hour).map(|(_, at)| at).min();
+            let mut due: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
+            due.extend(declare_rows(plan).filter(|(_, at)| Some(*at) == next_at).map(|(t, _)| t));
+            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines, &due);
             self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
             intents.extend(ans.intents);
             for r in ans.records {
