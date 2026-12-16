@@ -1120,7 +1120,10 @@ fn verdict(v: &Value) -> Option<Result_> {
 pub const POST_TOLERANCE: &[(&str, GameHour, &str)] = &[
     ("army", 6, "a front's divisions move and fight by the hour: an order a quarter day old may meet positions that are gone"),
     ("fleets", 6, "fleets move by the hour: a mission or region chosen a quarter day ago may meet a fleet already elsewhere"),
-    ("air", 12, "wings rebase and missions change with the front, slower than divisions: half a game day"),
+    // a live 1939 war bed at speed: air orders reached the input 13-17 game hours after their
+    // decision, behind the unit orders, and 322 were dropped at 12 hours; one wing stood by for
+    // days while its order was decided again and dropped again
+    ("air", DAY, "a region's air changes by the day and the air lane holds its own order a game day: an order that old still meets its wing and region"),
 ];
 /// Every other kind (the economy's orders: research, construction, production, training, decisions,
 /// politics, trade, events): its pools, slots and queues change at the daily tick.

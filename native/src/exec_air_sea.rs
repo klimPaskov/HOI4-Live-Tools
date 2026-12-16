@@ -275,19 +275,42 @@ pub fn candidates(i: &Inputs, w: &Weights) -> Vec<Candidate> {
 /// The land axis against the candidates: its value to fighters (contact states and attacking
 /// divisions) and to bombers (only the regions where close support pays: our attacks fight there
 /// under air we hold), and whether the enemy holds the air over a region our attacks fight in
-/// (`first`: no fighter leaves the land axis for a candidate then).
+/// (`first`: no fighter leaves the land axis for a candidate then). With a land war on and both
+/// sides' power read, `fighter_need` is the fighter planes the land axis takes first (the planes
+/// that bring our share over the fought regions to `hold`, by `per_power`, our planes per unit of
+/// our power over the axis): the candidates share only the fighters beyond it, each up to the
+/// planes its own region's enemy power asks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Land {
     pub fighters: f64,
     pub bombers: f64,
     pub first: bool,
+    pub fighter_need: Option<i64>,
+    pub per_power: Option<f64>,
+    pub hold: f64,
 }
 
 impl Land {
-    /// The same value to both kinds, no fought region lost.
+    /// The same value to both kinds, no fought region lost, no power read.
     pub fn flat(v: f64) -> Self {
-        Land { fighters: v, bombers: v, first: false }
+        Land { fighters: v, bombers: v, ..Land::default() }
     }
+
+    /// The fighter planes that bring our share over a region whose enemy power is `enemy` to
+    /// `hold` (None: no power per plane read).
+    pub fn planes_for(&self, enemy: f64) -> Option<i64> {
+        let h = self.hold.clamp(0.5, 0.95);
+        self.per_power.map(|k| (enemy.max(0.0) * h / (1.0 - h) * k).ceil() as i64)
+    }
+}
+
+/// The air read beyond the candidates: our share per region, both sides' power per region, and
+/// the (mission, region) rows whose orders are out and not judged yet (kept ahead of the others:
+/// a row whose order has not reached the game is not swapped for the next best).
+pub struct AirRead<'a> {
+    pub sup: &'a BTreeMap<i64, f64>,
+    pub power: &'a BTreeMap<i64, (f64, f64)>,
+    pub keep: &'a BTreeSet<(String, i64)>,
 }
 
 /// The rows the wings fly (pure): per kind the planes of the wings that fly a candidate, split
@@ -299,19 +322,23 @@ pub fn rows(
     wings: &[Wing],
     taken: &[PlanRow],
     land: Land,
-    sup: &BTreeMap<i64, f64>,
+    air: &AirRead,
     w: &Weights,
 ) -> (Vec<PlanRow>, Value) {
+    let sup = air.sup;
     let busy: BTreeSet<(&str, i64)> = taken.iter().map(|r| (r.mission, r.region)).collect();
     let mut out: Vec<PlanRow> = Vec::new();
     let mut chosen = Vec::new();
     let mut left = Vec::new();
     for kind in ["fighter", "bomber"] {
-        let mine: Vec<&Candidate> = cands
+        let mut mine: Vec<&Candidate> = cands
             .iter()
             .filter(|c| kind_of(c.mission) == kind && !busy.contains(&(c.mission, c.region)))
             .filter(|c| wings.iter().any(|x| !x.attached && flies(x, c.mission)))
             .collect();
+        // a row whose order is out keeps its place (a live 1939 war bed: one wing's row flipped
+        // between sea regions 1, 8, 2 and 3 every decision while none of its orders posted)
+        mine.sort_by_key(|c| !air.keep.contains(&(c.mission.to_string(), c.region)));
         // the air over our attacks first: while the enemy holds it, no fighter flies elsewhere
         if kind == "fighter" && land.first {
             for c in &mine {
@@ -324,7 +351,19 @@ pub fn rows(
         for c in rest {
             left.push(json!({"mission": c.mission, "region": c.region, "value": c.value, "why": "below the best candidates of its kind"}));
         }
-        let total: f64 = best.iter().map(|c| c.value).sum::<f64>() + land_value * w.land_weight;
+        // fighters with a land war on and the power read: the land axis takes its need first,
+        // the candidates share the rest by value, each up to the planes its region's enemy power
+        // asks (a live 1939 war bed: weights sent about 320 fighter planes to defend a sea region
+        // while the land axis fought under the enemy's air)
+        let need = if kind == "fighter" { land.fighter_need } else { None };
+        let total: f64 = best.iter().map(|c| c.value).sum::<f64>() + if need.is_some() { 0.0 } else { land_value * w.land_weight };
+        let kind_planes: i64 = wings
+            .iter()
+            .filter(|x| !x.attached && cands.iter().any(|c| kind_of(c.mission) == kind && flies(x, c.mission)))
+            .map(|x| x.planes.max(1))
+            .sum();
+        let beyond = need.map(|n| (kind_planes - n).max(0));
+        let mut pool = beyond;
         for c in best {
             if kind == "bomber" {
                 let covered = sup.get(&c.region).is_some_and(|p| *p >= w.escort_min_pct)
@@ -343,11 +382,20 @@ pub fn rows(
                 .map(|x| x.planes.max(1))
                 .sum();
             let share = if total > 0.0 { c.value / total } else { 0.0 };
-            let n = (planes as f64 * share).ceil() as i64;
+            let asks = air.power.get(&c.region).and_then(|(_, e)| land.planes_for(*e)).map(|p| p.max(1));
+            let n = match pool {
+                Some(room) => {
+                    let n = ((beyond.unwrap_or(0) as f64 * share).ceil() as i64).min(asks.unwrap_or(i64::MAX)).min(room);
+                    pool = Some(room - n.max(0));
+                    n
+                }
+                None => (planes as f64 * share).ceil() as i64,
+            };
             if n <= 0 {
+                left.push(json!({"mission": c.mission, "region": c.region, "value": c.value, "why": "no planes left beyond the land axis's need"}));
                 continue;
             }
-            chosen.push(json!({"mission": c.mission, "region": c.region, "value": c.value, "planes": n, "why": c.why}));
+            chosen.push(json!({"mission": c.mission, "region": c.region, "value": c.value, "planes": n, "asks": asks, "why": c.why}));
             out.push(PlanRow {
                 id: format!("sea_axis {} {}", c.mission, c.region),
                 mission: c.mission,
@@ -361,7 +409,8 @@ pub fn rows(
     }
     (
         out,
-        json!({"chosen": chosen, "left": left, "land_value": land.fighters, "land_value_bombers": land.bombers, "land_first": land.first}),
+        json!({"chosen": chosen, "left": left, "land_value": land.fighters, "land_value_bombers": land.bombers, "land_first": land.first,
+            "land_fighter_need": land.fighter_need, "per_power": land.per_power}),
     )
 }
 
@@ -443,7 +492,9 @@ mod tests {
             wing("KG 1", "medium_plane_airframe_1", 40),
             wing("KFG 1", "small_plane_naval_bomber_airframe_1", 30),
         ];
-        let (rows, rec) = rows(&cands, &wings, &[], Land::flat(0.0), &sup, &w);
+        let (power, keep) = (BTreeMap::new(), BTreeSet::new());
+        let air = AirRead { sup: &sup, power: &power, keep: &keep };
+        let (rows, rec) = rows(&cands, &wings, &[], Land::flat(0.0), &air, &w);
         assert!(rows.iter().any(|r| r.mission == "air_superiority"), "{rec}");
         for r in rows.iter().filter(|r| kind_of(r.mission) == "bomber") {
             assert!(
@@ -507,7 +558,7 @@ mod tests {
             &wings,
             &[],
             Land::flat(9.0),
-            &BTreeMap::new(),
+            &AirRead { sup: &BTreeMap::new(), power: &BTreeMap::new(), keep: &BTreeSet::new() },
             &Weights::from_plan(&json!({})),
         );
         assert_eq!(rows[0].planes, 10);
