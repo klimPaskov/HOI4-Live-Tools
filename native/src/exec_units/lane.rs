@@ -1123,11 +1123,21 @@ impl UnitsLane {
             }
             for t in tags {
                 let rows = m.coverage(&[t]);
-                let segments: Vec<Value> = rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3])).collect();
-                // the declaration check's own inputs: the divisions STANDING short of the war need
-                // on this border (read there, never counted on their march), and the live land
-                // operations on this neighbour with their odds at the current planning
-                let standing_short: usize = rows.iter().map(|r| r.3.saturating_sub(r.2)).sum();
+                // THE DECLARATION CHECK'S INPUTS: per segment its HOLD need as the allocation holds it
+                // (its hold quota and the front divisions it counts there: what the allocator can and
+                // does man; a war bed's Poland declaration waited 42 days for the war need of the
+                // attack, 144 divisions, that nothing would ever man), the war need where no
+                // allocation was made; the divisions STANDING short of it (read there, never those
+                // on their march); and the live land operations on this neighbour with their odds
+                let hold_of = |key: &str, need: usize| -> usize {
+                    match &self.mem.alloc {
+                        Some(a) => a.quota.get(key).map_or(0, |q| q.0) + a.covered.get(key).copied().unwrap_or(0),
+                        None => need,
+                    }
+                    .min(need)
+                };
+                let segments: Vec<Value> = rows.iter().map(|r| json!([r.0, r.1.name(), r.2, r.3, hold_of(&r.0, r.3)])).collect();
+                let standing_short: usize = rows.iter().map(|r| hold_of(&r.0, r.3).saturating_sub(r.2)).sum();
                 let operation = ops::readiness(&self.mem.ops, &m, t, fp.attack_confidence);
                 if targets.contains(t) {
                     let theirs: Vec<&super::lines::GroupPlan> = gp.iter().filter(|p| p.enemies.iter().any(|e| e == t)).collect();
