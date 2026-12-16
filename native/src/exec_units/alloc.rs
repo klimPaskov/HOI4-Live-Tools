@@ -108,6 +108,9 @@ pub struct Allocation {
     pub armour_axis: Option<String>,
     /// the segment the reserve stands behind (kept against small changes)
     pub reserve_at: Option<String>,
+    /// the place the reserve would move to and the hour it first became the choice: it moves
+    /// only once that place stayed the choice for the reserve's march there
+    pub reserve_move: Option<(String, GameHour)>,
     pub objective: f64,
     /// divisions still missing on must-hold segments after every free division was used
     pub hold_shortfall: usize,
@@ -176,6 +179,9 @@ pub struct AllocParams {
     pub friendly: BTreeSet<String>,
     /// neutrals a war with is planned (a war goal, a plan declaration): screened in full
     pub planned_war: BTreeSet<String>,
+    /// neighbours at peace whose dated declaration is within its preparation and march lead:
+    /// screened at the war need (`need_if_war`), with the borders at war, before any other screen
+    pub war_due: BTreeSet<String>,
     /// a neutral with no planned war keeps this share of the defenders its seen divisions need
     /// (0: no screen)
     pub neutral_share: f64,
@@ -195,6 +201,7 @@ impl Default for AllocParams {
             shapes: ShapeParams::default(),
             friendly: BTreeSet::new(),
             planned_war: BTreeSet::new(),
+            war_due: BTreeSet::new(),
             neutral_share: 0.25,
             front: BTreeMap::new(),
         }
@@ -344,7 +351,7 @@ pub fn allocate(
     // whole western cover east and a border toward an armed neighbour stood empty)
     let armed = |s: &super::front::Segment| s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0;
     let must: Vec<usize> = (0..m.segments.len())
-        .filter(|i| m.segments[*i].relation != Relation::Peace || (focused && (focus(&m.segments[*i]) || (armed(&m.segments[*i]) && !ap.friendly.contains(&m.segments[*i].tag)))))
+        .filter(|i| m.segments[*i].relation != Relation::Peace || ap.war_due.contains(&m.segments[*i].tag) || (focused && (focus(&m.segments[*i]) || (armed(&m.segments[*i]) && !ap.friendly.contains(&m.segments[*i].tag)))))
         .collect();
     // THE FRONT HOLDS THE LINE IT ATTACKS FROM (every operation_shape row of a campaign game had
     // `free 0` and attack 0: the operation's own border was held at its full need from the free
@@ -391,6 +398,9 @@ pub fn allocate(
         // A NEUTRAL IS SCREENED BY ITS THREAT (a live bed: 32 divisions asked against a neutral
         // that never moved while the operation ran short): no war planned with it, its share of
         // the full screen, zero when the plan says so
+        if s.relation == Relation::Peace && ap.war_due.contains(&s.tag) {
+            return (full.max(s.need_if_war), "a border of a war due: its war need stands before the declaration");
+        }
         if s.relation == Relation::Peace && !ap.planned_war.contains(&s.tag) {
             let q = (full as f64 * ap.neutral_share).ceil() as usize;
             return (if ap.neutral_share > 0.0 { q.max(floor) } else { 0 }, "a neutral's screen: no war is planned with it, its threat share of the defenders the odds need against what is seen");
@@ -407,7 +417,7 @@ pub fn allocate(
     // screens first the operation's border kept 0.)
     let mut order = must.clone();
     order.sort_by_key(|i| std::cmp::Reverse(hold_need(&m.segments[*i]).0.saturating_sub(m.segments[*i].own.len())));
-    let screen_at_peace = |s: &super::front::Segment| focused && !focus(s) && s.relation == Relation::Peace;
+    let screen_at_peace = |s: &super::front::Segment| focused && !focus(s) && s.relation == Relation::Peace && !ap.war_due.contains(&s.tag);
     let mut need_of: BTreeMap<usize, (usize, &'static str)> = BTreeMap::new();
     for pass in 0..3 {
         for &i in &order {
@@ -668,16 +678,33 @@ pub fn allocate(
         .map(|i| m.segments[*i].key.clone())
         .or_else(|| m.segments.first().map(|s| s.key.clone()));
     // the reserve stays where it stood unless the new place is weaker by more than the band
+    // A RESERVE MOVE MUST BE WORTH ITS MARCH (campaign game 6: the enemy read across two
+    // stretches of one border swapped every 1-3 days and the same reserve of 53-56 divisions
+    // marched 42 -> 978 -> 42 -> 978 -> 42 for 30 days before the war): a new place moves the
+    // reserve only once it stayed the weaker for as long as the march there takes; a place
+    // gone from the front, or a march not read, moves it at once
+    let mut reserve_move = None;
     let reserve_at = match (prev.and_then(|p| p.reserve_at.clone()), reserve_at) {
         (Some(old), Some(new)) if old != new => {
-            let p_of = |k: &str| m.by_key.get(k).map(|i| m.segments[*i].defend.p);
-            match (p_of(&old), p_of(&new)) {
-                (Some(po), Some(pn)) if po - pn <= ap.quota_hysteresis => Some(old),
+            let seg = |k: &str| m.by_key.get(k).map(|i| &m.segments[*i]);
+            match (seg(&old), seg(&new)) {
+                (Some(so), Some(sn)) if so.defend.p - sn.defend.p <= ap.quota_hysteresis => Some(old),
+                (Some(so), Some(sn)) => {
+                    let since = prev.and_then(|p| p.reserve_move.as_ref()).filter(|(k, _)| *k == new).map_or(hour, |(_, h)| *h);
+                    match w.reserve_hours(so.own_state, sn.own_state) {
+                        Some(march) if ((hour - since) as f64) < march => {
+                            reserve_move = Some((new.clone(), since));
+                            Some(old)
+                        }
+                        _ => Some(new),
+                    }
+                }
                 _ => Some(new),
             }
         }
         (_, new) => new,
     };
+    out.reserve_move = reserve_move;
     out.reserve_at = reserve_at.clone();
     for &i in &free {
         if !taken.contains(&i) {
@@ -1604,6 +1631,64 @@ mod tests {
         let m = FrontModel::build(w, &TemplateBook::default(), &fp, &gr);
         let a = allocate(w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), prev, 10);
         (m, a)
+    }
+
+    /// Campaign game 6: the reserve swapped between two stretches every 1-3 days as the enemy
+    /// read flipped. A new reserve place moves it only once it stayed the choice for the march.
+    #[test]
+    fn a_reserve_moves_only_once_its_new_place_stayed_weaker_for_the_march_there() {
+        let mut w = synth::line(6, 120, 3.0);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let mut m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let own: Vec<StateId> = m.segments.iter().map(|s| s.own_state).collect();
+        for p in own.windows(2) {
+            w.adj.entry(p[0]).or_default().insert(p[1]);
+            w.adj.entry(p[1]).or_default().insert(p[0]);
+        }
+        let ap = AllocParams::default();
+        let first = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 10);
+        let chosen = first.reserve_at.clone().expect("a reserve place");
+        let ci = m.by_key[&chosen];
+        let oi = (0..m.segments.len()).find(|i| *i != ci).unwrap();
+        let old = m.segments[oi].key.clone();
+        let march = w.reserve_hours(m.segments[oi].own_state, m.segments[ci].own_state).expect("a march read");
+        assert!(march > 0.0);
+        // the reserve stood at `old`, now far stronger than the chosen place: the new place waits
+        m.segments[oi].defend.p = m.segments[ci].defend.p + 1.0;
+        let mut prev = first.clone();
+        prev.reserve_at = Some(old.clone());
+        prev.reserve_move = None;
+        let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), Some(&prev), 20);
+        assert_eq!(a.reserve_at.as_deref(), Some(old.as_str()), "not moved on the first read");
+        assert_eq!(a.reserve_move, Some((chosen.clone(), 20)));
+        // still the choice after the march time: it moves
+        let later = 20 + march.ceil() as GameHour;
+        let b = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), Some(&a), later);
+        assert_eq!(b.reserve_at.as_deref(), Some(chosen.as_str()));
+        assert_eq!(b.reserve_move, None);
+    }
+
+    /// A border of a war due (its declaration within the lead) is screened at its war need
+    /// before the declaration, ahead of the peace screens.
+    #[test]
+    fn a_border_of_a_war_due_is_screened_at_its_war_need() {
+        let w = synth::line(6, 120, 3.0);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let mut m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let tag = m.segments[0].tag.clone();
+        for s in m.segments.iter_mut() {
+            s.relation = Relation::Peace;
+        }
+        let ap = AllocParams { war_due: [tag.clone()].into_iter().collect(), ..Default::default() };
+        assert!(m.segments.iter().any(|s| s.tag == tag && s.need_if_war > 0));
+        let none = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 10);
+        assert!(none.quota.values().all(|q| q.0 == 0), "at peace with no war due: no screen ({:?})", none.quota);
+        let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 10);
+        for s in m.segments.iter().filter(|s| s.tag == tag) {
+            assert!(a.quota.get(&s.key).map_or(0, |q| q.0) >= s.need_if_war, "{} holds {:?} of {}", s.key, a.quota.get(&s.key), s.need_if_war);
+        }
     }
 
     #[test]

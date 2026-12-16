@@ -619,9 +619,14 @@ pub fn prepare_odds(
 
 /// Makes a plan operation due (it may own armies from this hour): its `prepare_from` does not
 /// fail (`from`: the condition as evaluated, None when undecidable here) and one of its enemies is
-/// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`).
+/// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`),
+/// or (its own `prepare_from` set and holding) is the target of a declaration the plan makes at
+/// any date (`planned`): AN OPERATION WHOSE PREPARE_FROM HOLDS PREPARES FROM THEN (campaign game
+/// 6: the West operations' prepare_from held from Poland's capitulation, 125 days before the
+/// declaration, but they woke only inside the declaration's lead; no army group had a plan in
+/// those 125 days and the operation was released at odds 0.00, planning 0.00 in the war's hour).
 /// Returns the row saying so, once.
-pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], hour: GameHour) -> Option<Value> {
+pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], planned: &[String], hour: GameHour) -> Option<Value> {
     op.declaration_soon = op.enemies.iter().any(|e| soon.contains(e) && !w.enemies.contains(e) && !w.capitulated.contains(e));
     if op.due || !op.live() || from == Some(false) {
         return None;
@@ -633,6 +638,8 @@ pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], 
             // (a declaration dated before a capitulation stays past in the plan: a live campaign
             // woke the ended operation on it every 30 days for the rest of the game)
             Some(format!("the declaration on {e} is due for preparation"))
+        } else if !op.prepare_from.is_null() && from == Some(true) && planned.contains(e) && !w.capitulated.contains(e) {
+            Some(format!("the plan declares on {e}: it prepares from its prepare_from, not from the declaration's lead"))
         } else {
             None
         }
@@ -2134,7 +2141,7 @@ mod tests {
         op.ahead = false;
         w.enemies.clear();
         let soon = op.enemies.clone();
-        let row = wake(&mut op, &w, Some(true), &soon, 0).expect("due");
+        let row = wake(&mut op, &w, Some(true), &soon, &[], 0).expect("due");
         assert!(
             row["reason"]
                 .as_str()
@@ -2147,7 +2154,7 @@ mod tests {
         op2.due = false;
         op2.ahead = false;
         w.enemies.insert(op2.enemies[0].clone());
-        wake(&mut op2, &w, Some(true), &[], 0).expect("due");
+        wake(&mut op2, &w, Some(true), &[], &[], 0).expect("due");
         assert!(!op2.ahead);
     }
 
@@ -2208,7 +2215,7 @@ mod tests {
     fn lane_hour(known: &mut [Operation], w: &World, m: &FrontModel, soon: &[String]) -> OpsOut {
         for op in known.iter_mut() {
             let from = crate::exec_units::lane::go_of(&op.prepare_from, w, &json!({}), "-");
-            let _ = wake(op, w, from, soon, w.hour);
+            let _ = wake(op, w, from, soon, &[], w.hour);
             let go = crate::exec_units::lane::go_of(&op.go, w, &json!({}), &op.id.clone());
             let _ = op.note_execute(go, w.hour);
             op.params.attack_line = 0.0;
@@ -2251,6 +2258,37 @@ mod tests {
         let out = lane_hour(&mut known, &w, &m, &["F".to_string()]);
         assert!(known[2].due && !known[1].due, "south due (capitulated:E holds, F's declaration due); north waits for its date");
         assert!(of(&out, "op_later_south") > 0 && of(&out, "op_later_north") == 0);
+    }
+
+    /// Campaign game 6: the West operations' prepare_from (capitulated:POL) held 125 days before
+    /// their declaration, yet they woke only inside its lead. An operation whose prepare_from
+    /// holds and whose enemy the plan declares on (at any date) is due from then, prepared ahead;
+    /// one whose prepare_from is unset, or whose enemy no declaration names, still waits.
+    #[test]
+    fn an_operation_whose_prepare_from_holds_prepares_from_then_for_a_planned_declaration() {
+        let mut w = synth::line(6, 72, 2.0);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        w.hour = start + 70 * DAY;
+        // E not capitulated: south's prepare_from fails, nothing wakes it although F is planned
+        let from = crate::exec_units::lane::go_of(&known[2].prepare_from, &w, &json!({}), "-");
+        assert!(wake(&mut known[2], &w, from, &[], &["F".to_string()], w.hour).is_none());
+        w.capitulated.insert("E".into());
+        let from = crate::exec_units::lane::go_of(&known[2].prepare_from, &w, &json!({}), "-");
+        // no declaration names F: still waits for its war
+        assert!(wake(&mut known[2], &w, from, &[], &[], w.hour).is_none());
+        // the plan declares on F, 70 days off (not within the lead: `soon` empty): due now, ahead
+        let row = wake(&mut known[2], &w, from, &[], &["F".to_string()], w.hour).expect("due from its prepare_from");
+        assert!(known[2].due && known[2].ahead, "{row}");
+        assert!(row["reason"].as_str().unwrap().contains("the plan declares on F"), "{row}");
+        // north's prepare_from also needs its date: not yet
+        let from = crate::exec_units::lane::go_of(&known[1].prepare_from, &w, &json!({}), "-");
+        assert!(wake(&mut known[1], &w, from, &[], &["F".to_string()], w.hour).is_none());
+        // an operation with no prepare_from of its own never wakes on a far declaration
+        let mut bare = Operation::new("op_bare", vec!["F".into()], Vec::new(), w.hour);
+        bare.due = false;
+        assert!(wake(&mut bare, &w, Some(true), &[], &["F".to_string()], w.hour).is_none());
     }
 
     #[test]

@@ -62,6 +62,10 @@ pub fn offered(method: &str, caps: &Option<BTreeSet<String>>) -> Result<(), Vec<
 
 #[derive(Clone, Debug, Default)]
 pub struct UnitsMemory {
+    /// neighbours whose dated declaration came within its preparation and march lead: their
+    /// borders are screened at the war need until the war comes (kept once in: a border filled
+    /// to its need shortens the march and must not drop the screen it stands on)
+    pub war_due: BTreeSet<String>,
     pub ledger: Ledger,
     pub alloc: Option<Allocation>,
     pub ops: Vec<Operation>,
@@ -669,9 +673,10 @@ impl UnitsLane {
         {
             let fig = self.mem.planning.clone().unwrap_or_default();
             let soon = ops::declarations_due(plan, hour, |_| ops::planning_lead(plan, &fig, 0).0);
+            let planned = ops::declared_enemies(plan);
             for op in self.mem.ops.iter_mut() {
                 let from = eval(&op.prepare_from, &w);
-                if let Some(row) = ops::wake(op, &w, from, &soon, hour) {
+                if let Some(row) = ops::wake(op, &w, from, &soon, &planned, hour) {
                     rep.records.push(row);
                 }
             }
@@ -967,6 +972,16 @@ impl UnitsLane {
         }
         ap.planned_war.extend(ops::declared_enemies(plan));
         ap.planned_war.extend(self.mem.ops.iter().filter(|o| o.owns() || o.waits_to_execute()).flat_map(|o| o.enemies.iter().cloned()));
+        // A BORDER OF A WAR DUE IS SCREENED AT ITS WAR NEED BEFORE THE DECLARATION (campaign game 6:
+        // the Dutch screens kept 3 of their 7-12 and the declaration found the border empty)
+        {
+            let fig = self.mem.planning.clone().unwrap_or_default();
+            let due = ops::declarations_due(plan, hour, |t| ops::planning_lead(plan, &fig, ops::march_to_border(&w, &m, t).0).0);
+            let declared = ops::declared_enemies(plan);
+            self.mem.war_due.extend(due);
+            self.mem.war_due.retain(|t| declared.contains(t) && !w.enemies.contains(t) && !w.capitulated.contains(t));
+            ap.war_due = self.mem.war_due.clone();
+        }
         self.mem.directives.alloc(&mut ap);
         self.mem.front_home = alloc::front_tasks(&w, &self.mem.front_home);
         ap.front = self.mem.front_home.clone();
