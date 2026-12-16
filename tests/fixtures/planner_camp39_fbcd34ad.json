@@ -1,0 +1,496 @@
+{
+ "source": "W/c10b-fbcd34ad-0603p85365-1: planner/date_moves.jsonl rows 12-14 (declaration_moved HOL/BEL/LUX 1940.05.10 -> 1940.02.27, update 12), plan.json, planner/update-12/packet.full.json",
+ "moves": [
+  {
+   "kind": "declaration_moved",
+   "direction": "earlier",
+   "row": "dip_declare_hol",
+   "target": "HOL",
+   "from": "1940.05.10",
+   "to": "1940.02.27",
+   "days": -73,
+   "researched": "1940.05.24",
+   "date": "1940.02.27",
+   "measured": {
+    "idle_share": 0.526,
+    "idle_divisions": 70,
+    "divisions": 133,
+    "at_war": true,
+    "idle_share_rule": 0.5,
+    "force_unmet": [
+     "cp_e111_force_1939: tech_researched:artillery1",
+     "cp_fc_party_chancellor_hess: focus_completed:GER_party_chancellor_hess"
+    ],
+    "force_gain_flat": 0.0,
+    "unmeasurable": [
+     "controls_state:188",
+     "controls_state:5",
+     "controls_state:61",
+     "controls_state:62",
+     "controls_state:63",
+     "controls_state:64",
+     "controls_state:66",
+     "controls_state:67",
+     "controls_state:68",
+     "controls_state:763",
+     "cp160_wargoal_pol_day: wargoal_against:POL",
+     "cp160_wargoal_pol_planning: wargoal_against:POL"
+    ],
+    "prepare": {
+     "capitulated:POL": true,
+     "focus_completed:GER_around_maginot": true,
+     "controls_state:64": null,
+     "controls_state:5": null,
+     "controls_state:61": null,
+     "controls_state:62": null,
+     "controls_state:63": null,
+     "controls_state:66": null,
+     "controls_state:67": null,
+     "controls_state:68": null,
+     "controls_state:188": null,
+     "controls_state:763": null
+    }
+   },
+   "basis": [
+    {
+     "checkpoint": "cp_fc_ascension_of_goebbels",
+     "by": "1936.9.5"
+    },
+    {
+     "checkpoint": "cp_fc_develop_heraeus_facilities",
+     "by": "1936.12.19"
+    },
+    {
+     "checkpoint": "cp_fc_coal_liquefaction",
+     "by": "1937.7.17"
+    },
+    {
+     "checkpoint": "cp_fc_establish_buna_werke",
+     "by": "1937.8.21"
+    }
+   ],
+   "update": 12
+  },
+  {
+   "kind": "declaration_moved",
+   "direction": "earlier",
+   "row": "dip_declare_bel",
+   "target": "BEL",
+   "from": "1940.05.10",
+   "to": "1940.02.27",
+   "days": -73,
+   "researched": "1940.05.24",
+   "date": "1940.02.27",
+   "measured": {
+    "idle_share": 0.526,
+    "idle_divisions": 70,
+    "divisions": 133,
+    "at_war": true,
+    "idle_share_rule": 0.5,
+    "force_unmet": [
+     "cp_e111_force_1939: tech_researched:artillery1",
+     "cp_fc_party_chancellor_hess: focus_completed:GER_party_chancellor_hess"
+    ],
+    "force_gain_flat": 0.0,
+    "unmeasurable": [
+     "controls_state:188",
+     "controls_state:5",
+     "controls_state:61",
+     "controls_state:62",
+     "controls_state:63",
+     "controls_state:64",
+     "controls_state:66",
+     "controls_state:67",
+     "controls_state:68",
+     "controls_state:763",
+     "cp160_wargoal_pol_day: wargoal_against:POL",
+     "cp160_wargoal_pol_planning: wargoal_against:POL"
+    ],
+    "prepare": {
+     "capitulated:POL": true,
+     "focus_completed:GER_around_maginot": true,
+     "controls_state:64": null,
+     "controls_state:5": null,
+     "controls_state:61": null,
+     "controls_state:62": null,
+     "controls_state:63": null,
+     "controls_state:66": null,
+     "controls_state:67": null,
+     "controls_state:68": null,
+     "controls_state:188": null,
+     "controls_state:763": null
+    }
+   },
+   "basis": [
+    {
+     "checkpoint": "cp_fc_ascension_of_goebbels",
+     "by": "1936.9.5"
+    },
+    {
+     "checkpoint": "cp_fc_develop_heraeus_facilities",
+     "by": "1936.12.19"
+    },
+    {
+     "checkpoint": "cp_fc_coal_liquefaction",
+     "by": "1937.7.17"
+    },
+    {
+     "checkpoint": "cp_fc_establish_buna_werke",
+     "by": "1937.8.21"
+    }
+   ],
+   "update": 12
+  },
+  {
+   "kind": "declaration_moved",
+   "direction": "earlier",
+   "row": "dip_declare_lux",
+   "target": "LUX",
+   "from": "1940.05.10",
+   "to": "1940.02.27",
+   "days": -73,
+   "researched": "1940.05.24",
+   "date": "1940.02.27",
+   "measured": {
+    "idle_share": 0.526,
+    "idle_divisions": 70,
+    "divisions": 133,
+    "at_war": true,
+    "idle_share_rule": 0.5,
+    "force_unmet": [
+     "cp_e111_force_1939: tech_researched:artillery1",
+     "cp_fc_party_chancellor_hess: focus_completed:GER_party_chancellor_hess"
+    ],
+    "force_gain_flat": 0.0,
+    "unmeasurable": [
+     "controls_state:188",
+     "controls_state:5",
+     "controls_state:61",
+     "controls_state:62",
+     "controls_state:63",
+     "controls_state:64",
+     "controls_state:66",
+     "controls_state:67",
+     "controls_state:68",
+     "controls_state:763",
+     "cp160_wargoal_pol_day: wargoal_against:POL",
+     "cp160_wargoal_pol_planning: wargoal_against:POL"
+    ],
+    "prepare": {
+     "capitulated:POL": true,
+     "focus_completed:GER_around_maginot": true,
+     "controls_state:64": null,
+     "controls_state:5": null,
+     "controls_state:61": null,
+     "controls_state:62": null,
+     "controls_state:63": null,
+     "controls_state:66": null,
+     "controls_state:67": null,
+     "controls_state:68": null,
+     "controls_state:188": null,
+     "controls_state:763": null
+    }
+   },
+   "basis": [
+    {
+     "checkpoint": "cp_fc_ascension_of_goebbels",
+     "by": "1936.9.5"
+    },
+    {
+     "checkpoint": "cp_fc_develop_heraeus_facilities",
+     "by": "1936.12.19"
+    },
+    {
+     "checkpoint": "cp_fc_coal_liquefaction",
+     "by": "1937.7.17"
+    },
+    {
+     "checkpoint": "cp_fc_establish_buna_werke",
+     "by": "1937.8.21"
+    }
+   ],
+   "update": 12
+  }
+ ],
+ "row": {
+  "accept_widening": true,
+  "action": "declare",
+  "id": "dip_declare_hol",
+  "joiners_ok": [
+   "BEL",
+   "ENG",
+   "FRA",
+   "INS",
+   "LUX"
+  ],
+  "justify_days": 0,
+  "target": "HOL",
+  "when": {
+   "all": [
+    {
+     "all": [
+      "date >= 1940.5.10",
+      "capitulated:POL",
+      "focus_completed:GER_around_maginot"
+     ]
+    },
+    {
+     "all": [
+      "controls_state:64",
+      "controls_state:5",
+      "controls_state:61",
+      "controls_state:62",
+      "controls_state:63",
+      "controls_state:66",
+      "controls_state:67",
+      "controls_state:68",
+      "controls_state:188",
+      "controls_state:763"
+     ]
+    }
+   ]
+  },
+  "why": "263 patch 54 (coordinator 15:2x, URGENT): held while an enemy holds own soil (64 Berlin, 5, 61-63, 66-68, 188, 763) | W day 1940.5.10: op_lowlands executes on this declaration (execute_on at_war_with:HOL) [R W0-W1]",
+  "expect": "1940.5.10",
+  "latest": "1940.07.23",
+  "prior_source": "route war via GER_around_maginot"
+ },
+ "operation": {
+  "id": "op_lowlands",
+  "enemies": [
+   "BEL",
+   "HOL",
+   "LUX"
+  ],
+  "execute_on": "at_war_with:HOL",
+  "prepare_from": "capitulated:POL",
+  "front": {
+   "click_state": 36,
+   "enemies": [
+    "BEL"
+   ],
+   "enemy": "HOL",
+   "own_states": [
+    56,
+    57
+   ]
+  },
+  "formations": [
+   {
+    "army": "Armee Pommern",
+    "divisions": {
+     "Infanterie-Division": 18
+    },
+    "role": "line"
+   },
+   {
+    "army": "Armee Mitte",
+    "divisions": {
+     "Infanterie-Division": 18
+    },
+    "role": "line"
+   },
+   {
+    "army": "Armee S\u00fcd",
+    "divisions": {
+     "Infanterie-Division": 16
+    },
+    "role": "line"
+   }
+  ]
+ },
+ "checkpoints": [
+  {
+   "by": "1940.02.22",
+   "else": "revise",
+   "id": "cp_e111_force_1939",
+   "must": [
+    "tech_researched:basic_medium_tank_chassis",
+    "tech_researched:artillery1",
+    "equipment_fill:Panzergruppe Ost >= 0.9"
+   ],
+   "why": "the 1936 build's worth in combat (engineer 114's bookmark table): line artillery in every Infanterie-Division (about 45%% more soft attack than the bookmark's) and 24 Panzer divisions on the medium chassis against the bookmark's 7 light; the live engineer reads hoi4_armies and reports the count by template (the counts: cp_e124_divisions_1939) [R e114-notes bookmark table]",
+   "expect": "1940.02.22",
+   "prior_source": "researched 1939.8.15, moved 36 days: the state runs 36 days behind the researched expectations (checkpoint cp_e111_force_1939 expected by 1940.01.17)"
+  },
+  {
+   "by": "1940.02.22",
+   "else": "revise",
+   "id": "cp_e124_divisions_1939",
+   "must": [
+    "divisions:Infanterie-Division >= 115",
+    "divisions:Panzer-Division (M) >= 7"
+   ],
+   "why": "e124: the force the plan's own forecast fields on 1939.8.15 (divisions:<template>, #472; the old _inert row 'division count by template' is now a checkpoint) [R e124-facts conditions.Timeline by_template]",
+   "expect": "1940.02.22",
+   "prior_source": "researched 1939.8.15, moved 36 days: the state runs 36 days behind the researched expectations (checkpoint cp_e111_force_1939 expected by 1940.01.17)"
+  },
+  {
+   "id": "cp_fc_party_chancellor_hess",
+   "by": "1936.7.18",
+   "must": [
+    "focus_completed:GER_party_chancellor_hess"
+   ],
+   "else": "revise",
+   "why": "[fix2 2026-12-10] the focus waits on lines the lint cannot decide offline (lint focus.condition_unchecked); the schedule ends it about 30 days before 1936.7.18 [D lint facts.focus.schedule]; a miss means the path has stalled behind it, so the plan is revised"
+  }
+ ],
+ "snap": {
+  "date": "1940.02.27",
+  "player": "GER",
+  "wars": [
+   "AST",
+   "BRM",
+   "CAN",
+   "ENG",
+   "FRA",
+   "JOR",
+   "KUW",
+   "LEB",
+   "MAL",
+   "NZL",
+   "OMA",
+   "PAL",
+   "POL",
+   "RAJ",
+   "SAF",
+   "SYR"
+  ],
+  "armies": {
+   "Armee Pommern": {
+    "divisions": 20,
+    "planning": 0.0,
+    "executing": false,
+    "states": {
+     "153": 1,
+     "42": 6,
+     "50": 1,
+     "55": 1,
+     "92": 1,
+     "978": 10
+    }
+   },
+   "Army 1": {
+    "divisions": 24,
+    "planning": 0.0,
+    "executing": false,
+    "states": {
+     "153": 11,
+     "4": 2,
+     "70": 1,
+     "74": 6,
+     "763": 1,
+     "975": 1,
+     "976": 1,
+     "978": 1
+    }
+   },
+   "Armee Mitte": {
+    "divisions": 18,
+    "planning": 0.0,
+    "executing": false,
+    "states": {
+     "42": 6,
+     "60": 1,
+     "64": 1,
+     "70": 3,
+     "90": 1,
+     "909": 1,
+     "92": 3,
+     "978": 2
+    }
+   },
+   "Army 5": {
+    "divisions": 24,
+    "planning": 0.0,
+    "executing": false,
+    "states": {
+     "153": 11,
+     "42": 4,
+     "50": 2,
+     "52": 1,
+     "54": 1,
+     "55": 1,
+     "65": 1,
+     "87": 1,
+     "976": 2
+    }
+   },
+   "Army 2": {
+    "divisions": 24,
+    "planning": 0.0,
+    "executing": false,
+    "states": {
+     "42": 19,
+     "88": 1,
+     "9": 2,
+     "978": 2
+    }
+   },
+   "Army 3": {
+    "divisions": 23,
+    "planning": 0.0,
+    "executing": false,
+    "states": {
+     "153": 8,
+     "42": 7,
+     "54": 1,
+     "976": 1,
+     "978": 6
+    }
+   }
+  },
+  "idle": {
+   "divisions": 70,
+   "total": 133,
+   "share": 0.526,
+   "at_war": true,
+   "armies": [
+    {
+     "army": "Army 1",
+     "idle": 23,
+     "of": 24
+    },
+    {
+     "army": "Army 5",
+     "idle": 20,
+     "of": 24
+    },
+    {
+     "army": "Armee Mitte",
+     "idle": 10,
+     "of": 18
+    },
+    {
+     "army": "Army 3",
+     "idle": 10,
+     "of": 23
+    },
+    {
+     "army": "Armee Pommern",
+     "idle": 4,
+     "of": 20
+    },
+    {
+     "army": "Army 2",
+     "idle": 3,
+     "of": 24
+    }
+   ],
+   "basis": "hoi4_armies states per army vs hoi4_wars contact states (hostile borders, threatened, next to enemy-held land); an army executing a battle plan is not idle"
+  },
+  "focuses_done": [
+   "GER_around_maginot"
+  ],
+  "capitulated": [
+   "POL"
+  ],
+  "research_done": [],
+  "series_signals": [
+   {
+    "id": "force.flat_growth",
+    "value": 0.0
+   }
+  ]
+ }
+}
