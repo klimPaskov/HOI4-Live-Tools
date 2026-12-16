@@ -54,11 +54,21 @@ pub fn hostile_border(m: &FrontModel) -> BTreeSet<StateId> {
 /// `out` are armies that cannot hold anything this hour (merged away).
 pub fn border_shares(w: &World, m: &FrontModel, out: &BTreeSet<String>) -> (BTreeMap<String, BTreeSet<StateId>>, Vec<StateId>) {
     let border = hostile_border(m);
-    let armies: Vec<&super::world::Army> = w.armies.iter().filter(|a| !a.divs.is_empty() && !out.contains(&a.name)).collect();
+    let all: Vec<&super::world::Army> = w.armies.iter().filter(|a| !a.divs.is_empty() && !out.contains(&a.name)).collect();
     let mut share: BTreeMap<String, BTreeSet<StateId>> = BTreeMap::new();
-    if armies.is_empty() {
+    if all.is_empty() {
         return (share, border.into_iter().collect());
     }
+    // A COVER IS NEVER HANDED A BORDER AT WAR (live war beds: on the first war day the nearest-army
+    // pick and the relief gave a Polish border state to the army covering France, standing on no
+    // border at war yet; its front hold drew it there and the French cover fell from 11 divisions
+    // to 4): an army whose side is the screen of a neighbour not at war takes only the border
+    // states it stands in; the nearest-army pick and the relief go to the others
+    let at_war: BTreeSet<String> = m.segments.iter().filter(|g| g.relation == Relation::War).map(|g| g.tag.clone()).collect();
+    let sides = super::alloc::army_sides(w, &super::alloc::state_sides(m, &at_war));
+    let free: Vec<&super::world::Army> = all.iter().copied().filter(|a| sides.get(&a.name) != Some(&super::alloc::Side::Screen)).collect();
+    // (no army off the screen: every army may be picked, a state is never left without one)
+    let armies = if free.is_empty() { all.clone() } else { free };
     // province neighbours of each own state (for the fallback without centres)
     let mut touches: BTreeMap<StateId, BTreeSet<StateId>> = BTreeMap::new();
     for p in w.provs.values() {
@@ -71,7 +81,7 @@ pub fn border_shares(w: &World, m: &FrontModel, out: &BTreeSet<String>) -> (BTre
         }
     }
     for &st in &border {
-        let standing = armies.iter().filter(|a| a.states.get(&st).copied().unwrap_or(0) > 0).max_by(|x, y| {
+        let standing = all.iter().filter(|a| a.states.get(&st).copied().unwrap_or(0) > 0).max_by(|x, y| {
             (x.states[&st], std::cmp::Reverse(&x.name)).cmp(&(y.states[&st], std::cmp::Reverse(&y.name)))
         });
         let pick = standing.copied().or_else(|| {
@@ -1155,7 +1165,18 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, al
 /// first time, `:redraw` the second (the first came back empty or went), then a fault row
 /// offensive_no_divisions and no further arrow from that front, for any objective, until the
 /// group's front line changes (`front`: its provinces).
-fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, front: &BTreeSet<super::world::ProvId>, manned: bool, records: &mut Vec<Value>) -> Option<String> {
+/// Which arrows of the group hold divisions when a drawing is judged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Manned {
+    /// no live arrow of the group holds a division
+    No,
+    /// only an arrow from before the drawings (a stalled one the re-plan replaces) holds them
+    Beside,
+    /// an arrow of the last drawing holds them
+    Drawn,
+}
+
+fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, front: &BTreeSet<super::world::ProvId>, manned: Manned, records: &mut Vec<Value>) -> Option<String> {
     // the drawing not yet judged (pending, or taken less than a game day ago): its own cause,
     // which the send rule holds
     let okey = format!("group:{}|offensive", p.group);
@@ -1168,7 +1189,7 @@ fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, f
     // drawn from the same front line; a changed line is a new situation and the count restarts
     let sig = control::fxhash(&format!("{front:?}"));
     // an arrow of the group holds divisions (the last drawing took): the count starts afresh
-    if manned {
+    if manned == Manned::Drawn {
         ledger.arrow_held.remove(&p.group);
         ledger.arrow_draws.insert(p.group.clone(), (base.to_string(), 0, sig));
     }
@@ -1190,10 +1211,27 @@ fn arrow_cause(ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, base: &str, f
     if e.2 != sig || (e.0 != base && objective_answer) {
         *e = (base.to_string(), 0, sig);
     }
+    // the drawings ended beside a manned arrow (no hold was set): once no arrow holds a division
+    // the front is a clear field and draws afresh
+    if e.1 > 2 && manned == Manned::No && !ledger.arrow_held.contains_key(&p.group) {
+        *e = (base.to_string(), 0, sig);
+        records.push(json!({"kind": "arrow_hold_ended", "operation": p.op, "group": p.group, "hour": hour, "cause": base,
+            "reason": "the arrow that held the group's divisions beside its empty drawings is gone: arrows are drawn again"}));
+    }
     e.0 = base.to_string();
     match e.1 {
         0 => Some(base.to_string()),
         1 => Some(format!("{base}:redraw")),
+        // THE FRONT IS NOT WITHOUT AN ARROW WHILE ONE HOLDS ITS DIVISIONS (a live Poland bed: the
+        // re-plan's drawings came back empty beside the stalled arrow holding 15 divisions, the
+        // hold was set, and when that arrow ended the front stood nine days without one): the
+        // drawings stop, no hold; the attack stands as it is until that arrow goes
+        2 if manned == Manned::Beside => {
+            e.1 = 3;
+            records.push(json!({"kind": "replan_drawings_ended", "operation": p.op, "group": p.group, "hour": hour, "cause": base,
+                "reason": "the re-plan's arrow was drawn and redrawn and the game left it empty beside the arrow holding the divisions: that arrow attacks on; the front draws again once it goes"}));
+            None
+        }
         2 => {
             e.1 = 3;
             ledger.arrow_held.insert(p.group.clone(), sig);
@@ -1619,7 +1657,7 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
             }
             if !per_army_off {
                 let base = format!("{}:offensive:{obj}", p.op);
-                let cause = if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) { arrow_cause(ledger, p, hour, &base, &line, group_arrows(w, g).iter().any(|a| a.divisions > 0), &mut records) } else { None };
+                let cause = if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) { arrow_cause(ledger, p, hour, &base, &line, if group_arrows(w, g).iter().any(|a| a.divisions > 0) { Manned::Drawn } else { Manned::No }, &mut records) } else { None };
                 if let Some((o, mut r)) = cause.and_then(|cause| push(
                     ledger,
                     &gobj,
@@ -1963,7 +2001,15 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
                                 // (manned = an arrow drawn since the stall holds divisions; the
                                 // stalled ones always do, and counting them restarted the drawing
                                 // count on every re-plan: 496 arrows from one front in a campaign)
-                                let manned = group_arrows(w, g).iter().any(|a| a.divisions > 0 && !rp.stalled.contains(&a.id));
+                                let manned = if group_arrows(w, g).iter().any(|a| a.divisions > 0 && !rp.stalled.contains(&a.id)) {
+                                    Manned::Drawn
+                                } else if group_arrows(w, g).iter().any(|a| a.divisions > 0 && arrow_live(w, p, a)
+                                    && ledger.sent.get(&format!("{gobj}|delete:{}", a.id)).is_none_or(|d| d.hour < hour)) {
+                                    // (one removed in this pass is gone for the drawing)
+                                    Manned::Beside
+                                } else {
+                                    Manned::No
+                                };
                                 match arrow_cause(ledger, p, hour, &base, &line, manned, &mut records) {
                                     Some(cause) => {
                                         if let Some((o, r)) = push(ledger, &gobj, "offensive", "hoi4_army_offensive", args, cause, 3.0, SETTLE,
@@ -2446,7 +2492,7 @@ mod arrow_tests {
             }
             if clear {
                 let front: BTreeSet<super::super::world::ProvId> = w.groups[0].orders[0].provinces.iter().copied().collect();
-                if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{objective}"), &front, w.groups[0].orders[0].children.iter().any(|a| a.divisions > 0), &mut records) {
+                if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{objective}"), &front, if w.groups[0].orders[0].children.iter().any(|a| a.divisions > 0) { Manned::Drawn } else { Manned::No }, &mut records) {
                     let key = format!("{gobj}|offensive");
                     ledger.sent.insert(key, Sent { hour, cause, state: SentState::Pending, order_id: format!("o{hour}") });
                     ledger.arrow_draws.entry(p.group.clone()).or_default().1 += 1;
@@ -2490,7 +2536,7 @@ mod arrow_tests {
         let mut posts = Vec::new();
         for (i, obj) in [72, 72, 10, 88, 72, 10, 88, 10].iter().enumerate() {
             let hour = i as GameHour * SETTLE;
-            if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{obj}"), &front, false, &mut records) {
+            if let Some(cause) = arrow_cause(&mut ledger, &p, hour, &format!("op:offensive:{obj}"), &front, Manned::No, &mut records) {
                 posts.push(cause.clone());
                 ledger.sent.insert(key.clone(), Sent { hour, cause, state: SentState::Refused("no_order".into()), order_id: format!("o{i}") });
                 ledger.arrow_draws.entry(p.group.clone()).or_default().1 += 1;
@@ -2501,7 +2547,7 @@ mod arrow_tests {
         assert_eq!(faults, 1, "one fault row, never a repeat");
         // the front line moved: the count restarts
         let moved: BTreeSet<super::super::world::ProvId> = [3583, 3584].into_iter().collect();
-        assert_eq!(arrow_cause(&mut ledger, &p, 100 * SETTLE, "op:offensive:10", &moved, false, &mut records).as_deref(), Some("op:offensive:10"));
+        assert_eq!(arrow_cause(&mut ledger, &p, 100 * SETTLE, "op:offensive:10", &moved, Manned::No, &mut records).as_deref(), Some("op:offensive:10"));
     }
 
     /// The arrow removal before a drawing keeps a manned arrow into the enemy and removes the
