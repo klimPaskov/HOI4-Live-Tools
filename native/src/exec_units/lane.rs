@@ -666,6 +666,9 @@ impl UnitsLane {
             }).unwrap_or_default();
             for op in self.mem.ops.iter_mut().filter(|o| o.ahead && o.enemies.iter().any(|e| w.enemies.contains(e))) {
                 op.ahead = false;
+                // its war began: the condition read in peace is stale until this hour's read (an
+                // operation prepared ahead never drops its armies at the war's first hour)
+                op.execute_held = false;
                 rep.records.push(json!({"kind": "operation", "operation": op.id, "hour": hour, "chosen": "war",
                     "reason": "the war prepared ahead began: the operation executes"}));
             }
