@@ -671,6 +671,17 @@ fn war_atoms(v: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// A condition that waited for the war with an enemy of the operation that has capitulated held
+/// (that war was fought and won), also when this session never read it true: latched while a
+/// due operation's other enemies fight.
+fn latch_spent(op: &mut Operation, w: &World, hour: GameHour) {
+    if op.due && op.live() && op.enemy_fighting && !op.execute_latched {
+        if let Some(t) = op.execute_wars_own_enemies().into_iter().find(|t| w.capitulated.contains(t)) {
+            op.latch(hour, format!("its execute condition {} waited for the war with {t}, which has capitulated", op.go));
+        }
+    }
+}
+
 /// Makes a plan operation due (it may own armies from this hour): its `prepare_from` does not
 /// fail (`from`: the condition as evaluated, None when undecidable here) and one of its enemies is
 /// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`),
@@ -683,13 +694,7 @@ fn war_atoms(v: &Value, out: &mut Vec<String>) {
 pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], planned: &[String], hour: GameHour) -> Option<Value> {
     op.declaration_soon = op.enemies.iter().any(|e| soon.contains(e) && !w.enemies.contains(e) && !w.capitulated.contains(e));
     op.enemy_fighting = op.enemies.iter().any(|e| w.enemies.contains(e) && !w.capitulated.contains(e));
-    // a condition that waited for the war with an enemy of the operation that has capitulated
-    // held (that war was fought and won), also when this session never read it true
-    if op.due && op.live() && op.enemy_fighting && !op.execute_latched {
-        if let Some(t) = op.execute_wars_own_enemies().into_iter().find(|t| w.capitulated.contains(t)) {
-            op.latch(hour, format!("its execute condition {} waited for the war with {t}, which has capitulated", op.go));
-        }
-    }
+    latch_spent(op, w, hour);
     if op.due || !op.live() || from == Some(false) {
         return None;
     }
@@ -708,6 +713,7 @@ pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], 
     })?;
     op.due = true;
     op.phase_since = hour;
+    latch_spent(op, w, hour);
     // A WAR DUE FOR PREPARATION IS PREPARED IN PEACE (a live campaign: the plan's operation woke
     // 19 days before its declaration, stopped its armies in Prepare and drew nothing, so the war
     // began at planning 0 and its attack waited for planning on the clock): woken by its dated
