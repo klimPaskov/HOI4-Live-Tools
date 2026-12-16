@@ -399,23 +399,25 @@ def _cannot_improve(plan, snap):
 
 
 def advance(plan, snap):
-    """patch or None: the declarations whose date is still ahead move EARLIER, to today plus the plan's
-    planner_rules.declare_lead_days, when (1) every other atom the row requires that the snapshot can measure holds
-    (its prepare conditions: focus, war goal, capitulations), (2) the force the row depends on is there: no atom of a
-    checkpoint dated up to the declaration measures unmet, or the force can no longer improve (its gain over the
-    series window under signal_rules.flat_growth), and (3) the army waits for it: idle at war above
-    planner_rules.idle_share (warfacts.idle), or at peace with those checkpoints measured met. The executor still
-    checks the whole condition when the row fires. Each move writes a declaration_moved reason row (direction
-    earlier) with the measured values. CAMP39 18b95510: 78-110 of 125-133 divisions idle at war for months and the
-    West's date could only move later."""
-    from .warfacts import holds, rules as wrules
+    """patch or None: the declarations whose date is still ahead move EARLIER, never to today: the earliest date is
+    today + the operation's preparation (the planning cap over its daily gain, warfacts.preparation_lead) + the march
+    (0 when the operation's divisions already stand at its front states, else planner_rules.declare_lead_days; with
+    neither, no move). Conditions, all measured true (an unmeasured atom is no pass): (1) every other atom the row
+    requires (focus, war goal, capitulations, controlled states); (2) every atom of the checkpoints dated up to the
+    declaration (the force: unmet or unmeasured blocks it, a flat force does not excuse it); (3) the new war's
+    operation has its force (warfacts.manning: the planned divisions exist in the named armies) and the army waits:
+    idle at war above planner_rules.idle_share (idle alone is not enough), or at peace with the checkpoints met. The
+    executor still checks the whole condition when the row fires. Each move writes a declaration_moved reason row
+    (direction earlier) with the measured values. CAMP39 fbcd34ad: the Low Countries moved 05.10 -> 02.27 on idle
+    share 0.526 with every controls_state atom None and fired into an empty border; CAMP39 18b95510: 78-110 of
+    125-133 divisions idle at war for months and the West's date could only move later."""
+    from .warfacts import holds, manning, preparation_lead, rules as wrules
     today = snap.get("day")
     rows = plan.get("diplomacy")
     if today is None or not isinstance(rows, list):
         return None
     r_ = wrules(plan)
-    lead = r_["declare_lead_days"] if isinstance(r_["declare_lead_days"], (int, float)) else 0
-    to_day = today + int(lead)
+    prep, prep_why = preparation_lead(plan, snap)
     wars = set(snap.get("wars") or [])
     idle = snap.get("idle") if isinstance(snap.get("idle"), dict) else {}
     idle_ok = bool(idle.get("at_war")) and (idle.get("share") or 0) >= r_["idle_share"]
@@ -428,7 +430,23 @@ def advance(plan, snap):
         atoms = _positive_atoms(r.get("when"))
         dates = [m.group(2) for a in atoms for m in [DATE_ATOM.search(a)] if m and "date" in a]
         gate = max((day_of(d) for d in dates if day_of(d) is not None), default=None)
-        if gate is None or gate <= to_day:
+        if gate is None or prep is None:
+            out.append(r)
+            continue
+        man = manning(plan, snap, r.get("target"))
+        # the earliest date: today + the operation's preparation + the march to its border (0 when the force already
+        # stands there; else the plan's own lead key; not measurable and no key: no move)
+        if man and man["manned"]:
+            march, march_why = 0, "the operation's divisions stand at its border"
+        elif isinstance(r_["declare_lead_days"], (int, float)):
+            march, march_why = int(r_["declare_lead_days"]), "planner_rules.declare_lead_days"
+        else:
+            march, march_why = None, "the march is not measurable and the plan has no declare_lead_days"
+        if march is None:
+            out.append(r)
+            continue
+        to_day = today + max(prep, 0) + max(march, 0)
+        if gate <= to_day:
             out.append(r)
             continue
         pre = {a: holds(a, snap) for a in atoms if not DATE_ATOM.search(a)}
@@ -441,14 +459,20 @@ def advance(plan, snap):
                 if isinstance(a, str):
                     force["%s: %s" % (c.get("id"), a)] = holds(a, snap)
         unmet = sorted(k for k, v in force.items() if v is False)
-        measured = {"idle_share": idle.get("share"), "idle_divisions": idle.get("divisions"),
+        measured = {"earliest": date_text(to_day), "lead_days": {"preparation": prep, "preparation_why": prep_why,
+                                                                     "march": march, "march_why": march_why},
+                    "manning": man, "idle_share": idle.get("share"), "idle_divisions": idle.get("divisions"),
                     "divisions": idle.get("total"), "at_war": bool(wars), "idle_share_rule": r_["idle_share"],
                     "force_unmet": unmet[:8], "force_gain_flat": flat,
                     "unmeasurable": sorted(k for k, v in list(pre.items()) + list(force.items()) if v is None)[:12],
                     "prepare": pre}
-        blocked = sorted(a for a, v in pre.items() if v is False)
-        force_ok = not unmet or flat is not None
-        army_ok = idle_ok or (not wars and not unmet and any(v is True for v in force.values()))
+        # moving a war EARLIER needs its conditions measured true: an unmeasured atom is not a pass, and a flat
+        # force does not excuse an unmet one (the plan carries no row that says the war does not depend on it)
+        blocked = sorted(a for a, v in pre.items() if v is not True)
+        force_ok = not unmet and all(v is True for v in force.values())
+        # idle share alone is no reason: the new war's border is manned and the operation's force is there
+        ready_ok = bool(man and man["ready"])
+        army_ok = (idle_ok or (not wars and force_ok and any(v is True for v in force.values()))) and ready_ok
         if blocked or not force_ok or not army_ok:
             out.append(r)
             continue

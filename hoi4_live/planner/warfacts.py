@@ -37,8 +37,90 @@ def rules(plan):
            "idle_days": r.get("idle_days", DEFAULT_IDLE_DAYS),
            # adapt.advance: the game days ahead of today an advanced declaration is dated (unset: today; the
            # executor still checks every other atom of its condition when it fires)
-           "declare_lead_days": r.get("declare_lead_days") or 0}
+           # (unset: computed, preparation_lead + march; a number is the march lead when the armies are not yet at the
+           # border and the march cannot be measured)
+           "declare_lead_days": r.get("declare_lead_days")}
     return out
+
+
+_DEFINES = {}
+
+
+def define(name, snap=None):
+    """A game define's number: the snapshot's own `defines`, else common/defines/*.lua of the game folder
+    (facts.game_dir; the last file that sets it wins), else None. Nothing is assumed."""
+    v = ((snap or {}).get("defines") or {}).get(name)
+    if isinstance(v, (int, float)):
+        return float(v)
+    if name not in _DEFINES:
+        out = None
+        try:
+            import glob
+            import os
+            from .facts import game_dir
+            root = game_dir()
+            for f in sorted(glob.glob(os.path.join(root, "common", "defines", "*.lua"))) if root else []:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    text = re.sub(r"--[^\n]*", "", fh.read())
+                for m in re.finditer(r"(?<![A-Za-z0-9_])%s\s*=\s*(-?[0-9]*\.?[0-9]+)" % re.escape(name), text):
+                    out = float(m.group(1))
+        except (OSError, ImportError):
+            out = None
+        _DEFINES[name] = out
+    return _DEFINES[name]
+
+
+def preparation_lead(plan, snap):
+    """(days, why): the days the planning bonus of the attacking armies takes to fill before a declared war, the cap
+    over its gain a day (plan units.planning_cap else define PLANNING_MAX; define PLANNING_GAIN). (None, why) when a
+    number is not readable."""
+    cap = ((plan or {}).get("units") or {}).get("planning_cap")
+    cap = float(cap) if isinstance(cap, (int, float)) else define("PLANNING_MAX", snap)
+    gain = define("PLANNING_GAIN", snap)
+    if not cap or not gain or gain <= 0:
+        return None, "PLANNING_MAX / PLANNING_GAIN not readable"
+    return int(-(-cap // gain)), "planning cap %g over %g a day" % (cap, gain)
+
+
+def operation_for(plan, target):
+    """The plan's operation that fights `target` (its enemies, else its execute atom)."""
+    for o in (plan or {}).get("operations") or []:
+        if isinstance(o, dict) and (target in (o.get("enemies") or [])
+                                    or ("at_war_with:%s" % target) in json.dumps(o.get("execute_on") or "")):
+            return o
+    return None
+
+
+def manning(plan, snap, target):
+    """What the target's operation needs against what stands: {operation, need, have, border, at_border, armies,
+    ready, manned} from the operation's formations (the divisions its armies are planned with), the armies the packet
+    reads and the own states of the operation's front. `ready`: the named armies exist with the divisions planned;
+    `manned`: that many divisions stand in the front's own states now. None when the plan has no such operation,
+    no front states or the snapshot no armies."""
+    op = operation_for(plan, target)
+    armies = snap.get("armies") if isinstance(snap.get("armies"), dict) else None
+    if not op or not armies:
+        return None
+    fronts = op.get("front")
+    fronts = fronts if isinstance(fronts, list) else [fronts] if isinstance(fronts, dict) else []
+    border = sorted({s for f in fronts if isinstance(f, dict) for s in f.get("own_states") or [] if isinstance(s, int)})
+    need = have = at_border = 0
+    named = []
+    for f in op.get("formations") or []:
+        if not isinstance(f, dict) or not f.get("army"):
+            continue
+        d = f.get("divisions")
+        planned = sum(v for v in d.values() if isinstance(v, int)) if isinstance(d, dict) else d if isinstance(d, int) else 0
+        a = armies.get(f["army"]) or {}
+        need += planned
+        have += min(planned, a.get("divisions") or 0)
+        where = a.get("states") if isinstance(a.get("states"), dict) else {}
+        at_border += sum(c for s, c in where.items() if isinstance(c, int) and _int(s) in border)
+        named.append(f["army"])
+    if not need or not border:
+        return None
+    return {"operation": op.get("id"), "need": need, "have": have, "border": border, "at_border": min(at_border, need),
+            "armies": sorted(set(named)), "ready": have >= need, "manned": at_border >= need}
 
 
 def _tag(v):
@@ -291,12 +373,32 @@ def measure(atom, snap):
         return arg in set(snap.get("capitulated") or [])
     if kind == "at_war_with":
         return arg in set(snap.get("wars") or [])
+    if kind == "controls_state":
+        ctl = (snap.get("controllers") or {}).get(arg)
+        return None if ctl is None or not snap.get("player") else ctl == snap.get("player")
     if kind == "equipment_fill":
         f = ((snap.get("armies") or {}).get(arg) or {}).get("fill")
         return f
     if kind == "divisions" and arg == "total":
         return sum(a.get("divisions") or 0 for a in (snap.get("armies") or {}).values())
     return None
+
+
+# the atom kinds measure() reads from a snapshot (the plan-cut lint reports a checkpoint atom of any other kind)
+MEASURED_KINDS = ("factories", "tech_researched", "focus_completed", "capitulated", "won", "at_war_with",
+                  "controls_state", "equipment_fill", "divisions")
+
+
+def measurable(atom):
+    """False when the planner can never measure the atom (a kind or a form measure() has no reader for, e.g.
+    divisions:<template>): a checkpoint of it moves nothing and reports checkpoint_unmeasurable."""
+    a = str(atom)
+    if re.match(r"\s*pp\s*(>=|<=|>|<)", a):
+        return True
+    m = re.match(r"\s*(\w+):([^<>=!]+?)\s*(?:(>=|<=|>|<|==)\s*\S+)?\s*$", a)
+    if not m or m.group(1) not in MEASURED_KINDS:
+        return False
+    return m.group(1) != "divisions" or m.group(2).strip() == "total"
 
 
 def holds(atom, snap):

@@ -118,6 +118,27 @@ class Coverage(unittest.TestCase):
         self.assertTrue(lc._covered({"kind": "stability"}, "F", 100, [(110, "stability >= 0.5")]))
 
 
+class Unmeasurable(unittest.TestCase):
+    class L:
+        def __init__(self, plan):
+            self.plan, self.findings = plan, []
+
+        def list_of(self, key):
+            return self.plan.get(key) or []
+
+        def add(self, *f):
+            self.findings.append(f)
+
+    def test_a_checkpoint_atom_the_planner_cannot_measure_is_reported(self):
+        from hoi4facts import lint_conditions as lc
+        lt = self.L({"checkpoints": [
+            {"id": "ok", "must": ["tech_researched:artillery1", "divisions:total >= 100", "controls_state:5"]},
+            {"id": "bad", "must": ["divisions:Infanterie-Division >= 115", "tech_researched:x"]}]})
+        lc.unmeasurable(lt)
+        self.assertEqual([f[2] for f in lt.findings], ["checkpoints[bad]"])
+        self.assertIn("divisions:Infanterie-Division >= 115", lt.findings[0][3])
+
+
 class StopDate(unittest.TestCase):
     class L:
         def __init__(self, plan):

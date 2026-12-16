@@ -37,6 +37,9 @@ training lines can field by each day.
                              dated one (`expect`) waits only until its date plus war.border_wait_days
                              (default 2) and is then declared with them empty, as accept_widening declares at
                              once: the war opens on an empty border either way.
+  checkpoint.unmeasurable    (warning) a checkpoint atom the rolling planner cannot measure (hoi4_live/planner/
+                             warfacts.measurable: e.g. divisions:<template>): its miss is reported as
+                             checkpoint_unmeasurable and moves no declaration, so the checkpoint guards nothing.
   plan.stop_date             (error) stop_on_date before the run's horizon while stop_on_date_pause is not false:
                              the run pauses itself there. The detail horizon belongs in _validator.stop_date.
 """
@@ -115,6 +118,7 @@ def check(lint):
     politics(lint, tl)
     borders(lint, tl)
     stop_date(lint)
+    unmeasurable(lint)
     rows = tl.forecast()["rows"]
     lint.facts["army_forecast"] = {
         "start_divisions": tl.forecast()["start"],
@@ -510,6 +514,20 @@ def borders(lint, tl):
 
 
 # ---------------------------------------------------------------------------------------------- stop date
+def unmeasurable(lint):
+    """checkpoint.unmeasurable: a checkpoint atom the planner (warfacts.measure) has no reader for."""
+    try:
+        from hoi4_live.planner.warfacts import measurable
+    except ImportError:
+        return
+    for c in lint.list_of("checkpoints"):
+        bad = sorted({a.strip() for a in cond._atoms(c.get("must")) if not measurable(a.strip())})
+        if bad:
+            lint.add("warning", "checkpoint.unmeasurable", "checkpoints[%s]" % c.get("id"),
+                     "the planner cannot measure %s: its miss is reported unmeasurable and moves no declaration"
+                     % ", ".join(bad[:4]))
+
+
 def stop_date(lint):
     stop = lint.plan.get("stop_on_date")
     if not stop or lint.plan.get("stop_on_date_pause") is False:
