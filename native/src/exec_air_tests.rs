@@ -643,7 +643,7 @@ fn replay_spare_fighters_over_a_held_region_go_where_our_attacks_fight_under_ene
 fn replay_no_fighter_leaves_the_land_axis_while_the_enemy_holds_the_air_over_our_attacks() {
     let f: Value = serde_json::from_str(POLAND_AIR).unwrap();
     let axis = record_axis();
-    let land = land_of(&axis);
+    let land = land_of(&axis, &[], 0.6);
     assert!(land.first);
     assert_eq!(land.bombers, 4.0, "region 38 alone pays close support: {land:?}");
     let cands: Vec<sea::Candidate> = f["air_sea_axis"]["chosen"]
@@ -663,12 +663,14 @@ fn replay_no_fighter_leaves_the_land_axis_while_the_enemy_holds_the_air_over_our
     nav.role = Some("naval_strike");
     let wings = vec![fighter("JG 1", 300, Some(38)), nav];
     let w = sea::Weights::from_plan(&json!({}));
-    let (rows, rec) = sea::rows(&cands, &wings, &[], land, &BTreeMap::new(), &w);
+    let (sup, power, keep) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+    let air = sea::AirRead { sup: &sup, power: &power, keep: &keep };
+    let (rows, rec) = sea::rows(&cands, &wings, &[], land, &air, &w);
     assert!(rows.iter().all(|r| r.mission != "air_superiority"), "{rows:?}");
     assert!(rows.is_empty(), "unescorted strikes are left too: {rows:?}");
     assert_eq!(rec["land_first"], json!(true));
     // the same choice before: fighters went to sea
-    let (before, _) = sea::rows(&cands, &wings, &[], sea::Land::flat(f["air_sea_axis"]["land_value"].as_f64().unwrap()), &BTreeMap::new(), &w);
+    let (before, _) = sea::rows(&cands, &wings, &[], sea::Land::flat(f["air_sea_axis"]["land_value"].as_f64().unwrap()), &air, &w);
     assert!(before.iter().any(|r| r.mission == "air_superiority"));
 }
 
@@ -707,4 +709,110 @@ fn the_hold_share_is_the_plans() {
     assert_eq!(hold_share(&json!({})), 0.6);
     assert_eq!(hold_share(&json!({"air": {"hold_share": 0.75}})), 0.75);
     assert_eq!(hold_share(&json!({"air": {"hold_share": 0.2}})), 0.5);
+}
+
+/// REPLAY (bed v1203-air-1 run 2, hour 60791906): our attacks fought in region 38 at 57% ours
+/// (1138 against 853.1), below the hold share, while three sea escort rows took fighters by fixed
+/// weights against the land value. With both sides' power read, the land axis takes the fighters
+/// that bring it to the hold share first; the sea rows share only the rest.
+#[test]
+fn replay_the_land_axis_takes_its_hold_share_before_sea_rows() {
+    let axis = vec![
+        AxisRegion { region: 38, target: 87, contact: 5, fight: 31, our_pct: Some(57.2), power: Some((1138.0, 853.1)) },
+        AxisRegion { region: 22, target: 72, contact: 1, fight: 2, our_pct: None, power: None },
+        AxisRegion { region: 19, target: 28, contact: 1, fight: 0, our_pct: Some(33.3), power: Some((95.0, 190.0)) },
+    ];
+    let mut wings: Vec<Wing> = (0..10).map(|i| fighter(&format!("JG {i}"), 100, Some(38))).collect();
+    wings.push(fighter("JG 77", 282, None));
+    let land = land_of(&axis, &wings, 0.6);
+    // 1000 planes give 1138 power over region 38; 60% there needs 853.1 * 1.5 power
+    let need = (853.1f64 * 0.6 / 0.4 * 1000.0 / 1138.0).ceil() as i64;
+    assert_eq!(land.fighter_need, Some(need), "{land:?}");
+    let cands: Vec<sea::Candidate> = [1, 2, 3]
+        .iter()
+        .map(|r| sea::Candidate { mission: "air_superiority", region: *r, value: 2.0, near: None, why: format!("escort for naval_strike over region {r}") })
+        .collect();
+    let w = sea::Weights::from_plan(&json!({}));
+    let (sup, power, keep) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+    let air = sea::AirRead { sup: &sup, power: &power, keep: &keep };
+    let (rows, rec) = sea::rows(&cands, &wings, &[], land, &air, &w);
+    let to_sea: i64 = rows.iter().map(|r| r.planes).sum();
+    assert!(to_sea <= 1282 - need, "{to_sea} planes to sea leave the land axis short of its need {need}: {rec}");
+    assert_eq!(rec["land_fighter_need"], json!(need));
+    // the old split (weights against the land value) left the land axis short
+    let (before, _) = sea::rows(&cands, &wings, &[], sea::Land::flat(40.0), &air, &w);
+    assert!(before.iter().map(|r| r.planes).sum::<i64>() > 1282 - need);
+    // a sea region's enemy power caps its row at the planes it asks
+    let power = BTreeMap::from([(1, (0.0, 10.0))]);
+    let air = sea::AirRead { sup: &sup, power: &power, keep: &keep };
+    let (capped, _) = sea::rows(&cands, &wings, &[], land, &air, &w);
+    let r1 = capped.iter().find(|r| r.region == 1).unwrap();
+    assert_eq!(r1.planes, land.planes_for(10.0).unwrap().max(1));
+}
+
+/// A row whose order is out keeps its place among the best candidates (bed v1203-air-1: JG 77's
+/// row flipped between sea regions 1, 8, 2 and 3 each decision while no order of it posted).
+#[test]
+fn a_row_whose_order_is_out_keeps_its_place() {
+    let cands: Vec<sea::Candidate> = [(1, 4.0), (8, 3.9), (2, 3.8), (3, 3.7)]
+        .iter()
+        .map(|(r, v)| sea::Candidate { mission: "air_superiority", region: *r, value: *v, near: None, why: String::new() })
+        .collect();
+    let wings = vec![fighter("JG 77", 100, None)];
+    let w = sea::Weights::from_plan(&json!({}));
+    let (sup, power) = (BTreeMap::new(), BTreeMap::new());
+    let keep = BTreeSet::from([("air_superiority".to_string(), 3)]);
+    let air = sea::AirRead { sup: &sup, power: &power, keep: &keep };
+    let (rows, _) = sea::rows(&cands, &wings, &[], sea::Land::flat(0.0), &air, &w);
+    assert!(rows.iter().any(|r| r.region == 3), "{rows:?}");
+    assert!(!rows.iter().any(|r| r.region == 2), "{rows:?}");
+}
+
+/// One standing refusal over a region from a base rules out every wing at that base with no
+/// greater range; a wing of greater range, another base or a passing refusal is not ruled out.
+#[test]
+fn one_refusal_over_a_region_rules_out_the_base_for_wings_of_no_greater_range() {
+    let mut short = fighter("JG 2", 50, None);
+    short.range_km = 800.0;
+    let mut long = fighter("JG 3", 50, None);
+    long.range_km = 1200.0;
+    let mut other = fighter("JG 4", 50, None);
+    other.base_id = 14;
+    let wings = vec![fighter("JG 1", 50, None), short, long, other];
+    let refused = BTreeMap::from([(("JG 1".to_string(), 8, 13), (100, true)), (("JG 1".to_string(), 9, 13), (100, false))]);
+    let out = widen_refusals(&refused, &wings);
+    assert!(out.contains(&("JG 2".to_string(), 8, 13)));
+    assert!(!out.contains(&("JG 3".to_string(), 8, 13)));
+    assert!(!out.iter().any(|r| r.0 == "JG 4"));
+    assert!(!out.contains(&("JG 2".to_string(), 9, 13)), "a passing refusal speaks for its wing alone");
+}
+
+/// A core rule's hold (an equal order still pending) and the drop of an older copy of an order
+/// are no answer of the game: the wing keeps its order (no refusal of the region, no new order).
+#[test]
+fn a_core_hold_or_an_older_copys_drop_keeps_the_wings_order() {
+    let f = fx();
+    let mut mem: BTreeMap<String, Value> = BTreeMap::new();
+    mem.insert(OPERATION_ROW.into(), json!({"hour": 120, "ops": [{"op": "computed:POL", "group": "Army Group 1", "objective": 10}]}));
+    let mut lane = AirLane::default();
+    let pic = picture(&f, PEACE, 120, &f["air"]);
+    let _ = lane.extra_reads(&pic, &mem);
+    let d = lane.decide(&pic, &mem, &json!({}), &[], &[]);
+    let first = d.orders.iter().find(|o| o.tool == MISSION).unwrap().clone();
+    for result in [Result_::Refused("unchanged_cause".into()), Result_::Deferred("stale_at_post:110:121".into())] {
+        let out = vec![Outcome { id: first.id.clone(), lane: "air", tool: first.tool.clone(), hour: 121, result }];
+        let pic = picture(&f, PEACE, 121, &f["air"]);
+        let d2 = lane.decide(&pic, &mem, &json!({}), &out, &[]);
+        assert!(lane.refused.is_empty(), "{:?}", lane.refused);
+        assert!(lane.sent.contains_key(&first.id));
+        assert!(!d2.orders.iter().any(|o| o.objects.iter().any(|x| first.objects.contains(x))), "its wings were sent again");
+    }
+}
+
+/// An air order reaches the input up to a game day after its decision at speed: the core's post
+/// tolerance for air is the lane's own hold on an order, a game day.
+#[test]
+fn an_air_order_is_posted_while_the_lane_still_holds_it() {
+    assert_eq!(crate::exec_loop::post_tolerance(MISSION).1, DAY);
+    assert_eq!(crate::exec_loop::post_tolerance(REBASE).1, DAY);
 }

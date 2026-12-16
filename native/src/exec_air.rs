@@ -683,7 +683,12 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
                 taken.insert(w.name.clone());
                 continue;
             }
-            let short = reach(w.base_state).is_some_and(|km| km > w.range_km);
+            // a row naming no base and no state near its region, with no read range from the
+            // wing's base while the map's scale is read, is never flown blind (a live 1939 war
+            // bed: sea rows flown from bases out of range, refused region_out_of_range one wing
+            // at a time); a plan row naming a base or a state is the game's to answer
+            let blind = row.base_state.is_none() && row.near.is_none() && s.km_per_unit.is_some();
+            let short = reach(w.base_state).map_or(blind, |km| km > w.range_km);
             let refused = s.refused.contains(&(w.name.clone(), row.region, w.base_id));
             let free_base = |b: &i64| *b != w.base_state && room.get(b).is_some_and(|f| *f >= w.planes) && !s.base_refused.contains(&(w.name.clone(), *b));
             // the row's base; a row naming none: the own base with room whose read full-cover
@@ -923,14 +928,58 @@ pub fn spare_fighters(s: &Situation, wings: &[Wing], free: &dyn Fn(&Wing) -> boo
 /// while the enemy holds the air over a region our attacks fight in. A live 1939 war bed: the sea
 /// candidates' escorts took fighters to sea regions out of reach while our attacks fought under
 /// 10% ours, and close support held for lost air stood by while bomber candidates were left.
-pub fn land_of(axis: &[AxisRegion]) -> sea::Land {
+pub fn land_of(axis: &[AxisRegion], wings: &[Wing], hold: f64) -> sea::Land {
     let fought_any = axis.iter().any(|a| a.fight > 0);
     let pays = |a: &&AxisRegion| !a.lost() && (a.fight > 0 || !fought_any);
-    sea::Land {
+    // our planes per unit of our power over the axis: the planes flying over its regions against
+    // the power the region read shows there
+    let over = |r: i64| wings.iter().filter(|w| !w.attached && !w.standing_by && !w.training() && w.region == Some(r)).map(|w| w.planes.max(1)).sum::<i64>();
+    let (planes, power) = axis
+        .iter()
+        .filter_map(|a| a.power.filter(|(o, _)| *o > 0.0).map(|(o, _)| (over(a.region), o)))
+        .filter(|(n, _)| *n > 0)
+        .fold((0i64, 0.0f64), |(n, p), (an, ap)| (n + an, p + ap));
+    let per_power = (planes > 0 && power > 0.0).then(|| planes as f64 / power);
+    let mut land = sea::Land {
         fighters: axis.iter().map(|a| (a.contact + a.fight) as f64).sum(),
         bombers: axis.iter().filter(pays).map(|a| (a.contact + a.fight) as f64).sum(),
         first: axis.iter().any(AxisRegion::fought_lost),
+        fighter_need: None,
+        per_power,
+        hold,
+    };
+    // with a land war on: the planes the fought regions need to reach the hold share
+    if fought_any && per_power.is_some() {
+        land.fighter_need = Some(axis.iter().filter(|a| a.fight > 0).filter_map(|a| a.power).filter_map(|(_, e)| land.planes_for(e)).sum());
     }
+    land
+}
+
+/// ONE REFUSAL SPEAKS FOR THE BASE (pure): the game refusing wing X a mission over region R from
+/// base B for a standing cause (out of range, the game's own check) rules out every wing at B
+/// whose range is no greater than X's; each was tried one by one before (a live 1939 war bed: 4
+/// region_not_taken refusals over the same sea regions from the same bases).
+pub fn widen_refusals(refused: &BTreeMap<(String, i64, i64), (GameHour, bool)>, wings: &[Wing]) -> BTreeSet<(String, i64, i64)> {
+    let range: BTreeMap<&str, f64> = wings.iter().map(|w| (w.name.as_str(), w.range_km)).collect();
+    let mut out: BTreeSet<(String, i64, i64)> = refused.keys().cloned().collect();
+    for ((x, region, base), _) in refused.iter().filter(|(k, (_, standing))| *standing && k.1 != NO_REGION) {
+        let Some(r) = range.get(x.as_str()) else { continue };
+        for w in wings.iter().filter(|w| w.base_id == *base && w.range_km <= *r) {
+            out.insert((w.name.clone(), *region, *base));
+        }
+    }
+    out
+}
+
+/// A core rule's hold on an order (an equal order is still pending, or was refused for the same
+/// cause): no answer of the game, so no refusal of the region; the earlier order stands.
+fn core_hold(code: &str) -> bool {
+    code.contains("unchanged_cause")
+}
+
+/// The decided hour of an order dropped at its post (`stale_at_post:<decided>:<now>`).
+fn stale_decided(why: &str) -> Option<GameHour> {
+    why.strip_prefix("stale_at_post:")?.split(':').next()?.parse().ok()
 }
 
 /// THE SUPERIORITY READ PER FOUGHT REGION (pure), the day row's: per region our attacks fight in,
@@ -1120,7 +1169,11 @@ impl AirLane {
                         }
                     }
                 }
+                // the drop of an older copy of an order sent again since: the newer stands
+                Result_::Deferred(why) if stale_decided(why).is_some_and(|h| h < sent.hour) => continue,
                 Result_::Deferred(_) => {}
+                // a core rule held it (an equal order pending): the wing keeps that order and row
+                Result_::Refused(why) if core_hold(why) => continue,
                 Result_::Refused(why) if already_flown(why) => {
                     if let (MISSION, Some(st)) = (sent.want.tool, sent.want.state) {
                         for w in &sent.want.wings {
@@ -1271,7 +1324,7 @@ impl Lane for AirLane {
         // a refusal stands while the wing's base is the one it was refused from
         let bases_now: BTreeMap<&str, i64> = wings.iter().map(|w| (w.name.as_str(), w.base_id)).collect();
         self.refused.retain(|(w, _, b), (at, standing)| bases_now.get(w.as_str()) == Some(b) && (*standing || hour - *at < DAY));
-        let refused: BTreeSet<(String, i64, i64)> = self.refused.keys().cloned().collect();
+        let refused = widen_refusals(&self.refused, &wings);
         let base_refused: BTreeSet<(String, i64)> = self.base_refused.keys().cloned().collect();
         let (mut rows, unread_rows) = plan_rows(plan, wars, &self.geo, &me, hour);
         if phase != Phase::Peace {
@@ -1292,8 +1345,11 @@ impl Lane for AirLane {
                 let inputs = sea::Inputs { theatre: mem.get(crate::exec_theatre::THEATRE_ROW), air_regions: self.regions_body.as_ref(),
                     fleets: pic.get("fleets"), geo: &self.geo, own: &self.own, sup: &self.sup };
                 let cands = sea::candidates(&inputs, &weights);
-                let land = land_of(&axis);
-                let (extra, record) = sea::rows(&cands, &wings, &rows, land, &self.sup, &weights);
+                let land = land_of(&axis, &wings, hold);
+                let keep: BTreeSet<(String, i64)> = self.sent.values().filter(|x| x.want.tool == MISSION)
+                    .filter_map(|x| Some((x.want.mission?.to_string(), x.want.region?))).collect();
+                let air_read = sea::AirRead { sup: &self.sup, power: &self.power, keep: &keep };
+                let (extra, record) = sea::rows(&cands, &wings, &rows, land, &air_read, &weights);
                 let sig = record["chosen"].to_string();
                 if sig != self.sea_seen && !cands.is_empty() {
                     self.sea_seen = sig;
