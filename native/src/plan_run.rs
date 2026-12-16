@@ -18936,13 +18936,17 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
         // the unit layer's border coverage for the declaration rule: divisions missing per
         // neighbour, judged as if at war (plan_affairs widening reads units:missing:<TAG>)
         state.done.retain(|k, _| !k.starts_with("units:missing:"));
+        let mut borders = std::collections::BTreeMap::new();
         for (k, v) in &c.mem {
             if let Some(tag) = k.strip_prefix("units:coverage:") {
                 if let Some(n) = v["missing"].as_i64() {
                     state.done.insert(format!("units:missing:{tag}"), n);
                 }
+                borders.insert(tag.to_string(), v.clone());
             }
         }
+        // the declaration check reads each border's standing need and its operation here
+        plan_affairs::set_unit_borders(state, borders);
         // a hosted core's input worker runs its input orders (never inline here)
         if crate::exec_loop::CORE_HOSTED.load(std::sync::atomic::Ordering::Relaxed) {
             Vec::new()

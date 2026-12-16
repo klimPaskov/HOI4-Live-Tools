@@ -451,7 +451,7 @@ def _covered_states(lint):
 
 
 def _border_wait(lint):
-    """war.border_wait_days as the executor reads it (plan_affairs.rs: default 0, at least 0)."""
+    """war.border_wait_days as the executor reads it (plan_affairs.rs declare_check: default 0, at least 0)."""
     war = lint.plan.get("war") if isinstance(lint.plan.get("war"), dict) else {}
     v = war.get("border_wait_days")
     return max(0.0, float(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
@@ -472,8 +472,8 @@ def borders(lint, tl):
         # accept_widening lets the executor declare with weak borders against the joiners it accepts; the
         # target's own border is still the front the war opens on, so it stays checked
         widen = e.get("accept_widening") is True
-        # force numbers are goals, never gates (owner, 13 Dec): a dated declaration waits for held borders only
-        # until its expect date plus war.border_wait_days (the executor's default 0), then goes with them empty
+        # the executor's declare_check: a declaration waits for its borders standing at their need (and its
+        # operation ready) past its planned day; only the row's latest date sends it with them empty
         dated = isinstance(e.get("expect"), str) and derive.as_tuple(e["expect"]) is not None
         ds = predicate_days(lint, e.get("when"))
         # a row whose `when` carries no date of its own (a focus, a capitulation) is judged on its expect date
@@ -496,11 +496,13 @@ def borders(lint, tl):
                      f"states with {', '.join(sorted(theirs_tags))} that no army, task or guard list covers: "
                      f"{', '.join(map(str, empty))}"
                      + (f" (gained under the plan by then: {', '.join(map(str, gained))})" if gained else "")
-                     + (". accept_widening declares anyway, so the target walks into them on the first day; add "
-                        "them to war.guard_states or an army's covers" if widen else
-                        f". The row is dated ({e['expect']}): it waits for them only until then plus "
-                        f"war.border_wait_days ({_border_wait(lint):g}) and is declared with them empty, so the "
-                        "target walks into them on the first day; add them to war.guard_states or an army's covers"
+                     + (". accept_widening accepts the joiners, not an empty border: the declaration waits for "
+                        "them; add them to war.guard_states or an army's covers" if widen else
+                        f". The row is dated ({e['expect']}): past it plus war.border_wait_days "
+                        f"({_border_wait(lint):g}) the wait for them is reported late, and on its latest date "
+                        f"({e.get('latest') or 'none set: it waits until they stand'}) it is declared with them "
+                        "empty, so the target walks into them on the first day; add them to war.guard_states or "
+                        "an army's covers"
                         if dated else
                         ". The executor's war-risk read counts them as borders_not_held (at least 2 divisions per "
                         "border state, none empty) and the declaration waits; add them to war.guard_states or an "

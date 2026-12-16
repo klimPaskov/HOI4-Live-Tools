@@ -275,10 +275,11 @@ class GermanyConditions(unittest.TestCase):
         out = lint_plan.lint(plan, self.game)
         f = [x for x in out["findings"] if x["rule"] == "diplomacy.borders_unheld"]
         self.assertTrue(f)
-        self.assertIn("accept_widening declares anyway", f[0]["message"])
+        self.assertIn("accept_widening accepts the joiners, not an empty border", f[0]["message"])
 
     def test_a_dated_declaration_names_border_wait_days(self):
-        # the executor declares a dated row at its expect date plus war.border_wait_days with the borders empty
+        # the executor reports a dated row's wait late past its expect date plus war.border_wait_days and declares
+        # it with the borders empty only on its latest date
         plan = copy.deepcopy(self.plan)
         plan["diplomacy"][0]["expect"] = "1939.09.01"
         plan.setdefault("war", {})["border_wait_days"] = 5
@@ -286,6 +287,7 @@ class GermanyConditions(unittest.TestCase):
         f = [x for x in out["findings"] if x["rule"] == "diplomacy.borders_unheld"]
         self.assertTrue(f)
         self.assertIn("war.border_wait_days (5)", f[0]["message"])
+        self.assertIn("on its latest date", f[0]["message"])
         self.assertNotIn("the declaration waits;", f[0]["message"])
 
     def test_stop_date(self):
