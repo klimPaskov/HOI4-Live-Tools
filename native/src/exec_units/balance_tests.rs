@@ -350,3 +350,47 @@ fn an_attack_worth_it_once_planned_is_funded_as_a_preparation() {
     chk!(fails, fra["shape"] != "hold" && fra["pool_share"].as_u64() > Some(0), "the main enemy is still held with no force: {fra}");
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// WHAT A BORDER NEEDS IS WHAT CAN REALLY ATTACK IT (recorded hours: the cut-off border was asked
+/// 44 to 58 divisions while 4 or more standing there lost nothing in 18 of 18 wars and fewer lost
+/// land in 41 of 41). Per segment the need is printed with its inputs (enemy charged, pinned by
+/// our offensives in progress, relief days, need by the time a relief needs, by the odds alone);
+/// the moving offensives' pinning never raises a quiet border's charge or need (the same hour
+/// with every offensive stopped is the comparison); and the cut-off border of the Polish hours
+/// never falls below what the recorded wars showed holds.
+#[test]
+fn a_border_needs_what_can_really_attack_it_before_its_relief() {
+    let f = fixture();
+    FOE.with(|c| c.set(Some(1.0)));
+    let mut fails: Vec<String> = Vec::new();
+    for (name, m) in f["moments"].as_object().unwrap() {
+        let p = picture(m, 1.0);
+        let w = World::from_picture(&p, &TemplateBook::default(), &json!({}));
+        let mut still = w.clone();
+        for a in still.armies.iter_mut() {
+            a.executing = false;
+        }
+        let fp = FrontParams::default();
+        let model = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr());
+        let base = FrontModel::build(&still, &TemplateBook::default(), &fp, &gr());
+        let at_stake = |s: &super::front::Segment| s.relation != Relation::Peace || m["war_due_tags"].as_array().is_some_and(|t| t.iter().any(|x| x == s.tag.as_str()));
+        let total: usize = model.segments.iter().filter(|s| at_stake(s)).map(|s| s.need).sum();
+        let total_still: usize = base.segments.iter().filter(|s| at_stake(s)).map(|s| s.need).sum();
+        eprintln!("[need] {name}: need at war or due {total} (offensives stopped: {total_still})");
+        for s in model.segments.iter().filter(|s| at_stake(s)) {
+            let Some(b) = base.segments.iter().find(|b| b.key == s.key) else { continue };
+            eprintln!("[need] {name} {} {:?} front {:.1} seen {:?} charged {:?} pinned {:.1} relief {:?} by_time {:?} by_odds {} need {} (stopped: charged {:?} need {}) moving {}",
+                s.key, s.relation, s.frontage, s.enemy_seen, s.enemy, s.enemy_pinned, s.relief_days, s.need_by_time, s.need_by_odds, s.need, b.enemy, b.need, s.offensive_moving);
+            if !s.offensive_moving {
+                chk!(fails, s.enemy.unwrap_or(0.0) <= b.enemy.unwrap_or(0.0) + 1e-6 && s.need <= b.need, "{name}: {} pinning raised a quiet border: {:?}/{} vs {:?}/{}", s.key, s.enemy, s.need, b.enemy, b.need);
+            }
+            chk!(fails, s.enemy_seen.unwrap_or(0.0) < 1.0 || s.need >= 1, "{name}: {} faces {:?} seen and needs nothing", s.key, s.enemy_seen);
+        }
+        if name.contains("1939") {
+            if let Some(s) = model.segments.iter().find(|s| s.key == "5:POL") {
+                chk!(fails, s.need >= 4, "{name}: the cut-off border needs {} (fewer than 4 standing lost land in 41 of 41 recorded wars)", s.need);
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

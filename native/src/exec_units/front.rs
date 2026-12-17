@@ -77,6 +77,10 @@ pub struct FrontParams {
     /// the attack resolves. The enemy reader's expectation (4.5 to 7.5 times what was seen on
     /// live beds) sizes holds only
     pub reinforce_share: f64,
+    /// days an attack at full odds takes to take a stretch (the shapes' own figure,
+    /// `units.shapes.days_per_stretch` read by [`super::alloc::ShapeParams`]): how long a hold
+    /// stands against the enemy before it breaks, in the shapes' currency
+    pub days_per_stretch: f64,
 }
 
 impl Default for FrontParams {
@@ -91,6 +95,7 @@ impl Default for FrontParams {
             entrenched: true,
             terrain_attack: HashMap::new(),
             reinforce_share: 0.5,
+            days_per_stretch: super::alloc::ShapeParams::default().days_per_stretch,
         }
     }
 }
@@ -106,6 +111,7 @@ impl FrontParams {
         p.enemy_class = get("enemy_class", p.enemy_class);
         p.attack_confidence = get("attack_confidence", p.attack_confidence);
         p.reinforce_share = get("reinforce_share", p.reinforce_share).max(0.0);
+        p.days_per_stretch = super::alloc::ShapeParams::from_plan(plan).days_per_stretch;
         if let Some(m) = f["terrain_attack"].as_object() {
             for (k, v) in m {
                 if let Some(x) = v.as_f64() {
@@ -185,6 +191,13 @@ pub struct Segment {
     /// `need_by_odds` against the enemy's best single concentration (before the enemy was
     /// conserved): what a stretch the reserve cannot reach holds by itself
     pub need_by_odds_worst: usize,
+    /// the need's inputs (the decision contract): the enemy's free mass pinned by our
+    /// offensives in progress on its other segments (not charged here), the days the reserve
+    /// needs to reach this border (None: unread or unreachable, counted against a smaller need),
+    /// and the defenders that hold until it arrives (None when the relief is unread)
+    pub enemy_pinned: f64,
+    pub relief_days: Option<f64>,
+    pub need_by_time: Option<usize>,
     pub coverage: Coverage,
     /// victory points and ground across
     pub value: f64,
@@ -197,7 +210,8 @@ impl Segment {
         json!({"key": self.key, "own_state": self.own_state, "tag": self.tag,
                "relation": format!("{:?}", self.relation), "enemy_states": self.enemy_states,
                "frontage": self.frontage, "own": self.own.len(), "enemy": self.enemy,
-               "need": self.need, "coverage": self.coverage.name(),
+               "need": self.need, "coverage": self.coverage.name(), "enemy_pinned": (self.enemy_pinned * 10.0).round() / 10.0,
+               "relief_days": self.relief_days.map(|d| (d * 10.0).round() / 10.0), "need_by_time": self.need_by_time,
                "attack_p": (self.attack.p * 1000.0).round() / 1000.0,
                "defend_p": (self.defend.p * 1000.0).round() / 1000.0,
                "river": self.river, "forts": self.enemy_forts, "supply": self.own_supply,
@@ -265,13 +279,45 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
     // over the segments it can reach is what is charged; with no mean read the worst stands (an
     // unread input counts against the action)
     let free: HashMap<String, (f64, f64, f64)> = free.into_iter().map(|(t, (mean, hi, f, read))| (t, (if read { mean.min(hi) } else { hi }, hi, f))).collect();
+    let foe = Fighter { class: p.enemy_class, ..Fighter::infantry() };
+    // WHAT AN ATTACK IN PROGRESS PINS (the recorded Polish beds: the cut-off border was asked 44
+    // to 58 divisions against the enemy's whole free mass while our offensive tied that mass
+    // down elsewhere; 4 or more standing there lost nothing in 18 of 18 wars): where our
+    // offensive executes on a segment of an enemy, the enemy must stop it there, with the
+    // defenders that hold it to our hold confidence; what of those it does not show there comes
+    // from its free mass, which is then not free to strike our quiet borders. Per enemy: the
+    // mass pinned, and the frontage of its segments where nothing of ours moves.
+    let mut pinned: HashMap<String, (f64, f64)> = HashMap::new();
+    for s in &m.segments {
+        let e = pinned.entry(s.tag.clone()).or_default();
+        if !s.offensive_moving {
+            e.1 += s.frontage.max(1.0);
+            continue;
+        }
+        let ours: Vec<Fighter> = s.own.iter().filter_map(|i| m.fighters.get(*i).copied()).collect();
+        if ours.is_empty() {
+            continue;
+        }
+        let r = &r.for_foe(&w.side, &s.tag);
+        let g = Ground { terrain: s.terrain, river: s.river, forts: s.enemy_forts, planning: s.planning, air_share: s.air_share, weather: s.weather, frontage: s.frontage, entrenched: p.entrenched };
+        let stop = (1..=96).find(|n| odds::closed_form(&ours, &vec![foe; *n], &g, r).p <= 1.0 - p.hold_confidence).unwrap_or(96) as f64;
+        e.0 += (stop - s.enemy_seen.unwrap_or(0.0)).max(0.0);
+    }
     let (mut answer, mut line_answer) = (0, 0);
     for s in m.segments.iter_mut() {
         let (Some(worst), Some(&(u, _, front))) = (s.enemy, free.get(&s.tag)) else { continue };
         // this foe's side value (its war's ended battles; the neutral prior when none)
         let r = &r.for_foe(&w.side, &s.tag);
         let seen = s.enemy_seen.unwrap_or(0.0);
-        let charged = seen + u * s.frontage.max(1.0) / front.max(1.0);
+        let (pin, quiet) = pinned.get(&s.tag).copied().unwrap_or((0.0, front));
+        // a quiet segment shares what the pinning leaves of the free mass over the quiet
+        // frontage; a segment our offensive moves on keeps its frontage share (what it meets)
+        let charged = if s.offensive_moving || pin <= 0.0 {
+            seen + u * s.frontage.max(1.0) / front.max(1.0)
+        } else {
+            seen + (u - pin).max(0.0) * s.frontage.max(1.0) / quiet.max(1.0)
+        };
+        s.enemy_pinned = if s.offensive_moving { 0.0 } else { pin.min(u) };
         if charged + 0.5 >= worst {
             continue;
         }
@@ -285,11 +331,32 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
             frontage: s.frontage,
             entrenched: true,
         };
-        let foe = Fighter { class: p.enemy_class, ..Fighter::infantry() };
         let foes = vec![foe; charged.round().max(0.0) as usize];
         let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
-        let floor = if s.relation == Relation::Peace && s.enemy.is_none() { 0 } else { (p.per_province * s.frontage).ceil() as usize };
-        let need = floor.max(by_odds);
+        // A HOLD STANDS UNTIL ITS RELIEF ARRIVES: the reserve's march here (None: no reserve,
+        // no route over our land, or unread; then the odds alone size it); the fewest
+        // defenders the enemy charged here does not break before then, at the shapes' rate
+        // (an attack at full odds takes a stretch in `days_per_stretch`)
+        let relief = w.reserve_state.and_then(|o| w.reserve_hours(o, s.own_state)).filter(|h| h.is_finite()).map(|h| h / 24.0);
+        let by_time = relief.map(|days| {
+            let mut def: Vec<Fighter> = Vec::new();
+            for n in 1..=by_odds.max(1) {
+                def.push(Fighter::infantry());
+                let o = odds::defence(&foes, &def, &g_def, r);
+                let rate = (1.0 - o.p) * (o.ratio.min(4.0) / 4.0) / p.days_per_stretch.max(1e-6);
+                if rate <= 0.0 || 1.0 / rate >= days {
+                    return n;
+                }
+            }
+            by_odds
+        });
+        // AN EMPTY PROVINCE IS WALKED INTO ONLY BY A DIVISION THAT IS THERE (game fact behind the
+        // per-province floor): presence is needed in as many contact provinces as the enemy that
+        // can attack here has divisions, never more than the frontage
+        let floor = if s.relation == Relation::Peace && s.enemy.is_none() { 0 } else { (p.per_province * s.frontage.min(charged.ceil().max(1.0))).ceil() as usize };
+        let need = floor.max(by_time.map_or(by_odds, |t| t.min(by_odds)));
+        s.relief_days = relief;
+        s.need_by_time = by_time;
         // THE RESERVE ANSWERS IN DEPTH: a hold is sized on its first line (defenders_needed
         // stops where the frontage's width is full), so on a narrow front the line's need against
         // the concentration equals the conserved one and nothing answered 40 against 10; the
@@ -303,7 +370,7 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
         answer = answer.max(s.need.saturating_sub(need)).max(in_depth(worst).saturating_sub(in_depth(charged).max(need)));
         s.enemy = Some(charged);
         s.need = need;
-        s.need_if_war = need.max((p.per_province * s.frontage).ceil() as usize);
+        s.need_if_war = need.max(floor);
         s.need_by_odds = by_odds;
         s.need_by_odds_seen = s.need_by_odds_seen.min(by_odds);
         s.coverage = if need == 0 || s.own.len() >= need {
@@ -544,15 +611,18 @@ impl FrontModel {
             let mean_n = enemy_mean.round().max(0.0) as usize;
             let attack_mean = if mean_n == enemy_n { attack } else { odds::closed_form(&att, &vec![foe; mean_n], &g_att, r) };
             let defend = odds::defence(&foes, &def, &g_def, r);
+            // presence in as many contact provinces as the enemy here has divisions to walk in
+            // (unread: every contact province, the count against the smaller need)
+            let manned = |e: Option<f64>| (p.per_province * e.map_or(frontage, |e| frontage.min(e.ceil().max(1.0)))).ceil() as usize;
             let floor = match relation {
                 Relation::Peace if enemy.is_none() => 0,
-                _ => (p.per_province * frontage).ceil() as usize,
+                _ => manned(enemy),
             };
             let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
             let seen_n = enemy_seen.unwrap_or(0.0).round().max(0.0) as usize;
             let by_odds_seen = if seen_n == enemy_n { by_odds } else { odds::defenders_needed(&vec![foe; seen_n], Fighter::infantry(), &g_def, r, p.hold_confidence, 96) };
             let need = floor.max(by_odds);
-            let need_if_war = need.max((p.per_province * frontage).ceil() as usize);
+            let need_if_war = need.max(manned(enemy));
             let coverage = if need == 0 || own.len() >= need {
                 Coverage::Held
             } else if own.is_empty() {
@@ -605,6 +675,9 @@ impl FrontModel {
                 need_by_odds: by_odds,
                 need_by_odds_seen: by_odds_seen.min(by_odds),
                 need_by_odds_worst: by_odds,
+                enemy_pinned: 0.0,
+                relief_days: None,
+                need_by_time: None,
                 coverage,
                 value: vp + theirs.len() as f64,
                 battles: theirs
