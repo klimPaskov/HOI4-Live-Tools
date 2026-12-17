@@ -184,11 +184,17 @@ pub fn split(w: &World, m: &FrontModel, graph: &Graph, own_read: &BTreeSet<State
         let seen_of = |s: &&super::front::Segment| s.enemy_seen.unwrap_or(0.0);
         let enemy_divisions: f64 = segs.iter().map(seen_of).sum::<f64>()
             + segs.iter().map(|s| (s.enemy_worst.or(s.enemy).unwrap_or(0.0) - seen_of(s)).max(0.0)).fold(0.0, f64::max);
-        // the holder kept from an earlier read (its army still there with divisions), else the
-        // army standing on it with the most divisions there, outside any group
+        // the holder kept from an earlier read (its army still there with divisions, outside any
+        // group), else the army standing on it with the most divisions there, outside any group.
+        // A KEPT HOLDER PUT IN A GROUP IS KEPT NO LONGER (a war bed: the structure's day pass
+        // grouped the holder three hours before the operation and its stretch were first read;
+        // the sister bed's pass fell three hours after and kept it apart; the group's front then
+        // spread it over the main border, nothing moved it back, and the stretch was lost): the
+        // stretch gets its holder anew by the formation ladder (what stands there detached into
+        // its own army, else the nearest free army)
         let held = kept
             .iter()
-            .filter(|(o, states, a)| o == op && !states.is_disjoint(&part) && w.army_index.get(a).is_some_and(|i| !w.armies[*i].divs.is_empty()))
+            .filter(|(o, states, a)| o == op && !states.is_disjoint(&part) && w.army_index.get(a).is_some_and(|i| !w.armies[*i].divs.is_empty() && w.armies[*i].group.is_none()))
             .map(|(_, _, a)| a.clone())
             .next();
         let is_kept = held.is_some();
@@ -434,18 +440,42 @@ pub fn formation(w: &World, st: &Stretch, forming: &Forming, may_detach: impl Fn
 }
 
 /// A stretch's cover for the declaration check: its holder, the divisions standing on its states,
-/// the holder's divisions still marching there and the hour the last of them arrives, against
-/// its need (`need_read` false: the enemy next to it is not read state by state yet, the need is
+/// the holder's divisions read MARCHING there and the hour the last of them arrives, against its
+/// need (`need_read` false: the enemy next to it is not read state by state yet, the need is
 /// unknown and published as null: an unread value never holds a war).
+/// ON THE WAY IS READ BACK, NEVER ASSUMED (a war bed held its declaration 39 days on "24 on the
+/// way": the holder stood in a group whose front spread it along the main border, no order sent
+/// one division to the stretch, the stretch had no land link to them, and the arrival was a
+/// straight-line guess from where they stood): a holder division counts as arriving only when
+/// its holder stands outside any group (a grouped holder is moved by its group's front, not
+/// toward the stretch) and its read heading lies on the stretch or closer to it by land march
+/// than where it stands. The rest are published as `idle` (standing, or moving elsewhere) and
+/// `no_land_route` (no land march to the stretch from where they stand).
 pub fn cover(w: &World, st: &Stretch, need_read: bool) -> Value {
     let standing = w.divs.iter().filter(|d| d.state.is_some_and(|s| st.states.contains(&s))).count();
     let holder = st.army.as_ref().and_then(|a| w.army_index.get(a)).map(|i| &w.armies[*i]);
-    let marching: Vec<Option<f64>> = holder
-        .map(|a| a.divs.iter().filter(|i| !w.divs[**i].state.is_some_and(|s| st.states.contains(&s))).map(|i| w.divs[*i].state.and_then(|s| hours_to(w, s, &st.states))).collect())
-        .unwrap_or_default();
-    let last = marching.iter().copied().collect::<Option<Vec<f64>>>().map(|v| v.into_iter().fold(0.0, f64::max));
+    let grouped = holder.is_some_and(|a| a.group.is_some());
+    let land = |s: StateId| -> Option<f64> {
+        if st.states.contains(&s) {
+            return Some(0.0);
+        }
+        st.states.iter().filter_map(|b| w.reserve_hours(s, *b)).fold(None, |m: Option<f64>, h| Some(m.map_or(h, |m| m.min(h))))
+    };
+    let (mut marching, mut idle, mut no_route) = (Vec::new(), 0usize, 0usize);
+    for d in holder.into_iter().flat_map(|a| a.divs.iter().map(|i| &w.divs[*i])).filter(|d| !d.state.is_some_and(|s| st.states.contains(&s))) {
+        let here = d.state.and_then(land);
+        let next = d.heading.and_then(|p| w.state_of_prov(p));
+        match (here, next.and_then(land)) {
+            (Some(h), Some(n)) if !grouped && n < h => marching.push(h),
+            _ if !grouped && next.is_some_and(|s| st.states.contains(&s)) => marching.push(d.state.and_then(|s| hours_to(w, s, &st.states)).unwrap_or(0.0)),
+            (None, _) => no_route += 1,
+            _ => idle += 1,
+        }
+    }
+    let last = marching.iter().copied().fold(0.0, f64::max);
     json!({"operation": st.op, "enemies": st.enemies, "states": st.states, "holder": st.army, "need": if need_read { json!(st.need) } else { Value::Null },
-        "standing": standing, "arriving": marching.len(), "arrives_in_hours": if marching.is_empty() { json!(0.0) } else { json!(last) }})
+        "standing": standing, "arriving": marching.len(), "idle": idle, "no_land_route": no_route, "holder_grouped": grouped,
+        "arrives_in_hours": json!(last)})
 }
 
 /// The hour the slowest transfer of a sizing arrives (the order's hour plus its march), None
@@ -613,5 +643,53 @@ mod tests {
         // an army with a task is not free: what is missing is named
         let no_task = |a: &crate::exec_units::world::Army| a.name != "B";
         assert!(formation(&wg, &st[0], &Vec::new(), plan_stands, no_task).unwrap_err().contains("no army outside any group without a task reaches it"));
+    }
+
+    /// ON THE WAY IS READ BACK (the recorded war bed: holder "Army 2" in a group, 2 of its
+    /// divisions on the stretch and the rest standing on the main border; the cover said "24 on
+    /// the way" every day for 39 days): a holder division counts as arriving only when its holder
+    /// stands outside any group and its read heading lies on the stretch; standing divisions are
+    /// idle; a grouped holder's divisions never arrive, whatever their heading.
+    #[test]
+    fn cover_counts_only_divisions_read_marching_to_the_stretch() {
+        let (mut w, m, graph, own) = pieces();
+        let qrs = ["QRS".to_string()];
+        w.army_index.insert("H".into(), w.armies.len());
+        w.armies.push(crate::exec_units::world::Army { name: "H".into(), limit: 24, ..Default::default() });
+        add_div(&mut w, "on", Some("H"), 1);
+        for k in 0..4 {
+            add_div(&mut w, &format!("main{k}"), Some("H"), 3);
+        }
+        let st = split(&w, &m, &graph, &own, "op", &qrs, &Vec::new()).unwrap();
+        let mut held = st.iter().find(|s| s.states.contains(&1)).unwrap().clone();
+        held.army = Some("H".into());
+        // the recorded shape: the rest stand where they are: none on the way
+        let c = cover(&w, &held, true);
+        assert_eq!((c["standing"].as_u64(), c["arriving"].as_u64()), (Some(1), Some(0)), "{c}");
+        assert_eq!(c["idle"].as_u64().unwrap() + c["no_land_route"].as_u64().unwrap(), 4, "{c}");
+        // one read heading onto the stretch: one on the way
+        let to = w.divs.iter().find(|d| d.state == Some(1)).and_then(|d| d.province).unwrap();
+        w.provs.insert(to, crate::exec_units::world::Prov { id: to, state: 1, ..Default::default() });
+        assert_eq!(w.state_of_prov(to), Some(1), "the stretch's province is read");
+        let i = w.div_index["main0"];
+        w.divs[i].heading = Some(to);
+        let c = cover(&w, &held, true);
+        assert_eq!(c["arriving"].as_u64(), Some(1), "{c}");
+        // the holder in a group: its group's front moves it, never toward the stretch
+        let h = w.army_index["H"];
+        w.armies[h].group = Some("Group 1".into());
+        let c = cover(&w, &held, true);
+        assert_eq!((c["arriving"].as_u64(), c["holder_grouped"].as_bool()), (Some(0), Some(true)), "{c}");
+        // and a kept holder put in a group is kept no longer: the next read has none, the
+        // formation ladder detaches what stands there into its own army
+        let kept: Kept = vec![("op".into(), held.states.clone(), "H".into())];
+        let again = split(&w, &m, &graph, &own, "op", &qrs, &kept).unwrap();
+        let s1 = again.iter().find(|s| s.states.contains(&1)).unwrap();
+        assert_eq!((s1.army.as_deref(), s1.kept), (None, false), "{s1:?}");
+        let any = |_: &crate::exec_units::world::Army| true;
+        assert_eq!(formation(&w, s1, &Vec::new(), any, any).unwrap(), vec![Formation::Detach { from: "H".into(), divisions: vec!["on".into()] }]);
+        w.armies[h].group = None;
+        let s1 = split(&w, &m, &graph, &own, "op", &qrs, &kept).unwrap().into_iter().find(|s| s.states.contains(&1)).unwrap();
+        assert_eq!((s1.army.as_deref(), s1.kept), (Some("H"), true), "outside a group it stays kept");
     }
 }
