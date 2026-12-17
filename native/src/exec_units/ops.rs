@@ -352,6 +352,29 @@ impl Operation {
             "enemies": self.enemies, "reason": reason}))
     }
 
+    /// A START CONDITION THAT CAN NO LONGER HOLD DOES NOT KEEP A WAR WAITING: the plan's execute
+    /// condition names the war with a country that has capitulated (one term, or one of an `all`),
+    /// so it can never become true, while an enemy of the operation is at war with us. The runtime
+    /// starts the operation on the war that exists, as a recorded tactical override beside the
+    /// plan row (the row, its dates and its declarations unchanged; no war is declared by it).
+    pub fn override_dead_condition(&mut self, w: &World, hour: GameHour) -> Option<Value> {
+        if !self.due || self.execute_latched || self.phase != Phase::Prepare {
+            return None;
+        }
+        let dead_atom = |v: &Value| v.as_str().and_then(|s| s.strip_prefix("at_war_with:")).filter(|t| w.capitulated.contains(*t)).map(str::to_string);
+        let dead = dead_atom(&self.go).or_else(|| self.go.get("all").and_then(Value::as_array).into_iter().flatten().find_map(dead_atom))?;
+        let fighting: Vec<&String> = self.enemies.iter().filter(|e| w.enemies.contains(*e) && !w.capitulated.contains(*e)).collect();
+        if fighting.is_empty() {
+            return None;
+        }
+        let reason = format!("tactical override: the execute condition {} names the war with {dead}, which capitulated, so it can never hold; {} at war with us: the operation starts on that war (the plan row is unchanged)",
+            self.go, fighting.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(","));
+        let row = json!({"kind": "operation_override", "operation": self.id, "hour": hour, "chosen": "start", "dead_term": format!("at_war_with:{dead}"),
+            "inputs": {"capitulated": dead, "enemies_at_war": fighting, "condition": self.go}, "reason": reason});
+        self.latch(hour, reason);
+        Some(row)
+    }
+
     /// Latches the execute condition (once), with its row.
     fn latch(&mut self, hour: GameHour, why: String) {
         self.execute_latched = true;
@@ -400,6 +423,22 @@ impl Operation {
         if a.abort() && self.phase == Phase::Close {
             self.records.push(json!({"kind": "operation_wait", "operation": self.id, "hour": w.hour, "chosen": "finish_pocket",
                 "reason": format!("the assessment fails ({}), but a pocket is being closed: it is finished first", a.reasons.join("; "))}));
+        } else if a.abort() && self.enemies.iter().any(|e| w.enemies.contains(e) && !w.capitulated.contains(e)) {
+            // LATE IS A REASON TO CHANGE THE ATTACK, NOT TO STOP FIGHTING (a live campaign: the
+            // Polish operation aborted 15 days behind its schedule and the war stood three days
+            // without an offensive): while its enemy fights, the failing operation re-plans in the
+            // same decision (a new schedule from now, the broad method), its armies keep attacking
+            let was = self.method.clone();
+            if self.method == "pockets" {
+                self.method = "broad".into();
+            }
+            self.records.push(json!({"kind": "operation_replan", "operation": self.id, "hour": w.hour, "chosen": "replan",
+                "rejected": [{"option": "abort", "why": "its enemy is at war: an abort leaves the war without an offensive"}],
+                "inputs": {"reasons": a.reasons, "failing_run": a.failing_run, "progress": a.progress, "need": a.need, "method_was": was, "method": self.method,
+                    "phase": format!("{:?}", self.phase)},
+                "reason": format!("failing ({}) with its enemy at war: re-planned from now, the next check in a day", a.reasons.join("; "))}));
+            self.attack_start = Some(w.hour);
+            self.assess = super::assess::AssessMemory { last_check: Some(w.hour), ..Default::default() };
         } else if a.abort() {
             self.abort(w.hour, format!("failing at {} checks running: {}", a.failing_run, a.reasons.join("; ")));
             self.note_abort(w);
@@ -2192,15 +2231,8 @@ mod tests {
             step(&mut op, &w, &m, Some(true), &[], d as i64 * DAY);
             assert_eq!(op.phase, Phase::Prepare, "day {d}: {:?}", op.log);
             let out = outputs(std::slice::from_ref(&op), &w, &m);
-            assert!(
-                !out.armies_want.is_empty()
-                    && out
-                        .armies_want
-                        .values()
-                        .all(|(go, why)| !*go && why.ends_with(":prepare")),
-                "day {d}: {:?}",
-                out.armies_want
-            );
+            // the armies hold a border at war: Prepare sends none of them, and stops none
+            assert!(out.armies_want.is_empty(), "day {d}: {:?}", out.armies_want);
         }
         let waits = kinds(&op, "prepare_wait");
         assert_eq!(
@@ -2404,12 +2436,29 @@ mod tests {
         for a in w.armies.iter_mut() {
             a.executing = false;
         }
+        // holders of a border at war are never stopped by a preparation
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
+        assert!(out.armies_want.is_empty(), "holders of a war border: {:?}", out.armies_want);
+        // off the war border and not executing, the preparation stops them
+        for d in w.divs.iter_mut() {
+            d.state = None;
+            d.in_combat = false;
+        }
         let out = outputs(std::slice::from_ref(&op), &w, &m);
         assert!(
             !out.armies_want.is_empty() && out.armies_want.values().all(|(go, _)| !*go),
             "{:?}",
             out.armies_want
         );
+        // the recorded West (D:67205): one operation's Prepare stopped the armies another
+        // operation attacks with; a stop never overrides another operation's go, either order
+        let mut fighting = op.clone();
+        fighting.id = "op_fighting".into();
+        fighting.phase = Phase::Breakthrough;
+        for pair in [vec![fighting.clone(), op.clone()], vec![op.clone(), fighting.clone()]] {
+            let out = outputs(&pair, &w, &m);
+            assert!(!out.armies_want.is_empty() && out.armies_want.values().all(|(go, _)| *go), "{:?}", out.armies_want);
+        }
         for a in w.armies.iter_mut() {
             a.executing = true;
         }
@@ -2419,6 +2468,31 @@ mod tests {
             "an executing army keeps executing: {:?}",
             out.armies_want
         );
+    }
+
+    /// The planner audit's claim (op_france held by "at_war_with:HOL" with HOL capitulated) did
+    /// not occur in campaign 9de596bb (the condition latched on 05.14); the class is closed here:
+    /// a start condition naming a capitulated country's war, with the operation's enemy at war,
+    /// starts the operation as a recorded override; a live condition or an enemy at peace waits.
+    #[test]
+    fn a_dead_start_condition_at_war_starts_the_operation_as_an_override() {
+        let mut w = World::default();
+        let mut op = Operation::new("op_west", vec!["FRA".into(), "HOL".into()], vec![], 0);
+        op.due = true;
+        op.go = json!("at_war_with:HOL");
+        w.enemies.insert("FRA".into());
+        assert!(op.override_dead_condition(&w, 10).is_none(), "HOL has not capitulated: the condition can still hold");
+        w.capitulated.insert("HOL".into());
+        let mut peace = op.clone();
+        peace.enemies = vec!["BEL".into()];
+        assert!(peace.override_dead_condition(&w, 10).is_none(), "no enemy of the operation at war: it waits");
+        let row = op.override_dead_condition(&w, 10).expect("dead condition at war");
+        assert_eq!((row["dead_term"].as_str(), row["chosen"].as_str()), (Some("at_war_with:HOL"), Some("start")));
+        assert!(op.execute_latched && op.override_dead_condition(&w, 11).is_none(), "once, latched");
+        assert_eq!(op.go, json!("at_war_with:HOL"), "the plan row's condition is unchanged");
+        op.enemy_fighting = true;
+        let _ = op.note_execute(Some(false), 12);
+        assert!(!op.waits_to_execute(), "it owns its armies on the war that exists");
     }
 
     #[test]
@@ -2756,6 +2830,17 @@ mod tests {
         op.assess(&w, &r(0.0, 30000.0, 9000.0), &p);
         assert!(op.owns());
         w.hour = 16 * DAY;
+        // the recorded Poland (D:16583: aborted 15.4 days behind its schedule, three days of war
+        // without an offensive): its enemy at war, the failing operation re-plans and attacks on
+        let mut at_war = op.clone();
+        w.enemies.insert("E".into());
+        at_war.assess(&w, &r(0.0, 40000.0, 10000.0), &p);
+        assert!(at_war.owns() && at_war.phase != Phase::Release, "{:?}", at_war.log);
+        assert_eq!(at_war.attack_start, Some(16 * DAY), "a new schedule from now");
+        assert!(at_war.records.iter().any(|x| x["kind"] == "operation_replan" && x["rejected"][0]["option"] == "abort"));
+        assert!(!outputs(std::slice::from_ref(&at_war), &w, &m).claims.is_empty(), "its armies keep attacking");
+        // with no enemy of it at war, the failing operation ends by rule
+        w.enemies.clear();
         op.assess(&w, &r(0.0, 40000.0, 10000.0), &p);
         assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
         assert!(outputs(std::slice::from_ref(&op), &w, &m).claims.is_empty());

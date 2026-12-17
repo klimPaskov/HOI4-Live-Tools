@@ -229,4 +229,39 @@ mod tests {
         assert!(r.iter().any(|x| x["kind"] == "group_plan_released" && x["reason"].as_str().unwrap().contains("no living owner")), "{r:?}");
         assert!(released_groups(&st).contains("AG4"));
     }
+
+    /// The recorded West (decision_record 70589, 73402): group fronts of 59 and 48 divisions
+    /// facing France at war were deleted for want of an owner while op_france was alive; the
+    /// divisions in plans fell from 107 to 12. A front at war is adopted by the operation on that
+    /// enemy, and with none it is kept, never released to nothing.
+    #[test]
+    fn a_group_front_at_war_is_adopted_or_kept_never_released() {
+        use crate::exec_units::world::StateInfo;
+        let front = PlanOrder { id: 119, kind: "front".into(), states: vec![42], divisions: 59, ..Default::default() };
+        let mut w = World {
+            groups: vec![Group { name: "Army Group 3".into(), armies: vec!["Army 7".into(), "Army 5".into()], orders: vec![front], ..Default::default() }],
+            ..Default::default()
+        };
+        w.states.insert(42, StateInfo { controller: Some("FRA".into()), ..Default::default() });
+        w.hostile.insert("FRA".into());
+        let mut st = CapState::default();
+        let mut ledger = Ledger::default();
+        let none = BTreeSet::new();
+        let (_, r) = release(&mut st, &w, &none, &mut ledger, 100);
+        assert!(r.iter().any(|x| x["fault"] == "group_front_without_owner" && x["faces_war"] == true), "{r:?}");
+        let (o, r) = release(&mut st, &w, &none, &mut ledger, 100 + 2 * DAY);
+        assert!(o.is_empty() && !r.iter().any(|x| x["kind"] == "group_plan_released"), "a front at war stays: {o:?} {r:?}");
+        // the live operation on that enemy takes the group as an axis
+        let mut ops = vec![Operation::new("op_france", vec!["FRA".into()], vec![], 100)];
+        let rows = crate::exec_units::ops::adopt_groups(&mut ops, &w, 100 + 2 * DAY);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(ops[0].armies().contains("Army 7") && ops[0].armies().contains("Army 5"));
+        assert!(crate::exec_units::ops::adopt_groups(&mut ops, &w, 100 + 3 * DAY).is_empty(), "adopted once");
+        // a front facing no enemy at war is still released after its day
+        w.hostile.clear();
+        let mut st = CapState::default();
+        let _ = release(&mut st, &w, &none, &mut ledger, 1000);
+        let (o, _) = release(&mut st, &w, &none, &mut ledger, 1000 + DAY);
+        assert_eq!(o.len(), 1, "{o:?}");
+    }
 }

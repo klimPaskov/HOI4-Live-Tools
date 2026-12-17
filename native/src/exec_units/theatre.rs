@@ -81,28 +81,33 @@ pub fn axis_wishes(op: &Operation, m: &FrontModel, w: &World, p: &TheatreParams)
         return out;
     }
     for (k, axis) in op.axes.iter().enumerate() {
-        let segs: Vec<usize> = axis
-            .from_states
-            .iter()
-            .flat_map(|s| m.by_state.get(s).into_iter().flatten().copied())
-            .filter(|i| op.enemies.contains(&m.segments[*i].tag))
-            .collect();
+        // the own states on the operation's attacked stretches (its enemies, across our border)
+        let attacked: std::collections::BTreeSet<super::world::StateId> =
+            m.segments.iter().filter(|g| op.enemies.contains(&g.tag)).map(|g| g.own_state).collect();
         let ground = axis_ground(op, k, m);
         for a in &axis.armies {
             let Some(&ai) = w.army_index.get(a) else { continue };
             let executing = w.armies[ai].executing;
-            // THE ARMY'S OWN SUPPLY, as hoi4_supply weighs it (each division by its need when
-            // read): the lowest per-state mean over the states the axis started from measured
-            // whatever stood there after reshaping (a live bed stopped all six armies at 0.16
-            // while the armies read 96 to 100%); an overdrawn stack is the front line's to
-            // spread, never a stop for the army
-            let (sw, ww) = w.armies[ai].divs.iter().map(|d| &w.divs[*d]).filter(|d| d.read)
-                .fold((0.0, 0.0), |(s, n), d| { let k = d.supply_need.filter(|x| *x > 0.0).unwrap_or(1.0); (s + d.supply * k, n + k) });
-            let supply = if ww > 0.0 { sw / ww } else { 1.0 };
-            let _ = &segs;
+            // THE SUPPLY OF THE DIVISIONS THAT ATTACK (a live campaign stopped whole armies on
+            // their mean, 0.44 under 0.50, while the divisions on the attacked stretch were
+            // supplied; earlier, a per-state mean over the axis' starting states stopped six armies
+            // reading 96 to 100%): the divisions in battle or standing on a stretch of the
+            // operation's enemies, each by its supply need; with none there, the army's own mean
+            let mean = |pick: &dyn Fn(&super::world::Div) -> bool| {
+                let (sw, ww, n) = w.armies[ai].divs.iter().map(|d| &w.divs[*d]).filter(|d| d.read && pick(d)).fold((0.0, 0.0, 0usize), |(s, n, c), d| {
+                    let k = d.supply_need.filter(|x| *x > 0.0).unwrap_or(1.0);
+                    (s + d.supply * k, n + k, c + 1)
+                });
+                (ww > 0.0).then(|| (sw / ww, n))
+            };
+            let front = mean(&|d| d.in_combat || d.state.is_some_and(|s| attacked.contains(&s)));
+            let (supply, of, n) = match front {
+                Some((x, n)) => (x, "the attacking divisions", n),
+                None => mean(&|_| true).map_or((1.0, "no division read", 0), |(x, n)| (x, "army mean, none on the attacked stretch", n)),
+            };
             let floor = op.params.min_supply + if executing { 0.0 } else { p.supply_band };
             let (go, why) = if supply < floor {
-                (false, format!("{}:axis{k}:supply {supply:.2} below {floor:.2} (army mean; from states {:?})", op.id, axis.from_states))
+                (false, format!("{}:axis{k}:supply {supply:.2} below {floor:.2} ({of}: {n} divisions); resumes at {:.2} or after a game day standing without refill", op.id, op.params.min_supply + p.supply_band))
             } else if ground <= p.bad_ground {
                 (false, format!("{}:axis{k}:ground {ground:+.2}", op.id))
             } else {
@@ -605,7 +610,15 @@ mod tests {
         }
         let m = model(&w);
         let wish = axis_wishes(&op, &m, &w, &TheatreParams::default());
-        assert!(wish.values().all(|(go, why)| !go && why.contains("army mean") && why.contains("from states")), "{wish:?}");
+        assert!(wish.values().all(|(go, why)| !go && why.contains("the attacking divisions") && why.contains("resumes at")), "{wish:?}");
+        // the recorded West (D:69716, 0.44 under 0.50 on the army's mean): the starving division
+        // stands behind the line; the divisions on the attacked stretch are supplied and attack
+        let rear = own[0];
+        w.divs[rear].state = None;
+        w.divs[rear].in_combat = false;
+        let m = model(&w);
+        let wish = axis_wishes(&op, &m, &w, &TheatreParams::default());
+        assert!(wish.values().all(|(go, _)| *go), "a starving rear does not stop the attack: {wish:?}");
     }
 
     #[test]

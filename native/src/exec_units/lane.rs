@@ -1023,6 +1023,9 @@ impl UnitsLane {
                 }
             }
             let mut go = go_of(&op.go, &w, plan, &op.id);
+            if go == Some(false) {
+                rep.records.extend(op.override_dead_condition(&w, hour));
+            }
             // the plan's own condition, before readiness waits: an operation waiting for it owns nothing
             if let Some(row) = op.note_execute(go, hour) {
                 rep.records.push(row);
