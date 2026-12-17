@@ -39,6 +39,8 @@ MIN_DRIFT = 30
 DECLARE_ACTIONS = ("declare", "declare_war")
 WAR_SHIFT_WINDOW_DAYS = 60
 RECOVERY_DAYS = 365
+# the marker an advanced declaration carries in its why: the drift never pushes it back out (adapt.advance)
+ADVANCED = "[advanced "
 
 
 # ---------------------------------------------------------------------------------------------- re-plan keys
@@ -182,18 +184,21 @@ def _missed_checkpoints(plan, plan_state):
     return {k for k, v in unmet.items() if v}
 
 
-def drift(plan, snap, plan_state=None, window=400, since=None, detail=False):
+def drift(plan, snap, plan_state=None, window=400, since=None, detail=False, report=None):
     """(days, evidence): how many days the game runs behind the plan's researched expectations, the median lateness
     of the expectations due in the last `window` days that are not met (focus deadlines not done, checkpoints the
     executor judged unmet). 0 when on time or unknown. `since`: the first day whose expectations count: a run that
     starts from a save is not late for what fell due before it played, and a lateness one shift has answered is not
-    counted again (else every update moves the same lateness once more and the dated rows never come due)."""
+    counted again (else every update moves the same lateness once more and the dated rows never come due).
+    A missed checkpoint counts late only on an atom the snapshot measures unmet (warfacts.holds False); one whose
+    unmet atoms all measure None is `unmeasurable` (a row in `report`, never lateness), one the snapshot measures
+    met is not late (CAMP39 18b95510: an absent army and an absent template moved the Low Countries war twice)."""
     today = snap.get("day")
     if today is None:
         return (0, [], []) if detail else (0, [])
     if since is not None:
         window = min(window, today - since)
-    from .warfacts import measure
+    from .warfacts import measure, holds
     rows = []
     done = set(snap.get("focuses_done") or [])
     late = []
@@ -208,10 +213,20 @@ def drift(plan, snap, plan_state=None, window=400, since=None, detail=False):
         if isinstance(ck, dict) and ck.get("id") in missed:
             d = day_of(ck.get("by"))
             if d is not None and today - window <= d < today:
-                late.append((today - d, "checkpoint %s expected by %s" % (ck["id"], ck.get("by"))))
                 must = ck.get("must") if isinstance(ck.get("must"), list) else [ck.get("must")] if ck.get("must") else []
-                rows.append({"checkpoint": ck["id"], "by": ck.get("by"), "days_late": today - d,
-                             "required": must, "measured": {str(a): measure(a, snap) for a in must}})
+                verdict = {str(a): holds(a, snap) for a in must if isinstance(a, str)}
+                row = {"checkpoint": ck["id"], "by": ck.get("by"), "days_late": today - d, "required": must,
+                       "measured": {str(a): measure(a, snap) for a in must},
+                       "unmeasurable": sorted(a for a, v in verdict.items() if v is None)}
+                if not any(v is False for v in verdict.values()):
+                    # nothing measured unmet: an unmeasurable checkpoint (or one met by now) is not lateness
+                    if row["unmeasurable"] and report is not None:
+                        report.append(dict(row, kind="checkpoint_unmeasurable", date=snap.get("date"),
+                                           note="its unmet atoms cannot be measured: not counted late, moves no "
+                                                "declaration"))
+                    continue
+                late.append((today - d, "checkpoint %s expected by %s" % (ck["id"], ck.get("by"))))
+                rows.append(row)
     if not late:
         return (0, [], []) if detail else (0, [])
     late.sort()
@@ -250,6 +265,9 @@ def shift(plan, snap, days, why, missed=(), basis=None):
         return None
     start = today - days
     missed = set(missed or ())
+    # a declaration moves only on lateness measured whole: a checkpoint with an atom the snapshot cannot measure (an
+    # absent army or template, a value not read) is no reason to move a war (CAMP39 18b95510)
+    basis = [b for b in (basis or []) if not b.get("unmeasurable")]
     ops, war_shifts, held, reasons = [], {}, [], []
     for key, fields in list(DATED_LISTS.items()) + list(COND_LISTS.items()):
         rows = plan.get(key)
@@ -262,7 +280,7 @@ def shift(plan, snap, days, why, missed=(), basis=None):
                 continue
             rd = days
             if key == "diplomacy" and r.get("action") in DECLARE_ACTIONS:
-                rd = _war_room(r, fields, days) if basis else 0
+                rd = _war_room(r, fields, days) if basis and ADVANCED not in str(r.get("why") or "") else 0
                 if rd < days:
                     held.append(r.get("id"))
                 if rd <= 0:
@@ -354,6 +372,145 @@ def _first_date(row, fields):
         if m:
             return m.group(2)
     return None
+
+
+# ---------------------------------------------------------------------------------------------- earlier wars
+def _positive_atoms(cond):
+    """The string atoms a condition requires (its `all` lists and bare strings); `not` / `any` parts are left to the
+    executor, which checks the whole condition when the row fires."""
+    if isinstance(cond, str):
+        return [cond]
+    if isinstance(cond, list):
+        return [a for c in cond for a in _positive_atoms(c)]
+    if isinstance(cond, dict) and "all" in cond:
+        return _positive_atoms(cond["all"])
+    return []
+
+
+def _cannot_improve(plan, snap):
+    """The force's gain over the series window (analytics/series.py force.flat_growth) when it is under the plan's
+    signal_rules.flat_growth: waiting adds no divisions, so it is no reason to hold a war. None otherwise."""
+    from ..analytics import series
+    lim = series.rules(plan)["flat_growth"]
+    for row in snap.get("series_signals") or []:
+        if isinstance(row, dict) and row.get("id") == "force.flat_growth" and isinstance(row.get("value"), (int, float)):
+            return row["value"] if row["value"] < lim else None
+    return None
+
+
+def advance(plan, snap):
+    """patch or None: the declarations whose date is still ahead move EARLIER, never to today: the earliest date is
+    today + the operation's preparation (the planning cap over its daily gain, warfacts.preparation_lead) + the march
+    (0 when the operation's divisions already stand at its front states, else planner_rules.declare_lead_days; with
+    neither, no move). Conditions, all measured true (an unmeasured atom is no pass): (1) every other atom the row
+    requires (focus, war goal, capitulations, controlled states); (2) every atom of the checkpoints dated up to the
+    declaration (the force: unmet or unmeasured blocks it, a flat force does not excuse it); (3) the new war's
+    operation has its force (warfacts.manning: the planned divisions exist in the named armies) and the army waits:
+    idle at war above planner_rules.idle_share (idle alone is not enough), or at peace with the checkpoints met. The
+    executor still checks the whole condition when the row fires. Each move writes a declaration_moved reason row
+    (direction earlier) with the measured values. CAMP39 fbcd34ad: the Low Countries moved 05.10 -> 02.27 on idle
+    share 0.526 with every controls_state atom None and fired into an empty border; CAMP39 18b95510: 78-110 of
+    125-133 divisions idle at war for months and the West's date could only move later."""
+    from .warfacts import holds, manning, preparation_lead, rules as wrules
+    today = snap.get("day")
+    rows = plan.get("diplomacy")
+    if today is None or not isinstance(rows, list):
+        return None
+    r_ = wrules(plan)
+    prep, prep_why = preparation_lead(plan, snap)
+    wars = set(snap.get("wars") or [])
+    idle = snap.get("idle") if isinstance(snap.get("idle"), dict) else {}
+    idle_ok = bool(idle.get("at_war")) and (idle.get("share") or 0) >= r_["idle_share"]
+    flat = _cannot_improve(plan, snap)
+    out, changed, war_shifts, reasons = [], False, {}, []
+    for r in rows:
+        if not (isinstance(r, dict) and r.get("action") in DECLARE_ACTIONS and r.get("id")) or r.get("target") in wars:
+            out.append(r)
+            continue
+        atoms = _positive_atoms(r.get("when"))
+        dates = [m.group(2) for a in atoms for m in [DATE_ATOM.search(a)] if m and "date" in a]
+        gate = max((day_of(d) for d in dates if day_of(d) is not None), default=None)
+        if gate is None or prep is None:
+            out.append(r)
+            continue
+        man = manning(plan, snap, r.get("target"))
+        # the earliest date: today + the operation's preparation + the march to its border (0 when the force already
+        # stands there; else the plan's own lead key; not measurable and no key: no move)
+        if man and man["manned"]:
+            march, march_why = 0, "the operation's divisions stand at its border"
+        elif isinstance(r_["declare_lead_days"], (int, float)):
+            march, march_why = int(r_["declare_lead_days"]), "planner_rules.declare_lead_days"
+        else:
+            march, march_why = None, "the march is not measurable and the plan has no declare_lead_days"
+        if march is None:
+            out.append(r)
+            continue
+        to_day = today + max(prep, 0) + max(march, 0)
+        if gate <= to_day:
+            out.append(r)
+            continue
+        pre = {a: holds(a, snap) for a in atoms if not DATE_ATOM.search(a)}
+        deps = [c for c in plan.get("checkpoints") or [] if isinstance(c, dict) and day_of(c.get("by")) is not None
+                and day_of(c.get("by")) <= gate]
+        force = {}
+        for c in deps:
+            must = c.get("must") if isinstance(c.get("must"), list) else [c.get("must")] if c.get("must") else []
+            for a in must:
+                if isinstance(a, str):
+                    force["%s: %s" % (c.get("id"), a)] = holds(a, snap)
+        unmet = sorted(k for k, v in force.items() if v is False)
+        measured = {"earliest": date_text(to_day), "lead_days": {"preparation": prep, "preparation_why": prep_why,
+                                                                     "march": march, "march_why": march_why},
+                    "manning": man, "idle_share": idle.get("share"), "idle_divisions": idle.get("divisions"),
+                    "divisions": idle.get("total"), "at_war": bool(wars), "idle_share_rule": r_["idle_share"],
+                    "force_unmet": unmet[:8], "force_gain_flat": flat,
+                    "unmeasurable": sorted(k for k, v in list(pre.items()) + list(force.items()) if v is None)[:12],
+                    "prepare": pre}
+        # moving a war EARLIER needs its conditions measured true: an unmeasured atom is not a pass, and a flat
+        # force does not excuse an unmet one (the plan carries no row that says the war does not depend on it)
+        blocked = sorted(a for a, v in pre.items() if v is not True)
+        force_ok = not unmet and all(v is True for v in force.values())
+        # idle share alone is no reason: the new war's border is manned and the operation's force is there
+        ready_ok = bool(man and man["ready"])
+        army_ok = (idle_ok or (not wars and force_ok and any(v is True for v in force.values()))) and ready_ok
+        if blocked or not force_ok or not army_ok:
+            out.append(r)
+            continue
+        new = date_text(to_day)
+        old_dates = set(dates)
+        r2 = copy.deepcopy(r)
+        r2["when"] = _set_dates(r2.get("when"), old_dates, new)
+        if day_of(r2.get("expect")) is not None and day_of(r2["expect"]) > to_day:
+            r2["expect"] = new
+        first = _expected(r, ("when",))
+        why = ("%s %s -> %s on %s: %s]" % (ADVANCED, date_text(gate), new, snap.get("date"),
+               "army idle at war %s of %s" % (idle.get("divisions"), idle.get("total")) if idle_ok
+               else "force measured met at peace"))
+        r2["why"] = "%s %s" % (str(r.get("why") or ""), why)
+        out.append(r2)
+        changed = True
+        war_shifts[r["id"]] = to_day - gate
+        reasons.append({"kind": "declaration_moved", "direction": "earlier", "row": r["id"], "target": r.get("target"),
+                        "from": date_text(gate), "to": new, "days": to_day - gate, "researched": first,
+                        "date": snap.get("date"), "measured": measured,
+                        "basis": [{"checkpoint": c.get("id"), "by": c.get("by")} for c in deps][-4:]})
+    if not changed:
+        return None
+    return {"summary": "declarations moved earlier: %s" % ", ".join("%s to %s" % (x["row"], x["to"]) for x in reasons),
+            "reason": "the force the declaration waits for is there and the army waits for it", "escalated": True,
+            "ops": [{"op": "set", "key": "diplomacy", "value": out}], "war_shifts": war_shifts, "war_held": [],
+            "reasons": reasons}
+
+
+def _set_dates(cond, old, new):
+    if isinstance(cond, str):
+        return DATE_ATOM.sub(lambda m: m.group(1) + new if m.group(2) in old and "date" in m.group(1) else m.group(0),
+                             cond)
+    if isinstance(cond, list):
+        return [_set_dates(c, old, new) for c in cond]
+    if isinstance(cond, dict):
+        return {k: _set_dates(v, old, new) for k, v in cond.items()}
+    return cond
 
 
 # ---------------------------------------------------------------------------------------------- goals
@@ -506,7 +663,7 @@ def mark_broken(plan, broken, snap):
 
 # ---------------------------------------------------------------------------------------------- all of it
 def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree=None, broken=None, facts=None,
-          since=None):
+          since=None, report=None):
     """(patch or None, notes): what the plan needs now that the state differs from it. `kinds`: the trigger kinds
     of this update (regime_changed, key_refused, slot_idle, expectation_missed, goal_impossible, goals_met)."""
     notes, patches = [], []
@@ -522,9 +679,15 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
             patches.append(p)
             notes.append(p["summary"])
     if not is_def:
-        days, evidence, basis = drift(plan, snap, plan_state, since=since, detail=True)
+        # declarations earlier first (every update: the army_idle and enemy_capitulated triggers among them); an
+        # advanced row is not pushed back out by the drift in the same update
+        early = advance(plan, snap)
+        if early:
+            patches.append(early)
+            notes.append(early["summary"])
+        days, evidence, basis = drift(plan, snap, plan_state, since=since, detail=True, report=report)
         if days >= MIN_DRIFT:
-            p = shift(plan, snap, days, "the state runs %d days behind the researched expectations (%s)"
+            p = shift(dict(plan, diplomacy=early["ops"][0]["value"]) if early else plan, snap, days, "the state runs %d days behind the researched expectations (%s)"
                       % (days, "; ".join(evidence[:3])), _missed_checkpoints(plan, plan_state), basis)
             if p:
                 patches.append(p)
@@ -545,9 +708,12 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
     from .patch import merge
     out = merge(patches, summary="; ".join(notes)[:300])
     out["escalated"] = True
+    out["war_shifts"], out["war_held"], out["reasons"] = {}, [], []
     for p in patches:
-        if p.get("war_shifts") or p.get("war_held"):
-            out["war_shifts"], out["war_held"] = p.get("war_shifts") or {}, p.get("war_held") or []
-        if p.get("reasons"):
-            out["reasons"] = p["reasons"]
+        out["war_shifts"].update(p.get("war_shifts") or {})
+        out["war_held"] += p.get("war_held") or []
+        out["reasons"] += p.get("reasons") or []
+    for k in ("war_shifts", "war_held", "reasons"):
+        if not out[k]:
+            out.pop(k)
     return out, notes

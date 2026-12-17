@@ -322,6 +322,29 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(entry["applied"], "agent")
 
 
+    def test_a_timed_out_call_is_retried_on_a_trimmed_packet(self):
+        s = snap()
+
+        class Slow:
+            name = "model"
+            answers = [{"patch": None, "exit": 124, "note": "timed out", "seconds": 150.0},
+                       {"patch": None, "exit": 124, "note": "timed out", "seconds": 150.0},
+                       {"patch": {"summary": "x", "ops": []}, "seconds": 20.0, "tokens": 1, "role": "planner"}]
+
+            def propose(self, folder, escalated):
+                return self.answers.pop(0)
+        u = self.updater(Slow())
+        e1 = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
+        self.assertEqual(e1["packet"]["trim"], 0)
+        e2 = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
+        self.assertEqual(e2["packet"]["trim"], 1)
+        with open(os.path.join(self.run_dir, "planner", e2["folder"], "packet.json")) as f:
+            self.assertEqual(json.load(f)["trimmed"]["level"], 1)
+        e3 = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
+        self.assertEqual(e3["packet"]["trim"], 2)
+        self.assertEqual(u.trim_level, 0)                                  # the answer ends the trim
+
+
 class ModelProposerTests(unittest.TestCase):
     def test_runs_the_launcher_with_the_planner_role_and_reads_tokens(self):
         seen = {}

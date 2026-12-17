@@ -1120,12 +1120,50 @@ fn verdict(v: &Value) -> Option<Result_> {
 pub const POST_TOLERANCE: &[(&str, GameHour, &str)] = &[
     ("army", 6, "a front's divisions move and fight by the hour: an order a quarter day old may meet positions that are gone"),
     ("fleets", 6, "fleets move by the hour: a mission or region chosen a quarter day ago may meet a fleet already elsewhere"),
-    ("air", 12, "wings rebase and missions change with the front, slower than divisions: half a game day"),
+    // a live 1939 war bed at speed: air orders reached the input 13-17 game hours after their
+    // decision, behind the unit orders, and 322 were dropped at 12 hours; one wing stood by for
+    // days while its order was decided again and dropped again
+    ("air", DAY, "a region's air changes by the day and the air lane holds its own order a game day: an order that old still meets its wing and region"),
 ];
 /// Every other kind (the economy's orders: research, construction, production, training, decisions,
 /// politics, trade, events): its pools, slots and queues change at the daily tick.
 pub const POST_TOLERANCE_OTHER: (GameHour, &str) =
     (DAY, "pools, slots and queues change at the game's daily tick: an order a game day old may spend what is gone");
+
+/// A GROUP'S OWN PLAN ORDER (its front, its offensive arrow, the arrow's removal, its execute):
+/// drawn over states, which change by the day, and its divisions follow the arrow by themselves.
+/// (A campaign game: the removal of an empty successor arrow and the group's redraw were each
+/// decided six times and each dropped at the post, 7-8 game hours old at speed, against the
+/// army kind's 6: the group stood three days with no manned offensive.)
+pub const POST_TOLERANCE_GROUP_PLAN: (GameHour, &str) =
+    (DAY, "a group's front and offensive are drawn over states, which change by the day, and its divisions follow them by themselves");
+
+/// Whether an order is an army group's own plan order (its object is the group).
+pub fn is_group_plan(o: &Order) -> bool {
+    o.objects.iter().any(|x| x.starts_with("army_group:"))
+}
+
+/// Whether an order is a battle-plan order (front, offensive, execute or another plan order),
+/// whatever army or group it names: moves and detaches keep the army kind's tolerance.
+pub fn is_plan_order(o: &Order) -> bool {
+    matches!(o.tool.as_str(), "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan")
+}
+
+/// The post tolerance of one order: a group's own plan order by [`POST_TOLERANCE_GROUP_PLAN`],
+/// every other by its tool's kind ([`post_tolerance`]).
+pub fn order_tolerance(o: &Order) -> (&'static str, GameHour, &'static str) {
+    if is_group_plan(o) {
+        return ("army_group", POST_TOLERANCE_GROUP_PLAN.0, POST_TOLERANCE_GROUP_PLAN.1);
+    }
+    // AN ARMY'S OWN PLAN ORDER (its front, its offensive, its execute or plan order) is drawn over
+    // states as the group's is, by the same rule (a campaign game: 110 army-level plan, front and
+    // offensive orders dropped at the army kind's 6 hours while the group's went at a day; each
+    // decided again later on a picture already older)
+    if is_plan_order(o) {
+        return ("army_plan", POST_TOLERANCE_GROUP_PLAN.0, POST_TOLERANCE_GROUP_PLAN.1);
+    }
+    post_tolerance(&o.tool)
+}
 
 /// The kind of an order for its post tolerance, the tolerance and why.
 pub fn post_tolerance(tool: &str) -> (&'static str, GameHour, &'static str) {
@@ -1382,6 +1420,8 @@ pub struct Core {
     post_cap: Option<usize>,
     /// game hours a row covers, smoothed (the keep-up judgement)
     hours_a_row: f64,
+    /// the input's day row (lanes posted, waits, busy share, orders past their validity)
+    input_day: crate::input_day::InputDay,
 }
 
 /// THE STARVATION BOUND: a lane whose orders have waited this many game hours with none posted
@@ -1481,6 +1521,7 @@ impl Core {
             stale_prev: 0,
             post_cap: None,
             hours_a_row: 1.0,
+            input_day: crate::input_day::InputDay::default(),
         }
     }
 
@@ -1940,6 +1981,7 @@ impl Core {
         self.stale_prev = rep.stale_cut;
         rep.post_cap = self.post_cap;
         rep.input_queue = self.ui_queue.len();
+        self.input_day_row(pic.hour);
         self.last_hour = Some(pic.hour);
         rep.total_ms = began.elapsed().as_secs_f64() * 1000.0;
         rep.between = json!({
@@ -1953,6 +1995,20 @@ impl Core {
         self.row_ended = Some(Instant::now());
         self.last_loop_ms = rep.total_ms;
         Ok(Some(rep))
+    }
+
+    /// At a new game day: the input's row of the day before, to stderr and the record.
+    fn input_day_row(&mut self, hour: GameHour) {
+        let held = crate::controller_queue::HELD_MS.load(std::sync::atomic::Ordering::Relaxed);
+        let dropped = crate::exec_units::control::DROPPED_UNCHANGED.load(std::sync::atomic::Ordering::Relaxed);
+        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let hour_ms = self.last_speed.and_then(|v| self.speed.hour_ms_at(v));
+        if let Some(mut row) = self.input_day.roll(hour, held, dropped, wall, hour_ms) {
+            row["v"] = json!(1);
+            row["by"] = json!("core:input");
+            eprintln!("[input_day] {row}");
+            self.write_records(&[row]);
+        }
     }
 
     fn outcome(&mut self, o: &Order, hour: GameHour, result: Result_) {
@@ -2310,7 +2366,7 @@ impl Core {
     fn cut_outbox(&mut self, now: GameHour) {
         let mut fresh = Vec::new();
         for (o, decided) in std::mem::take(&mut self.outbox) {
-            let (kind, tolerance, _) = post_tolerance(&o.tool);
+            let (kind, tolerance, _) = order_tolerance(&o);
             if now - decided > tolerance {
                 self.stale_cut += 1;
                 let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
@@ -2333,6 +2389,7 @@ impl Core {
         for (o, decided) in &batch {
             let kind = post_tolerance(&o.tool).0;
             *self.post_lag.entry(kind).or_default().entry(now - decided).or_insert(0) += 1;
+            self.input_day.posted(o.lane, now - decided);
             self.lane_wait.remove(o.lane);
         }
         // a lane still waiting keeps its start; one with nothing left waits no more
@@ -2496,7 +2553,9 @@ impl Core {
     /// rest, each in the order queued (a live bed: an officer-corps order held the controller 7 s
     /// and both group fronts queued behind it were refused input_busy).
     pub fn take_ui_first(&mut self) -> Option<(Order, GameHour)> {
-        let i = (0..self.ui_queue.len()).min_by_key(|i| (input_rank(&self.ui_queue[*i].0), *i))?;
+        // within a rank a group's own plan orders go first: one arrow moves the group's whole
+        // front, a division's move one division
+        let i = (0..self.ui_queue.len()).min_by_key(|i| (input_rank(&self.ui_queue[*i].0), !is_group_plan(&self.ui_queue[*i].0), *i))?;
         Some(self.ui_queue.remove(i))
     }
 
@@ -2512,7 +2571,7 @@ impl Core {
     /// else its lag is counted and it runs.
     pub fn post_check(&mut self, o: &Order, now: GameHour) -> bool {
         let Some(decided) = self.decided.remove(&o.id) else { return true };
-        let (kind, tolerance, _) = post_tolerance(&o.tool);
+        let (kind, tolerance, _) = order_tolerance(o);
         let lag = if now > 0 { (now - decided).max(0) } else { 0 };
         if lag > tolerance {
             let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
@@ -2520,6 +2579,7 @@ impl Core {
             return false;
         }
         *self.post_lag.entry(kind).or_default().entry(lag).or_insert(0) += 1;
+        self.input_day.posted(o.lane, lag);
         true
     }
 
@@ -2528,7 +2588,8 @@ impl Core {
     /// (A live war bed: a group creation cut stale was Diverged, its lane read that as the game's
     /// refusal and never sent it again for the same cause: 16 days without a unit order.)
     fn stale_out(&mut self, o: &Order, st: &StaleOrder) {
-        let why = post_tolerance(&o.tool).2;
+        let why = order_tolerance(o).2;
+        self.input_day.past_validity(o.lane, &o.tool, st.now - st.decided, st.tolerance);
         self.judge_records.push(json!({"v": 1, "hour": st.now, "by": "core:post", "kind": "stale_at_post", "lane": o.lane, "id": o.id,
             "tool": o.tool, "order_kind": st.kind, "decided_hour": st.decided, "post_hour": st.now, "tolerance_hours": st.tolerance,
             "why": format!("decided {} game hours before its post, over its kind's {}: {why}; its lane decides again", st.now - st.decided, st.tolerance)}));

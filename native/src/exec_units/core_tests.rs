@@ -123,7 +123,7 @@ fn poland_hour_the_western_border_is_covered_before_the_declaration_is_allowed()
 /// One hour of a 300-division war through the core: one batch, nothing repeated the next hour.
 #[test]
 fn an_hour_with_300_divisions_goes_out_as_one_batch() {
-    let pic = synth::line_picture(25, 300, 3.0);
+    let pic = synth::line_picture_against(25, 300, 3.0, "ENE");
     let body = |n: &str| pic.body(n).cloned().unwrap_or(Value::Null);
     let mut sections = json!({});
     for k in pic.sections.keys() {
@@ -162,7 +162,7 @@ fn an_hour_with_300_divisions_goes_out_as_one_batch() {
 /// grouped, and the line gets holders, all in one batch.
 #[test]
 fn first_hour_on_a_start_the_lane_has_never_seen_builds_the_command_structure() {
-    let pic = synth::line_picture(10, 200, 3.0);
+    let pic = synth::line_picture_against(10, 200, 3.0, "ENE");
     let body = |n: &str| pic.body(n).cloned().unwrap_or(Value::Null);
     let mut rows = pic.extra_of("hoi4_supply").next().cloned().unwrap();
     let ids: Vec<(String, Value)> = rows["divisions"]

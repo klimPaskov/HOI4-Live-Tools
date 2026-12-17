@@ -389,6 +389,45 @@ def _worse(before, after, exempt=()):
 GAME_JUDGED = ("focus.", "production.")
 
 
+# A WAR THE GAME ALREADY FIGHTS IS A FACT, NOT A PROPOSAL (CAMP39 389ab5cb, AU9 F4: every model proposal that
+# named England in war.enemies after Poland fell was refused for four lint errors on war_eng, a war at its 1939.09.03
+# start, about its air lines and timetable; no edit of the proposal could remove them and the repair round answered
+# "no change" four times). A new lint line about a war whose every enemy the snapshot reads at war with us now is
+# recorded on the gate step and does not refuse the op; the plan's own force design for that war is the owners'.
+WAR_ID = re.compile(r"\b(war_[a-z]{3}(?:_[a-z]{3})*)\b")
+
+
+def at_war_now(snap):
+    wf = (snap or {}).get("war_facts") or {}
+    cap = set(wf.get("capitulated") or []) | set((snap or {}).get("capitulated") or [])
+    return (set((snap or {}).get("wars") or []) | set(wf.get("active_enemies") or [])) - cap
+
+
+def fought(before, after, snap):
+    """(after without the new lint lines on wars fought now, those lines)."""
+    now = at_war_now(snap)
+    if not now:
+        return after, []
+    out, lint = [], dict(after.get("lint") or {})
+    for ln in new_errors(before, after):
+        if not ln.startswith("lint "):
+            continue
+        ids = WAR_ID.findall(ln.split(":", 1)[1] if ":" in ln else ln)
+        tags = {t.upper() for w in ids for t in w.split("_")[1:]}
+        if ids and tags and tags <= now:
+            rule = ln[len("lint "):].split(":", 1)[0]
+            if lint.get(rule):
+                lint[rule] -= 1
+                out.append(ln)
+    if not out:
+        return after, []
+    lines = list(after.get("lines") or [])
+    for ln in out:
+        if ln in lines:
+            lines.remove(ln)
+    return dict(after, lint=lint, lines=lines), out
+
+
 def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=None, incumbent_key=None, done=(),
              allowed=None, offers=None, game_judged=()):
     """(candidate, results, report): the patch applied op by op. results as patch.apply_each (each refused op with
@@ -414,11 +453,13 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
     if tools is not None and any(r["ok"] for r in results):
         before = tools.counts(incumbent, incumbent_key)
         runs = [0]
+        facts = []
 
         def judge(plan, sub):
             runs[0] += 1
             exempt = (START_POOL_RULES if _adds_lines_from_now(sub, snap) else ()) + tuple(game_judged)
-            after = tools.counts(plan)
+            after, war_lines = fought(before, tools.counts(plan), snap)
+            facts[:] = war_lines
             return _worse(before, after, exempt), after
 
         def rebuild(keep):
@@ -487,6 +528,8 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
         steps.append({"gate": "validate+lint", "ok": not refused, "runs": runs[0],
                       "detail": sorted({ln for v in refused.values() for ln in v})[:8],
                       "seconds": round(time.time() - t1, 2)})
+        if facts:
+            steps[-1]["wars_fought_now"] = facts[:8]
     advice = anchored(candidate, snap, triggers, menus, costs) if any(r["ok"] for r in results) else []
     steps.append({"gate": "anchored", "ok": not advice, "detail": advice[:8], "seconds": 0, "advisory": True})
     return candidate, results, {"ok": any(r["ok"] for r in results), "partial": tools is None, "steps": steps,

@@ -76,11 +76,21 @@ pub struct Pocket {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpParams {
-    /// planning share the axis armies wait for before going (the game's max is about 0.3 plus
-    /// traits; the plan sets it)
-    pub planning_ready: f64,
-    /// days Prepare may wait for planning once the execute condition is true
+    /// the latest date of the prepare wait, in game days after the execute condition came true
+    /// (`units.prepare_max_days`): the odds are projected to it, never waited past it
     pub prepare_max_days: i64,
+    /// the attack line an operation starts at: the allocation's own `units.front.attack_confidence`
+    pub attack_line: f64,
+    /// the odds model's rules the front was read with (planning's weight, sharpness)
+    pub rules: super::odds::GroundRules,
+    /// the planning cap and its gain a game day in use (the game's defines, or `units.planning_cap`)
+    pub planning_cap: f64,
+    pub planning_gain: f64,
+    /// the structure has settled for its armies (set by the lane each hour): a group plan of this
+    /// operation covers every present army and no structure order naming one is in flight. An
+    /// army past Prepare is busy for the structure pass, so an operation that left Prepare before
+    /// its group formed would never get it; the latest date overrides this like its other gates
+    pub settled: bool,
     pub breakthrough_max_days: i64,
     pub close_max_days: i64,
     pub reduce_max_days: i64,
@@ -140,8 +150,12 @@ impl OpParams {
 impl Default for OpParams {
     fn default() -> Self {
         OpParams {
-            planning_ready: 0.25,
-            prepare_max_days: 14,
+            prepare_max_days: lead_days(planning_figure(None).max, planning_figure(None).gain),
+            attack_line: super::front::FrontParams::default().attack_confidence,
+            rules: super::odds::GroundRules::vanilla(),
+            planning_cap: planning_figure(None).max,
+            planning_gain: planning_figure(None).gain,
+            settled: true,
             breakthrough_max_days: 30,
             close_max_days: 30,
             reduce_max_days: 30,
@@ -204,6 +218,26 @@ pub struct Operation {
     /// a side operation beside the main one: fought by its own border's armies, never the
     /// allocation's focus
     pub side: bool,
+    /// due: it may own armies. A plan row is due once its `prepare_from` holds and one of its
+    /// enemies is at war with us (not capitulated) or has a dated declaration within the
+    /// preparation lead ([`wake`]); before that it claims, stops and re-forms nothing
+    pub due: bool,
+    /// the plan row's `prepare_from` condition (null: none)
+    pub prepare_from: Value,
+    /// in Prepare, the plan's own execute condition read false this hour
+    /// ([`Operation::note_execute`])
+    pub execute_held: bool,
+    /// a dated declaration on one of its enemies not yet at war is within the planning lead this
+    /// hour ([`wake`]): the operation prepares for it (owns its armies) while its condition waits
+    pub declaration_soon: bool,
+    /// the waiting state last written in an `operation_waiting` row
+    pub waiting_noted: bool,
+    /// the plan's execute condition has held for this due operation (read true, or it named a war
+    /// with an enemy of the operation that has since capitulated): from then the condition is
+    /// satisfied for as long as one of its enemies still fights ([`Operation::note_execute`])
+    pub execute_latched: bool,
+    /// one of its enemies is at war with us and not capitulated this hour ([`wake`])
+    pub enemy_fighting: bool,
 }
 
 /// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
@@ -212,6 +246,8 @@ pub struct AbortCause {
     pub hour: GameHour,
     pub planning: f64,
     pub from: BTreeSet<StateId>,
+    /// own divisions standing in the states its axes started from
+    pub divs: usize,
 }
 
 impl Operation {
@@ -243,6 +279,13 @@ impl Operation {
             at_abort: None,
             displaces: None,
             side: false,
+            due: true,
+            prepare_from: Value::Null,
+            execute_held: false,
+            declaration_soon: false,
+            waiting_noted: false,
+            execute_latched: false,
+            enemy_fighting: false,
         }
     }
 
@@ -255,12 +298,80 @@ impl Operation {
     /// Records the abort's cause once, from the read of the hour it was aborted in.
     fn note_abort(&mut self, w: &World) {
         if self.at_abort.is_none() && self.outcome.as_deref().is_some_and(|o| o.starts_with("aborted")) {
-            self.at_abort = Some(AbortCause { hour: w.hour, planning: self.planning(w), from: self.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+            let from: BTreeSet<StateId> = self.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect();
+            let divs = w.divs.iter().filter(|d| d.state.is_some_and(|s| from.contains(&s))).count();
+            self.at_abort = Some(AbortCause { hour: w.hour, planning: self.planning(w), from, divs });
         }
     }
 
-    /// Does the operation own its armies now? Never in Release or Done.
+    /// Does the operation own its armies now? Never before it is due, never in Release or Done,
+    /// never while it waits in Prepare for an execute condition that does not hold.
     pub fn owns(&self) -> bool {
+        self.due && self.live() && !self.waits_to_execute()
+    }
+
+    /// AN OPERATION WAITING FOR ITS EXECUTE CONDITION OWNS NOTHING (a live campaign: an
+    /// operation became due when its enemy was at war, its execute condition waited for a war
+    /// with another country, and it held two armies stopped in Prepare for 232 days while the
+    /// allocation, focused on its peace borders, funded no attack anywhere): due, in Prepare,
+    /// the plan's own execute condition false, not prepared ahead and no dated declaration on an
+    /// enemy at peace within the planning lead. Its armies stay with the allocation, which holds
+    /// the borders and attacks where the odds allow, until the condition holds. Readiness waits
+    /// (planning, ground, a directive, a sea wave) are the preparation itself and keep them owned.
+    pub fn waits_to_execute(&self) -> bool {
+        self.due && self.phase == Phase::Prepare && self.execute_held && !self.ahead && !self.declaration_soon
+    }
+
+    /// Records the plan's execute condition as read this hour (`raw`: before readiness waits;
+    /// None = undecidable, which never frees the armies). Returns the row on a change of
+    /// ownership (`operation_waiting`: chosen `free` or `own`).
+    ///
+    /// AN EXECUTE CONDITION THAT HELD ONCE STAYS SATISFIED WHILE THE OPERATION'S WAR GOES ON (a
+    /// live campaign: the western operation's condition was the war with the first of its four
+    /// enemies; that enemy capitulated, the condition could never hold again, the operation went
+    /// free in Prepare and the main enemy stood unattacked for 142 days): once read true while
+    /// due, the condition is latched, and a latched operation is never freed while one of its
+    /// enemies is at war with us and not capitulated.
+    pub fn note_execute(&mut self, raw: Option<bool>, hour: GameHour) -> Option<Value> {
+        if raw == Some(true) && self.due && !self.execute_latched {
+            self.latch(hour, format!("its execute condition {} holds", self.go));
+        }
+        self.execute_held = self.phase == Phase::Prepare && raw == Some(false) && !(self.execute_latched && self.enemy_fighting);
+        let now = self.waits_to_execute();
+        if self.waiting_noted == now || !self.due {
+            return None;
+        }
+        self.waiting_noted = now;
+        let (chosen, reason) = if now {
+            ("free", format!("its execute condition {} does not hold: it owns and stops nothing, its armies hold and attack with the allocation until it holds", self.go))
+        } else {
+            ("own", format!("its execute condition {} holds, or a declaration on its enemy is within the planning lead: it owns its armies and prepares", self.go))
+        };
+        self.log.push((hour, format!("{chosen}: {reason}")));
+        Some(json!({"kind": "operation_waiting", "operation": self.id, "hour": hour, "chosen": chosen, "value": self.armies(),
+            "enemies": self.enemies, "reason": reason}))
+    }
+
+    /// Latches the execute condition (once), with its row.
+    fn latch(&mut self, hour: GameHour, why: String) {
+        self.execute_latched = true;
+        let reason = format!("{why}: from now it stays satisfied while one of its enemies ({}) fights", self.enemies.join(","));
+        self.log.push((hour, format!("execute latched: {reason}")));
+        self.records.push(json!({"kind": "operation_execute_latched", "operation": self.id, "hour": hour, "chosen": "latched",
+            "value": self.go, "enemies": self.enemies, "reason": reason}));
+    }
+
+    /// The enemies of this operation its execute condition waits a war with (`at_war_with:<TAG>`
+    /// atoms anywhere in it): the operation's own success (their capitulation) ends that war.
+    pub fn execute_wars_own_enemies(&self) -> Vec<String> {
+        let mut atoms = Vec::new();
+        war_atoms(&self.go, &mut atoms);
+        atoms.retain(|t| self.enemies.contains(t));
+        atoms
+    }
+
+    /// Not ended (Release or Done): a plan row not yet due is live, and covers its enemies.
+    pub fn live(&self) -> bool {
         !matches!(self.phase, Phase::Release | Phase::Done)
     }
 
@@ -450,9 +561,203 @@ fn province_of(w: &World, s: StateId) -> Option<u32> {
     w.state_provs.get(&s).and_then(|v| v.first().copied())
 }
 
+/// The attack odds an operation's start is judged on (the best war segment on its axes, against
+/// the enemy it is expected to meet: what the allocation's attack line reads), now and projected
+/// to the latest date of its prepare wait: each segment's planning grown by the daily gain for
+/// `days_left`, never past the cap, through the odds model's own planning term.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrepareOdds {
+    pub now: f64,
+    pub planning: f64,
+    pub latest: f64,
+    pub planning_latest: f64,
+    pub segment: Option<String>,
+}
+
+/// THE DECLARATION'S OPERATION READ (a live campaign declared on three countries with their
+/// operation released at odds 0.00 and planning 0.00 in the war's hour): how ready the live land
+/// operations on `tag` are, for the executor's declaration check. `ready` when one has left
+/// Prepare (it attacks), or its odds at the current planning clear `line` (the plan's attack
+/// confidence). Null when no live land operation covers `tag`.
+pub fn readiness(ops: &[Operation], m: &FrontModel, tag: &str, line: f64) -> Value {
+    let rows: Vec<Value> = ops
+        .iter()
+        .filter(|o| o.kind == Kind::Land && o.live() && o.enemies.iter().any(|e| e == tag))
+        .map(|o| {
+            let segs: Vec<usize> = o
+                .axes
+                .iter()
+                .flat_map(|a| a.from_states.iter())
+                .flat_map(|s| m.by_state.get(s).into_iter().flatten().copied())
+                .filter(|i| m.segments[*i].tag == tag)
+                .collect();
+            let odds = prepare_odds(&segs, m, &o.params, 0.0);
+            let attacking = o.due && o.phase != Phase::Prepare;
+            let clears = odds.as_ref().is_some_and(|x| x.now >= line);
+            json!({"op": o.id, "phase": format!("{:?}", o.phase), "due": o.due, "ahead": o.ahead,
+                "odds_now": odds.as_ref().map(|x| x.now), "planning": odds.as_ref().map(|x| x.planning),
+                "line": line, "ready": attacking || clears})
+        })
+        .collect();
+    if rows.is_empty() {
+        return Value::Null;
+    }
+    let ready = rows.iter().any(|r| r["ready"] == json!(true));
+    json!({"ready": ready, "ops": rows})
+}
+
+/// The whole planning lead in game days: from no planning to the cap at the daily gain (past it
+/// waiting raises nothing); one day when planning gains nothing.
+pub fn lead_days(cap: f64, gain: f64) -> i64 {
+    if gain > 0.0 && cap > 0.0 {
+        (cap / gain - 1e-9).ceil().max(1.0) as i64
+    } else {
+        1
+    }
+}
+
+/// The odds of Prepare's start rule on `axis_segs`: the best segment now, and the best one with
+/// its planning grown for `days_left` days (None: no segment on its axes).
+pub fn prepare_odds(
+    axis_segs: &[usize],
+    m: &FrontModel,
+    p: &OpParams,
+    days_left: f64,
+) -> Option<PrepareOdds> {
+    let mut best: Option<PrepareOdds> = None;
+    for s in axis_segs.iter().map(|i| &m.segments[*i]) {
+        let to = (s.planning + p.planning_gain.max(0.0) * days_left)
+            .min(p.planning_cap)
+            .max(s.planning);
+        let latest = super::odds::at_planning(&s.attack_mean, s.planning, to, &p.rules).p;
+        let now = s.attack_mean.p;
+        match best.as_mut() {
+            Some(b) => {
+                if now > b.now {
+                    b.now = now;
+                    b.planning = s.planning;
+                    b.segment = Some(s.key.clone());
+                }
+                if latest > b.latest {
+                    b.latest = latest;
+                    b.planning_latest = to;
+                }
+            }
+            None => {
+                best = Some(PrepareOdds {
+                    now,
+                    planning: s.planning,
+                    latest,
+                    planning_latest: to,
+                    segment: Some(s.key.clone()),
+                })
+            }
+        }
+    }
+    best
+}
+
+/// Collects the tags of the `at_war_with:<TAG>` atoms anywhere in a plan condition.
+fn war_atoms(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(a) => {
+            if let Some(t) = a.trim().strip_prefix("at_war_with:") {
+                out.push(t.trim().to_string());
+            }
+        }
+        Value::Array(xs) => xs.iter().for_each(|x| war_atoms(x, out)),
+        Value::Object(m) => m.values().for_each(|x| war_atoms(x, out)),
+        _ => {}
+    }
+}
+
+/// A condition that waited for the war with an enemy of the operation that has capitulated held
+/// (that war was fought and won), also when this session never read it true: latched while a
+/// due operation's other enemies fight.
+fn latch_spent(op: &mut Operation, w: &World, hour: GameHour) {
+    if op.due && op.live() && op.enemy_fighting && !op.execute_latched {
+        if let Some(t) = op.execute_wars_own_enemies().into_iter().find(|t| w.capitulated.contains(t)) {
+            op.latch(hour, format!("its execute condition {} waited for the war with {t}, which has capitulated", op.go));
+        }
+    }
+}
+
+/// Makes a plan operation due (it may own armies from this hour): its `prepare_from` does not
+/// fail (`from`: the condition as evaluated, None when undecidable here) and one of its enemies is
+/// at war with us and not capitulated, or has a dated declaration due for preparation (`soon`),
+/// or (its own `prepare_from` set and holding) is the target of a declaration the plan makes at
+/// any date (`planned`): AN OPERATION WHOSE PREPARE_FROM HOLDS PREPARES FROM THEN (campaign game
+/// 6: the West operations' prepare_from held from Poland's capitulation, 125 days before the
+/// declaration, but they woke only inside the declaration's lead; no army group had a plan in
+/// those 125 days and the operation was released at odds 0.00, planning 0.00 in the war's hour).
+/// Returns the row saying so, once.
+pub fn wake(op: &mut Operation, w: &World, from: Option<bool>, soon: &[String], planned: &[String], hour: GameHour) -> Option<Value> {
+    op.declaration_soon = op.enemies.iter().any(|e| soon.contains(e) && !w.enemies.contains(e) && !w.capitulated.contains(e));
+    op.enemy_fighting = op.enemies.iter().any(|e| w.enemies.contains(e) && !w.capitulated.contains(e));
+    latch_spent(op, w, hour);
+    if op.due || !op.live() || from == Some(false) {
+        return None;
+    }
+    let why = op.enemies.iter().find_map(|e| {
+        if w.enemies.contains(e) && !w.capitulated.contains(e) {
+            Some(format!("at war with {e}"))
+        } else if soon.contains(e) && !w.capitulated.contains(e) {
+            // (a declaration dated before a capitulation stays past in the plan: a live campaign
+            // woke the ended operation on it every 30 days for the rest of the game)
+            Some(format!("the declaration on {e} is due for preparation"))
+        } else if !op.prepare_from.is_null() && from == Some(true) && planned.contains(e) && !w.capitulated.contains(e) {
+            Some(format!("the plan declares on {e}: it prepares from its prepare_from, not from the declaration's lead"))
+        } else {
+            None
+        }
+    })?;
+    op.due = true;
+    op.phase_since = hour;
+    latch_spent(op, w, hour);
+    // A WAR DUE FOR PREPARATION IS PREPARED IN PEACE (a live campaign: the plan's operation woke
+    // 19 days before its declaration, stopped its armies in Prepare and drew nothing, so the war
+    // began at planning 0 and its attack waited for planning on the clock): woken by its dated
+    // declaration and not at war yet, it is prepared ahead like a computed one (its group formed,
+    // fronted and given its offensive before the war; the lane ends `ahead` when the war begins)
+    if !op.enemies.iter().any(|e| w.enemies.contains(e)) && op.kind == Kind::Land {
+        op.ahead = true;
+    }
+    let reason = format!("its prepare_from holds ({}) and {why}: it prepares and owns its armies from now", if from == Some(true) { "true" } else { "not decided here, not failing" });
+    op.log.push((hour, format!("due: {reason}")));
+    Some(json!({"kind": "operation_due", "operation": op.id, "hour": hour, "chosen": "prepare", "value": op.armies(), "reason": reason}))
+}
+
+/// The enemies the allocation focuses on: those of each land operation that owns its armies
+/// (preparing or running, not a side one), and those already at war of one waiting for its
+/// execute condition (it owns nothing: the allocation holds that war's border and attacks where
+/// the odds allow; its enemies at peace are screened as planned wars, never held at their war
+/// need ahead of a war that waits for something else).
+pub fn alloc_focus(ops: &[Operation], w: &World) -> BTreeSet<String> {
+    let land = |o: &&Operation| o.kind == Kind::Land && !o.side;
+    let mut f: BTreeSet<String> = ops.iter().filter(|o| o.owns()).filter(land).flat_map(|o| o.enemies.iter().cloned()).collect();
+    f.extend(ops.iter().filter(|o| o.waits_to_execute()).filter(land).flat_map(|o| o.enemies.iter().filter(|e| w.enemies.contains(*e) && !w.capitulated.contains(*e)).cloned()));
+    f
+}
+
 /// Step one operation. `go` = the plan's execute condition now (None = not yet decidable);
 /// `pockets` = the candidates read for its enemies.
 pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, pockets: &[Pocket], hour: GameHour) {
+    if !op.due {
+        return;
+    }
+    // AN OPERATION ENDS WITH ITS ENEMIES (a live bed: a capitulated enemy stayed in the wars
+    // read's enemies, `at_war_with` held, and its operation restarted three times against
+    // nothing while owning armies): every enemy capitulated, or at peace with us after its attack
+    // (in the lane, capitulation::end_operations ends a capitulated enemy's operation first; this
+    // covers a peace after the attack and any caller that steps without it)
+    let over = |e: &String| w.capitulated.contains(e) || (op.attack_start.is_some() && !w.enemies.contains(e));
+    if op.owns() && !op.enemies.is_empty() && op.enemies.iter().all(over) {
+        let why = format!("every enemy it targets ({:?}) has capitulated or is at peace with us: its armies are free", op.enemies);
+        op.outcome = Some(format!("ended: {why}"));
+        op.records.push(json!({"kind": "operation_ended", "operation": op.id, "hour": hour, "chosen": "done", "value": op.armies(), "reason": why}));
+        op.to(Phase::Done, hour, why);
+        return;
+    }
     let alive = op.armies().iter().any(|a| w.army_index.contains_key(a));
     // AN OPERATION FORMS FROM THE FORCES PRESENT, never ends on a name (a live bed: both planned
     // operations named the armies of another save and ended in the first core hour; others were
@@ -522,9 +827,18 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                 .filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning))
                 .fold(f64::INFINITY, f64::min);
             let planning = if planning.is_finite() { planning } else { 0.0 };
-            let air_ok = match p.air_gate {
-                None => true,
-                Some(g) => axis_segs.iter().all(|i| m.segments[*i].air_share.is_some_and(|s| s >= g)),
+            // A VALUE THAT IS NOT READ IS NO GATE (a campaign game: the plan's air superiority
+            // gate held its operation in Prepare 9 days at odds over the line, the share never
+            // read on any axis, and released it as not viable): the gate applies on the axes
+            // whose air share is read; with none read it is `unread`, not a refusal
+            let read: Vec<f64> = axis_segs.iter().filter_map(|i| m.segments[*i].air_share).collect();
+            let (air_ok, air) = match p.air_gate {
+                None => (true, json!(true)),
+                Some(_) if read.is_empty() => (true, json!("unread")),
+                Some(g) => {
+                    let ok = read.iter().all(|s| *s >= g);
+                    (ok, json!(ok))
+                }
             };
             match go {
                 // a land operation's own front odds; a sea operation's gates are folded into `go`
@@ -539,14 +853,77 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                     }
                 }
                 Some(true) => {
+                    // START ON THE ODDS, NOT THE CLOCK (a live campaign idled 14 days in Prepare at
+                    // planning 0.01 and attacked on the clock): it starts as soon as the odds at the
+                    // current planning clear the attack line and its structure has settled; it
+                    // waits only while waiting would carry the odds over the line by its latest
+                    // date; odds that stay under the abort line even then release its armies
                     let waited = op.days(hour) >= p.prepare_max_days && !p.decisive;
-                    if (planning >= p.planning_ready && supply >= p.min_supply && air_ok) || waited {
-                        let why = if waited {
-                            format!("prepare wait of {} days over (planning {planning:.2}, supply {supply:.2}, air {air_ok})", p.prepare_max_days)
-                        } else {
-                            format!("ready: planning {planning:.2}, supply {supply:.2}")
+                    let left = (p.prepare_max_days - op.days(hour)).max(0) as f64;
+                    let gates = supply >= p.min_supply && air_ok && p.settled;
+                    let day = hour.div_euclid(DAY);
+                    let wait_row =
+                        |op: &mut Operation, row: Value, why: String| {
+                            if !op.log.iter().any(|(h, l)| {
+                                h.div_euclid(DAY) == day && l.starts_with("prepare wait")
+                            }) {
+                                op.log.push((hour, why));
+                                op.records.push(row);
+                            }
                         };
-                        op.to(Phase::Breakthrough, hour, why);
+                    match prepare_odds(&axis_segs, m, &p, left) {
+                        // no war segment on its axes reads odds: nothing to wait for but its gates
+                        None => {
+                            if gates || waited {
+                                op.to(Phase::Breakthrough, hour, format!("no odds read on its axes: it starts on its gates (planning {planning:.2}, supply {supply:.2}, air {air}, settled {})", p.settled));
+                            }
+                        }
+                        // even at the planning its latest date brings, the odds stay under the line
+                        // its attack would be aborted at: not viable, its armies are released
+                        Some(o) if o.latest < p.abort_odds => {
+                            let cap = if o.planning_latest <= o.planning {
+                                " (its planning no longer rises)"
+                            } else {
+                                ""
+                            };
+                            let why = format!("prepare_not_viable: odds {:.2} now at planning {:.2}, {:.2} at planning {:.2} by the latest date in {left:.0} days{cap}: below the abort line {:.2}",
+                                o.now, o.planning, o.latest, o.planning_latest, p.abort_odds);
+                            op.records.push(json!({"kind": "prepare_not_viable", "operation": op.id, "hour": hour, "chosen": "release",
+                                "odds_now": o.now, "odds_latest": o.latest, "planning": o.planning, "planning_latest": o.planning_latest, "line": p.attack_line,
+                                "abort_line": p.abort_odds, "segment": o.segment, "days_left": left, "reason": why,
+                                "rejected": [{"option": "attack", "why": "odds below the abort line: the attack would be aborted"}, {"option": "wait", "why": "waiting to the latest date does not lift the odds over the abort line"}]}));
+                            op.abort(hour, why);
+                        }
+                        // the odds clear the line now, or waiting would not carry them over it, or the
+                        // latest date came: it starts once its gates hold (the latest date overrides them)
+                        Some(o)
+                            if waited
+                                || (gates
+                                    && (o.now >= p.attack_line || o.latest < p.attack_line)) =>
+                        {
+                            let why = if o.now >= p.attack_line {
+                                format!("odds {:.2} at planning {:.2} clear the attack line {:.2} (supply {supply:.2}, air {air}, settled {})", o.now, o.planning, p.attack_line, p.settled)
+                            } else if waited {
+                                format!("the latest date of its prepare wait ({} days) came: odds {:.2} at planning {:.2} against the attack line {:.2}", p.prepare_max_days, o.now, o.planning, p.attack_line)
+                            } else {
+                                format!("odds {:.2} at planning {:.2}, {:.2} at planning {:.2} by the latest date: waiting does not carry them over the attack line {:.2}", o.now, o.planning, o.latest, o.planning_latest, p.attack_line)
+                            };
+                            op.records.push(json!({"kind": "prepare_ready", "operation": op.id, "hour": hour, "chosen": "start",
+                                "odds_now": o.now, "odds_latest": o.latest, "planning": o.planning, "line": p.attack_line, "segment": o.segment, "days_waited": op.days(hour),
+                                "air": air.clone(), "settled": p.settled, "reason": why,
+                                "rejected": [{"option": "wait", "why": "the odds clear the line, or waiting does not raise them over it: waiting costs the war its tempo"}]}));
+                            op.to(Phase::Breakthrough, hour, why);
+                        }
+                        // the odds would clear the line by the latest date, or they clear it and the
+                        // structure is still forming: it waits (one row a day)
+                        Some(o) => {
+                            let why = format!("prepare wait: odds {:.2} at planning {:.2} against the attack line {:.2}; {:.2} at planning {:.2} within {left:.0} days; supply {supply:.2} (min {:.2}), air {air}, settled {}",
+                                o.now, o.planning, p.attack_line, o.latest, o.planning_latest, p.min_supply, p.settled);
+                            let row = json!({"kind": "prepare_wait", "operation": op.id, "hour": hour, "chosen": "wait",
+                                "odds_now": o.now, "odds_latest": o.latest, "planning": o.planning, "planning_latest": o.planning_latest, "line": p.attack_line,
+                                "segment": o.segment, "days_left": left, "supply": supply, "air": air.clone(), "settled": p.settled, "reason": why.clone()});
+                            wait_row(op, row, why);
+                        }
                     }
                 }
                 Some(false) | None => {
@@ -651,6 +1028,18 @@ pub fn mobile_divisions(w: &World, _book: &super::world::TemplateBook, divs: &[u
     v
 }
 
+/// Whether the group of army `a` has an arrow (an offensive, top or child) whose targets include
+/// a neck state not ours: the group's own attack closes the pocket, so the arm moves nothing aside.
+pub fn group_arrow_over(w: &World, a: &super::world::Army, neck: &[StateId]) -> bool {
+    let Some(g) = a.group.as_deref() else { return false };
+    w.groups
+        .iter()
+        .filter(|x| x.name == g)
+        .flat_map(|x| x.orders.iter())
+        .flat_map(|o| std::iter::once(o).chain(o.children.iter()))
+        .any(|o| o.kind == "offensive" && o.states.iter().any(|s| neck.contains(s) && !w.is_own(*s)))
+}
+
 /// Claims, intents and army wishes of every operation, from this picture (never stored).
 pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
     let mut out = OpsOut::default();
@@ -683,6 +1072,33 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 .flat_map(|s| m.by_state.get(s).into_iter().flatten())
                 .any(|i| m.segments[*i].enemy_states.iter().any(|e| targets.contains(e)))
         };
+        // THE OPERATION'S CLAIM COVERS ITS GROUP PLAN (a campaign game: the claim named the plan's
+        // five armies, the group plan attacked with two more, and the defence took 39 divisions
+        // of those two in two weeks): every division of every army in a group of the operation's
+        // armies whose plan stands, and every division its front order carries, is the operation's
+        // (role `group`; the named armies' roles below stand over it)
+        // (a group whose plan stands: its front order is drawn)
+        let op_groups: BTreeSet<&str> = op
+            .armies()
+            .iter()
+            .filter_map(|n| w.army_index.get(n))
+            .filter_map(|i| w.armies[*i].group.as_deref())
+            .filter(|g| w.groups.iter().any(|x| x.name == *g && x.orders.iter().any(|o| o.kind == "front")))
+            .collect();
+        for a in w.armies.iter().filter(|a| a.group.as_deref().is_some_and(|g| op_groups.contains(g))) {
+            for &i in &a.divs {
+                out.claims.insert(w.divs[i].id.clone(), (op.id.clone(), "group".into()));
+            }
+        }
+        for g in w.groups.iter().filter(|g| op_groups.contains(g.name.as_str())) {
+            for o in g.orders.iter().filter(|o| o.kind == "front") {
+                for d in o.division_ids.iter().chain(o.children.iter().flat_map(|c| c.division_ids.iter())) {
+                    if w.div_index.contains_key(d) {
+                        out.claims.insert(d.clone(), (op.id.clone(), "group".into()));
+                    }
+                }
+            }
+        }
         for army in op.armies() {
             let Some(&ai) = w.army_index.get(&army) else { continue };
             let a = &w.armies[ai];
@@ -702,6 +1118,12 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 out.claims.insert(w.divs[i].id.clone(), (op.id.clone(), role.into()));
             }
             match (op.phase, role) {
+                // THE GROUP'S ARROW CLOSES THE NECK (a live war bed: 186 close moves pulled the arm's
+                // divisions off its group's executing arrow, which already went over the neck): the
+                // arm keeps its role and its claims, and no division of it is moved aside
+                (Phase::Close, "arm") if group_arrow_over(w, a, &neck) => {
+                    out.notes.push(format!("{}: arm {} closes by its group's arrow over the neck {:?}: no side move", op.id, a.name, neck));
+                }
                 (Phase::Close, "arm") if target(a, &neck).is_some() => {
                     // the closing arm: its mobile divisions; with none, its strongest few
                     let (s, prov, adjacent) = target(a, &neck).unwrap_or_default();
@@ -745,6 +1167,10 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 _ => {}
             }
             let want = match (op.phase, role) {
+                // PREPARE NEVER STOPS AN ATTACK ALREADY RUNNING (a live campaign: the plan's
+                // operation, waiting in Prepare, stopped the group's executing armies for two
+                // weeks of war): an army that executes keeps executing while it waits
+                (Phase::Prepare, _) if a.executing => None,
                 (Phase::Prepare, _) => Some((false, format!("{}:prepare", op.id))),
                 (Phase::Reduce, "wall") => Some((false, format!("{}:hold the ring", op.id))),
                 (Phase::Breakthrough | Phase::Exploit | Phase::Close, _) | (Phase::Reduce, _) => {
@@ -769,7 +1195,10 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
 pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
     for row in plan["operations"].as_array().into_iter().flatten() {
         let Some(id) = row["id"].as_str() else { continue };
-        if known.iter().any(|o| o.id == id) {
+        if let Some(o) = known.iter_mut().find(|o| o.id == id) {
+            if !o.due {
+                o.prepare_from = row["prepare_from"].clone();
+            }
             continue;
         }
         let states = |v: &Value| -> Vec<StateId> {
@@ -830,9 +1259,6 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
             op.params.error_band = x;
         }
         let pr = &row["units"];
-        if let Some(x) = pr["planning_ready"].as_f64() {
-            op.params.planning_ready = x;
-        }
         if row["air"]["superiority"].as_bool() == Some(true) {
             op.params.air_gate = Some(pr["air_gate"].as_f64().unwrap_or(0.5));
         }
@@ -841,6 +1267,15 @@ pub fn from_plan(plan: &Value, known: &mut Vec<Operation>, hour: GameHour) {
             op.params.breakthrough_max_days = d;
         }
         op.go = row["execute_on"].clone();
+        op.prepare_from = row["prepare_from"].clone();
+        // PLAN LINT (a warning, the plan stands): an execute condition its own success invalidates
+        let own = op.execute_wars_own_enemies();
+        if !own.is_empty() {
+            op.records.push(json!({"kind": "plan_lint", "operation": op.id, "hour": hour, "key": "operations.execute_on", "chosen": "warn",
+                "value": op.go, "reason": format!("execute_on waits for the war with {}, an enemy of the operation: its capitulation ends that war, so the condition cannot hold again while the operation's other enemies fight; the executor latches it once it held", own.join(","))}));
+        }
+        // owns nothing until it is due (`wake`): a row for a later war never holds armies now
+        op.due = false;
         op.source = format!("plan operations[{id}]");
         known.push(op);
     }
@@ -1031,6 +1466,24 @@ pub fn march_to_border(w: &World, m: &FrontModel, tag: &str) -> (GameHour, Optio
     (0, None)
 }
 
+/// The plan's next dated war on land: the target of the earliest dated `declare` row that we are not
+/// at war with, that has not capitulated and that we border. Before any operation exists, the
+/// command structure sides by it (a war bed: the first armies and the first group formed by state, one
+/// army holding 14 French-border and 9 Polish-border divisions, both in one group, and what still
+/// stood on France on the declaration day was chance: 8, 5, 9 and 0 in four beds).
+pub fn next_dated_war(plan: &Value, w: &World, m: &FrontModel) -> Option<String> {
+    let mut rows: Vec<(GameHour, String)> = plan["diplomacy"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["action"].as_str() == Some("declare"))
+        .filter_map(|r| Some((crate::plan_predicate::date_hour(r["expect"].as_str()?)?, r["target"].as_str()?.to_string())))
+        .filter(|(_, t)| !w.enemies.contains(t) && !w.capitulated.contains(t) && m.segments.iter().any(|s| &s.tag == t))
+        .collect();
+    rows.sort();
+    rows.into_iter().next().map(|(_, t)| t)
+}
+
 /// The plan's dated declarations due for preparation at `hour`: targets of `declare` rows whose
 /// expected date is at most `lead` hours away (or past), in date order; rows without a date are
 /// not prepared ahead (their war is fought when it comes).
@@ -1059,13 +1512,14 @@ pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameH
     if known.iter().any(|o| o.owns() && o.kind == Kind::Land) {
         return None;
     }
-    let tag = due.iter().find(|t| !w.enemies.contains(*t) && m.segments.iter().any(|s| &s.tag == *t && !s.own.is_empty()))?;
+    // a live plan operation (due or not) covers its enemy: the plan prepares that war itself
+    let covered = |t: &str| known.iter().any(|o| o.live() && o.enemies.iter().any(|e| e == t));
+    let tag = due.iter().find(|t| !covered(t) && !w.enemies.contains(*t) && m.segments.iter().any(|s| &s.tag == *t && !s.own.is_empty()))?;
     let axes = axes_facing(w, m, tag, &BTreeSet::new(), true);
     if axes.is_empty() {
         return None;
     }
     let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
-    op.params.prepare_max_days = 1;
     op.ahead = true;
     // its execute condition: the war (the prepare clock stands at zero until then)
     op.go = json!(format!("at_war_with:{tag}"));
@@ -1081,6 +1535,12 @@ pub fn propose_ahead(w: &World, m: &FrontModel, known: &[Operation], hour: GameH
 /// held by the armies on its border. The plan is a prior: the row says when the choice departs
 /// from it and why (the declared enemy has no border we stand on).
 pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String], displace_ratio: f64) -> Option<Operation> {
+    propose_with(w, m, known, hour, declared, displace_ratio, &mut Vec::new())
+}
+
+/// [`propose_for`], with the held-war guard's rows (`war_held`: chosen `held` or `back`, the
+/// named causes as read) in `rows`.
+pub fn propose_with(w: &World, m: &FrontModel, known: &[Operation], hour: GameHour, declared: &[String], displace_ratio: f64, rows: &mut Vec<Value>) -> Option<Operation> {
     // ONE OFFENSIVE WAR AT A TIME: while a land operation runs, every other war's border is held
     // (a front, no offensive) by the armies standing on it (live beds: a computed operation
     // against France started one hour after Poland's and drew offensives at Alsace-Lorraine with
@@ -1090,9 +1550,9 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
     // only a war aborted before, its cause changed, at `displace_ratio` times the running war's
     // border gain or more
     let running = known.iter().find(|o| o.owns() && o.kind == Kind::Land);
-    let covered: BTreeSet<&str> = known.iter().filter(|o| o.owns()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
+    let covered: BTreeSet<&str> = known.iter().filter(|o| o.live()).flat_map(|o| o.enemies.iter().map(String::as_str)).collect();
     let mut all_gain: BTreeMap<&str, f64> = BTreeMap::new();
-    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !s.own.is_empty()) {
+    for s in m.segments.iter().filter(|s| s.relation == Relation::War && !s.own.is_empty() && !w.capitulated.contains(&s.tag)) {
         *all_gain.entry(s.tag.as_str()).or_default() += s.value * s.attack.p;
     }
     let mut gain: BTreeMap<&str, f64> = all_gain.iter().filter(|(t, _)| !covered.contains(**t)).map(|(t, g)| (*t, *g)).collect();
@@ -1110,13 +1570,47 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
         };
         let axes = axes_against(w, m, tag, &taken0);
         let planning = axes.iter().flat_map(|a| a.armies.iter()).filter_map(|a| w.army_index.get(a).map(|i| w.armies[*i].planning)).fold(f64::INFINITY, f64::min);
-        let planned = planning.is_finite() && planning >= last.params.planning_ready && planning > cause.planning;
+        // planned: its planning rose since the abort and the odds at that planning now clear the
+        // line its attack was aborted at (the cause of the abort changed)
+        let segs: Vec<usize> = (0..m.segments.len())
+            .filter(|i| {
+                m.segments[*i].relation == Relation::War
+                    && m.segments[*i].tag == tag
+                    && !m.segments[*i].own.is_empty()
+            })
+            .collect();
+        let odds_now = prepare_odds(&segs, m, &last.params, 0.0).map_or(0.0, |o| o.now);
+        // A WAR RELEASED IS HELD UNTIL A NAMED CAUSE CHANGES (a late-war bed: France released as
+        // not viable at odds 0.01 was proposed again 69 hours later and after the next
+        // declaration, odds 0.01 and 0.03, and released again each time; nothing said why it was
+        // let back): a broken enemy line lets it back; otherwise its odds must clear the abort
+        // line again AND a named cause must have changed (planning risen, a new axis, more force
+        // on its border); every pass of this guard writes a row
+        let planning_now = if planning.is_finite() { planning } else { 0.0 };
+        let risen = planning.is_finite() && planning > cause.planning;
         let other_axis = axes.iter().flat_map(|a| a.from_states.iter()).any(|s| !cause.from.contains(s));
+        let force: usize = segs.iter().map(|i| m.segments[*i].own.len()).sum();
+        let more_force = force > cause.divs;
         let broken = m.segments.iter().filter(|g| g.relation == Relation::War && g.tag == tag)
             .any(|g| g.enemy_states.iter().any(|s| w.states.get(s).and_then(|x| x.enemy_divs) == Some(0.0)));
-        if !(planned || other_axis || broken) {
-            held.push(format!("{tag}: aborted at hour {} ({}); planning {:.2} of {:.2} ready, same axes, no broken line", cause.hour,
-                last.outcome.clone().unwrap_or_default(), if planning.is_finite() { planning } else { 0.0 }, last.params.planning_ready));
+        let clears = odds_now >= last.params.abort_odds;
+        let back = broken || (clears && (risen || other_axis || more_force));
+        let mut named: Vec<&str> = Vec::new();
+        for (on, what) in [(broken, "enemy line broken"), (risen, "planning risen"), (other_axis, "a new axis"), (more_force, "more force on its border")] {
+            if on {
+                named.push(what);
+            }
+        }
+        let why = format!("{tag}: released at hour {} ({}); planning {planning_now:.2} (at the release {:.2}), odds {odds_now:.2} against the abort line {:.2}, force {force} (at the release {}); changed: {}",
+            cause.hour, last.outcome.clone().unwrap_or_default(), cause.planning, last.params.abort_odds, cause.divs,
+            if named.is_empty() { "nothing".to_string() } else { named.join(", ") });
+        rows.push(json!({"kind": "war_held", "operation": format!("computed:{tag}"), "tag": tag, "hour": hour,
+            "chosen": if back { "back" } else { "held" }, "value": odds_now,
+            "cause": {"planning": planning_now, "planning_at_release": cause.planning, "odds_now": odds_now, "abort_line": last.params.abort_odds,
+                "new_axis": other_axis, "broken": broken, "force": force, "force_at_release": cause.divs},
+            "reason": if back { format!("let back: {why}") } else { format!("held: {why}; its odds must clear the abort line with a changed cause, or its line break") }}));
+        if !back {
+            held.push(why);
             gain.remove(tag);
         }
     }
@@ -1146,14 +1640,28 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
         }
     }
     let at_war_declared: Vec<&String> = declared.iter().filter(|t| gain.contains_key(t.as_str()) && m.segments.iter().any(|s| s.relation == Relation::War && &s.tag == *t) && !covered.contains(t.as_str())).collect();
-    let planned = at_war_declared.iter().find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
+    // A DECLARED WAR LEADS ONLY WHILE IT CAN BE FOUGHT (a late-war bed: Denmark, at war and
+    // holding an own state, was never proposed while a hopeless attack on France kept the slot):
+    // a declared war at war whose odds at the current planning stay under the abort line yields
+    // the slot to the best other war by gain; the declared order then only breaks ties
+    let odds_of = |t: &str| {
+        let segs: Vec<usize> = (0..m.segments.len()).filter(|i| m.segments[*i].relation == Relation::War && m.segments[*i].tag == t && !m.segments[*i].own.is_empty()).collect();
+        let p = known.iter().find(|o| o.enemies.iter().any(|e| e == t)).map_or_else(OpParams::default, |o| o.params.clone());
+        (prepare_odds(&segs, m, &p, 0.0).map_or(0.0, |o| o.now), p.abort_odds)
+    };
+    let planned = at_war_declared.iter().filter(|t| { let (o, line) = odds_of(t); o >= line }).find_map(|t| gain.get_key_value(t.as_str()).map(|(k, v)| (*k, *v)));
     let departs: Option<String> = match (at_war_declared.first(), planned) {
+        (Some(t), None) if gain.contains_key(t.as_str()) => {
+            let (o, line) = odds_of(t);
+            Some(format!("the plan's declared war on {t} is not viable (odds {o:.2} under the abort line {line:.2}): the best war by gain leads"))
+        }
         (Some(t), None) => Some(format!("the plan declares war on {t}, but no division of ours stands on a border with it")),
         _ => None,
     };
+    let rank = |t: &str| declared.iter().position(|d| d == t).unwrap_or(usize::MAX);
     let (tag, g) = match planned {
         Some(x) => x,
-        None => gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?,
+        None => gain.into_iter().max_by(|a, b| a.1.total_cmp(&b.1).then(rank(b.0).cmp(&rank(a.0))))?,
     };
     let taken: BTreeSet<String> = known.iter().filter(|o| o.owns()).flat_map(|o| o.armies()).collect();
     let axes = axes_against(w, m, tag, &taken);
@@ -1161,7 +1669,6 @@ pub fn propose_for(w: &World, m: &FrontModel, known: &[Operation], hour: GameHou
         return None;
     }
     let mut op = Operation::new(&format!("computed:{tag}"), vec![tag.to_string()], axes, hour);
-    op.params.prepare_max_days = 1;
     op.source = match (planned.is_some(), departs) {
         (true, _) => format!("the plan's declared war on {tag}: border gain {g:.2}; every other enemy is held on its border"),
         (false, Some(why)) => format!("computed: the war with {tag} exists; border gain {g:.2}; departs from the plan: {why}"),
@@ -1251,7 +1758,7 @@ mod tests {
             }],
             0,
         );
-        o.params.planning_ready = 0.0;
+        o.params.attack_line = 0.0;
         o
     }
 
@@ -1285,9 +1792,15 @@ mod tests {
     fn h1_an_operation_aborted_on_bad_odds_ends_within_the_abort_window() {
         let w = synth::line(2, 24, 40.0);
         let m = model(&w);
+        // in Prepare, odds that stay under the abort line even at the latest planning release it
+        // at once: no attack is started to be aborted
         let mut op = op_on(&w);
         step(&mut op, &w, &m, Some(true), &[], 0);
-        assert_eq!(op.phase, Phase::Breakthrough);
+        assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
+        assert!(op.records.iter().any(|r| r["kind"] == "prepare_not_viable"));
+        // an attack already started ends within the abort window
+        let mut op = op_on(&w);
+        op.to(Phase::Breakthrough, 0, "started".into());
         let mut h = 1;
         while op.phase != Phase::Done && h < 200 {
             step(&mut op, &w, &m, Some(true), &[], h);
@@ -1319,6 +1832,45 @@ mod tests {
     /// and sat in Close for 20 days with no move, its armies in a group whose plan stood (every
     /// close move was held). Now the divisions the operation claims for the neck move, and the
     /// group-plan guard passes exactly them; with no mobile division the arm's strongest go.
+    /// Cut from a live war bed (186 close moves pulled an arm's divisions off its group's executing
+    /// arrow): when the arm's group has an arrow over the neck, the arm keeps its role and claims
+    /// and no division of it gets a close move; without the arrow the close moves stand.
+    #[test]
+    fn an_arm_whose_group_arrow_covers_the_neck_moves_nothing_aside() {
+        use crate::exec_units::world::PlanOrder;
+        let mut w = synth::line(3, 72, 2.0);
+        w.provs.get_mut(&11).unwrap().neighbours.push((10020, 0.0));
+        w.provs.get_mut(&10020).unwrap().neighbours.push((11, 0.0));
+        let m = model(&w);
+        let mut op = op_on(&w);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        w.states.get_mut(&1001).unwrap().enemy_divs = Some(0.0);
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), &[], 24);
+        let pk = Pocket { key: "1003-1002".into(), states: vec![1003], neck: vec![1002], arms: vec![(1, 1002)], value: 133.4, effort: 4.6 };
+        step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
+        assert_eq!(op.phase, Phase::Close);
+        let closes = |w: &World| {
+            let out = outputs(std::slice::from_ref(&op), w, &model(w));
+            let n = out.intents.values().filter(|(i, _)| matches!(i, Intent::Close { .. })).count();
+            let arms = out.claims.values().filter(|(_, r)| r.as_str() == "arm").count();
+            (n, arms, out.notes)
+        };
+        let (n, arms, notes) = closes(&w);
+        assert!(n > 0 && arms > 0, "{notes:?}");
+        // every army in the group whose arrow goes over the neck
+        let g = w.groups[0].name.clone();
+        for a in w.armies.iter_mut() {
+            a.group = Some(g.clone());
+        }
+        w.groups[0].armies = w.armies.iter().map(|a| a.name.clone()).collect();
+        w.groups[0].orders.push(PlanOrder { kind: "front".into(), children: vec![PlanOrder { kind: "offensive".into(), states: vec![1002, 1003], ..Default::default() }], ..Default::default() });
+        let (n, arms, notes) = closes(&w);
+        assert_eq!(n, 0, "no close move off the group's arrow: {notes:?}");
+        assert!(arms > 0, "the arm keeps its role");
+        assert!(notes.iter().any(|x| x.contains("group's arrow over the neck")), "{notes:?}");
+    }
+
     #[test]
     fn a_close_inside_a_planned_group_emits_moves_the_guard_passes() {
         use crate::exec_units::alloc::{allocate, AllocParams, Hops};
@@ -1477,6 +2029,654 @@ mod tests {
         assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
     }
 
+    /// Every war segment read at `planning` with the force ratio `ratio0` at no planning (the odds
+    /// model's planning term raises it as planning builds): what the front read shows that hour.
+    fn read_at(m: &mut FrontModel, ratio0: f64, planning: f64) {
+        let r = GroundRules::vanilla();
+        for s in m
+            .segments
+            .iter_mut()
+            .filter(|s| s.relation == Relation::War)
+        {
+            let base = crate::exec_units::odds::Odds {
+                p: crate::exec_units::odds::p_of_ratio(ratio0, r.sharpness),
+                ratio: ratio0,
+                route: "closed_form",
+            };
+            s.planning = planning;
+            s.attack_mean = crate::exec_units::odds::at_planning(&base, 0.0, planning, &r);
+        }
+    }
+
+    fn kinds(op: &Operation, kind: &str) -> Vec<Value> {
+        op.records
+            .iter()
+            .filter(|r| r["kind"] == kind)
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn a_strong_attacker_starts_on_day_zero_at_planning_zero() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        read_at(&mut m, 4.0, 0.0);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+        let ready = kinds(&op, "prepare_ready");
+        assert_eq!(ready.len(), 1, "{:?}", op.records);
+        assert!(
+            ready[0]["odds_now"].as_f64().unwrap() >= op.params.attack_line
+                && ready[0]["planning"] == 0.0,
+            "{}",
+            ready[0]
+        );
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
+        assert!(
+            !out.armies_want.is_empty() && out.armies_want.values().all(|(go, _)| *go),
+            "its armies execute: {:?}",
+            out.armies_want
+        );
+    }
+
+    /// AN AIR SHARE NOT READ IS NO GATE (campaign game 4 on head f15fbe2c: the plan's operation
+    /// with air superiority sat in Prepare 9 days at odds over the line, the air share never read,
+    /// and was released not viable): with the gate set and no share read on its axes it starts on
+    /// its odds, the row saying air unread; a share read under the gate still holds it.
+    #[test]
+    fn a_plan_operation_with_an_air_gate_and_no_air_read_starts_on_its_odds() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        read_at(&mut m, 4.0, 0.0);
+        for s in m.segments.iter_mut() {
+            s.air_share = None;
+        }
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        op.params.air_gate = Some(0.5);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+        let ready = kinds(&op, "prepare_ready");
+        assert_eq!(ready.len(), 1, "{:?}", op.records);
+        assert_eq!(ready[0]["air"], json!("unread"), "{}", ready[0]);
+        // the share read and short of the gate: it waits, the row says air false
+        let mut m2 = model(&w);
+        read_at(&mut m2, 4.0, 0.0);
+        for s in m2.segments.iter_mut() {
+            s.air_share = Some(0.2);
+        }
+        let mut op2 = propose(&w, &m2, &[], 0).unwrap();
+        op2.params.air_gate = Some(0.5);
+        step(&mut op2, &w, &m2, Some(true), &[], 0);
+        assert_eq!(op2.phase, Phase::Prepare, "{:?}", op2.log);
+        assert!(kinds(&op2, "prepare_wait").iter().all(|r| r["air"] == json!(false)), "{:?}", op2.records);
+    }
+
+    #[test]
+    fn an_even_fight_waits_for_planning_and_starts_the_day_its_odds_clear_the_line() {
+        let mut w = synth::line(3, 72, 2.0);
+        for a in w.armies.iter_mut() {
+            a.executing = false;
+        }
+        let mut m = model(&w);
+        let r = GroundRules::vanilla();
+        read_at(&mut m, 1.0, 0.0);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        let line = op.params.attack_line;
+        let gain = op.params.planning_gain;
+        // the first day whose planning lifts the even fight over the line, by the odds model itself
+        let clears = (0..30)
+            .find(|d| {
+                crate::exec_units::odds::at_planning(
+                    &crate::exec_units::odds::Odds {
+                        p: 0.5,
+                        ratio: 1.0,
+                        route: "closed_form",
+                    },
+                    0.0,
+                    gain * *d as f64,
+                    &r,
+                )
+                .p >= line
+            })
+            .unwrap();
+        assert!(
+            clears > 0 && (clears as i64) < op.params.prepare_max_days,
+            "the fixture is an even fight planning can win: day {clears}"
+        );
+        for d in 0..clears {
+            read_at(&mut m, 1.0, gain * d as f64);
+            step(&mut op, &w, &m, Some(true), &[], d as i64 * DAY);
+            assert_eq!(op.phase, Phase::Prepare, "day {d}: {:?}", op.log);
+            let out = outputs(std::slice::from_ref(&op), &w, &m);
+            assert!(
+                !out.armies_want.is_empty()
+                    && out
+                        .armies_want
+                        .values()
+                        .all(|(go, why)| !*go && why.ends_with(":prepare")),
+                "day {d}: {:?}",
+                out.armies_want
+            );
+        }
+        let waits = kinds(&op, "prepare_wait");
+        assert_eq!(
+            waits.len(),
+            clears,
+            "one wait row a day, each naming both odds: {waits:?}"
+        );
+        assert!(waits.iter().all(|x| x["odds_now"].as_f64().unwrap() < line
+            && x["odds_latest"].as_f64().unwrap() >= line));
+        read_at(&mut m, 1.0, gain * clears as f64);
+        step(&mut op, &w, &m, Some(true), &[], clears as i64 * DAY);
+        assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+        assert_eq!(kinds(&op, "prepare_ready").len(), 1);
+        assert!(kinds(&op, "prepare_not_viable").is_empty());
+    }
+
+    #[test]
+    fn hopeless_odds_release_the_operation_not_viable_with_no_hold() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        read_at(&mut m, 0.1, 0.0);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert!(
+            !op.owns()
+                && op
+                    .outcome
+                    .as_deref()
+                    .is_some_and(|o| o.starts_with("aborted")),
+            "{:?}",
+            op.log
+        );
+        let nv = kinds(&op, "prepare_not_viable");
+        assert_eq!(nv.len(), 1, "{:?}", op.records);
+        let (now, latest) = (
+            nv[0]["odds_now"].as_f64().unwrap(),
+            nv[0]["odds_latest"].as_f64().unwrap(),
+        );
+        assert!(
+            now < latest && latest < op.params.abort_odds,
+            "both odds named, both below the abort line: {}",
+            nv[0]
+        );
+        assert!(
+            kinds(&op, "prepare_ready").is_empty() && op.attack_start.is_none(),
+            "no attack at bad odds"
+        );
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
+        assert!(
+            out.armies_want.is_empty(),
+            "no army held for the clock: {:?}",
+            out.armies_want
+        );
+        // its war is held until its planning rises and the odds clear the abort line
+        assert!(op.at_abort.is_some());
+        assert!(
+            propose(&w, &m, std::slice::from_ref(&op), DAY).is_none(),
+            "not proposed again at the same odds"
+        );
+    }
+
+    #[test]
+    fn a_pre_war_operation_builds_planning_before_the_war_and_starts_at_the_war_hour() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        op.ahead = true;
+        let war = 15 * DAY;
+        // at peace (the execute condition is the war): the clock stands at zero, nothing is decided
+        for d in 0..15 {
+            read_at(&mut m, 1.0, op.params.planning_gain * d as f64);
+            step(&mut op, &w, &m, Some(false), &[], d * DAY);
+            assert_eq!((op.phase, op.phase_since), (Phase::Prepare, d * DAY));
+        }
+        assert!(
+            kinds(&op, "prepare_wait").is_empty() && kinds(&op, "prepare_not_viable").is_empty()
+        );
+        // the war hour: the planning built since the armies were assigned clears the line at once
+        read_at(&mut m, 1.0, op.params.planning_cap);
+        step(&mut op, &w, &m, Some(false), &[], war - 1);
+        step(&mut op, &w, &m, Some(true), &[], war);
+        assert_eq!(
+            (op.phase, op.attack_start),
+            (Phase::Breakthrough, Some(war)),
+            "{:?}",
+            op.log
+        );
+        let ready = kinds(&op, "prepare_ready");
+        assert_eq!(ready[0]["days_waited"], 0, "{}", ready[0]);
+        assert!(ready[0]["planning"].as_f64().unwrap() >= op.params.planning_cap - 1e-9);
+    }
+
+    /// Odds over the abort line that no wait to the latest date carries over the attack line: waiting buys nothing,
+    /// so it starts now (the Breakthrough's own abort rule judges the attack), never on a clock.
+    #[test]
+    fn odds_that_waiting_cannot_lift_over_the_line_start_at_once() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        let r = GroundRules::vanilla();
+        // a force ratio whose odds at the planning cap stay between the abort and attack lines
+        let p = |ratio: f64, planning: f64| {
+            crate::exec_units::odds::at_planning(
+                &crate::exec_units::odds::Odds {
+                    p: crate::exec_units::odds::p_of_ratio(ratio, r.sharpness),
+                    ratio,
+                    route: "closed_form",
+                },
+                0.0,
+                planning,
+                &r,
+            )
+            .p
+        };
+        // a short latest date (the plan's units.prepare_max_days): little planning left to gain
+        op.params.prepare_max_days = 1;
+            let reach = op.params.planning_gain * op.params.prepare_max_days as f64;
+        let ratio = (1..400)
+            .map(|i| i as f64 / 100.0)
+            .find(|x| p(*x, 0.0) >= op.params.abort_odds && p(*x, reach) < op.params.attack_line)
+            .expect("such a ratio exists");
+        read_at(&mut m, ratio, 0.0);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Breakthrough, "{:?}", op.log);
+        let ready = kinds(&op, "prepare_ready");
+        assert_eq!(ready.len(), 1);
+        assert!(
+            ready[0]["odds_latest"].as_f64().unwrap() < op.params.attack_line
+                && kinds(&op, "prepare_wait").is_empty(),
+            "{}",
+            ready[0]
+        );
+    }
+
+    /// An army past Prepare is busy for the structure pass, so an operation whose odds clear the
+    /// line waits while its structure is still forming; the latest date overrides that gate.
+    #[test]
+    fn clear_odds_wait_for_the_structure_to_settle_up_to_the_latest_date() {
+        let w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        read_at(&mut m, 4.0, 0.0);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        op.params.settled = false;
+        let last = op.params.prepare_max_days;
+        for d in 0..last {
+            step(&mut op, &w, &m, Some(true), &[], d * DAY);
+            assert_eq!(op.phase, Phase::Prepare, "day {d}: {:?}", op.log);
+        }
+        let waits = kinds(&op, "prepare_wait");
+        assert_eq!(waits.len() as i64, last, "one wait row a day: {waits:?}");
+        assert!(waits.iter().all(|x| x["settled"] == false));
+        step(&mut op, &w, &m, Some(true), &[], last * DAY);
+        assert_eq!(
+            op.phase,
+            Phase::Breakthrough,
+            "the latest date overrides: {:?}",
+            op.log
+        );
+        // settled the next operation starts at once
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Breakthrough);
+    }
+
+    /// A plan operation woken by its dated declaration in peace is prepared ahead (its group is
+    /// fronted and given its offensive before the war); one woken by a war is not.
+    #[test]
+    fn a_plan_operation_due_for_its_declaration_is_prepared_ahead() {
+        let mut w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        op.due = false;
+        op.ahead = false;
+        w.enemies.clear();
+        let soon = op.enemies.clone();
+        let row = wake(&mut op, &w, Some(true), &soon, &[], 0).expect("due");
+        assert!(
+            row["reason"]
+                .as_str()
+                .unwrap()
+                .contains("due for preparation")
+                && op.ahead,
+            "{row}"
+        );
+        let mut op2 = propose(&w, &m, &[], 0).unwrap();
+        op2.due = false;
+        op2.ahead = false;
+        w.enemies.insert(op2.enemies[0].clone());
+        wake(&mut op2, &w, Some(true), &[], &[], 0).expect("due");
+        assert!(!op2.ahead);
+    }
+
+    #[test]
+    fn prepare_never_stops_an_executing_army() {
+        let mut w = synth::line(3, 72, 2.0);
+        let m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        op.params.settled = false;
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.phase, Phase::Prepare);
+        for a in w.armies.iter_mut() {
+            a.executing = false;
+        }
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
+        assert!(
+            !out.armies_want.is_empty() && out.armies_want.values().all(|(go, _)| !*go),
+            "{:?}",
+            out.armies_want
+        );
+        for a in w.armies.iter_mut() {
+            a.executing = true;
+        }
+        let out = outputs(std::slice::from_ref(&op), &w, &m);
+        assert!(
+            out.armies_want.is_empty(),
+            "an executing army keeps executing: {:?}",
+            out.armies_want
+        );
+    }
+
+    #[test]
+    fn the_latest_date_is_the_whole_planning_lead() {
+        assert_eq!(lead_days(0.3, 0.02), 15);
+        assert_eq!(lead_days(0.3, 0.0), 1);
+        assert_eq!(
+            OpParams::default().prepare_max_days,
+            lead_days(
+                OpParams::default().planning_cap,
+                OpParams::default().planning_gain
+            )
+        );
+    }
+
+    /// The run's plan.cut.json shape: one operation due now, two for later wars.
+    fn campaign_rows() -> Value {
+        json!({"operations": [
+            {"id": "op_now", "enemies": ["E"], "execute_on": "at_war_with:E", "prepare_from": "date >= 1939.7.15",
+             "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}},
+            {"id": "op_later_north", "enemies": ["F"], "execute_on": "at_war_with:F", "prepare_from": {"all": ["capitulated:E", "date >= 1941.3.1"]},
+             "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}},
+            {"id": "op_later_south", "enemies": ["F"], "execute_on": "at_war_with:F", "prepare_from": "capitulated:E",
+             "formations": [{"army": "A2", "role": "line"}], "front": {"own_states": [5]}}
+        ]})
+    }
+
+    /// Wakes and steps every operation for an hour as the lane does; returns this hour's outputs.
+    fn lane_hour(known: &mut [Operation], w: &World, m: &FrontModel, soon: &[String]) -> OpsOut {
+        for op in known.iter_mut() {
+            let from = crate::exec_units::lane::go_of(&op.prepare_from, w, &json!({}), "-");
+            let _ = wake(op, w, from, soon, &[], w.hour);
+            let go = crate::exec_units::lane::go_of(&op.go, w, &json!({}), &op.id.clone());
+            let _ = op.note_execute(go, w.hour);
+            op.params.attack_line = 0.0;
+            step(op, w, m, go, &[], w.hour);
+        }
+        outputs(known, w, m)
+    }
+
+    #[test]
+    fn operations_for_later_wars_own_nothing_until_due_and_end_with_their_enemy() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        assert_eq!(known.len(), 3);
+        // the synthetic line never breaks: the due operation's breakthrough clock is not under test
+        known[0].params.breakthrough_max_days = 1000;
+        let of =|out: &OpsOut, id: &str| -> usize {
+            out.claims.values().filter(|(o, _)| o == id).count() + out.armies_want.values().filter(|(_, why)| why.starts_with(&format!("{id}:"))).count()
+        };
+        // a simulated year at war with E: the later operations claim and stop nothing
+        for d in 0..365 {
+            w.hour = start + d * DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert_eq!(of(&out, "op_later_north") + of(&out, "op_later_south"), 0, "day {d}");
+            assert!(of(&out, "op_now") > 0, "the due one has its armies, day {d}");
+            assert!(!known[1].due && !known[2].due && known[1].live());
+        }
+        // E capitulates: the due operation ends within a day and its armies are free
+        w.capitulated.insert("E".into());
+        w.hour += DAY;
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert_eq!(known[0].phase, Phase::Done, "{:?}", known[0].log);
+        assert!(known[0].records.iter().any(|r| r["kind"] == "operation_ended"));
+        assert_eq!(of(&out, "op_now"), 0, "its armies are the allocator's");
+        // a later operation whose prepare_from now holds waits for its war or declaration
+        assert!(!known[2].due, "no war with F and no declaration due: nothing owned");
+        w.hour += DAY;
+        let out = lane_hour(&mut known, &w, &m, &["F".to_string()]);
+        assert!(known[2].due && !known[1].due, "south due (capitulated:E holds, F's declaration due); north waits for its date");
+        assert!(of(&out, "op_later_south") > 0 && of(&out, "op_later_north") == 0);
+    }
+
+    /// Campaign game 6: the West operations' prepare_from (capitulated:POL) held 125 days before
+    /// their declaration, yet they woke only inside its lead. An operation whose prepare_from
+    /// holds and whose enemy the plan declares on (at any date) is due from then, prepared ahead;
+    /// one whose prepare_from is unset, or whose enemy no declaration names, still waits.
+    #[test]
+    fn an_operation_whose_prepare_from_holds_prepares_from_then_for_a_planned_declaration() {
+        let mut w = synth::line(6, 72, 2.0);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        w.hour = start + 70 * DAY;
+        // E not capitulated: south's prepare_from fails, nothing wakes it although F is planned
+        let from = crate::exec_units::lane::go_of(&known[2].prepare_from, &w, &json!({}), "-");
+        assert!(wake(&mut known[2], &w, from, &[], &["F".to_string()], w.hour).is_none());
+        w.capitulated.insert("E".into());
+        let from = crate::exec_units::lane::go_of(&known[2].prepare_from, &w, &json!({}), "-");
+        // no declaration names F: still waits for its war
+        assert!(wake(&mut known[2], &w, from, &[], &[], w.hour).is_none());
+        // the plan declares on F, 70 days off (not within the lead: `soon` empty): due now, ahead
+        let row = wake(&mut known[2], &w, from, &[], &["F".to_string()], w.hour).expect("due from its prepare_from");
+        assert!(known[2].due && known[2].ahead, "{row}");
+        assert!(row["reason"].as_str().unwrap().contains("the plan declares on F"), "{row}");
+        // north's prepare_from also needs its date: not yet
+        let from = crate::exec_units::lane::go_of(&known[1].prepare_from, &w, &json!({}), "-");
+        assert!(wake(&mut known[1], &w, from, &[], &["F".to_string()], w.hour).is_none());
+        // an operation with no prepare_from of its own never wakes on a far declaration
+        let mut bare = Operation::new("op_bare", vec!["F".into()], Vec::new(), w.hour);
+        bare.due = false;
+        assert!(wake(&mut bare, &w, Some(true), &[], &["F".to_string()], w.hour).is_none());
+    }
+
+    #[test]
+    fn an_operation_whose_enemies_capitulated_never_restarts() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        known.truncate(1);
+        w.hour = start;
+        lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].due && known[0].owns());
+        // E capitulated but stays among the enemies (the wars read keeps it): `at_war_with:E` holds
+        w.capitulated.insert("E".into());
+        for d in 1..200 {
+            w.hour = start + d * DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert_eq!(known[0].phase, Phase::Done, "day {d}: {:?}", known[0].log);
+            assert!(out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
+            assert!(propose_for(&w, &m, &known, w.hour, &["E".to_string()], DISPLACE_RATIO).is_none(), "no computed war on a capitulated enemy, day {d}");
+        }
+        assert_eq!(known[0].records.iter().filter(|r| r["kind"] == "operation_ended").count(), 1);
+        // the lane drops a done operation after its record days; the plan row comes back not due
+        // and never wakes against a capitulated enemy
+        known.clear();
+        from_plan(&campaign_rows(), &mut known, w.hour);
+        known.truncate(1);
+        for d in 0..60 {
+            w.hour += DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            assert!(!known[0].due && out.claims.is_empty() && out.armies_want.is_empty(), "day {d}");
+        }
+    }
+
+    /// Campaign 8 (record rows 33893, 33902): op_france, enemies FRA LUX BEL HOL, execute_on
+    /// "at_war_with:HOL", went free in the hour HOL capitulated and France stood unattacked. A
+    /// condition that held once stays satisfied while the operation's other enemies fight; a
+    /// re-created operation latches from the capitulation itself; one whose condition never held
+    /// (its war not begun) still owns nothing; the plan row gets a lint warning.
+    #[test]
+    fn an_execute_condition_that_held_stays_satisfied_while_the_operations_war_goes_on() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1940.5.16").unwrap();
+        let rows = json!({"operations": [{"id": "op_west", "enemies": ["E", "H"], "execute_on": "at_war_with:H",
+            "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}}]});
+        let mut known = Vec::new();
+        from_plan(&rows, &mut known, start);
+        assert!(known[0].records.iter().any(|r| r["kind"] == "plan_lint" && r["reason"].as_str().unwrap().contains("war with H")), "{:?}", known[0].records);
+        known[0].params.breakthrough_max_days = 1000;
+        // at war with E only: the condition waits for H, the operation owns nothing (as before)
+        w.hour = start;
+        lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].due && known[0].waits_to_execute() && !known[0].execute_latched, "{:?}", known[0].log);
+        // the war with H: the condition holds and latches
+        w.enemies.insert("H".into());
+        w.hour += DAY;
+        lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].execute_latched && known[0].owns(), "{:?}", known[0].log);
+        // H capitulates: `at_war_with:H` reads false from now, the operation keeps its armies
+        w.enemies.remove("H");
+        w.capitulated.insert("H".into());
+        for d in 2..30 {
+            w.hour = start + d * DAY;
+            lane_hour(&mut known, &w, &m, &[]);
+            assert!(known[0].live() && known[0].owns(), "day {d}: {:?}", known[0].log);
+        }
+        assert!(!known[0].records.iter().any(|r| r["kind"] == "operation_waiting" && r["chosen"] == "free" && r["hour"].as_i64() > Some(start + DAY)));
+        // a session that starts after the capitulation: the same row latches from it
+        let mut again = Vec::new();
+        from_plan(&rows, &mut again, w.hour);
+        again[0].params.breakthrough_max_days = 1000;
+        lane_hour(&mut again, &w, &m, &[]);
+        assert!(again[0].execute_latched && again[0].owns(), "{:?}", again[0].log);
+        assert!(again[0].records.iter().any(|r| r["kind"] == "operation_execute_latched" && r["reason"].as_str().unwrap().contains("capitulated")));
+        // E makes peace: nothing of the operation's war goes on, the latch no longer keeps it
+        w.enemies.remove("E");
+        w.hour += DAY;
+        lane_hour(&mut again, &w, &m, &[]);
+        assert!(!again[0].enemy_fighting);
+    }
+
+    #[test]
+    fn claims_of_an_operation_not_due_leave_its_divisions_free_for_the_allocator() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Task};
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        from_plan(&campaign_rows(), &mut known, start);
+        known.remove(0);
+        w.hour = start;
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert!(known.iter().all(|o| !o.due));
+        assert!(out.claims.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))), "no division is an operation's while none is due");
+        // the same rows due: their claims are what the allocator subtracts
+        let soon = vec!["F".to_string()];
+        w.capitulated.insert("E".into());
+        let out = lane_hour(&mut known, &w, &m, &soon);
+        assert!(known[1].due && !out.claims.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        assert_eq!(a.task.values().filter(|t| matches!(t, Task::Op(..))).count(), out.claims.len());
+    }
+
+    #[test]
+    fn a_war_whose_plan_operation_is_not_due_is_held_by_the_allocator_not_left_bare() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Task};
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        // at war with E; the plan's operation for E prepares only from a later date
+        let rows = json!({"operations": [{"id": "op_e_later", "enemies": ["E"], "execute_on": "at_war_with:E", "prepare_from": "date >= 1941.3.1",
+            "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}}]});
+        let mut known = Vec::new();
+        from_plan(&rows, &mut known, start);
+        w.hour = start;
+        assert!(w.enemies.contains("E"));
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert!(!known[0].due && known[0].live() && out.claims.is_empty() && out.armies_want.is_empty());
+        // the plan row covers E: no computed operation attacks it ahead of the plan
+        assert!(propose_for(&w, &m, &known, w.hour, &[], DISPLACE_RATIO).is_none());
+        // and E's border is held by the allocator with divisions, not left bare
+        let e_segs: BTreeSet<&str> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "E").map(|s| s.key.as_str()).collect();
+        assert!(!e_segs.is_empty());
+        let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
+        let held = a.task.values().filter(|t| matches!(t, Task::Hold(s) if e_segs.contains(s.as_str()))).count();
+        assert!(held > 0, "E's border holds divisions: {:?}", a.quota);
+        assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))));
+    }
+
+    #[test]
+    fn an_operation_due_whose_execute_condition_waits_leaves_its_armies_to_the_allocation_which_holds_and_attacks() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Task};
+        let mut w = synth::line(6, 120, 3.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        // at war with E; the plan's operation on E executes only on a war with H (a later one)
+        let rows = json!({"operations": [{"id": "op_west", "enemies": ["E", "H"], "execute_on": "at_war_with:H",
+            "formations": [{"army": "A0", "role": "line"}, {"army": "A1", "role": "line"}], "front": {"own_states": [1]}}]});
+        let mut known = Vec::new();
+        from_plan(&rows, &mut known, start);
+        let e_segs: BTreeSet<String> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "E").map(|s| s.key.clone()).collect();
+        assert!(!e_segs.is_empty());
+        for d in 0..60 {
+            w.hour = start + d * DAY;
+            let out = lane_hour(&mut known, &w, &m, &[]);
+            let op = &known[0];
+            assert!(op.due && op.waits_to_execute() && !op.owns() && op.phase == Phase::Prepare, "day {d}: {:?}", op.log);
+            assert!(out.claims.is_empty() && out.armies_want.is_empty() && out.busy.is_empty(), "day {d}: it claims and stops nothing");
+            // the allocation focuses on the war that exists, holds its border and attacks on the odds
+            let focus = alloc_focus(&known, &w);
+            assert_eq!(focus, BTreeSet::from(["E".to_string()]), "H is at peace: screened, not held at its war need");
+            let ap = AllocParams { focus, ..AllocParams::default() };
+            let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &ap, &out.claims, None, w.hour);
+            assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))));
+            assert!(a.task.values().any(|t| matches!(t, Task::Hold(s) if e_segs.contains(s))), "E's border is held: {:?}", a.quota);
+            assert!(e_segs.iter().any(|k| a.quota.get(k).is_some_and(|q| q.1 > 0)), "E's border is attacked on the odds: {:?}", a.quota);
+        }
+        assert_eq!(known[0].log.iter().filter(|(_, l)| l.starts_with("free:")).count(), 1, "one row: {:?}", known[0].log);
+        // H's dated declaration comes within the planning lead: the operation prepares for it
+        w.hour += DAY;
+        let out = lane_hour(&mut known, &w, &m, &["H".to_string()]);
+        assert!(known[0].owns() && !out.claims.is_empty(), "prepares for the declaration: {:?}", known[0].log);
+        assert!(known[0].log.iter().any(|(_, l)| l.starts_with("own:")));
+        // and once the war with H exists, its execute condition holds: it owns its armies
+        w.enemies.insert("H".into());
+        w.hour += DAY;
+        let out = lane_hour(&mut known, &w, &m, &[]);
+        assert!(known[0].owns() && !known[0].waits_to_execute() && !out.claims.is_empty(), "{:?}", known[0].log);
+    }
+
+    #[test]
+    fn an_ended_operation_never_wakes_again_on_a_past_declaration_of_its_capitulated_enemy() {
+        let mut w = synth::line(6, 72, 2.0);
+        let m = model(&w);
+        let start = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        let mut known = Vec::new();
+        w.capitulated.insert("E".into());
+        // the plan's declaration on E is past (dated before the capitulation): the dated rows
+        // still list it as due; the operation is dropped after its record days and re-made
+        let soon = vec!["E".to_string()];
+        for d in 0..300 {
+            w.hour = start + d * DAY;
+            if d % 30 == 0 {
+                known.clear();
+                from_plan(&campaign_rows(), &mut known, w.hour);
+                known.truncate(1);
+            }
+            let out = lane_hour(&mut known, &w, &m, &soon);
+            assert!(!known[0].due && out.claims.is_empty() && out.armies_want.is_empty(), "day {d}: {:?}", known[0].log);
+        }
+    }
+
     #[test]
     fn failed_pockets_change_the_method_by_rule() {
         let w = synth::line(3, 72, 2.0);
@@ -1555,10 +2755,14 @@ mod tests {
         let op = propose(&w, &m, &[], 0).unwrap();
         assert_eq!(op.id, "computed:E");
         assert!(!op.axes[0].objectives.is_empty());
-        // every army on the war border is an axis of it, and the war is fought within a day
+        // every army on the war border is an axis of it; it starts on its odds, its latest date
+        // the whole planning lead (no fixed wait)
         let on_border: BTreeSet<&str> = m.segments.iter().flat_map(|s| s.own.iter()).filter_map(|i| w.divs[*i].army.as_deref()).collect();
         assert_eq!(op.armies().len(), on_border.len());
-        assert_eq!(op.params.prepare_max_days, 1);
+        assert_eq!(
+            op.params.prepare_max_days,
+            OpParams::default().prepare_max_days
+        );
         assert!(propose(&w, &m, &[op], 0).is_none(), "one front, one operation");
     }
 
@@ -1586,14 +2790,83 @@ mod tests {
         let mut op = propose(&w, &m, &[], 0).unwrap();
         op.outcome = Some("aborted: casualties".into());
         op.phase = Phase::Done;
-        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+        let force: usize = m.segments.iter().filter(|s| s.tag == "E").map(|s| s.own.len()).sum();
+        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect(), divs: force });
         let known = vec![op];
         assert!(propose(&w, &m, &known, DAY).is_none(), "same axes, no planning: held");
         for a in w.armies.iter_mut() {
-            a.planning = OpParams::default().planning_ready;
+            a.planning = OpParams::default().planning_cap;
         }
         let again = propose(&w, &m, &known, DAY).expect("planning regained: fought again");
         assert_eq!(again.id, "computed:E");
+    }
+
+    /// LW-DENNOR (late-war bed): France, released as not viable at odds 0.01, was proposed again
+    /// 69 hours later and released again, with no row saying why. The same World 69 hours later
+    /// proposes nothing and writes a held row naming the causes read; risen planning alone, with
+    /// the odds still under the abort line, does not let it back.
+    #[test]
+    fn a_war_released_as_not_viable_stays_held_until_a_named_cause_changes() {
+        let mut w = synth::line(3, 72, 2.0);
+        let mut m = model(&w);
+        let mut op = propose(&w, &m, &[], 0).unwrap();
+        let from: BTreeSet<StateId> = op.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect();
+        let force: usize = m.segments.iter().filter(|s| s.tag == "E").map(|s| s.own.len()).sum();
+        op.outcome = Some("aborted: prepare_not_viable".into());
+        op.phase = Phase::Done;
+        op.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from, divs: force });
+        for s in m.segments.iter_mut() {
+            s.attack_mean.p = 0.01;
+        }
+        let known = vec![op];
+        let mut rows = Vec::new();
+        assert!(propose_with(&w, &m, &known, 69, &["E".to_string()], DISPLACE_RATIO, &mut rows).is_none(), "same cause 69 hours on: held");
+        let r = rows.iter().find(|r| r["kind"] == "war_held").expect("a held row");
+        assert_eq!(r["chosen"], json!("held"), "{r}");
+        assert!(r["reason"].as_str().unwrap().contains("changed: nothing"), "{r}");
+        // planning risen but the odds still under the abort line: still held
+        for a in w.armies.iter_mut() {
+            a.planning = OpParams::default().planning_cap;
+        }
+        rows.clear();
+        assert!(propose_with(&w, &m, &known, 200, &["E".to_string()], DISPLACE_RATIO, &mut rows).is_none());
+        assert_eq!(rows[0]["chosen"], json!("held"));
+        // the odds clear the line with planning risen: let back, said so
+        for s in m.segments.iter_mut() {
+            s.attack_mean.p = 0.9;
+        }
+        rows.clear();
+        assert!(propose_with(&w, &m, &known, 300, &["E".to_string()], DISPLACE_RATIO, &mut rows).is_some());
+        assert_eq!(rows[0]["chosen"], json!("back"), "{}", rows[0]);
+        assert!(rows[0]["reason"].as_str().unwrap().contains("planning risen"));
+    }
+
+    /// LW-DENNOR: Denmark, at war and holding an own state, was never proposed while a hopeless
+    /// attack on the first declared war kept the slot. A declared war held at an unchanged cause,
+    /// or not viable, yields to the best other war by gain.
+    #[test]
+    fn a_declared_war_held_or_not_viable_yields_the_slot_to_the_best_other_war() {
+        let w = synth::two_borders(&[(1, 5), (2, 40)], &[(11, "E", Some(2.0)), (12, "B", Some(2.0))], &[(1, 11), (2, 12), (1, 2)]);
+        let mut m = model(&w);
+        assert!(m.segments.iter().any(|s| s.tag == "B" && s.relation == Relation::War && !s.own.is_empty()), "a war border with B");
+        let declared = ["E".to_string(), "B".to_string()];
+        // E not viable (its odds under the abort line), never fought: B leads
+        for s in m.segments.iter_mut().filter(|s| s.tag == "E") {
+            s.attack_mean.p = 0.01;
+        }
+        let op = propose_for(&w, &m, &[], 0, &declared, DISPLACE_RATIO).expect("a war is proposed");
+        assert_eq!(op.id, "computed:B", "{}", op.source);
+        // E held at an unchanged cause: B leads
+        for s in m.segments.iter_mut() {
+            s.attack_mean.p = 0.9;
+        }
+        let mut e = Operation::new("computed:E", vec!["E".into()], vec![], 0);
+        e.outcome = Some("aborted: prepare_not_viable".into());
+        e.phase = Phase::Done;
+        let from: BTreeSet<StateId> = m.segments.iter().filter(|s| s.tag == "E").map(|s| s.own_state).collect();
+        e.at_abort = Some(AbortCause { hour: 0, planning: 1.0, from, divs: usize::MAX });
+        let op = propose_for(&w, &m, &[e], DAY, &declared, DISPLACE_RATIO).expect("the other war is proposed");
+        assert_eq!(op.id, "computed:B", "{}", op.source);
     }
 
     /// A held war whose cause changed displaces a running war of far lower value (a live bed:
@@ -1613,11 +2886,11 @@ mod tests {
         assert_eq!(aborted.id, "computed:E");
         aborted.outcome = Some("aborted: casualties".into());
         aborted.phase = Phase::Done;
-        aborted.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: aborted.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect() });
+        aborted.at_abort = Some(AbortCause { hour: 0, planning: 0.0, from: aborted.axes.iter().flat_map(|a| a.from_states.iter().copied()).collect(), divs: 0 });
         let mut running = Operation::new("computed:F", vec!["F".into()], vec![], 0);
         running.phase = Phase::Breakthrough;
         for a in w.armies.iter_mut() {
-            a.planning = OpParams::default().planning_ready;
+            a.planning = OpParams::default().planning_cap;
         }
         let known = vec![aborted.clone(), running.clone()];
         let op = propose_for(&w, &m, &known, DAY, &[], DISPLACE_RATIO).expect("ten times the running war's gain: displaces it");

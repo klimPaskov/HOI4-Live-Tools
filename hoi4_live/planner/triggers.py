@@ -43,7 +43,9 @@ NEW_GOALS = ("enemy_capitulated", "army_idle", "directive", "assumption_broken",
 # The kinds that need the model itself, not only the computed default (CAMP39: Poland's capitulation and ~94 idle
 # divisions never reached a model answer while the one model lane was busy 1370 of 1532 s): while the lane is busy
 # they get the default at once and are asked the moment it is free (worker.model_queue).
-MODEL_LANE = ("enemy_capitulated", "army_idle")
+# operation_failing too (CAMP39 389ab5cb, AU9 F4: operation_failing:op_france fired four times, three in the fast
+# lane with no model call while the lane was busy, and the model never saw that op_france was free)
+MODEL_LANE = ("enemy_capitulated", "army_idle", "operation_failing")
 # What an update is worth, by its most valuable trigger (budget.decide spends the hour by it).
 VALUE = {"series_signal": 6, "directive": 10, "enemy_capitulated": 10, "army_idle": 9, "regime_changed": 10, "operation_failing": 10, "assumption_broken": 10, "goal_met": 4, "war_changed": 9, "state_lost": 9, "goal_impossible": 9,
          "key_refused": 8, "slot_idle": 3, "checkpoint_due": 6, "goal_at_risk": 6, "player_request": 6,

@@ -34,8 +34,93 @@ def rules(plan):
     r = (plan or {}).get(RULES_KEY) or {}
     out = {"stale_answer_days": r.get("stale_answer_days"),
            "idle_share": r.get("idle_share", DEFAULT_IDLE_SHARE),
-           "idle_days": r.get("idle_days", DEFAULT_IDLE_DAYS)}
+           "idle_days": r.get("idle_days", DEFAULT_IDLE_DAYS),
+           # adapt.advance: the game days ahead of today an advanced declaration is dated (unset: today; the
+           # executor still checks every other atom of its condition when it fires)
+           # (unset: computed, preparation_lead + march; a number is the march lead when the armies are not yet at the
+           # border and the march cannot be measured)
+           "declare_lead_days": r.get("declare_lead_days")}
     return out
+
+
+_DEFINES = {}
+
+
+def define(name, snap=None):
+    """A game define's number: the snapshot's own `defines`, else common/defines/*.lua of the game folder
+    (facts.game_dir; the last file that sets it wins), else None. Nothing is assumed."""
+    v = ((snap or {}).get("defines") or {}).get(name)
+    if isinstance(v, (int, float)):
+        return float(v)
+    if name not in _DEFINES:
+        out = None
+        try:
+            import glob
+            import os
+            from .facts import game_dir
+            root = game_dir()
+            for f in sorted(glob.glob(os.path.join(root, "common", "defines", "*.lua"))) if root else []:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    text = re.sub(r"--[^\n]*", "", fh.read())
+                for m in re.finditer(r"(?<![A-Za-z0-9_])%s\s*=\s*(-?[0-9]*\.?[0-9]+)" % re.escape(name), text):
+                    out = float(m.group(1))
+        except (OSError, ImportError):
+            out = None
+        _DEFINES[name] = out
+    return _DEFINES[name]
+
+
+def preparation_lead(plan, snap):
+    """(days, why): the days the planning bonus of the attacking armies takes to fill before a declared war, the cap
+    over its gain a day (plan units.planning_cap else define PLANNING_MAX; define PLANNING_GAIN). (None, why) when a
+    number is not readable."""
+    cap = ((plan or {}).get("units") or {}).get("planning_cap")
+    cap = float(cap) if isinstance(cap, (int, float)) else define("PLANNING_MAX", snap)
+    gain = define("PLANNING_GAIN", snap)
+    if not cap or not gain or gain <= 0:
+        return None, "PLANNING_MAX / PLANNING_GAIN not readable"
+    return int(-(-cap // gain)), "planning cap %g over %g a day" % (cap, gain)
+
+
+def operation_for(plan, target):
+    """The plan's operation that fights `target` (its enemies, else its execute atom)."""
+    for o in (plan or {}).get("operations") or []:
+        if isinstance(o, dict) and (target in (o.get("enemies") or [])
+                                    or ("at_war_with:%s" % target) in json.dumps(o.get("execute_on") or "")):
+            return o
+    return None
+
+
+def manning(plan, snap, target):
+    """What the target's operation needs against what stands: {operation, need, have, border, at_border, armies,
+    ready, manned} from the operation's formations (the divisions its armies are planned with), the armies the packet
+    reads and the own states of the operation's front. `ready`: the named armies exist with the divisions planned;
+    `manned`: that many divisions stand in the front's own states now. None when the plan has no such operation,
+    no front states or the snapshot no armies."""
+    op = operation_for(plan, target)
+    armies = snap.get("armies") if isinstance(snap.get("armies"), dict) else None
+    if not op or not armies:
+        return None
+    fronts = op.get("front")
+    fronts = fronts if isinstance(fronts, list) else [fronts] if isinstance(fronts, dict) else []
+    border = sorted({s for f in fronts if isinstance(f, dict) for s in f.get("own_states") or [] if isinstance(s, int)})
+    need = have = at_border = 0
+    named = []
+    for f in op.get("formations") or []:
+        if not isinstance(f, dict) or not f.get("army"):
+            continue
+        d = f.get("divisions")
+        planned = sum(v for v in d.values() if isinstance(v, int)) if isinstance(d, dict) else d if isinstance(d, int) else 0
+        a = armies.get(f["army"]) or {}
+        need += planned
+        have += min(planned, a.get("divisions") or 0)
+        where = a.get("states") if isinstance(a.get("states"), dict) else {}
+        at_border += sum(c for s, c in where.items() if isinstance(c, int) and _int(s) in border)
+        named.append(f["army"])
+    if not need or not border:
+        return None
+    return {"operation": op.get("id"), "need": need, "have": have, "border": border, "at_border": min(at_border, need),
+            "armies": sorted(set(named)), "ready": have >= need, "manned": at_border >= need}
 
 
 def _tag(v):
@@ -152,7 +237,14 @@ def phases(record_rows):
     out = {}
     for r in record_rows or []:
         if isinstance(r, dict) and r.get("kind") == "operation_phase" and r.get("operation"):
+            keep = out.get(r["operation"], {}).get("waiting")
             out[r["operation"]] = {k: r.get(k) for k in ("chosen", "from", "date", "day", "reason") if r.get(k)}
+            if keep:
+                out[r["operation"]]["waiting"] = keep
+        elif isinstance(r, dict) and r.get("kind") == "operation_waiting" and r.get("operation"):
+            # the executor's ownership row: free (its execute condition does not hold: it owns nothing) or own
+            out.setdefault(r["operation"], {})["waiting"] = {k: r.get(k) for k in ("chosen", "reason", "hour", "value")
+                                                            if r.get(k) is not None}
     return out
 
 
@@ -177,14 +269,14 @@ class PhaseReader:
             return list(self.rows.values())
         self.offset += end + 1
         for line in data[:end].split(b"\n"):
-            if b'"operation_phase"' not in line:
+            if b'"operation_phase"' not in line and b'"operation_waiting"' not in line:
                 continue
             try:
                 r = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(r, dict) and r.get("kind") == "operation_phase" and r.get("operation"):
-                self.rows[r["operation"]] = r
+            if isinstance(r, dict) and r.get("kind") in ("operation_phase", "operation_waiting") and r.get("operation"):
+                self.rows[(r["kind"], r["operation"])] = r
         return list(self.rows.values())
 
 
@@ -209,12 +301,54 @@ def operations(plan, snap, record_rows=None):
             due = "late" if latest is not None and today is not None and today > latest else "not_due"
         row = {"id": o["id"], "enemies": enemies, "due": due,
                "capitulated": sorted(set(enemies) & cap) or None}
+        # THE OPERATION'S TRUE STATE (AU9 F4: the packet said op_france was due while its execute condition,
+        # at_war_with:HOL, could no longer hold after HOL capitulated and the op owned nothing for 153 days): its
+        # execute condition, whether it holds now (each at_war_with atom against the wars read, None unknown), and
+        # the executor's ownership row (free / own, why, its armies)
+        ex = o.get("execute_on")
+        if ex is not None:
+            row["execute_on"] = ex
+            row["execute_holds"] = _war_atoms_hold(ex, wars - cap)
         p = ph.get(o["id"])
         if p:
             row["phase"] = p.get("chosen")
             row["phase_since"] = p.get("date") or p.get("day")
+            w = p.get("waiting")
+            if w:
+                row["owner"] = w.get("chosen")
+                if w.get("chosen") == "free":
+                    row["due"] = "free"
+                    row["why_not_executing"] = w.get("reason")
+                    row["armies_released"] = w.get("value")
+        if due == "due" and row.get("execute_holds") is False:
+            row["due"] = "free" if row.get("due") == "free" else "blocked"
+            row.setdefault("why_not_executing", "its execute condition %s cannot hold: %s" % (
+                json.dumps(ex), "capitulated %s" % ", ".join(sorted(set(_war_tags(ex)) & cap))
+                if set(_war_tags(ex)) & cap else "not at war with the country it names"))
         out.append({k: v for k, v in row.items() if v is not None})
     return out
+
+
+def _war_tags(cond):
+    return re.findall(r"at_war_with:([A-Z][A-Z0-9]{2})", json.dumps(cond))
+
+
+def _war_atoms_hold(cond, wars):
+    """True / False for a condition made of at_war_with atoms (all / any / not), None when it has other atoms."""
+    if isinstance(cond, str):
+        m = re.match(r"^\s*at_war_with:([A-Z][A-Z0-9]{2})\s*$", cond)
+        return (m.group(1) in wars) if m else None
+    if isinstance(cond, dict):
+        if "not" in cond:
+            v = _war_atoms_hold(cond["not"], wars)
+            return None if v is None else not v
+        for k, f in (("all", all), ("any", any)):
+            if isinstance(cond.get(k), list):
+                vals = [_war_atoms_hold(x, wars) for x in cond[k]]
+                if None in vals:
+                    return None
+                return f(vals)
+    return None
 
 
 def view(plan, snap, record_rows=None):
@@ -288,9 +422,48 @@ def measure(atom, snap):
         return arg in set(snap.get("capitulated") or [])
     if kind == "at_war_with":
         return arg in set(snap.get("wars") or [])
+    if kind == "controls_state":
+        ctl = (snap.get("controllers") or {}).get(arg)
+        return None if ctl is None or not snap.get("player") else ctl == snap.get("player")
     if kind == "equipment_fill":
         f = ((snap.get("armies") or {}).get(arg) or {}).get("fill")
         return f
     if kind == "divisions" and arg == "total":
         return sum(a.get("divisions") or 0 for a in (snap.get("armies") or {}).values())
     return None
+
+
+# the atom kinds measure() reads from a snapshot (the plan-cut lint reports a checkpoint atom of any other kind)
+MEASURED_KINDS = ("factories", "tech_researched", "focus_completed", "capitulated", "won", "at_war_with",
+                  "controls_state", "equipment_fill", "divisions")
+
+
+def measurable(atom):
+    """False when the planner can never measure the atom (a kind or a form measure() has no reader for, e.g.
+    divisions:<template>): a checkpoint of it moves nothing and reports checkpoint_unmeasurable."""
+    a = str(atom)
+    if re.match(r"\s*pp\s*(>=|<=|>|<)", a):
+        return True
+    m = re.match(r"\s*(\w+):([^<>=!]+?)\s*(?:(>=|<=|>|<|==)\s*\S+)?\s*$", a)
+    if not m or m.group(1) not in MEASURED_KINDS:
+        return False
+    return m.group(1) != "divisions" or m.group(2).strip() == "total"
+
+
+def holds(atom, snap):
+    """True / False when the planner's snapshot decides a plan predicate atom, None when it cannot be measured (an
+    army or a template the save does not have, a value not read). CAMP39 18b95510: two checkpoints whose atoms
+    measured None (an absent army, an absent template) pushed the Low Countries war past the end of the game."""
+    v = measure(atom, snap)
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    m = re.search(r"(>=|<=|>|<|==)\s*(-?[0-9.]+)\s*$", str(atom))
+    if not m:
+        return bool(v)
+    try:
+        x, lim = float(v), float(m.group(2))
+    except (TypeError, ValueError):
+        return None
+    return {">=": x >= lim, "<=": x <= lim, ">": x > lim, "<": x < lim, "==": x == lim}[m.group(1)]

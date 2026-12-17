@@ -125,7 +125,15 @@ class ModelProposer:
         argv = [sys.executable, os.path.join(self.tools, "strategist", "run.py"), "--role", role, "--run", folder,
                 "--prompt", os.path.join(folder, "prompt.md"), "--timeout", str(self.timeout)]
         if escalated:
-            argv += ["--revision", "full"]
+            # sized to the call's bound like stage.StageProposer: the full revision (the strategist's configured
+            # effort, xhigh) only when the bound allows it. CAMP39 18b95510: 4 of 5 escalated calls ran full at xhigh
+            # under the 180 s cap and timed out (exit 124); the one that answered took 149.7 s, 12 turns, 19.7k
+            # output tokens, on a packet of ~8-11k tokens (the packet was not the cause)
+            from .stage import FULL_MINUTES, QUICK_EFFORT
+            if self.timeout >= FULL_MINUTES * 60:
+                argv += ["--revision", "full"]
+            else:
+                argv += ["--revision", "quick", "--effort", QUICK_EFFORT]
         if self.provider:
             argv += ["--provider", self.provider]
         t0 = time.time()
@@ -168,6 +176,7 @@ class Updater:
         self.count = sum(1 for n in os.listdir(self.dir) if n.startswith("update-"))
         self.deferred = []      # triggers of updates the budget skipped: they go with the next model update
         self.offers = None      # what the game offers now (offers.read), set by the worker for urgent updates
+        self.trim_level = 0     # packet trim after a timed-out call (packet.trim), reset by an answer
         self.retries = {}       # trigger id -> model answers it went without (no patch), retried up to MAX_RETRIES
         self.health = read_json(os.path.join(self.dir, "health.json")) or {}
         self.now = None         # the game state as read now (the worker's StateBuilder.snapshot): the stale guard
@@ -392,9 +401,15 @@ class Updater:
         # the drift counts only what fell due while this run played and after the last shift answered it
         since = max([d for d in (seen.get("_first_day"), seen.get("_drift_answered")) if isinstance(d, int)],
                     default=None)
+        report = []
         patch, notes = ad.adapt(plan, snap, offers, refused, plan_state, {t.get("kind") for t in triggers}, tree,
-                                broken, self.facts, since=since)
-        if patch and any("dates moved" in str(n) for n in notes) and snap.get("day") is not None:
+                                broken, self.facts, since=since, report=report)
+        if report:
+            # checkpoints whose unmet atoms cannot be measured: reported, never lateness (RUN/planner/date_moves.jsonl)
+            entry["unmeasurable"] = [r.get("checkpoint") for r in report]
+            self._date_moves(report, entry)
+        if patch and (any("dates moved" in str(n) for n in notes) or patch.get("war_shifts")) \
+                and snap.get("day") is not None:
             self._expectations(plan, snap, drift_answered=snap["day"], war_shifts=patch.get("war_shifts"))
         entry["adapt"] = {"notes": notes, "refused_keys": [r["domain"] + ":" + r["key"] for r in refused][:20],
                           "offers": bool(offers), "defeated": ad.defeated(snap)}
@@ -408,12 +423,7 @@ class Updater:
             # every moved declaration with its reason row: which checkpoint or focus ran late, required vs measured
             # (RUN/planner/date_moves.jsonl; adapt.shift moves none without one)
             record["declaration_moves"] = patch["reasons"]
-            try:
-                with open(os.path.join(self.dir, "date_moves.jsonl"), "a", encoding="utf-8") as f:
-                    for r in patch["reasons"]:
-                        f.write(json.dumps(dict(r, update=entry.get("update")), ensure_ascii=False) + "\n")
-            except OSError:
-                pass
+            self._date_moves(patch["reasons"], entry)
         entry["proposals"].append(record)
         # the re-plan comes from what the game offers or refuses now: the game judges it (offers, refusals), with the
         # shape and the invariants; not the planning tools, whose simulation from the scenario start cannot judge a
@@ -433,6 +443,14 @@ class Updater:
         record.pop("_suffix", None)
         entry["latency"]["adapt_s"] = round(self.clock() - t0, 2)
         return record
+
+    def _date_moves(self, rows, entry):
+        try:
+            with open(os.path.join(self.dir, "date_moves.jsonl"), "a", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(dict(r, update=entry.get("update")), ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     # game hours the campaign layer has to answer a new-goals request before the computed default stands for good
     NEW_GOALS_DEADLINE_H = 48
@@ -513,6 +531,24 @@ class Updater:
                   "name), in the exact op shapes above, or {\"ops\": []} to drop them. This is the only repair "
                   "round.", ""]
         return "\n".join(lines)
+
+    def _fault(self, entry, record, results, snap):
+        """A refused model proposal is a fault row (AU9 F4: four refusals of the strategist's war aim lived only in the
+        journal): RUN/planner/faults.jsonl {kind proposal_refused, update, date, summary, refused ops with the gates'
+        exact lines, repaired}; the journal entry names it."""
+        bad = [{"i": r.get("i"), "op": r.get("op"), "key": r.get("key"), "why": r.get("why"),
+                "repair": bool(r.get("repair"))} for r in results if not r.get("ok")]
+        row = {"kind": "proposal_refused", "update": entry.get("update"), "date": snap.get("date"),
+               "day": snap.get("day"), "proposer": record.get("proposer"), "summary": record.get("summary"),
+               "ops": len(results), "refused": bad, "applied": sum(1 for r in results if r.get("ok")),
+               "repair": (record.get("repair") or {}).get("result") if isinstance(record.get("repair"), dict)
+               else record.get("repair")}
+        entry.setdefault("faults", []).append({"kind": row["kind"], "refused": len(bad)})
+        try:
+            with open(os.path.join(self.dir, "faults.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def _now(self, snap):
         """The state as read now; the packet's own snapshot when no live reader is bound (a replay, a test)."""
@@ -613,6 +649,8 @@ class Updater:
         n_ok = sum(1 for r in results if r["ok"])
         record["ops_applied"] = n_ok
         record["ops_refused"] = sum(1 for r in results if not r["ok"])
+        if record["ops_refused"]:
+            self._fault(entry, record, results, snap)
         if not n_ok:
             record["result"] = "refused: every op (%s)" % "; ".join(str(r["why"]) for r in results)[:600]
         else:
@@ -695,11 +733,15 @@ class Updater:
         write_json(os.path.join(folder, "packet.full.json"), packet)
         self._full_packet = packet
         last = read_json(os.path.join(sg.strategy_dir(self.run_dir), "last_answered.json"))
-        write_json(os.path.join(folder, "packet.json"), pk.compact(packet, last))
+        shown = pk.compact(packet, last)
+        if self.trim_level:
+            shown = pk.trim(shown, self.trim_level)
+        write_json(os.path.join(folder, "packet.json"), shown)
         with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as f:
             f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated,
                               request))
         entry = {"update": number, "folder": os.path.basename(folder), "date": snap.get("date"), "day": snap.get("day"),
+                 "packet": {"tokens": pk.tokens(shown), "trim": self.trim_level},
                  "model": bool(model and self.proposer is not None),
                  "triggers": [t["id"] for t in triggers], "escalated": escalated, "proposals": [],
                  "principles": [p["id"] for p in packet["principles"]], "latency": {},
@@ -753,6 +795,7 @@ class Updater:
                     self.budget.record(got["seconds"], got.get("tokens"), escalated, got.get("role"),
                                        ok=got.get("patch") is not None, critical=dear)
                 if isinstance(got.get("patch"), dict):
+                    self.trim_level = 0
                     self._model(entry, folder, got, escalated, snap, triggers, menus, done, dear)
                     # the events are answered (a failed answer is not: its triggers are retried; a stale one is
                     # asked again, so it does not count as asked)
@@ -770,6 +813,8 @@ class Updater:
                                                    "cost_usd", "exit", "note", "attempts") if got.get(k) is not None}
                     entry["proposals"].append(dict(info, proposer=self.proposer.name, result="no patch",
                                                    failure=self._failure_class(got)))
+                    if self._failure_class(got) == "timeout":
+                        self.trim_level = min(self.trim_level + 1, 2)      # the retry reads a trimmed packet
                     # the answer failed (out of format, timed out, an error): its triggers go with the next model
                     # update, each at most MAX_RETRIES times (the default is in force meanwhile)
                     again = []

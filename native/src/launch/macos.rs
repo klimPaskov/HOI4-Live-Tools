@@ -119,6 +119,7 @@ mod surrender;
 mod trade;
 #[cfg(target_os = "macos")]
 pub(crate) use focus::input_probe as focus_input_probe;
+mod battle_ends;
 mod battles;
 mod economy_detail;
 mod input_gate;

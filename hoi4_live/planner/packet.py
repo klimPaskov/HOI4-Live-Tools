@@ -224,6 +224,28 @@ def summarize(v, items=24):
     return _short(v, 400)
 
 
+# what the model needs to answer a timed-out trigger whatever the trim: what happened, the war and the state now
+TRIM_KEEP = ("date", "escalated", "triggers", "request", "war", "state", "military")
+
+
+def trim(packet, level):
+    """The packet a retry after a timeout reads: from level 1 every part but TRIM_KEEP as its summary (ids kept; the
+    full packet is in packet.full.json), from level 2 the kept parts' lists cut to their first rows too."""
+    out = {}
+    for k, v in packet.items():
+        if k in TRIM_KEEP or k == "unchanged":
+            out[k] = v if level < 2 or k in ("date", "escalated", "triggers", "request") else summarize(v, items=8)
+        else:
+            out[k] = summarize(v, items=12)
+    out["trimmed"] = {"level": level, "note": "a retry after a timed-out call: parts summarized, ids kept"}
+    return out
+
+
+def tokens(packet):
+    """The packet's size in tokens, as characters over four (what the journal records for a call)."""
+    return len(json.dumps(packet, ensure_ascii=False)) // 4
+
+
 def compact(packet, previous):
     """The packet the model reads: stable parts first; a large part unchanged since `previous` (the last packet a
     model answered) as its summary, listed in "unchanged"; plan_now sub-key by sub-key; the ledger's new rows."""

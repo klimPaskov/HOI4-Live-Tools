@@ -452,6 +452,7 @@ FAIR unless marked; [rules-and-modes.md](rules-and-modes.md) defines the modes.
 - CP11 Strike or battle plan
 - CP12 Turn away from a town that holds
 - CP13 Retake behind the advance first
+- CP20 Start on the odds, not the clock
 - CP14 Stack only what the head feeds
 - CP15 Few, long-lived orders
 - CP16 Regrouping rules off ordered armies

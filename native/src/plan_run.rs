@@ -400,7 +400,7 @@ mod plan_formations;
 #[path = "plan_manage.rs"]
 mod plan_manage;
 /// The dockyard decision the core's dockyards lane shares with the tick's dockyard rule.
-pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, role_families, DockAct, DockWant, Offered};
+pub(crate) use plan_manage::{dockyard_decide, family as equipment_family, production_hull_wants, role_families, DockAct, DockWant, Offered};
 /// Military domains (army groups, navy, naval invasions, casualty ratio, air superiority).
 #[path = "plan_military.rs"]
 pub(crate) mod plan_military;
@@ -481,6 +481,8 @@ pub use plan_speed::note_agent_speed;
 // One spending order per experience pool (plan key `xp_budget`).
 #[path = "plan_xp.rs"]
 mod plan_xp;
+#[path = "plan_template_gain.rs"]
+mod plan_template_gain;
 // Idle sinks spent by the evaluators' ranking unless the plan saves with a date (`idle_sinks`).
 #[path = "plan_sinks.rs"]
 mod plan_sinks;
@@ -1703,6 +1705,9 @@ struct Sched {
     /// Lanes whose command turn deferred an order (or a panel read) that needs the input: since
     /// when, and what waits. Cleared by a turn of the lane that needed nothing more.
     owed: HashMap<&'static str, (GameHour, String)>,
+    /// The tick (`ticks`) each lane in `owed` became owed: the fair share's bound is counted in
+    /// ticks, not hours (see [`owed_pick`]).
+    owed_ticks: HashMap<&'static str, u64>,
     /// The tick (`ticks`) of the last owed turn ([`owed_turn`]): one every other tick at most
     /// while the war's mouse orders wait.
     owed_tick: Option<u64>,
@@ -3583,6 +3588,22 @@ impl State {
         // (its UI-route modules stay in use by the typed tools); no order of the run reaches it
         if RETIRED_TOOLS.contains(&name) {
             return Ok((false, format!("retired_loop: {name} is not run by the executor")));
+        }
+        // THE TOOL'S OWN ARGUMENT RULES FIRST (as the units lane's emit guard): an order of a
+        // plan lane the server would refuse for its arguments never takes the input; a fault row
+        // names it (`invalid_arguments_at_emit`). The fleet orders first (the navy lane); the
+        // tick's army orders go to the core's units lane, whose emit guard checks them
+        let checked = if name.starts_with("hoi4_fleet_") { crate::arg_check::check(name, &args) } else { Ok(()) };
+        if let Err(e) = checked {
+            let why = format!(
+                "invalid_arguments_at_emit: the tool's argument rules refuse {name} ({}): it is not sent",
+                e.message
+            );
+            let row = json!({"kind": "fault", "fault": "invalid_arguments_at_emit", "tool": name,
+                "args": shown, "tag": tag, "reason": why});
+            eprintln!("[invalid_arguments_at_emit] {row}");
+            crate::watch::feed().note("invalid_arguments_at_emit", false, row);
+            return Ok((false, why));
         }
         let began = Wall::now();
         // `act` judged the fence itself, at the game's read hour (see `Metered`)
@@ -5739,7 +5760,11 @@ fn lanes_turns(
         }
     }
     // a lane owed the input past the fairness's promise, when this tick's input is still free
-    if many && !picked_input && input_calls() == inputs_before && plan["scheduler"]["owed_first"] != json!(false) {
+    // or, past the fair share's bound in ticks (see `owed_pick`), whatever took this tick's input
+    if many
+        && plan["scheduler"]["owed_first"] != json!(false)
+        && owed_gate(&state.sched, !picked_input && input_calls() == inputs_before)
+    {
         let round = Wall::now();
         if let Some(line) = owed_turn(state, tools, plan, lease, now)? {
             lines.push(line);
@@ -6180,6 +6205,9 @@ fn command_round(
                 };
             }
             let what = if panel { "a read through a panel" } else { "an order by the input" };
+            if !state.sched.owed.contains_key(key) {
+                state.sched.owed_ticks.insert(key, state.sched.ticks);
+            }
             state.sched.owed.entry(key).or_insert((now, what.to_string()));
             trace_lanes(now, &format!("command {key} owed the input ({what})"));
             continue;
@@ -6704,7 +6732,7 @@ fn owed_turn(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
-    let Some(name) = owed_pick(&state.sched.owed, now) else {
+    let Some(name) = owed_pick(&state.sched, now) else {
         return Ok(None);
     };
     if state.sched.events_blocked
@@ -6766,13 +6794,55 @@ fn owed_turn(
     Ok(result)
 }
 
-/// The pass lane owed the input longest, once it is owed past [`FAIR_MAX_WAIT`] (a fast key such
-/// as `fast:focus` is not a pass lane: the fast turns serve it); pure.
-fn owed_pick(owed: &HashMap<&'static str, (GameHour, String)>, now: GameHour) -> Option<&'static str> {
-    owed.iter()
-        .filter(|(k, (since, _))| !k.contains(':') && now.saturating_sub(*since) > FAIR_MAX_WAIT)
-        .min_by_key(|(k, (since, _))| (*since, **k))
-        .map(|(k, _)| *k)
+/// THE OWED LANES' FAIR SHARE (LW-DENNOR 1940.03, f5fd782b: an old-tick run came once in 4-15
+/// game days while the core's army moves held the input; the navy, owed from the war's first day,
+/// waited behind designs, intelligence and MIO lines owed as long, and its plan rows, true since
+/// the declaration, sailed never). The pass lane that is owed the input and eligible: owed past
+/// [`FAIR_MAX_WAIT`], or past the bound in ticks ([`owed_bound`]), or with plan rows that fell due
+/// (`due_fresh`) or are due, owed a tick or more. Rows that just fell due go first, then rows due,
+/// then the longest owed (a fast key such as `fast:focus` is not a pass lane: the fast turns
+/// serve it); pure.
+fn owed_pick(sched: &Sched, now: GameHour) -> Option<&'static str> {
+    let bound = owed_bound(sched);
+    sched
+        .owed
+        .iter()
+        .filter(|(k, _)| !k.contains(':'))
+        .filter_map(|(k, (since, _))| {
+            let fresh = sched.due_fresh.contains_key(k);
+            let due = sched.due.get(k).is_some_and(|&(_, n)| n > 0);
+            let ticks = owed_ticks(sched, k);
+            let eligible = now.saturating_sub(*since) > FAIR_MAX_WAIT
+                || ticks > bound
+                || ((fresh || due) && ticks >= 1);
+            eligible.then_some(((!fresh, !due, *since, *k), *k))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, k)| k)
+}
+
+/// The ticks a lane has been owed the input (0 when it is not owed or its tick is unknown); pure.
+fn owed_ticks(sched: &Sched, key: &str) -> u64 {
+    sched.owed_ticks.get(key).map_or(0, |t| sched.ticks.saturating_sub(*t))
+}
+
+/// The fair share's bound in ticks: one owed turn a tick at most, so with `n` pass lanes owed
+/// each has its turn within `n` ticks; a lane owed longer than that is past the bound; pure.
+fn owed_bound(sched: &Sched) -> u64 {
+    sched.owed.keys().filter(|k| !k.contains(':')).count().max(1) as u64
+}
+
+/// Whether the owed turn runs in this tick: when the tick's input is still free, or when a lane is
+/// owed past the fair share's bound ([`owed_past_bound`]); pure.
+fn owed_gate(sched: &Sched, input_free: bool) -> bool {
+    input_free || owed_past_bound(sched)
+}
+
+/// Whether a pass lane is owed the input past the fair share's bound ([`owed_bound`]): its owed
+/// turn then runs although this tick's input already went to a pick, a dated or a due turn; pure.
+fn owed_past_bound(sched: &Sched) -> bool {
+    let bound = owed_bound(sched);
+    sched.owed.keys().any(|k| !k.contains(':') && owed_ticks(sched, k) > bound)
 }
 
 /// The pass lanes whose last turn needed the input (or that never turned) wait at least this long
@@ -18904,6 +18974,12 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
             .entry(plan_path.to_path_buf())
             .or_insert_with(|| new_core(plan_path));
         c.mem.retain(|k, _| !k.starts_with("intent:guard:") || guards.iter().any(|g| &g.0 == k));
+        // the joiners of the declaration the tick checks last (`intent:joins:<TAG>`): the unit
+        // layer holds their borders with the war due; the tick's rows replace the core's
+        c.mem.retain(|k, _| !k.starts_with("intent:joins:") || state.done.contains_key(k));
+        for (k, v) in state.done.iter().filter(|(k, _)| k.starts_with("intent:joins:")) {
+            c.mem.insert(k.clone(), json!(v));
+        }
         // the picks the tick's politics lane holds the power for, named in the decisions' rows
         c.mem.insert("politics:reserve".into(), json!({"pp": reserve, "picks": reserve_picks, "value": held.value, "unpriced": held.unpriced, "value_read_failed": held.read_failed, "writer": "tick:politics"}));
         if let Some(w) = &whens {
@@ -18934,13 +19010,17 @@ fn core_hour(state: &mut State, tools: &dyn Tools, plan: &Value, plan_path: &Pat
         // the unit layer's border coverage for the declaration rule: divisions missing per
         // neighbour, judged as if at war (plan_affairs widening reads units:missing:<TAG>)
         state.done.retain(|k, _| !k.starts_with("units:missing:"));
+        let mut borders = std::collections::BTreeMap::new();
         for (k, v) in &c.mem {
             if let Some(tag) = k.strip_prefix("units:coverage:") {
                 if let Some(n) = v["missing"].as_i64() {
                     state.done.insert(format!("units:missing:{tag}"), n);
                 }
+                borders.insert(tag.to_string(), v.clone());
             }
         }
+        // the declaration check reads each border's standing need and its operation here
+        plan_affairs::set_unit_borders(state, borders);
         // a hosted core's input worker runs its input orders (never inline here)
         if crate::exec_loop::CORE_HOSTED.load(std::sync::atomic::Ordering::Relaxed) {
             Vec::new()

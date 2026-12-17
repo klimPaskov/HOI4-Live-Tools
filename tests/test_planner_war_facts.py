@@ -67,7 +67,11 @@ class WarFacts(unittest.TestCase):
         ops = {o["id"]: o for o in war["operations"]}
         self.assertEqual(ops["op_poland"]["due"], "done")
         self.assertEqual(ops["op_poland"]["phase"], "Done")     # the runtime's last operation_phase row
-        self.assertEqual(ops["op_france"]["due"], "due")      # at war with FRA (since 1939.09)
+        # at war with FRA (since 1939.09), but its execute condition names HOL, not at war: it cannot execute
+        # (AU9 F4: "due" told the model it was coming)
+        self.assertEqual(ops["op_france"]["due"], "blocked")
+        self.assertIs(ops["op_france"]["execute_holds"], False)
+        self.assertIn("not at war with the country it names", ops["op_france"]["why_not_executing"])
         self.assertEqual(ops["op_sov"]["due"], "not_due")
 
     def test_the_phase_reader_reads_on_from_its_offset(self):

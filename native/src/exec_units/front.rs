@@ -69,6 +69,11 @@ pub struct FrontParams {
     pub entrenched: bool,
     /// terrain key -> attacker's attack modifier (common/terrain via hoi4_sim; empty: 0)
     pub terrain_attack: HashMap<String, f64>,
+    /// the enemy reinforcement an attack is sized against beyond what is seen, as a share of the
+    /// divisions seen there (at least one division's worth): what can reach the stretch before
+    /// the attack resolves. The enemy reader's expectation (4.5 to 7.5 times what was seen on
+    /// live beds) sizes holds only
+    pub reinforce_share: f64,
 }
 
 impl Default for FrontParams {
@@ -81,6 +86,7 @@ impl Default for FrontParams {
             attack_confidence: 0.65,
             entrenched: true,
             terrain_attack: HashMap::new(),
+            reinforce_share: 0.5,
         }
     }
 }
@@ -95,6 +101,7 @@ impl FrontParams {
         p.frontage_default = get("frontage_default", p.frontage_default);
         p.enemy_class = get("enemy_class", p.enemy_class);
         p.attack_confidence = get("attack_confidence", p.attack_confidence);
+        p.reinforce_share = get("reinforce_share", p.reinforce_share).max(0.0);
         if let Some(m) = f["terrain_attack"].as_object() {
             for (k, v) in m {
                 if let Some(x) = v.as_f64() {
@@ -341,7 +348,13 @@ impl FrontModel {
                 Some(&(exp, _, _)) => exp,
                 None => theirs.iter().filter_map(|t| w.threat.get(t)).sum(),
             };
-            let enemy_mean = enemy_seen.unwrap_or(0.0).max(expected_mean);
+            // an attack meets what is seen plus what can reach it before it resolves, bounded
+            // (the reader's mean charged every stretch 4.5 to 7.5 times what it saw: 391 of 391
+            // live allocations funded nothing); with nothing seen, the reader's mean stands
+            let enemy_mean = match enemy_seen {
+                Some(seen) => seen + (expected_mean - seen).max(0.0).min(p.reinforce_share * seen.max(1.0)),
+                None => expected_mean,
+            };
             let enemy_attack = if enemy_seen.is_some() || expected_mean > 0.0 { Some(enemy_mean) } else { None };
             let enemy = match (enemy, expected > 0.0) {
                 (Some(e), true) => Some(e.max(expected)),
@@ -563,6 +576,29 @@ mod tests {
         FrontModel::build(w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla())
     }
 
+
+    /// The live audit: the enemy reader's mean was 4.5 times what was seen (a Poland bed, median)
+    /// and every allocation funded nothing. An attack is sized on what is seen plus the bounded
+    /// reinforcement that can reach the stretch; holds keep the expectation.
+    #[test]
+    fn an_inflated_expectation_does_not_size_the_attack() {
+        let mut w = crate::exec_units::synth::line(6, 120, 3.0);
+        let (fp, gr) = (FrontParams::default(), GroundRules::vanilla());
+        let book = crate::exec_units::world::TemplateBook::default();
+        let m0 = FrontModel::build(&w, &book, &fp, &gr);
+        for s in &m0.segments {
+            w.seg_threat.insert(s.key.clone(), (13.5, 27.0, 168));
+        }
+        w.reserve_state = None;
+        let m = FrontModel::build(&w, &book, &fp, &gr);
+        for s in &m.segments {
+            let seen = s.enemy_seen.unwrap();
+            let want = seen + (13.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
+            assert!((s.enemy_attack.unwrap() - want).abs() < 1e-9 && want < 13.5, "seen {seen} plus half of it: {} {:?}", s.key, s.enemy_attack);
+            assert!(s.enemy >= Some(27.0), "the hold keeps the expectation: {:?}", s.enemy);
+            assert!(s.attack_mean.p > s.attack.p, "{}", s.key);
+        }
+    }
     #[test]
     fn every_border_is_a_segment_and_coverage_follows_the_need() {
         // own states 1, 2; enemy E holds 11 (4 divisions seen), neutral N holds 12

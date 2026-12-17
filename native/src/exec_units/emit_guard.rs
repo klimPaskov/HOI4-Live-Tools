@@ -142,6 +142,17 @@ pub fn check(tool: &str, args: &Value, source: &str, published: &Value) -> Resul
 pub fn guard(orders: Vec<Order>, f: &GroupFacts, ledger: &mut Ledger, hour: GameHour, records: &mut Vec<Value>) -> Vec<Order> {
     let mut pass = Vec::with_capacity(orders.len());
     for o in orders {
+        // the tool's own argument rules first: an order the server would refuse for its
+        // arguments never leaves the lane (a fault row names it; tests fail on the row)
+        if let Err(e) = crate::arg_check::check(&o.tool, &o.args) {
+            for s in ledger.sent.values_mut().filter(|s| s.order_id == o.id) {
+                s.state = SentState::Refused("invalid_arguments_at_emit".into());
+            }
+            records.push(json!({"kind": "fault", "fault": "invalid_arguments_at_emit", "code": "invalid_arguments_at_emit", "hour": hour,
+                "rule": o.cause, "order": {"tool": o.tool, "args": o.args, "id": o.id},
+                "reason": format!("the tool's argument rules refuse this order ({}): it is not sent", e.message)}));
+            continue;
+        }
         let Some((army, group)) = blocked(&o.tool, &o.args, f) else {
             pass.push(o);
             continue;
@@ -203,5 +214,37 @@ mod tests {
         let body = json!({"armies": [{"army": "B1", "army_group": "G2"}], "army_groups": [{"army_group": "G2", "plan": []}]});
         let f = GroupFacts::from_armies(&body, &["G2".to_string()].into_iter().collect());
         assert!(blocked("hoi4_army_front", &json!({"army": "B1"}), &f).is_some());
+    }
+
+    /// An order the tool's own argument rules refuse never leaves the lane: a fault row names it
+    /// (the move without its state's id that a campaign game sent 119 times).
+    #[test]
+    fn an_order_the_tool_refuses_for_its_arguments_is_not_sent() {
+        let f = GroupFacts::default();
+        let order = |id: &str, args: Value| Order {
+            id: id.into(),
+            lane: "units",
+            tool: "hoi4_army_move".into(),
+            args,
+            objects: vec![],
+            cause: "defend:man".into(),
+            value: 1.0,
+            expect: None,
+            undoes: vec![],
+        };
+        let mut l = Ledger::default();
+        let mut rows = vec![];
+        let out = guard(
+            vec![
+                order("bad", json!({"army": "C1", "divisions": ["d1"], "province_id": 7, "hold": true})),
+                order("good", json!({"army": "C1", "divisions": ["d1"], "state_id": 3, "province_id": 7, "hold": true})),
+            ],
+            &f,
+            &mut l,
+            5,
+            &mut rows,
+        );
+        assert_eq!(out.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), vec!["good"]);
+        assert!(rows.iter().any(|r| r["fault"] == "invalid_arguments_at_emit" && r["order"]["id"] == "bad"), "{rows:?}");
     }
 }

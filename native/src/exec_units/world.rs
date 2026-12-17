@@ -190,11 +190,18 @@ pub struct TemplateFacts {
     pub marines: bool,
     /// march speed [km/h] (the template's maximum_speed, from the sim or plan rows), when known
     pub speed: Option<f64>,
+    /// the template's hardness (0..1, from the sim), when known
+    pub hardness: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TemplateBook {
     pub by_name: HashMap<String, TemplateFacts>,
+    /// the exact statistics of own templates (`hoi4_sim op=division` stats) with the hour read:
+    /// what mobile.rs classes the templates by
+    pub real: HashMap<String, (GameHour, Value)>,
+    /// the hour of the last mobile rows (mobile.rs, once a game day)
+    pub mobile_row_hour: Option<GameHour>,
 }
 
 impl TemplateBook {
@@ -211,6 +218,7 @@ impl TemplateBook {
                 paratroopers: false,
                 marines: false,
                 speed: None,
+                hardness: None,
             })
     }
 
@@ -231,6 +239,7 @@ impl TemplateBook {
                         paratroopers: v["paratroopers"].as_bool().unwrap_or(false),
                         marines: v["marines"].as_bool().unwrap_or(false),
                         speed: v["speed"].as_f64().or(v["maximum_speed"].as_f64()).filter(|x| *x > 0.0),
+                        hardness: v["hardness"].as_f64(),
                     },
                 );
             }
@@ -275,8 +284,12 @@ pub struct World {
     /// `adj` also links every border state of a country to every other)
     pub touch: HashMap<StateId, BTreeSet<StateId>>,
     pub borders: Vec<Border>,
-    /// countries at war with us
+    /// countries at war with us that have not capitulated (a capitulated enemy holds no land we
+    /// fight for: every land decision that asks "at war with X" asks this set)
     pub enemies: BTreeSet<String>,
+    /// enemies that have capitulated (the wars read's `capitulated` list and per-war flags); they
+    /// are in neither `enemies` nor `hostile`
+    pub capitulated: BTreeSet<String>,
     /// countries treated as hostile (war, occupation, or passed in the wars read's `enemies`)
     pub hostile: BTreeSet<String>,
     pub battles: Vec<Battle>,
@@ -388,6 +401,15 @@ fn ratio(row: &Value, key: &str, ratio_key: &str, max_key: &str) -> Option<f64> 
 }
 
 impl World {
+    /// The state a province lies in, from the kept province graph (else the state's province
+    /// lists): every move names its target's state (the move tool refuses one without it).
+    pub fn state_of_prov(&self, p: ProvId) -> Option<StateId> {
+        self.provs
+            .get(&p)
+            .map(|x| x.state)
+            .or_else(|| self.state_provs.iter().find(|(_, v)| v.contains(&p)).map(|(s, _)| *s))
+    }
+
     /// Read the picture. `book` gives template facts; `plan` may carry `units.air_share`
     /// ({state: share}) when no air read exists.
     pub fn from_picture(pic: &Picture, book: &TemplateBook, plan: &Value) -> World {
@@ -663,7 +685,33 @@ impl World {
                 self.hostile.insert(t);
             }
         }
+        // A CAPITULATED ENEMY IS NO LONGER FOUGHT (a live campaign: the first enemy capitulated
+        // and stayed in the enemies list, so its operation restarted three times against nothing,
+        // its border kept a front and its fallbacks, and the next front got nothing for months)
+        for t in wars["capitulated"].as_array().into_iter().flatten().filter_map(tag_of) {
+            self.capitulated.insert(t);
+        }
+        for w in wars["wars"].as_array().into_iter().flatten() {
+            if w["enemy_capitulated"] == json!(true) {
+                if let Some(t) = tag_of(&w["enemy"]) {
+                    self.capitulated.insert(t);
+                }
+            }
+        }
+        for pe in [&wars["per_enemy"], &b["per_enemy"]] {
+            let rows = pe.as_array().into_iter().flatten().filter_map(|r| Some((tag_of(&r["enemy"])?, r)));
+            let keyed = pe.as_object().into_iter().flatten().map(|(t, r)| (t.clone(), r));
+            for (t, r) in rows.chain(keyed) {
+                if r["capitulated"] == json!(true) {
+                    self.capitulated.insert(t);
+                }
+            }
+        }
         self.hostile.extend(self.enemies.iter().cloned());
+        for t in &self.capitulated {
+            self.enemies.remove(t);
+            self.hostile.remove(t);
+        }
         let player = self.player.clone();
         for row in b["borders"].as_array().into_iter().flatten() {
             let tag = row["neighbour_tag"].as_str().unwrap_or("").to_string();
@@ -685,7 +733,7 @@ impl World {
                 }
             }
             self.borders.push(Border {
-                hostile: row["hostile"].as_bool().unwrap_or(false),
+                hostile: row["hostile"].as_bool().unwrap_or(false) && !self.capitulated.contains(&tag),
                 their_divs: row["hostile_divisions_in_border_states"]
                     .as_f64()
                     .or_else(|| row["neighbour_divisions_in_border_states"].as_f64()),
@@ -746,7 +794,9 @@ impl World {
                     .filter_map(|d| Some((d["id"].as_str()?.to_string(), d["org"].as_f64().unwrap_or(0.0))))
                     .collect(),
                 org_mean: s["org_engaged_mean"].as_f64(),
-                hours_until_broken: s["hours_until_broken"].as_f64(),
+                // the recent loss rate (the last two reads) before the battle's average: a battle
+                // turning shows in it first (hoi4_battles hours_until_broken_recent)
+                hours_until_broken: s["hours_until_broken_recent"].as_f64().or(s["hours_until_broken"].as_f64()),
                 engaged: s["engaged"].as_u64().unwrap_or(0) as u32,
                 reserve: s["reserve"].as_u64().unwrap_or(0) as u32,
             };
@@ -827,43 +877,59 @@ impl World {
 
     fn read_graph(&mut self, g: &Value) {
         for p in g["provinces"].as_array().into_iter().flatten() {
-            let Some(id) = u32_of(&p["province"]) else { continue };
-            let state = u32_of(&p["state_id"]).unwrap_or(0);
-            let rivers: HashMap<u32, f64> = p["borders"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|b| Some((u32_of(&b["province"])?, b["river_attack_penalty"].as_f64().unwrap_or(0.0))))
-                .collect();
-            let neighbours = p["neighbours"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(u32_of)
-                .map(|n| (n, rivers.get(&n).copied().unwrap_or(0.0)))
-                .collect();
-            let forts = p["forts_in_history"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|f| f["level"].as_f64().or(f.as_f64())).fold(0.0, f64::max))
-                .unwrap_or(0.0);
-            self.provs.insert(
-                id,
-                Prov {
-                    id,
-                    state,
-                    terrain: p["terrain"].as_str().unwrap_or("").to_string(),
-                    neighbours,
-                    coastal: p["coastal"].as_bool().unwrap_or(false),
-                    forts,
-                    attack_mod: p["attack_modifier"].as_f64(),
-                    movement_cost: p["movement_cost"].as_f64(),
-                    width: p["combat_width"].as_f64(),
-                },
-            );
-            let v = self.state_provs.entry(state).or_default();
-            if !v.contains(&id) {
-                v.push(id);
+            self.read_graph_row(p);
+        }
+    }
+
+    /// The province graph kept from earlier hours (the map does not change; the graph is asked
+    /// once per new state): every kept province this hour's answer did not carry. Without it the
+    /// state-to-province map holds only the states asked this hour, and every later defence
+    /// answer finds no province.
+    pub fn add_kept_graph(&mut self, rows: &BTreeMap<u32, Value>) {
+        for (id, p) in rows {
+            if !self.provs.contains_key(id) {
+                self.read_graph_row(p);
             }
+        }
+    }
+
+    fn read_graph_row(&mut self, p: &Value) {
+        let Some(id) = u32_of(&p["province"]) else { return };
+        let state = u32_of(&p["state_id"]).unwrap_or(0);
+        let rivers: HashMap<u32, f64> = p["borders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| Some((u32_of(&b["province"])?, b["river_attack_penalty"].as_f64().unwrap_or(0.0))))
+            .collect();
+        let neighbours = p["neighbours"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(u32_of)
+            .map(|n| (n, rivers.get(&n).copied().unwrap_or(0.0)))
+            .collect();
+        let forts = p["forts_in_history"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|f| f["level"].as_f64().or(f.as_f64())).fold(0.0, f64::max))
+            .unwrap_or(0.0);
+        self.provs.insert(
+            id,
+            Prov {
+                id,
+                state,
+                terrain: p["terrain"].as_str().unwrap_or("").to_string(),
+                neighbours,
+                coastal: p["coastal"].as_bool().unwrap_or(false),
+                forts,
+                attack_mod: p["attack_modifier"].as_f64(),
+                movement_cost: p["movement_cost"].as_f64(),
+                width: p["combat_width"].as_f64(),
+            },
+        );
+        let v = self.state_provs.entry(state).or_default();
+        if !v.contains(&id) {
+            v.push(id);
         }
     }
 

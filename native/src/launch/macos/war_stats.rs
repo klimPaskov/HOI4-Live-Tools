@@ -115,6 +115,27 @@ fn country_totals(rows: &[Row]) -> BTreeMap<i32, i64> {
     sum
 }
 
+/// The player's losses and the enemy's per enemy country: (own, theirs) summed over the
+/// attributed relations the player holds (what the war overview lists per enemy).
+fn by_enemy(rows: &[Row], player: i32) -> BTreeMap<i32, (i64, i64)> {
+    let mut out: BTreeMap<i32, (i64, i64)> = BTreeMap::new();
+    for row in rows {
+        let Some(c) = row.casualties else { continue };
+        let Some(k) = row.holders.iter().position(|&t| t == player) else {
+            continue;
+        };
+        let e = out.entry(row.holders[1 - k]).or_default();
+        e.0 += c[k];
+        e.1 += c[1 - k];
+    }
+    out
+}
+
+/// Own losses per enemy loss (None when the enemy lost nobody).
+fn loss_ratio(own: i64, theirs: i64) -> Option<f64> {
+    (theirs > 0).then(|| (own as f64 / theirs as f64 * 1000.0).round() / 1000.0)
+}
+
 /// A war: connected relations, the two sides (two-colouring) and whether the
 /// colouring was consistent.
 #[derive(Debug, PartialEq)]
@@ -277,11 +298,26 @@ pub(super) fn stats(process: &dyn Process, args: &Map<String, Value>) -> Result<
                         "includes_player":group.sides[s].contains(&w.player_tag)})
                 })
                 .collect();
+            let ratio = if has_player && side_known == [true, true] {
+                loss_ratio(side_sum[0], side_sum[1])
+            } else {
+                None
+            };
             wars.push(json!({"includes_player":has_player,"sides":sides,
+                "player_loss_ratio":ratio,
                 "sides_consistent":group.consistent,"relations":relations}));
         }
+        let per_enemy: Vec<Value> = by_enemy(&rows, w.player_tag)
+            .into_iter()
+            .map(|(t, (own, theirs))| {
+                json!({"enemy":names.who(t),"own_losses":own,"enemy_losses":theirs,
+                    "loss_ratio":loss_ratio(own, theirs)})
+            })
+            .collect();
         Ok(json!({
             "source":"native war relations (memory)",
+            "player_losses_by_enemy":per_enemy,
+            "loss_ratio_meaning":"own losses / enemy losses (men), lower is better",
             "player":names.who(w.player_tag),
             "date":date_json(date),
             "scope":if all { "all" } else { "player" },
@@ -354,6 +390,23 @@ mod tests {
         assert_eq!(totals[&1], 117);
         assert_eq!(totals[&2], 200);
         assert_eq!(totals[&3], 20);
+    }
+
+    #[test]
+    fn losses_per_enemy_of_the_player() {
+        // the player 16 against 44 (relation held either way round) and 9; 5-7 is not the player's
+        let rows = vec![
+            row([16, 44], raw(16, 44, 100, 400)),
+            row([44, 16], raw(16, 44, 50, 100)),
+            row([9, 16], raw(9, 16, 30, 10)),
+            row([5, 7], raw(5, 7, 3, 4)),
+        ];
+        let m = by_enemy(&rows, 16);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[&44], (150, 500));
+        assert_eq!(m[&9], (10, 30));
+        assert_eq!(loss_ratio(150, 500), Some(0.3));
+        assert_eq!(loss_ratio(5, 0), None);
     }
 
     #[test]

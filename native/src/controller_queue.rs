@@ -117,10 +117,30 @@ fn current() -> (String, Priority, Instant) {
 #[derive(Default)]
 struct State {
     holder: Option<(String, Instant)>,
-    /// (priority, arrival) of every waiting order
-    waiting: Vec<(Priority, u64)>,
+    /// (priority, arrival, deadline) of every waiting order
+    waiting: Vec<(Priority, u64, Instant)>,
     arrivals: u64,
+    /// the controller's recent hold, smoothed: how long the next order will wait for one more turn
+    hold_est: Option<Duration>,
 }
+
+/// THE NEXT ORDER AT THE CONTROLLER (pure): an order that would pass its own deadline if one more
+/// hold of `hold_est` went before it is due, and the due go first, earliest deadline first; then
+/// priority, then arrival. A declaration or an economy order thus never waits out its validity
+/// behind a stream of unit orders, and a unit order still goes before them while they have time.
+fn first_waiting(waiting: &[(Priority, u64, Instant)], now: Instant, hold_est: Option<Duration>) -> Option<(Priority, u64, Instant)> {
+    let due = |d: Instant| hold_est.is_some_and(|h| d.saturating_duration_since(now) <= h);
+    waiting.iter().copied().max_by(|a, b| {
+        (due(a.2).cmp(&due(b.2)))
+            .then_with(|| if due(a.2) && due(b.2) { b.2.cmp(&a.2) } else { std::cmp::Ordering::Equal })
+            .then(a.0.cmp(&b.0))
+            .then(b.1.cmp(&a.1))
+    })
+}
+
+/// Milliseconds the controller was held (by any order), since the process started: the core's day
+/// row reads the share of the day's wall it covers.
+pub(crate) static HELD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The queue; one per controller.
 pub(crate) struct Gate {
@@ -166,9 +186,12 @@ impl Drop for Turn<'_> {
                     "budget_ms": HOLD_BUDGET.as_millis() as u64})
             );
         }
+        HELD_MS.fetch_add(held.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
         let mut s = self.gate.lock();
         if let Some(s) = s.as_mut() {
             s.holder = None;
+            // smoothed over about the last four holds
+            s.hold_est = Some(s.hold_est.map_or(held, |e| (e * 3 + held) / 4));
         }
         drop(s);
         self.gate.turn.notify_all();
@@ -199,21 +222,23 @@ impl Gate {
         let mut g = self.lock();
         let s = g.as_mut().unwrap();
         s.arrivals += 1;
-        let me = (priority, s.arrivals);
+        let me = (priority, s.arrivals, deadline);
         s.waiting.push(me);
         loop {
             let s = g.as_mut().unwrap();
-            let first = s.waiting.iter().copied().max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+            let now = Instant::now();
+            let first = first_waiting(&s.waiting, now, s.hold_est);
             if s.holder.is_none() && first == Some(me) {
                 s.waiting.retain(|w| *w != me);
                 s.holder = Some((tool.to_string(), Instant::now()));
+                crate::input_day::note_controller_wait(tool, started.elapsed().as_millis() as u64, false);
                 return Ok(Turn { gate: self, tool: tool.to_string(), since: Instant::now() });
             }
-            let now = Instant::now();
             if now >= deadline {
                 s.waiting.retain(|w| *w != me);
                 let holder = s.holder.clone();
                 drop(g);
+                crate::input_day::note_controller_wait(tool, started.elapsed().as_millis() as u64, true);
                 // an order leaving the queue may make another the first
                 self.turn.notify_all();
                 return Err(busy(holder.as_ref().map(|(t, since)| (t.as_str(), since.elapsed())), started.elapsed()));
