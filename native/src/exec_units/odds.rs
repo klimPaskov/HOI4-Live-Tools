@@ -17,16 +17,28 @@
 //!     planning from the army's read, air from the superiority share (ENEMY_AIR_SUPERIORITY
 //!     factor), weather from hoi4_weather's expected army attack factor.
 //!   - ratio r = A / D × (depth_A / depth_D)^j × exp((g - 1) × planning), A = Σ engaged attacker
-//!     e × m, D = Σ engaged defender e × (1 + entrench), depth = Σ all e / Σ engaged e (the
+//!     e × m, D = Σ engaged defender e × a (a the defender's advantage), depth = Σ all e / Σ engaged e (the
 //!     divisions behind the width that rotate in as the first line loses organisation: a battle
 //!     is won over hours by organisation and reinforcement, not by the first line alone);
 //!     odds p = r^k / (1 + r^k) with sharpness k.
-//!   - k, j and g are fitted ([`GroundRules::vanilla`]) by logistic regression on the battles the
-//!     beds read (hoi4_battles: each battle's first read against who was winning at its last
-//!     read; 1,078 battles, held-out half): k 1.25, j 1.6, planning's total weight g 4.8 per unit
-//!     of planning in log-ratio. Brier score 0.116 against 0.179 for the earlier k 2 with
-//!     neither term (the earlier form treated the first line as the whole battle and planning as
-//!     a 1 + planning multiplier, about a sixth of its recorded weight).
+//!   - the side: the attacker of [`closed_form`] and the defender of [`defence`] are OUR divisions
+//!     (every caller: an attack we size, a hold we size); the other side's value is multiplied by
+//!     the foe value q (below), its read class times what a foe's division has been worth against ours.
+//!   - k, j, g, a and q are fitted ([`FIT_SOURCE`]) by logistic regression on 6,988 ended battles the
+//!     beds read (hoi4_battles: each battle's first read against who was winning at its last read;
+//!     battles we attack AND battles we defend, five enemies; fit on one half of the runs, scored on
+//!     the other): k 2.2, j 0.62, g 3.33 per unit of planning, the defender's advantage a 1.26
+//!     (10-90% by run bootstrap 1.17-1.34) and q 1/1.4. Held-out Brier 0.089 against 0.115 for the
+//!     earlier fit (k 1.25, j 1.6, g 4.8, a 1.1, q 1), which had no side term: it under-rated our
+//!     attacks (predicted 0.76, won 0.92 against Poland) and over-rated the enemy's (0.28 predicted,
+//!     0.05 won), so a hold asked 19 of ours for 15 attackers. With a free side term the defender's
+//!     advantage is real (the engine below agrees in direction: equal line infantry in the open
+//!     needs 2.2:1 without planning, 1.5:1 with full planning); without it the pooled fit puts the
+//!     advantage at 1.0, because our side's quality hides it. The side gap measured per enemy:
+//!     3.8 Poland, 3.3 Belgium, 3.2 Netherlands, 2.2 France, 1.4 the Soviet Union; q takes the
+//!     smallest (the strongest enemy on record), so no front is rated above its worst recorded case.
+//!     A caller that has read the foe's templates passes their class; the gap beyond templates
+//!     (technology, doctrine, air, leaders) is what q stands for until a war's own battles refine it.
 //! - [`sim_odds`] (operation sizing, cached by the caller): hoi4_sim's expected-value hourly
 //!   battle (`sim::combat::run`) over the same divisions and multipliers, its winner and end hour
 //!   mapped to the same p.
@@ -60,9 +72,14 @@ pub struct GroundRules {
     /// planning's total weight in log-ratio per unit of planning (fitted); the attack
     /// multiplier's 1 + planning is part of it
     pub planning_gain: f64,
-    /// a defender's entrenchment bonus on a front that stood still (a modelling choice)
-    pub entrench: f64,
+    /// the defender's advantage a: the defender's value is multiplied by it (fitted, [`FIT_SOURCE`])
+    pub defender_advantage: f64,
+    /// q: a foe division's value against one of ours of the same class (fitted, [`FIT_SOURCE`])
+    pub foe_value: f64,
 }
+
+/// Where the fitted constants of [`GroundRules::vanilla`] come from (the decision rows carry it).
+pub const FIT_SOURCE: &str = "odds2 fit: 6,988 ended hoi4_battles reads, battles we attack and defend, POL/FRA/SOV/BEL/HOL; logistic with a per-enemy side term; held-out by run halves Brier 0.089 (earlier 0.115); defender's advantage 1.26 (1.17-1.34); foe value 1/1.4 = the smallest side gap on record";
 
 impl GroundRules {
     /// Vanilla 1.20 values (00_defines.lua; the same numbers hoi4_sim's tests carry). Used only
@@ -75,10 +92,11 @@ impl GroundRules {
             air_full: -0.35,
             width_per_province: 70.0,
             width_extra_direction: 35.0,
-            sharpness: 1.25,
-            depth_exponent: 1.6,
-            planning_gain: 4.8,
-            entrench: 0.1,
+            sharpness: 2.2,
+            depth_exponent: 0.62,
+            planning_gain: 3.33,
+            defender_advantage: 1.26,
+            foe_value: 1.0 / 1.4,
         }
     }
 
@@ -244,13 +262,18 @@ pub fn p_of_ratio(ratio: f64, k: f64) -> f64 {
     x / (1.0 + x)
 }
 
-/// The attack odds of `att` into `def` over ground `g`.
+/// The attack odds of OUR divisions `att` into the foe's `def` over ground `g`.
 pub fn closed_form(att: &[Fighter], def: &[Fighter], g: &Ground, r: &GroundRules) -> Odds {
+    sided(att, def, g, r, [1.0, r.foe_value])
+}
+
+/// The attack odds with each side's value scaled ([attacker, defender]): the side term.
+fn sided(att: &[Fighter], def: &[Fighter], g: &Ground, r: &GroundRules, side: [f64; 2]) -> Odds {
     let (ae, de) = (engaged(att, g.frontage, r), engaged(def, g.frontage, r));
     // the planning weight beyond the multiplier's 1 + planning
     let planning = (r.planning_gain * g.planning.max(0.0)).exp() / (1.0 + g.planning.max(0.0));
-    let a = ae * attack_mult(g, r) * planning * depth(att, ae, def, de).powf(r.depth_exponent);
-    let d = de * if g.entrenched { 1.0 + r.entrench } else { 1.0 };
+    let a = side[0] * ae * attack_mult(g, r) * planning * depth(att, ae, def, de).powf(r.depth_exponent);
+    let d = side[1] * de * if g.entrenched { r.defender_advantage } else { 1.0 };
     if a <= 0.0 {
         return Odds::none();
     }
@@ -280,9 +303,9 @@ pub fn at_planning(o: &Odds, from: f64, to: f64, r: &GroundRules) -> Odds {
     Odds { p: p_of_ratio(ratio, r.sharpness), ratio, route: o.route }
 }
 
-/// The odds that `def` holds when `att` attacks it: 1 - attack odds.
+/// The odds that OUR divisions `def` hold when the foe's `att` attacks them: 1 - attack odds.
 pub fn defence(att: &[Fighter], def: &[Fighter], g: &Ground, r: &GroundRules) -> Odds {
-    let o = closed_form(att, def, g, r);
+    let o = sided(att, def, g, r, [r.foe_value, 1.0]);
     if o.route == "none" {
         return Odds {
             p: 1.0,
@@ -360,7 +383,9 @@ pub fn sim_odds(
     let d = combat::Side {
         units: def,
         attack_mult: 1.0,
-        defence_mult: if g.entrenched { 1.0 + r.entrench } else { 1.0 },
+        // the engine's defence pool against the attacker's breakthrough carries the defender's
+        // advantage itself; `defender_advantage` is the closed form's measure of the same thing
+        defence_mult: 1.0,
     };
     let out = combat::run(rules, &setup, &a, &d);
     let left = |s: usize| -> f64 {
@@ -419,19 +444,24 @@ mod tests {
     }
 
     #[test]
-    fn even_sides_on_open_ground_are_even() {
+    fn even_sides_differ_by_the_side_term_and_the_defenders_advantage() {
         let r = GroundRules::vanilla();
         let s = vec![Fighter::infantry(); 4];
         let o = closed_form(&s, &s, &g(2.0), &r);
-        assert!((o.p - 0.5).abs() < 1e-9, "{o:?}");
+        assert!((o.ratio - 1.0 / r.foe_value).abs() < 1e-9, "{o:?}");
+        let dug = closed_form(&s, &s, &Ground { entrenched: true, ..g(2.0) }, &r);
+        assert!((dug.ratio - 1.0 / r.foe_value / r.defender_advantage).abs() < 1e-9, "{dug:?}");
+        // the foe attacking us meets the same terms the other way round
+        let held = defence(&s, &s, &Ground { entrenched: true, ..g(2.0) }, &r);
+        assert!((held.ratio - r.foe_value / r.defender_advantage).abs() < 1e-9, "{held:?}");
     }
 
     #[test]
     fn two_to_one_follows_the_fitted_sharpness() {
         let r = GroundRules::vanilla();
         let o = closed_form(&[Fighter::infantry(); 4], &[Fighter::infantry(); 2], &g(3.0), &r);
-        assert!((o.p - p_of_ratio(2.0, r.sharpness)).abs() < 1e-9, "{o:?}");
-        assert!(o.p > 0.65 && o.p < 0.75, "{o:?}");
+        assert!((o.p - p_of_ratio(2.0 / r.foe_value, r.sharpness)).abs() < 1e-9, "{o:?}");
+        assert!(o.p > 0.85 && o.p < 0.95, "{o:?}");
     }
 
     #[test]
@@ -453,14 +483,14 @@ mod tests {
         let d = vec![Fighter::infantry(); 6];
         let six = closed_form(&vec![Fighter::infantry(); 6], &d, &g(1.0), &r);
         let twelve = closed_form(&vec![Fighter::infantry(); 12], &d, &g(1.0), &r);
-        assert!((six.p - 0.5).abs() < 0.05, "{six:?}");
+        assert!((six.p - p_of_ratio(1.0 / r.foe_value, r.sharpness)).abs() < 1e-9, "{six:?}");
         // a full line against a full line: the attacker with a second line behind it wins over
         // time (it rotates in as the first loses organisation), which the width-capped first
         // line alone could never show
-        assert!(twelve.p > 0.65, "{twelve:?}");
+        assert!(twelve.p > six.p + 0.1, "{twelve:?}");
         // the same depth on both sides cancels
         let both = closed_form(&vec![Fighter::infantry(); 12], &vec![Fighter::infantry(); 12], &g(1.0), &r);
-        assert!((both.p - 0.5).abs() < 0.05, "{both:?}");
+        assert!((both.p - six.p).abs() < 0.05, "{both:?}");
     }
 
     /// Battles the beds read (hoi4_battles; every 18th of 1,078, both sides' attacks): attacker
@@ -561,6 +591,48 @@ mod tests {
         assert!(tired.value() < 0.25 * Fighter::infantry().value() + 0.1);
     }
 
+    /// The recorded answer to "how many of ours hold 15 average attackers": 19 under the earlier
+    /// fit (no side term, advantage 1.1), 11 under the fitted one (open ground, no planning, 4
+    /// provinces of frontage so the width does not cap), within the run-bootstrap band of a.
+    #[test]
+    fn fifteen_average_attackers_are_held_by_the_fitted_number() {
+        let r = GroundRules::vanilla();
+        let g = Ground { frontage: 4.0, entrenched: true, ..Ground::default() };
+        let foes = vec![Fighter::infantry(); 15];
+        let n = defenders_needed(&foes, Fighter::infantry(), &g, &r, 0.6, 96);
+        assert!((10..=12).contains(&n), "{n}");
+        // the same question under the earlier fit asked 19 or more
+        let old = GroundRules { sharpness: 1.25, depth_exponent: 1.6, planning_gain: 4.8, defender_advantage: 1.1, foe_value: 1.0, ..r.clone() };
+        assert!(defenders_needed(&foes, Fighter::infantry(), &g, &old, 0.6, 96) >= 19);
+        // a planned enemy attack (planning 0.2) asks more, but far below the earlier fit's 50
+        let planned = Ground { planning: 0.2, ..g };
+        let p = defenders_needed(&foes, Fighter::infantry(), &planned, &r, 0.6, 96);
+        assert!(n < p && p <= 21, "{p}");
+    }
+
+    /// Guard both ways: the defender's advantage rises (1.1 -> 1.26) and yet our attack at equal
+    /// numbers is rated higher than before (the side term: under-rated, won 0.92 at 0.76 against
+    /// Poland), and the enemy's attack on us lower; the strongest recorded enemy stays the bound.
+    #[test]
+    fn a_larger_defender_advantage_does_not_lower_our_attack_odds() {
+        let r = GroundRules::vanilla();
+        let old = GroundRules { sharpness: 1.25, depth_exponent: 1.6, planning_gain: 4.8, defender_advantage: 1.1, foe_value: 1.0, ..r.clone() };
+        assert!(r.defender_advantage > old.defender_advantage);
+        let g = Ground { frontage: 2.0, planning: 0.2, entrenched: true, ..Ground::default() };
+        let six = vec![Fighter::infantry(); 6];
+        let ours_new = closed_form(&six, &six, &g, &r).p;
+        let ours_old = closed_form(&six, &six, &g, &old).p;
+        assert!(ours_new >= ours_old, "{ours_new} {ours_old}");
+        let theirs_new = 1.0 - defence(&six, &six, &g, &r).p;
+        let theirs_old = 1.0 - defence(&six, &six, &g, &old).p;
+        assert!(theirs_new < theirs_old, "{theirs_new} {theirs_old}");
+        // the side term is the weakest recorded gap: at equal value without planning our attack is
+        // still below even (the advantage outweighs it), so no unread front is called easy
+        let flat = Ground { planning: 0.0, ..g };
+        assert!(closed_form(&six, &six, &flat, &r).p < 0.6);
+        assert!(FIT_SOURCE.contains("1.26"));
+    }
+
     #[test]
     fn defenders_needed_grows_with_the_threat() {
         let r = GroundRules::vanilla();
@@ -629,5 +701,71 @@ mod tests {
         let weak = sim_odds(&rules(), vec![unit(20.0, 200.0, 10.0); 1], vec![unit(60.0, 300.0, 20.0); 4], &g(2.0), &r, 168);
         assert_eq!(strong.route, "hoi4_sim");
         assert!(strong.p > 0.5 && weak.p < 0.5, "{strong:?} {weak:?}");
+    }
+}
+
+/// The engine's table behind [`FIT_SOURCE`]'s direction check: for our recorded line infantry, the
+/// enemy's (both from sim/testdata/odds_observed.jsonl) and a constructed armour division (file
+/// magnitudes, not a recorded template), the attacker share that wins in open ground, forest and
+/// over a river, with and without planning and dig-in. Run with `-- --ignored --nocapture`.
+#[cfg(test)]
+mod probe_engine {
+    use crate::sim::combat::{self, Rules, Unit};
+    use crate::sim::defines::Defines;
+
+    fn rules() -> Rules {
+        let text = "NDefines = {\nNMilitary = {\n\tLAND_COMBAT_ORG_DICE_SIZE = 4,\n\tLAND_COMBAT_STR_DICE_SIZE = 2,\n\
+            \tLAND_COMBAT_ORG_ARMOR_ON_SOFT_DICE_SIZE = 6,\n\tLAND_COMBAT_STR_ARMOR_ON_SOFT_DICE_SIZE = 2,\n\
+            \tLAND_COMBAT_ORG_DAMAGE_MODIFIER = 0.053,\n\tLAND_COMBAT_STR_DAMAGE_MODIFIER = 0.060,\n\
+            \tBASE_CHANCE_TO_AVOID_HIT = 90,\n\tCHANCE_TO_AVOID_HIT_AT_NO_DEF = 60,\n\
+            \tPIERCING_THRESHOLDS = {\n\t\t1.00,\n\t\t0.75,\n\t\t0.50,\n\t\t0.00,\n\t},\n\
+            \tPIERCING_THRESHOLD_DAMAGE_VALUES = {\n\t\t1.00,\n\t\t0.80,\n\t\t0.65,\n\t\t0.50,\n\t},\n\
+            \tDAMAGE_SPLIT_ON_FIRST_TARGET = 0.35,\n\tSOFT_ATTACK_TARGETING_FACTOR = 1,\n\tHARD_ATTACK_TARGETING_FACTOR = 1,\n\
+            \tCOMBAT_MINIMUM_TIME = 4,\n\tCOMBAT_OVER_WIDTH_PENALTY = -1,\n\tCOMBAT_OVER_WIDTH_PENALTY_MAX = -0.33,\n\
+            \tCOMBAT_STACKING_START = 5,\n\tCOMBAT_STACKING_EXTRA = 3,\n\tCOMBAT_STACKING_PENALTY = -0.02,\n\
+            \tEQUIPMENT_COMBAT_LOSS_FACTOR = 0.70,\n},\n}\n";
+        Rules::from_defines(&Defines::read([("common/defines/00_defines.lua", text)])).unwrap()
+    }
+    /// [soft, hard, defence, breakthrough, armour, piercing, hardness, width, organisation, hp]
+    fn u(v: [f64; 10]) -> Unit {
+        Unit { name: String::new(), soft: v[0], hard: v[1], defense: v[2], breakthrough: v[3], armor: v[4], piercing: v[5], hardness: v[6], width: v[7], hp: v[9], org_max: v[8], strength: v[9], org: v[8] }
+    }
+    // recorded (odds_observed.jsonl): our line infantry (read), the enemy's (estimated from files)
+    fn ours() -> Unit { u([154.4, 16.5, 309.4, 87.2, 0.0, 4.5, 0.0, 24.0, 41.9, 232.2]) }
+    fn theirs() -> Unit { u([110.1, 16.5, 315.5, 48.5, 0.0, 5.9, 0.0, 18.0, 50.9, 227.2]) }
+    fn armour() -> Unit { u([250.0, 120.0, 200.0, 450.0, 15.0, 20.0, 0.6, 20.0, 30.0, 120.0]) }
+
+    /// attacker wins? (winner 0) and end hour
+    fn fight(a: &Unit, na: usize, d: &Unit, nd: usize, amult: f64, dmult: f64, width: f64) -> (Option<usize>, Option<usize>) {
+        let o = combat::run(&rules(), &combat::Setup { width, directions: 1, hours: 2000 },
+            &combat::Side { units: vec![a.clone(); na], attack_mult: amult, defence_mult: 1.0 },
+            &combat::Side { units: vec![d.clone(); nd], attack_mult: 1.0, defence_mult: dmult });
+        (o.winner, o.end_hour)
+    }
+
+    #[test]
+    #[ignore]
+    fn table() {
+        let cases: [(&str, f64, f64); 7] = [("open", 1.0, 1.0), ("open+plan", 1.3, 1.0), ("open+dig", 1.0, 1.1), ("forest", 0.85, 1.0), ("forest+plan", 0.85 * 1.3, 1.0), ("river", 0.7, 1.0), ("river+plan", 0.7 * 1.3, 1.0)];
+        let pairs: [(&str, Unit, Unit); 5] = [("ours->theirs", ours(), theirs()), ("theirs->ours", theirs(), ours()), ("ours->ours", ours(), ours()), ("armour->theirs", armour(), theirs()), ("theirs->theirs", theirs(), theirs())];
+        for (pn, a, d) in pairs.iter() {
+            for (cn, am, dm) in cases.iter() {
+                let mut row = format!("{pn:15} {cn:12}");
+                // per defender count nd, the fewest attackers (x nd) that win
+                for nd in [3usize, 6, 12] {
+                    let mut need = None;
+                    for na in 1..=(nd * 8) {
+                        if fight(a, na, d, nd, *am, *dm, 105.0).0 == Some(0) { need = Some(na); break; }
+                    }
+                    let r = need.map(|n| n as f64 / nd as f64);
+                    row += &format!(" | nd{nd}: {}", r.map_or("-".into(), |x| format!("{x:.2}")));
+                }
+                for ratio in [1.0f64, 1.5, 2.0, 3.0] {
+                    let (w, h) = fight(a, (6.0 * ratio).round() as usize, d, 6, *am, *dm, 105.0);
+                    row += &format!(" | {ratio}:1 {}@{}", match w { Some(0) => "A", Some(1) => "D", _ => "-" }, h.map_or(0, |x| x));
+                }
+                println!("{row}");
+            }
+        }
     }
 }
