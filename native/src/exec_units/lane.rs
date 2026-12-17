@@ -1030,13 +1030,27 @@ impl UnitsLane {
             if let Some(row) = op.note_execute(go, hour) {
                 rep.records.push(row);
             }
-            if op.phase == Phase::Prepare && self.mem.directives.waits(&op.id) {
-                go = Some(false);
+            // every wait below names its rule, why and what ends it (directives::Steer::speak_wait)
+            let raw_go = go;
+            let mut wait: Option<(String, String, String)> = None;
+            if op.phase == Phase::Prepare && op.due && !op.execute_latched {
+                match raw_go {
+                    Some(false) => wait = Some(("execute_on".into(), format!("the plan's execute condition {} does not hold", op.go), format!("{} holds", op.go))),
+                    None => wait = Some(("execute_on UNKNOWN".into(), format!("the plan's execute condition {} could not be decided: UNKNOWN counts against the start", op.go), format!("{} is read and holds", op.go))),
+                    Some(true) => {}
+                }
+            }
+            if op.phase == Phase::Prepare {
+                if let Some((rule, ends)) = self.mem.directives.wait_of(&op.id) {
+                    go = Some(false);
+                    wait = Some((rule.clone(), format!("held in Prepare by {rule}"), ends));
+                }
             }
             if op.phase == Phase::Prepare && go == Some(true) {
                 if let Err(why) = theatre::ground_ready(op, &m, &tp) {
                     op.log.push((hour, format!("waits: {why}")));
                     go = Some(false);
+                    wait = Some(("ground".into(), why, "the ground read clears (theatre::ground_ready)".into()));
                 }
             }
             if op.kind == Kind::Sea && op.phase == Phase::Prepare && go == Some(true) {
@@ -1044,8 +1058,10 @@ impl UnitsLane {
                 let ready = self.mem.sea.get(&op.id).is_some_and(|s| s.ready(&w, inv, &tp));
                 if !ready {
                     go = Some(false);
+                    wait = Some(("sea".into(), "its wave is not drawn or the invasion gates are closed".into(), "the wave is drawn and the gates open".into()));
                 }
             }
+            rep.records.extend(self.mem.directives.speak_wait(op, wait, raw_go, hour));
             op.params.apply_pockets(&plan["units"]["pockets"]);
             ops::step(op, &w, &m, go, &pockets, hour);
             if stats.is_some() {

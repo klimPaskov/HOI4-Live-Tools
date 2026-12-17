@@ -36,6 +36,9 @@ pub const OVERRULE_MARGIN: f64 = 0.15;
 /// Default weight of a directive (plan `strategy.prior.weight`; a directive's own `weight` wins).
 pub const PRIOR_WEIGHT: f64 = 1.0;
 
+/// What ends a directive's hold on an operation (see [`Steer::end`]).
+const HOLD_ENDS: &str = "its until, a newer directive on the subject, an approved operation against its enemy latched or newly due, the enemy's capitulation";
+
 const CUM: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
 
 /// The runtime hour of a game date "Y.M.D" (365-day years counted from year -5000, as the game's
@@ -397,12 +400,63 @@ pub fn front_odds(m: &FrontModel, tag: &str) -> Option<(f64, f64, f64, usize)> {
 pub struct Steer {
     pub now: Directives,
     said: BTreeMap<String, String>,
-    /// operation id -> why the strategist's directive holds it in Prepare this hour
-    pub waits: BTreeMap<String, String>,
+    /// operation id -> (why the strategist's directive holds it in Prepare this hour, what ends it)
+    pub waits: BTreeMap<String, (String, String)>,
     /// enemies whose operation the strategist stopped (a new one waits while the stop stands)
     pub stopped: BTreeSet<String>,
     answered: BTreeSet<String>,
     picture_day: Option<GameHour>,
+    /// directive (id and text) -> the approved operations against its subject already due when it
+    /// was first read (its situation at birth: one becoming due after it ends a hold)
+    born: BTreeMap<String, BTreeSet<String>>,
+    /// directive (id and text) -> (ack status, why it ended): an end without `until` is for good
+    pub ended: BTreeMap<String, (String, String)>,
+    /// operation id -> the approved plan's standing behind it this hour ([`plan_authority`])
+    authority: BTreeMap<String, String>,
+    /// operation id -> the approved plan's authority over a directive's wait this hour (the
+    /// directive id and the operation's standing)
+    pub overruled: BTreeMap<String, (String, String)>,
+    /// a hold on named states this hour: (enemy, states, at war with it)
+    pub hold_lines: Vec<(String, Vec<u32>, bool)>,
+    /// operation id -> (rule, the hour its wait began, the game day last written)
+    waited: BTreeMap<String, (String, GameHour, i64)>,
+}
+
+/// An operation the approved plan stands behind (a plan row, or the plan's declared war), not
+/// one the runtime computed.
+pub fn approved(o: &Operation) -> bool {
+    o.source.starts_with("plan operations[") || o.source.starts_with("the plan's declared war")
+}
+
+/// THE APPROVED PLAN STANDS ABOVE A PLANNER DIRECTIVE (a campaign: the planner model wrote a hold
+/// on one enemy without an end; every operation against that enemy waited in Prepare, the
+/// approved plan's operation latched at odds 0.99 never started, and 153 divisions stood five
+/// weeks): an approved operation that is due and whose execute condition holds or has latched
+/// is never kept in Prepare by a directive. Some(standing) when it is such an operation.
+pub fn plan_authority(o: &Operation, w: &World, plan: &Value) -> Option<String> {
+    if !approved(o) || !o.due || o.phase != Phase::Prepare {
+        return None;
+    }
+    if o.execute_latched {
+        return Some(format!("the approved plan's operation {} is due and its execute condition {} has latched", o.id, o.go));
+    }
+    (super::lane::go_of(&o.go, w, plan, &o.id) == Some(true))
+        .then(|| format!("the approved plan's operation {} is due and its execute condition {} holds", o.id, o.go))
+}
+
+fn subject(d: &Directive) -> Option<String> {
+    d.raw["enemy"]
+        .as_str()
+        .or(d.raw["front"].as_str())
+        .or(d.raw["target"].as_str())
+        .map(str::to_string)
+        .or_else(|| d.raw["target_state"].as_u64().map(|s| format!("state:{s}")))
+}
+
+/// Whether a directive holds operations back (a posture hold or withdraw, an operation shape hold).
+fn is_hold(d: &Directive) -> bool {
+    (d.kind == "posture" && matches!(d.raw["posture"].as_str(), Some("hold" | "withdraw")))
+        || (d.kind == "operation" && d.raw["shape"].as_str() == Some("hold"))
 }
 
 fn op_view(o: &Operation) -> Value {
@@ -417,11 +471,128 @@ impl Steer {
         self.waits.contains_key(op)
     }
 
+    /// The directive's wait on this operation: (rule, what ends it).
+    pub fn wait_of(&self, op: &str) -> Option<(String, String)> {
+        self.waits.get(op).cloned()
+    }
+
+    /// Holds the operation in Prepare for a directive, unless the approved plan stands behind it
+    /// (then the directive is overruled for it). True when held.
+    fn hold(&mut self, o: &Operation, d: &Directive, rule: String, ends: &str) -> bool {
+        if let Some(why) = self.authority.get(&o.id) {
+            self.overruled.insert(o.id.clone(), (d.id.clone(), why.clone()));
+            return false;
+        }
+        self.waits.insert(o.id.clone(), (rule, ends.to_string()));
+        true
+    }
+
+    /// EVERY WAIT SPEAKS (the campaign above: the gate that kept the operation in Prepare wrote
+    /// nothing for seven months): whatever keeps an operation in Prepare this hour (`wait`: the
+    /// rule, why, what would end it; None: nothing holds it) is one `operation_wait` row on each
+    /// change and once a game day while it lasts, with its inputs; its end is a row too. A wait on
+    /// an operation that is due with its execute condition holding or latched, its enemy at war,
+    /// lasting over a game day, is a fault naming its cause, once a game day.
+    pub fn speak_wait(&mut self, o: &Operation, wait: Option<(String, String, String)>, raw_go: Option<bool>, hour: GameHour) -> Vec<Value> {
+        let mut rows = Vec::new();
+        let day = hour.div_euclid(DAY);
+        let inputs = json!({"phase": format!("{:?}", o.phase), "due": o.due, "latched": o.execute_latched, "enemy_fighting": o.enemy_fighting,
+            "execute_on": o.go, "execute_on_read": match raw_go { Some(b) => json!(b), None => json!("UNKNOWN") }, "approved": approved(o)});
+        let Some((rule, why, ends)) = wait else {
+            if let Some((rule, since, _)) = self.waited.remove(&o.id) {
+                rows.push(json!({"kind": "operation_wait", "operation": o.id, "hour": hour, "chosen": "ended", "rule": rule, "since": since,
+                    "inputs": inputs, "reason": format!("the wait ({rule}) no longer holds the operation")}));
+            }
+            return rows;
+        };
+        let prev = self.waited.get(&o.id).cloned();
+        let since = prev.as_ref().map_or(hour, |p| p.1);
+        if prev.as_ref().is_some_and(|p| p.0 == rule && p.2 == day) {
+            return rows;
+        }
+        self.waited.insert(o.id.clone(), (rule.clone(), since, day));
+        rows.push(json!({"kind": "operation_wait", "operation": o.id, "hour": hour, "chosen": "wait", "rule": rule, "since": since,
+            "days": (hour - since) as f64 / DAY as f64, "ends_when": ends, "inputs": inputs, "reason": why}));
+        let ready = o.due && (o.execute_latched || raw_go == Some(true)) && o.enemy_fighting;
+        if ready && hour - since > DAY {
+            rows.push(json!({"kind": "fault", "fault": "due_operation_waits", "code": "due_operation_waits", "operation": o.id, "hour": hour,
+                "since": since, "rule": rule, "ends_when": ends, "inputs": inputs,
+                "reason": format!("the operation is due, its execute condition holds and its enemy is at war, and it has waited in Prepare over a game day: {why}")}));
+        }
+        rows
+    }
+
+    /// The `overruled` answer to the model when the approved plan overrode this directive's wait.
+    fn say_overruled(&mut self, d: &Directive, hour: GameHour, out: &mut Vec<Value>) -> bool {
+        let over: Vec<(String, String)> = self.overruled.iter().filter(|(_, (id, _))| *id == d.id).map(|(o, (_, why))| (o.clone(), why.clone())).collect();
+        if over.is_empty() {
+            return false;
+        }
+        let why = format!("the approved plan stands above a directive: {}; a directive shapes how an operation is fought and where idle divisions stand, it does not keep a due operation from starting",
+            over.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "));
+        self.say(d, "overruled", &why, json!({"chosen": "start", "operations": over.iter().map(|x| &x.0).collect::<Vec<_>>()}),
+            json!({"operations": over.iter().map(|x| &x.0).collect::<Vec<_>>()}), None, hour, out);
+        true
+    }
+
+    /// A DIRECTIVE WITHOUT `until` DOES NOT LIVE FOR EVER (the hold above stood seven months): it
+    /// ends when the situation it was written for has changed — a newer directive on the same
+    /// subject, its enemy capitulated, and for a hold: an approved operation against its enemy
+    /// latched or became due after it was written, or its named states are ours and border that
+    /// enemy no longer. Never by a count of days. An ended directive stays ended (its text and id).
+    fn end(&mut self, w: &World, m: &FrontModel, ops: &[Operation]) {
+        for i in 0..self.now.list.len() {
+            let d = self.now.list[i].clone();
+            let key = format!("{}|{}", d.id, d.raw);
+            let subj = subject(&d);
+            if !self.ended.contains_key(&key) {
+                let against: Vec<&Operation> = ops.iter().filter(|o| approved(o) && subj.as_ref().is_some_and(|t| o.enemies.contains(t))).collect();
+                let due_now: BTreeSet<String> = against.iter().filter(|o| o.due).map(|o| o.id.clone()).collect();
+                let born = self.born.entry(key.clone()).or_insert(due_now).clone();
+                let newer = subj.as_ref().and_then(|t| self.now.list[i + 1..].iter().find(|e| e.kind == d.kind && subject(e).as_ref() == Some(t)));
+                let line = ids(&d.raw["line"]);
+                let why: Option<(&str, String)> = if let Some(e) = newer {
+                    Some(("adapted", format!("ended: the newer directive {} on the same subject replaces it", e.id)))
+                } else if !d.raw["until"].is_null() {
+                    None
+                } else if let Some(t) = subj.as_ref().filter(|t| w.capitulated.contains(*t)) {
+                    Some(("adapted", format!("ended: {t} capitulated")))
+                } else if !is_hold(&d) {
+                    None
+                } else if let Some(o) = against.iter().find(|o| o.execute_latched) {
+                    Some(("overruled", format!("ended: the approved plan's operation {} has latched (its execute condition {} held): a hold does not keep it from starting", o.id, o.go)))
+                } else if let Some(o) = against.iter().find(|o| o.due && !born.contains(&o.id)) {
+                    Some(("overruled", format!("ended: the approved plan's operation {} became due after the hold was written", o.id)))
+                } else if !line.is_empty()
+                    && line.iter().all(|s| w.is_own(*s))
+                    && !m.segments.iter().any(|g| subj.as_deref() == Some(g.tag.as_str()) && line.contains(&g.own_state))
+                {
+                    Some(("adapted", format!("ended: its states {line:?} are ours and border {} no longer", subj.clone().unwrap_or_default())))
+                } else {
+                    None
+                };
+                if let Some((st, r)) = why {
+                    self.ended.insert(key.clone(), (st.to_string(), r));
+                }
+            }
+            if let Some((_, r)) = self.ended.get(&key) {
+                self.now.list[i].active = false;
+                self.now.list[i].why_not = r.clone();
+            }
+        }
+    }
+
     /// The allocator's view: concentration targets join the focus; the reserve share as wanted.
     pub fn alloc(&self, ap: &mut super::alloc::AllocParams) {
         for (_, t, of, _) in self.now.concentration() {
             if of.iter().any(|d| d == "divisions") && !t.is_empty() && !self.stopped.contains(&t) {
                 ap.focus.insert(t);
+            }
+        }
+        // a hold on named states facing an enemy at peace: that border's war need stands
+        for (t, _, at_war) in &self.hold_lines {
+            if !at_war && !self.stopped.contains(t) {
+                ap.war_due.insert(t.clone());
             }
         }
         if let Some(s) = self.now.reserve_share() {
@@ -463,11 +634,20 @@ impl Steer {
         out: &mut Vec<Value>,
     ) {
         self.now = Directives::from_plan(plan, w, hour);
+        self.end(w, m, ops);
         self.waits.clear();
+        self.overruled.clear();
+        self.hold_lines.clear();
+        self.authority = ops.iter().filter_map(|o| plan_authority(o, w, plan).map(|s| (o.id.clone(), s))).collect();
         let dirs = self.now.list.clone();
         let margin = self.now.margin;
         for d in &dirs {
             if !d.active {
+                if let Some((st, why)) = self.ended.get(&format!("{}|{}", d.id, d.raw)).cloned() {
+                    let alt = if st == "overruled" { json!({"chosen": "start"}) } else { Value::Null };
+                    self.say(d, &st, &why, alt, Value::Null, None, hour, out);
+                    continue;
+                }
                 if matches!(
                     d.kind.as_str(),
                     "operation" | "concentration" | "reserve" | "invasion" | "posture"
@@ -693,8 +873,7 @@ impl Steer {
         if let Some(nb) = p.not_before.filter(|nb| hour < *nb) {
             for &i in &mine {
                 if ops[i].phase == Phase::Prepare {
-                    self.waits
-                        .insert(ops[i].id.clone(), format!("not_before {}", date_text(nb)));
+                    self.hold(&ops[i], d, format!("directive {}: not_before {}", d.id, date_text(nb)), &format!("the date {}", date_text(nb)));
                 }
             }
             did.push(format!("held in Prepare until {}", date_text(nb)));
@@ -716,8 +895,9 @@ impl Steer {
                 "broad" => did.push("broad front".into()),
                 "hold" => {
                     if o.phase == Phase::Prepare {
-                        self.waits.insert(o.id.clone(), "shape hold".into());
-                        did.push("held in Prepare (hold)".into());
+                        if self.hold(o, d, format!("directive {}: shape hold", d.id), HOLD_ENDS) {
+                            did.push("held in Prepare (hold)".into());
+                        }
                     } else {
                         lacks = Some("a hold that halts a running attack short of its stop".into());
                     }
@@ -770,8 +950,7 @@ impl Steer {
                     Verdict::Overruled(gap) => {
                         for &i in &mine {
                             if ops[i].phase == Phase::Prepare {
-                                self.waits
-                                    .insert(ops[i].id.clone(), "odds below the line".into());
+                                self.hold(&ops[i], d, format!("directive {}: attack odds {att:.2} under the line {conf:.2}", d.id), "the attack odds come within the tolerated gap of the line");
                             }
                         }
                         over = Some((format!("attack odds {att:.2} are {gap:.2} under the line {conf:.2} (tolerated {:.2}): the operation waits", margin * p.weight),
@@ -783,6 +962,9 @@ impl Steer {
                     Verdict::Applied => {}
                 }
             }
+        }
+        if self.say_overruled(d, hour, out) {
+            return;
         }
         if let Some((why, alt, vals)) = over {
             self.say(d, "overruled", &why, alt, vals, None, hour, out);
@@ -845,16 +1027,34 @@ impl Steer {
             .map(|(i, _)| i)
             .collect();
         match p.posture.as_str() {
+            // A HOLD MEANS WHAT IT NAMES (the campaign above: a hold on two border states became a
+            // wait for the whole war against that enemy): with a line its states are held — their
+            // border's need stands in the allocation — and no operation waits for it
+            "hold" if !p.line.is_empty() => {
+                let at_war = m.segments.iter().any(|g| g.tag == t && g.relation != super::front::Relation::Peace);
+                self.hold_lines.push((t.clone(), p.line.clone(), at_war));
+                let held: Vec<Value> = p.line.iter().map(|s| {
+                    let g: Vec<&super::front::Segment> = m.segments.iter().filter(|g| g.own_state == *s && g.tag == t).collect();
+                    json!({"state": s, "own": g.iter().map(|g| g.own.len()).sum::<usize>(), "need": g.iter().map(|g| g.need.max(g.need_if_war)).sum::<usize>(), "on_border": !g.is_empty()})
+                }).collect();
+                let how = if at_war { "the border is at war: the allocation holds it at its need" } else { "its border's war need stands in the allocation before the war" };
+                self.say(d, "applied", &format!("a hold on the states {:?} facing {t}: they are held ({how}); the operations against {t} are not held by it", p.line), Value::Null,
+                    json!({"states": held, "operations": mine.iter().map(|&i| ops[i].id.clone()).collect::<Vec<_>>(), "defend_odds": odds.map(|x| x.1)}), None, hour, out);
+            }
             "hold" => {
+                let mut held = 0;
                 for &i in &mine {
-                    if ops[i].phase == Phase::Prepare {
-                        self.waits.insert(ops[i].id.clone(), format!("posture hold on {t}"));
+                    if ops[i].phase == Phase::Prepare && self.hold(&ops[i], d, format!("directive {}: posture hold on {t}", d.id), HOLD_ENDS) {
+                        held += 1;
                     }
+                }
+                if self.say_overruled(d, hour, out) {
+                    return;
                 }
                 let running = mine.iter().filter(|&&i| ops[i].phase != Phase::Prepare).count();
                 let lacks = (running > 0).then_some("a hold that halts a running attack short of its stop");
                 self.say(d, if running > 0 { "adapted" } else { "applied" }, &format!("the operations against {t} wait in Prepare; the lines hold"), Value::Null,
-                    json!({"held": mine.len() - running, "running": running, "defend_odds": odds.map(|x| x.1)}), lacks, hour, out);
+                    json!({"held": held, "running": running, "defend_odds": odds.map(|x| x.1)}), lacks, hour, out);
             }
             "attack" => match odds {
                 None => self.say(d, "adapted", &format!("no border with {t} yet: attacks when one exists"), Value::Null, Value::Null, None, hour, out),
@@ -874,8 +1074,11 @@ impl Steer {
             "withdraw" => {
                 for &i in &mine {
                     if ops[i].phase == Phase::Prepare {
-                        self.waits.insert(ops[i].id.clone(), format!("posture withdraw on {t}"));
+                        self.hold(&ops[i], d, format!("directive {}: posture withdraw on {t}", d.id), HOLD_ENDS);
                     }
+                }
+                if self.say_overruled(d, hour, out) {
+                    return;
                 }
                 self.say(d, "cannot_express", &format!("the operations against {t} wait; no fall-back line is drawn"), Value::Null,
                     json!({"line": p.line}), Some("lines.rs: a fall-back line order for posture withdraw (the line's states)"), hour, out);

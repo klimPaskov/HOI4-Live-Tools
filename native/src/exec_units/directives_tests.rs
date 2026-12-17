@@ -469,3 +469,156 @@ fn a_group_objective_lies_within_the_rows_its_attack_carries() {
     let m = FrontModel::default();
     assert_eq!(crate::exec_units::lines::near_step(&w, &m, &enemies, Some(&own), 104), 104);
 }
+
+fn approved_op(enemy: &str, go: Value, hour: GameHour) -> Operation {
+    let mut o = op(enemy, hour);
+    o.id = format!("op_{}", enemy.to_lowercase());
+    o.source = format!("plan operations[{}]", o.id);
+    o.go = go;
+    o
+}
+
+fn steer_hour(s: &mut Steer, plan: &Value, w: &World, m: &FrontModel, ops: &mut [Operation], h: GameHour) -> Vec<Value> {
+    let mut out = Vec::new();
+    s.hour(plan, w, m, ops, &Picture::default(), h, 0.65, &mut out);
+    out
+}
+
+/// Campaign CAMP39 (plan.cut.json strategy.directives posture_0, ack decision_record:17373): the
+/// planner model wrote a hold on the western enemy, two border states named, no `until`; the
+/// approved plan's operation latched at odds 0.99 (decision_record:69585, 69592) and never left
+/// Prepare. The hour after the latch it starts: the hold names states, it is no wait for the
+/// war, and the latched operation ends it with `overruled` naming the operation.
+#[test]
+fn the_hour_after_the_latch_the_approved_operation_starts_under_the_planners_hold() {
+    let h = hour_of_date("1939.10.23").unwrap();
+    let mut m = model("ENE", 0.99);
+    m.segments[0].own_state = 42;
+    let mut ops = [approved_op("ENE", json!("at_war_with:LOW"), h)];
+    let plan = json!({"strategy": {"directives": [
+        {"id": "posture_0", "kind": "posture", "posture": "hold", "enemy": "ENE", "line": [42, 978], "rationale": "cover"}]}});
+    let mut s = Steer::default();
+    // the phoney war: the hold is a hold on its two states, the operation is not held by it
+    let out = steer_hour(&mut s, &plan, &world(&["ENE"], h), &m, &mut ops, h);
+    assert!(!s.waits("op_ene"), "a hold with a line is no wait for the war");
+    let a = acks(&out);
+    assert_eq!(a[0]["status"], "applied");
+    assert!(a[0]["why"].as_str().unwrap().contains("not held by it"), "{a:?}");
+    assert_eq!(a[0]["values"]["states"][0]["state"], 42);
+    // the declaration on the low countries: the condition holds and latches
+    let h2 = hour_of_date("1940.5.13").unwrap();
+    ops[0].execute_latched = true;
+    let out = steer_hour(&mut s, &plan, &world(&["ENE", "LOW"], h2), &m, &mut ops, h2 + 1);
+    assert!(!s.waits("op_ene"), "the hour after the latch nothing holds it");
+    let a = acks(&out);
+    assert_eq!(a[0]["status"], "overruled", "{a:?}");
+    assert!(a[0]["why"].as_str().unwrap().contains("op_ene"), "the answer names the operation: {a:?}");
+    // ended for good: a later hour with the same text stays ended (and says nothing new)
+    let out = steer_hour(&mut s, &plan, &world(&["ENE", "LOW"], h2), &m, &mut ops, h2 + 2);
+    assert!(acks(&out).is_empty() && !s.waits("op_ene"));
+}
+
+#[test]
+fn the_approved_plan_overrules_a_theatre_hold_a_computed_operation_still_waits() {
+    let h = hour_of_date("1940.5.1").unwrap();
+    let m = model("ENE", 0.8);
+    let w = world(&["ENE"], h);
+    let plan = json!({"strategy": {"directives": [{"id": "h", "kind": "posture", "posture": "hold", "enemy": "ENE"}]}});
+    // a computed operation: the hold stands, with what ends it
+    let mut ops = [op("ENE", h)];
+    let mut s = Steer::default();
+    steer_hour(&mut s, &plan, &w, &m, &mut ops, h);
+    let (rule, ends) = s.wait_of("op_ENE").expect("held");
+    assert!(rule.contains("directive h") && ends.contains("capitulation"), "{rule} / {ends}");
+    // the approved plan's due operation whose condition holds: overruled, not held, named
+    let mut ops = [approved_op("ENE", json!("at_war_with:ENE"), h)];
+    let mut s = Steer::default();
+    let out = steer_hour(&mut s, &plan, &w, &m, &mut ops, h);
+    assert!(!s.waits("op_ene"));
+    let a = acks(&out);
+    assert_eq!(a[0]["status"], "overruled");
+    assert!(a[0]["why"].as_str().unwrap().contains("op_ene") && a[0]["alternative"]["chosen"] == "start", "{a:?}");
+    // its condition does not hold yet: the hold is moot and kept
+    let mut ops = [approved_op("ENE", json!("at_war_with:OTH"), h)];
+    let mut s = Steer::default();
+    steer_hour(&mut s, &plan, &w, &m, &mut ops, h);
+    assert!(s.waits("op_ene"));
+}
+
+#[test]
+fn a_hold_without_until_ends_when_its_situation_changes_never_by_days() {
+    let h = hour_of_date("1940.1.1").unwrap();
+    let m = model("ENE", 0.8);
+    let plan = json!({"strategy": {"directives": [{"id": "h", "kind": "posture", "posture": "hold", "enemy": "ENE"}]}});
+    // a year later with nothing changed it still holds the computed operation
+    let mut ops = [op("ENE", h), approved_op("ENE", json!("at_war_with:OTH"), h)];
+    ops[1].due = false;
+    let mut s = Steer::default();
+    steer_hour(&mut s, &plan, &world(&["ENE"], h), &m, &mut ops, h);
+    steer_hour(&mut s, &plan, &world(&["ENE"], h), &m, &mut ops, h + 365 * DAY);
+    assert!(s.waits("op_ENE"), "no end by a count of days");
+    // the approved operation against its enemy becomes due: ended
+    ops[1].due = true;
+    let out = steer_hour(&mut s, &plan, &world(&["ENE"], h), &m, &mut ops, h + 366 * DAY);
+    assert!(!s.waits("op_ENE"));
+    assert!(acks(&out)[0]["why"].as_str().unwrap().contains("became due"));
+    // a newer directive on the same subject replaces an older one; a capitulation ends one
+    let plan2 = json!({"strategy": {"directives": [
+        {"id": "a", "kind": "posture", "posture": "hold", "enemy": "TWO"},
+        {"id": "b", "kind": "posture", "posture": "attack", "enemy": "TWO"},
+        {"id": "c", "kind": "posture", "posture": "hold", "enemy": "THR"}]}});
+    let mut w = world(&["TWO", "THR"], h);
+    w.capitulated.insert("THR".into());
+    let mut ops = [op("TWO", h), op("THR", h)];
+    let mut s = Steer::default();
+    let out = steer_hour(&mut s, &plan2, &w, &m, &mut ops, h);
+    assert!(!s.waits("op_TWO") && !s.waits("op_THR"));
+    let a = acks(&out);
+    assert!(a.iter().any(|x| x["id"] == "a" && x["why"].as_str().unwrap().contains("newer directive b")), "{a:?}");
+    assert!(a.iter().any(|x| x["id"] == "c" && x["why"].as_str().unwrap().contains("capitulated")), "{a:?}");
+}
+
+/// A hold on one state mans that state: facing an enemy at peace, its border's war need stands
+/// in the allocation (the war-due interface); tags only, so a renamed country is the same subject.
+#[test]
+fn a_hold_on_one_state_still_mans_that_state() {
+    let h = hour_of_date("1939.10.1").unwrap();
+    let mut m = model("RNM", 0.5);
+    m.segments[0].relation = Relation::Peace;
+    m.segments[0].own_state = 7;
+    let plan = json!({"strategy": {"directives": [{"id": "p", "kind": "posture", "posture": "hold", "enemy": "RNM", "line": ["7"]}]}});
+    let mut ops: [Operation; 0] = [];
+    let mut s = Steer::default();
+    let out = steer_hour(&mut s, &plan, &world(&[], h), &m, &mut ops, h);
+    let mut ap = crate::exec_units::alloc::AllocParams::default();
+    s.alloc(&mut ap);
+    assert!(ap.war_due.contains("RNM"), "the held state's border need stands");
+    let a = acks(&out);
+    assert_eq!(a[0]["values"]["states"][0]["need"], 2);
+    assert_eq!(a[0]["values"]["states"][0]["on_border"], true);
+}
+
+#[test]
+fn every_wait_speaks_once_a_change_and_a_day_and_a_due_wait_is_a_fault() {
+    let h = 1000 * DAY;
+    let mut o = approved_op("ENE", json!("at_war_with:ENE"), h);
+    o.enemy_fighting = true;
+    o.execute_latched = true;
+    let mut s = Steer::default();
+    let w = |r: &str| Some((r.to_string(), format!("held by {r}"), "it clears".to_string()));
+    let r = s.speak_wait(&o, w("ground"), Some(true), h);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0]["rule"], "ground");
+    assert_eq!(r[0]["ends_when"], "it clears");
+    assert!(s.speak_wait(&o, w("ground"), Some(true), h + 1).is_empty(), "same rule, same day: silent");
+    let r = s.speak_wait(&o, w("directive h: posture hold"), Some(true), h + 2);
+    assert_eq!(r.len(), 1, "a change speaks");
+    assert_eq!(r[0]["since"], h, "the wait runs on");
+    let r = s.speak_wait(&o, w("directive h: posture hold"), Some(true), h + DAY + 3);
+    assert!(r.iter().any(|x| x["kind"] == "fault" && x["code"] == "due_operation_waits" && x["rule"] == "directive h: posture hold"), "{r:?}");
+    let r = s.speak_wait(&o, None, Some(true), h + DAY + 4);
+    assert_eq!(r[0]["chosen"], "ended");
+    // undecided input is named UNKNOWN
+    let r = s.speak_wait(&o, w("execute_on UNKNOWN"), None, h + 2 * DAY);
+    assert_eq!(r[0]["inputs"]["execute_on_read"], "UNKNOWN");
+}
