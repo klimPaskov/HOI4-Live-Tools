@@ -139,6 +139,12 @@ pub fn side_value(ours: Option<&SideFacts>, theirs: Option<&SideFacts>) -> SideV
     SideValue { value, basis, band: (value * (-w).exp(), value * w.exp()), battles: 0 }
 }
 
+/// The prior's weight, in battles, of [`side_value_by_battles`]: fitted on the recorded wars
+/// (battles in start order, each judged with the battles of that war and foe ended before it;
+/// Brier 0.111 at foe value 1 fixed, 0.087 at 1/1.4 fixed, 0.074 at 1 with this correction at
+/// weight 1; 0.087 at 5, 0.109 at 200).
+pub const SIDE_PRIOR_WEIGHT: f64 = 1.0;
+
 /// The running correction of a side value by this war's ended battles against that foe, each
 /// (won by us, our predicted chance at its start): one step on log value with the prior's weight
 /// (in battles) as its precision, both directions; the band narrows with the battles counted.
@@ -153,7 +159,9 @@ pub fn side_value_by_battles(prior: &SideValue, battles: &[(bool, f64)], prior_w
         info += p * (1.0 - p);
     }
     // we won more than predicted: the foe is worth less than thought
-    let value = (prior.value.max(1e-6).ln() - surprise / (prior_weight.max(1e-6) + info)).exp();
+    // one Newton step on log value: the chance moves by sharpness x p(1 - p) per unit of it
+    let k = GroundRules::vanilla().sharpness;
+    let value = (prior.value.max(1e-6).ln() - surprise / (k * (prior_weight.max(1e-6) + info))).exp();
     let n = battles.len() as u32;
     let half = 0.5 * (prior.band.1.max(1e-6) / prior.band.0.max(1e-6)).ln() / (1.0 + f64::from(n) / prior_weight.max(1e-6)).sqrt();
     SideValue { value, basis: prior.basis, band: (value * (-half).exp(), value * half.exp()), battles: prior.battles + n }
