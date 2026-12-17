@@ -1485,6 +1485,7 @@ impl UnitsLane {
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
         rep.records.extend(super::ops::adopt_groups(&mut self.mem.ops, &w, hour));
         let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m, &self.mem.ledger.group_objective);
+        gp.mobile = self.mem.mobile_armies.clone();
         // a cover group is never an operation's group (refused, counted, said)
         let cover = Cover::of(&w, self.structure_sides(plan, &w, &m), self.mem.war_due.iter().chain(&self.joiners).cloned().collect());
         rep.records.extend(refuse_cover_plans(&mut gp, &cover, &mut self.mem.ledger, hour));
@@ -1626,6 +1627,7 @@ impl UnitsLane {
         // for the structure to split it, never for the allocation to strip them)
         let splitting: BTreeSet<String> = gp.iter().filter(|p| !p.covers.is_empty()).flat_map(|p| p.armies.iter().cloned()).collect();
         cp.never_stop = now_grouped.union(&self.mem.group_armies).cloned().collect();
+        cp.mobile = self.mem.mobile_armies.iter().filter_map(|a| w.army_index.get(a).and_then(|i| w.armies[*i].group.clone()).map(|g| (g, a.clone()))).collect();
         // the armies of a group whose plan stands (its front read, or ours sent and not refused):
         // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
         // refuses whatever still names them)
@@ -2218,7 +2220,9 @@ impl UnitsLane {
         // (taken again after the group orders of this hour: a group front sent this hour stands)
         self.mem.attacking_armies = self.attacking_armies(&w);
         let gfacts = self.group_facts(pic);
-        let planned_now: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
+        // (a group's mobile army on the main axis draws its own line beside the group's plan)
+        let planned_now: BTreeSet<String> =
+            gfacts.group_of.iter().filter(|(a, g)| gfacts.planned.contains(*g) && !self.mem.mobile_armies.contains(*a)).map(|(a, _)| a.clone()).collect();
         let mut skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
         // A STRETCH'S HOLDER ATTACKS WHEN ITS OWN ODDS SAY SO (live beds: a 24-division holder cut
         // off from the main border held its front for eight days or the whole war while the group
@@ -2272,7 +2276,7 @@ impl UnitsLane {
             rep.war_path.insert(id.clone());
             rep.orders.push(Order { id, lane: control::LANE, tool: "hoi4_army_front".into(), args, objects: vec![format!("army:{a}")], cause, value: 3.0, expect: None, undoes: vec![] });
         }
-        let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, &skip, &gp);
+        let (lo, lr) = super::lines::draw(&self.mem.ops, &w, &m, &mut self.mem.ledger, hour, super::lines::DrawArmies { reshaped: &skip, mobile: &self.mem.mobile_armies }, &gp);
         rep.orders.extend(lo);
         rep.records.extend(lr);
         // a group on a border at war that no plan and no line above took holds that border

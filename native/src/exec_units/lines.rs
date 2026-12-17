@@ -194,17 +194,29 @@ fn rows_from(w: &World, first: &BTreeSet<StateId>, reach: usize, enemy: impl Fn(
     out
 }
 
+/// The armies [`draw`] treats apart: those reshaped this pass (no line of their own yet) and each
+/// group's mobile army on the main axis (its own front, offensive and execute beside its group's
+/// holding plan).
+#[derive(Clone, Copy)]
+pub struct DrawArmies<'a> {
+    pub reshaped: &'a BTreeSet<String>,
+    pub mobile: &'a BTreeSet<String>,
+}
+
 pub fn draw(
     ops: &[Operation],
     w: &World,
     m: &FrontModel,
     ledger: &mut Ledger,
     hour: GameHour,
-    reshaped: &BTreeSet<String>,
+    da: DrawArmies<'_>,
     plans: &[GroupPlan],
 ) -> (Vec<Order>, Vec<Value>) {
-    // the armies of a group plan fight by the group's lines, not by their own
-    let in_group: BTreeSet<String> = plans.iter().flat_map(|p| p.armies.iter().cloned()).collect();
+    let reshaped = da.reshaped;
+    // the armies of a group plan fight by the group's lines, not by their own; a group's mobile
+    // army on the main axis is the exception (owner, "Attack width": the main attack is carried by
+    // one mobile army on its own front and arrow, the group front only holds)
+    let in_group: BTreeSet<String> = plans.iter().flat_map(|p| p.armies.iter().cloned()).filter(|a| !da.mobile.contains(a)).collect();
     let group_border: BTreeSet<StateId> = plans.iter().flat_map(|p| p.border.iter().copied()).collect();
     let mut orders = Vec::new();
     let mut records = Vec::new();
@@ -244,6 +256,19 @@ pub fn draw(
             .filter(|a| !a.group.as_ref().is_some_and(|g| w.groups.iter().any(|x| &x.name == g && x.orders.iter().any(|o| o.kind == "front"))))
             .filter(|a| super::alloc::army_side(w, a, &sides) == super::alloc::Side::Attack)
             .map(|a| a.name.clone())
+            // the mobile army of this operation's group on the main axis attacks on its own front
+            // and arrow, to the operation's objective, although its group's front stands (the group holds)
+            .chain(
+                w.armies
+                    .iter()
+                    .filter(|a| {
+                        da.mobile.contains(&a.name)
+                            && !a.divs.is_empty()
+                            && share.get(&a.name).is_some_and(|f| !f.is_empty())
+                            && plans.iter().any(|p| p.op == op.id && p.armies.contains(&a.name))
+                    })
+                    .map(|a| a.name.clone()),
+            )
             .collect();
         let capital = w
             .states
@@ -659,12 +684,15 @@ impl WarRead {
 pub struct GroupPlans {
     pub plans: Vec<GroupPlan>,
     pub read: BTreeMap<String, WarRead>,
+    /// each group's mobile army on the main axis: once its own offensive reads with divisions the
+    /// group's own offensive goes no more (the group holds)
+    pub mobile: BTreeSet<String>,
 }
 
 impl GroupPlans {
     /// Plans with no war read (a replay of the armies read alone): no gate reads anything.
     pub fn of(plans: &[GroupPlan]) -> GroupPlans {
-        GroupPlans { plans: plans.to_vec(), read: BTreeMap::new() }
+        GroupPlans { plans: plans.to_vec(), read: BTreeMap::new(), mobile: BTreeSet::new() }
     }
 }
 
@@ -2164,6 +2192,35 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
                 "reason": "at war in an active operation, armies of the group not executing: the next form of execute went in the same hour"}));
         }
     }
+    // THE GROUP HOLDS ONCE ITS ARMY ATTACKS ON ITS OWN (owner, "Attack width"): a group's own
+    // offensive goes no more once the group's mobile army on the main axis reads an offensive of
+    // its own holding divisions (another army's own line does not end it); before that the group's offensive stands, so
+    // nobody ever stops attacking in between. One row a group and game day names the army and
+    // the divisions on its own arrow.
+    let own_attack = |p: &GroupPlan| -> Option<(String, u32)> {
+        p.armies.iter().filter(|a| plans.mobile.contains(*a)).filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).find_map(|a| {
+            let d: u32 = a.orders.iter().flat_map(|o| std::iter::once(o).chain(o.children.iter())).filter(|o| o.kind == "offensive").map(|o| o.divisions).sum();
+            (d > 0).then(|| (a.name.clone(), d))
+        })
+    };
+    let holding: BTreeMap<String, (String, u32)> = plans.iter().filter_map(|p| own_attack(p).map(|x| (p.group.clone(), x))).collect();
+    if !holding.is_empty() {
+        let day = hour.div_euclid(DAY);
+        let dropped: Vec<Order> = orders.iter().filter(|o| o.tool == "hoi4_army_offensive" && o.args["army"].as_str().is_some_and(|g| holding.contains_key(g))).cloned().collect();
+        for o in &dropped {
+            ledger.sent.retain(|_, s| s.order_id != o.id);
+        }
+        orders.retain(|o| !dropped.iter().any(|d| d.id == o.id));
+        for (g, (army, divs)) in &holding {
+            if ledger.gate.get(&format!("group_holds|{g}")).is_none_or(|d| d.0 != day) {
+                ledger.gate.insert(format!("group_holds|{g}"), (day, 0, 0));
+                let n = dropped.iter().filter(|o| o.args["army"] == json!(g)).count();
+                records.push(json!({"kind": "group_holds", "hour": hour, "group": g, "chosen": "hold", "attacking_army": army, "own_arrow_divisions": divs,
+                    "group_offensives_not_sent": n,
+                    "reason": "an army of the group attacks on its own front and arrow with divisions read: the group's front only holds"}));
+            }
+        }
+    }
     (orders, records)
 }
 
@@ -2930,9 +2987,8 @@ mod front_tests {
     /// divisions on group arrows, 22 on an own army's, 43 in battle. Here the group's plan may
     /// draw and keep its front, never an offensive of its own: the attack goes by its armies
     /// (lines::draw, the emit guard letting an attacking army's own front, offensive and execute
-    /// pass). FAILS on this tree: simple_war sends the group offensive.
+    /// pass). Until an army's own offensive reads with divisions the group's offensive stands.
     #[test]
-    #[ignore = "army-level attack not written yet: design in c10/units/STATE-momentum.md (MOMENTUM3)"]
     fn a_group_plan_only_holds_and_never_sends_an_offensive_of_its_own() {
         let p = GroupPlan { op: "op_poland".into(), group: "Army Group 1".into(), enemies: vec!["POL".into()], armies: ["Army 3".to_string(), "Army 7".to_string()].into_iter().collect(),
             border: [67, 762, 86, 66, 63, 74].into_iter().collect(), objective: Some(98), deadline: None, ahead: false, covers: Vec::new(), execute_ahead: None };
@@ -2950,16 +3006,32 @@ mod front_tests {
         for (e, own) in [(72, 67), (85, 66), (87, 86), (97, 74)] {
             w.touch.insert(e, [own].into_iter().collect());
         }
-        let plans = GroupPlans::of(std::slice::from_ref(&p));
-        let mut ledger = Ledger::default();
-        ledger.sent.insert("group:Army Group 1|front".into(), Sent { hour: 0, cause: "op_poland:group_front".into(), state: SentState::Applied, order_id: "f".into() });
-        let mut all = Vec::new();
-        for h in [110, 111, 112, 110 + DAY] {
-            let (orders, _) = simple_war(&plans, &w, &mut ledger, h);
-            all.extend(orders);
-        }
-        let group_off: Vec<&Order> = all.iter().filter(|o| o.tool == "hoi4_army_offensive" && o.args["army"] == json!("Army Group 1")).collect();
-        assert!(group_off.is_empty(), "the group holds; its armies attack on their own fronts: {group_off:?}");
+        let mut plans = GroupPlans::of(std::slice::from_ref(&p));
+        plans.mobile.insert("Army 3".into());
+        let run = |w: &World| -> (Vec<Order>, Vec<Value>) {
+            let mut ledger = Ledger::default();
+            ledger.sent.insert("group:Army Group 1|front".into(), Sent { hour: 0, cause: "op_poland:group_front".into(), state: SentState::Applied, order_id: "f".into() });
+            let (mut all, mut rows) = (Vec::new(), Vec::new());
+            for h in [110, 111, 112, 110 + DAY] {
+                let (orders, r) = simple_war(&plans, w, &mut ledger, h);
+                all.extend(orders);
+                rows.extend(r);
+            }
+            (all, rows)
+        };
+        let group_off = |all: &[Order]| all.iter().filter(|o| o.tool == "hoi4_army_offensive" && o.args["army"] == json!("Army Group 1")).count();
+        // no army of the group attacks on its own yet: the group's offensive stands (never nobody attacking)
+        assert!(group_off(&run(&w).0) > 0, "before the army's own attack reads, the group attacks");
+        // the mobile army's own offensive reads with divisions: the group only holds
+        w.armies.push(super::super::world::Army { name: "Army 3".into(), group: Some(p.group.clone()), limit: 24, orders: vec![
+            PlanOrder { id: 9, kind: "front".into(), divisions: 15, states: vec![86], children: vec![PlanOrder { id: 10, kind: "offensive".into(), divisions: 15, states: vec![98], ..Default::default() }], ..Default::default() },
+        ], ..Default::default() });
+        w.army_index.insert("Army 3".into(), 0);
+        let (all, rows) = run(&w);
+        assert_eq!(group_off(&all), 0, "the group holds; its army attacks on its own front and arrow");
+        let row = rows.iter().find(|r| r["kind"] == "group_holds").expect("a group_holds row");
+        assert_eq!(row["attacking_army"], json!("Army 3"));
+        assert_eq!(row["own_arrow_divisions"], json!(15));
     }
 
     /// a read whose odds come from a force ratio (p from the rules, as the front model's are)
