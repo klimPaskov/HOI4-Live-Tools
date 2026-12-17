@@ -1406,9 +1406,10 @@ pub struct Core {
     outbox: Vec<(Order, GameHour)>,
     /// per order kind (`post_tolerance`), the last game hour an order of it was decided
     decided_kinds: BTreeMap<&'static str, GameHour>,
-    /// per lane, the game hour since which it has had orders waiting with none posted (the
-    /// starvation bound: [`STARVE_HOURS`])
-    lane_wait: BTreeMap<&'static str, GameHour>,
+    /// per share (lane and order kind, [`share_of`]), the game hour since which it has had orders
+    /// waiting with none of its own posted (the starvation bound: [`STARVE_HOURS`]); a newer
+    /// decision replacing a waiting one keeps the share's start
+    lane_wait: BTreeMap<Share, GameHour>,
     /// the poster's wall ms per order, smoothed (the batch's cap)
     order_ms: f64,
     /// the game's speed at the last picture
@@ -1424,35 +1425,78 @@ pub struct Core {
     input_day: crate::input_day::InputDay,
 }
 
-/// THE STARVATION BOUND: a lane whose orders have waited this many game hours with none posted
-/// goes before every lane's value (oldest wait first), so no lane waits longer while another floods.
+/// THE STARVATION BOUND: a share (a lane's orders of one kind, [`share_of`]) whose orders have
+/// waited this many game hours with none of them posted goes before every value (oldest wait
+/// first), so no lane and no kind within a lane waits longer while another floods. (A Polish war
+/// bed: a group's daily redistribution over its fronts, value under the hourly pocket moves of
+/// its own lane, was decided 12 times and never posted: every batch the lane got went to moves,
+/// and each move posted restarted the whole lane's wait.)
 pub const STARVE_HOURS: GameHour = 3;
+
+/// A fair share of the outbox: (lane, order kind by [`order_tolerance`]). A group's plan order,
+/// an army's plan order and a division move of the same lane are three shares.
+pub type Share = (&'static str, &'static str);
+
+/// The share an order waits in.
+pub fn share_of(o: &Order) -> Share {
+    (o.lane, order_tolerance(o).0)
+}
+
 /// A batch is cut to what the poster runs in this many game hours of wall at the game's speed
 /// (the unit orders' tolerance: an order at the batch's tail still meets its picture), and never
 /// to fewer than [`POST_CAP_MIN`] orders.
 pub const POST_SPAN_HOURS: f64 = 6.0;
 pub const POST_CAP_MIN: usize = 4;
 
-/// THE BATCH'S ORDER AND CAP from the outbox (pure): starved lanes first (waited at least
-/// [`STARVE_HOURS`] since `lane_wait`), oldest wait first; then value, highest first; then the
-/// decision hour, oldest first; ties keep the order given. Returns (batch, rest).
-pub fn pick_batch(mut queue: Vec<(Order, GameHour)>, now: GameHour, lane_wait: &BTreeMap<&'static str, GameHour>, cap: Option<usize>)
+/// THE BATCH'S ORDER AND CAP from the outbox (pure): starved shares first (waited at least
+/// [`STARVE_HOURS`] since `lane_wait`), in turns: every starved share's best order before any
+/// share's second, oldest wait first within a turn; then value, highest first; then the decision
+/// hour, oldest first; ties keep the order given. Returns (batch, rest).
+pub fn pick_batch(mut queue: Vec<(Order, GameHour)>, now: GameHour, lane_wait: &BTreeMap<Share, GameHour>, cap: Option<usize>)
     -> (Vec<(Order, GameHour)>, Vec<(Order, GameHour)>) {
-    let starved = |o: &Order| lane_wait.get(o.lane).filter(|&&w| now - w >= STARVE_HOURS).copied();
-    queue.sort_by(|(a, da), (b, db)| {
-        let (sa, sb) = (starved(a), starved(b));
-        match (sa, sb) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-        .then(b.value.partial_cmp(&a.value).unwrap_or(std::cmp::Ordering::Equal))
-        .then(da.cmp(db))
+    let starved = |o: &Order| lane_wait.get(&share_of(o)).filter(|&&w| now - w >= STARVE_HOURS).copied();
+    queue.sort_by(|(a, da), (b, db)| b.value.partial_cmp(&a.value).unwrap_or(std::cmp::Ordering::Equal).then(da.cmp(db)));
+    // the starved shares take turns: an order's turn is its place within its share
+    let mut seen: BTreeMap<Share, usize> = BTreeMap::new();
+    let mut keyed: Vec<(Option<(usize, GameHour)>, (Order, GameHour))> = queue
+        .into_iter()
+        .map(|x| {
+            let turn = starved(&x.0).map(|w| {
+                let k = seen.entry(share_of(&x.0)).or_insert(0);
+                *k += 1;
+                (*k, w)
+            });
+            (turn, x)
+        })
+        .collect();
+    keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+        (Some(x), Some(y)) => x.cmp(y),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
     });
+    queue = keyed.into_iter().map(|(_, x)| x).collect();
     let n = cap.map_or(queue.len(), |c| c.min(queue.len()));
     let rest = queue.split_off(n);
     (queue, rest)
+}
+
+/// One batch from the outbox by [`pick_batch`], and the shares' waits kept (pure but for
+/// `waits`): a share with an order posted waits no more; a share still waiting keeps its start
+/// (a newer decision replacing a waiting one does not restart it); one with nothing left is
+/// forgotten after a day. Returns (batch, rest).
+pub fn take_share(fresh: Vec<(Order, GameHour)>, now: GameHour, waits: &mut BTreeMap<Share, GameHour>, cap: Option<usize>)
+    -> (Vec<(Order, GameHour)>, Vec<(Order, GameHour)>) {
+    let (batch, rest) = pick_batch(fresh, now, waits, cap);
+    for (o, _) in &batch {
+        waits.remove(&share_of(o));
+    }
+    let waiting: BTreeSet<Share> = rest.iter().map(|(o, _)| share_of(o)).collect();
+    for s in &waiting {
+        waits.entry(*s).or_insert(now);
+    }
+    waits.retain(|s, w| waiting.contains(s) || now - *w < DAY);
+    (batch, rest)
 }
 
 /// The batch's cap: what the poster runs in [`POST_SPAN_HOURS`] game hours of wall (`hour_ms`)
@@ -2347,14 +2391,20 @@ impl Core {
         for o in orders {
             let same = self.outbox.iter().position(|(q, _)| q.id == o.id || (q.tool == o.tool && !o.objects.is_empty() && q.objects == o.objects));
             if let Some(i) = same {
-                let (old, _) = self.outbox.remove(i);
+                let (old, decided) = self.outbox.remove(i);
                 if old.id != o.id {
                     self.superseded += 1;
+                    // a dropped order's row names its cause: the newer decision, how long it waited
+                    // and what stood before it (the outbox, the batch in hand)
+                    self.judge_records.push(json!({"v": 1, "hour": hour, "by": "core:post", "kind": "superseded_in_outbox", "lane": old.lane,
+                        "id": old.id, "tool": old.tool, "by_id": o.id, "decided_hour": decided, "waited_hours": hour - decided,
+                        "share_wait_since": self.lane_wait.get(&share_of(&old)), "outbox": self.outbox.len(), "in_flight": self.in_flight.len(),
+                        "why": "a newer decision of its kind on the same objects replaced it before the poster was free; its share keeps its wait"}));
                     self.ledger.release(&old);
                     self.outcome(&old, hour, Result_::Deferred(format!("superseded by {}", o.id)));
                 }
             }
-            self.lane_wait.entry(o.lane).or_insert(hour);
+            self.lane_wait.entry(share_of(&o)).or_insert(hour);
             self.decided_kinds.insert(post_tolerance(&o.tool).0, hour);
             self.outbox.push((o, hour));
         }
@@ -2364,18 +2414,22 @@ impl Core {
     /// (Deferred, a row each: their lanes decide again on the current picture). With supersession
     /// this bounds the outbox by the lanes' decisions within their kinds' tolerances.
     fn cut_outbox(&mut self, now: GameHour) {
-        let mut fresh = Vec::new();
+        let (mut fresh, mut stale) = (Vec::new(), Vec::new());
         for (o, decided) in std::mem::take(&mut self.outbox) {
             let (kind, tolerance, _) = order_tolerance(&o);
             if now - decided > tolerance {
-                self.stale_cut += 1;
                 let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
-                self.stale_out(&o, &st);
+                stale.push((o, st));
             } else {
                 fresh.push((o, decided));
             }
         }
         self.outbox = fresh;
+        // the rows name what still stands before the poster
+        for (o, st) in stale {
+            self.stale_cut += 1;
+            self.stale_out(&o, &st);
+        }
     }
 
     /// The next batch from the outbox, the poster being free: ordered by [`pick_batch`] and cut to
@@ -2384,20 +2438,13 @@ impl Core {
         let fresh = std::mem::take(&mut self.outbox);
         let hour_ms = self.last_speed.and_then(|v| self.speed.hour_ms_at(v));
         self.post_cap = post_cap(hour_ms, self.order_ms);
-        let (batch, rest) = pick_batch(fresh, now, &self.lane_wait, self.post_cap);
+        let (batch, rest) = take_share(fresh, now, &mut self.lane_wait, self.post_cap);
         self.outbox = rest;
         for (o, decided) in &batch {
             let kind = post_tolerance(&o.tool).0;
             *self.post_lag.entry(kind).or_default().entry(now - decided).or_insert(0) += 1;
             self.input_day.posted(o.lane, now - decided);
-            self.lane_wait.remove(o.lane);
         }
-        // a lane still waiting keeps its start; one with nothing left waits no more
-        let waiting: BTreeSet<&'static str> = self.outbox.iter().map(|(o, _)| o.lane).collect();
-        for (o, _) in &self.outbox {
-            self.lane_wait.entry(o.lane).or_insert(now);
-        }
-        self.lane_wait.retain(|l, w| waiting.contains(l) || now - *w < DAY);
         batch.into_iter().map(|(o, _)| o).collect()
     }
 
@@ -2592,6 +2639,7 @@ impl Core {
         self.input_day.past_validity(o.lane, &o.tool, st.now - st.decided, st.tolerance);
         self.judge_records.push(json!({"v": 1, "hour": st.now, "by": "core:post", "kind": "stale_at_post", "lane": o.lane, "id": o.id,
             "tool": o.tool, "order_kind": st.kind, "decided_hour": st.decided, "post_hour": st.now, "tolerance_hours": st.tolerance,
+            "share_wait_since": self.lane_wait.get(&share_of(o)), "outbox": self.outbox.len(), "in_flight": self.in_flight.len(),
             "why": format!("decided {} game hours before its post, over its kind's {}: {why}; its lane decides again", st.now - st.decided, st.tolerance)}));
         self.ledger.release(o);
         self.outcome(o, st.now, Result_::Deferred(format!("stale_at_post:{}:{}", st.decided, st.now)));
