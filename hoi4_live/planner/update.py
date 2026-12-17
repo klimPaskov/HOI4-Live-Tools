@@ -406,7 +406,7 @@ class Updater:
                                 broken, self.facts, since=since, report=report)
         if report:
             # checkpoints whose unmet atoms cannot be measured: reported, never lateness (RUN/planner/date_moves.jsonl)
-            entry["unmeasurable"] = [r.get("checkpoint") for r in report]
+            entry["unmeasurable"] = [r.get("checkpoint") for r in report if r.get("kind") == "checkpoint_unmeasurable"]
             self._date_moves(report, entry)
         if patch and (any("dates moved" in str(n) for n in notes) or patch.get("war_shifts")) \
                 and snap.get("day") is not None:
@@ -443,6 +443,30 @@ class Updater:
         record.pop("_suffix", None)
         entry["latency"]["adapt_s"] = round(self.clock() - t0, 2)
         return record
+
+    def _approved(self):
+        """(plan, sha): the plan with its approved rows recorded (adapt.approved_rows), once per run, at the planner's
+        first update; a conflict leaves it for the next update. The record carries over a restart and a --continue
+        in plan.json's _meta."""
+        from . import adapt as ad
+        plan, sha = self.store.read()
+        if ad.approved(plan) is not None or not isinstance(plan, dict):
+            return plan, sha
+        try:
+            self.store.note(ad.APPROVED, ad.approved_rows(plan), sha)
+        except Conflict:
+            return plan, sha
+        return self.store.read()
+
+    def _lateness(self, plan, snap, plan_state):
+        from . import adapt as ad
+        seen = self._expectations(plan)
+        since = max([d for d in (seen.get("_first_day"), seen.get("_drift_answered")) if isinstance(d, int)],
+                    default=None)
+        try:
+            return ad.lateness(plan, snap, plan_state, since)
+        except (TypeError, ValueError, KeyError):
+            return None
 
     def _date_moves(self, rows, entry):
         try:
@@ -687,7 +711,7 @@ class Updater:
             from .triggers import ranked
             triggers = ranked(list(triggers) + carried)
             self.deferred = []
-        plan, sha = self.store.read()
+        plan, sha = self._approved()
         escalated = any(t["class"] == "strategy" for t in triggers)
         menus = mn.build(plan, snap, h, triggers, self.facts, self.ledger)
         default = pt.merge([m["default"] for m in menus.values() if m.get("default")],
@@ -730,6 +754,9 @@ class Updater:
             packet["war"] = war
             write_json(os.path.join(self.dir, "war.json"), war)    # the strategist's stage packet reads it
         packet["strategic"] = sg.view(self.run_dir, plan)
+        late = self._lateness(plan, snap, plan_state)
+        if late:
+            packet["lateness"] = late     # the approved plan keeps its dates: lateness is a reading (adapt.lateness)
         write_json(os.path.join(folder, "packet.full.json"), packet)
         self._full_packet = packet
         last = read_json(os.path.join(sg.strategy_dir(self.run_dir), "last_answered.json"))

@@ -92,12 +92,14 @@ def with_approved(plan):
 
 def approved_changes(base, plan):
     """["<list>:<id> <field> <old> -> <new>" or "<list>:<id> removed"]: the approved rows `plan` no longer carries
-    as recorded in `base` (approved())."""
+    as recorded in `base` (approved()). A focus deadline may leave with its focus (the re-plan); it never moves."""
     now = approved_rows(plan, stage=True)
     out = []
     for k in sorted(base or {}):
         if k not in now:
-            out.append("%s removed" % k)
+            # a focus the game no longer offers leaves focus_deadlines with it (replan); its date never moves
+            if not k.startswith("focus_deadlines:"):
+                out.append("%s removed" % k)
             continue
         was, got = base[k] or {}, now[k]
         for f in sorted(set(was) | set(got)):
@@ -162,8 +164,7 @@ def replan(plan, snap, offers, refused, why, tree=None):
             k for k in path if k in done), tree)
         if tail != [k for k in path if k not in done]:
             ops.append({"op": "replace_tail", "key": "focus_path", "items": tail})
-            listed = set(tail) | done | {k for k in plan.get("focus_fallback") or [] if k not in unav} | \
-                {k.partition(":")[2] for k in _kept(plan) if k.startswith("focus_deadlines:")}
+            listed = set(tail) | done | {k for k in plan.get("focus_fallback") or [] if k not in unav}
             for key in ("focus_deadlines", "focus_when"):
                 d = plan.get(key)
                 if isinstance(d, dict) and set(d) - listed:

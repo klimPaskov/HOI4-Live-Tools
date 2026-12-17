@@ -56,6 +56,18 @@ def invariants(incumbent, candidate, patch, snap, ledger=None):
             lost = _ids(value) - _ids(candidate.get(key)) - removed
             if lost and key not in ("research_path",):
                 errors.append("%s lost item ids %s (the executor keys its memory on them)" % (key, sorted(lost)[:5]))
+    # the approved plan's dated rows (adapt.approved: recorded at the planner's first update) keep their dates and
+    # stay; a candidate that moves, shifts or removes one is refused, naming the row (OWNER-DIRECTION 16 Dec 14:08)
+    from . import adapt as ad
+    base = ad.approved(incumbent)
+    if base is not None:
+        if ad.approved(candidate) != base:
+            errors.append("_meta.%s changed: the approved rows are recorded once per run" % ad.APPROVED)
+        was = set(ad.approved_changes(base, incumbent))
+        for c in ad.approved_changes(base, candidate):
+            if c not in was:
+                errors.append("approved plan row changed: %s (the approved plan keeps its dates and rows; "
+                              "answer lateness with directives)" % c)
     done_t = set(snap.get("research_done") or [])
     done_f = set(snap.get("focuses_done") or [])
     new_t = set(hz.planned_techs(candidate)) - set(hz.planned_techs(incumbent))
