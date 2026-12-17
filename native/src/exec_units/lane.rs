@@ -1876,8 +1876,14 @@ impl UnitsLane {
             // its decision row only (the Detach orders go once the emit guard lets the mobile
             // army's own orders pass beside its group's holding plan)
             let axis_state = self.mem.alloc.as_ref().and_then(|al| al.armour_axis.as_ref()).and_then(|k| m.by_key.get(k)).map(|i| m.segments[*i].own_state);
-            let (mobile, mrows) = super::mobile_army::plan(&w, axis_state);
-            self.mem.mobile_armies = mobile.iter().map(|p| p.army.clone()).collect();
+            let (mut mobile, mrows) = super::mobile_army::plan(&w, axis_state);
+            // A RUNNING ATTACK IS NOT REDRAWN BECAUSE THE AXIS MOVED: a mobile army whose own offensive
+            // reads with divisions stays mobile (its own front and arrow) while the axis score moves
+            let kept: BTreeSet<String> = self.mem.mobile_armies.intersection(&self.mem.attacking_armies).cloned().collect();
+            // (one mobile army a group: a group whose attacking one is kept gathers into no other)
+            let kept_groups: BTreeSet<String> = kept.iter().filter_map(|a| w.army_index.get(a).and_then(|i| w.armies[*i].group.clone())).collect();
+            mobile.retain(|p| kept.contains(&p.army) || !kept_groups.contains(&p.group));
+            self.mem.mobile_armies = mobile.iter().map(|p| p.army.clone()).chain(kept).collect();
             rep.records.extend(mrows.into_iter().map(|mut r| {
                 r["hour"] = json!(hour);
                 r["orders"] = json!("detach: fast divisions in from the group's other armies, line divisions out to their room (the guard passes them inside the group)");
