@@ -433,6 +433,21 @@ pub fn formation(w: &World, st: &Stretch, forming: &Forming, may_detach: impl Fn
     }
 }
 
+/// A stretch's cover for the declaration check: its holder, the divisions standing on its states,
+/// the holder's divisions still marching there and the hour the last of them arrives, against
+/// its need (`need_read` false: the enemy next to it is not read state by state yet, the need is
+/// unknown and published as null: an unread value never holds a war).
+pub fn cover(w: &World, st: &Stretch, need_read: bool) -> Value {
+    let standing = w.divs.iter().filter(|d| d.state.is_some_and(|s| st.states.contains(&s))).count();
+    let holder = st.army.as_ref().and_then(|a| w.army_index.get(a)).map(|i| &w.armies[*i]);
+    let marching: Vec<Option<f64>> = holder
+        .map(|a| a.divs.iter().filter(|i| !w.divs[**i].state.is_some_and(|s| st.states.contains(&s))).map(|i| w.divs[*i].state.and_then(|s| hours_to(w, s, &st.states))).collect())
+        .unwrap_or_default();
+    let last = marching.iter().copied().collect::<Option<Vec<f64>>>().map(|v| v.into_iter().fold(0.0, f64::max));
+    json!({"operation": st.op, "enemies": st.enemies, "states": st.states, "holder": st.army, "need": if need_read { json!(st.need) } else { Value::Null },
+        "standing": standing, "arriving": marching.len(), "arrives_in_hours": if marching.is_empty() { json!(0.0) } else { json!(last) }})
+}
+
 /// The hour the slowest transfer of a sizing arrives (the order's hour plus its march), None
 /// when nothing is sent or no march time is known.
 pub fn arrives(s: &Sizing, hour: i64) -> Option<i64> {
