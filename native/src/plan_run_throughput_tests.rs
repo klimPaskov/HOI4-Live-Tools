@@ -2817,7 +2817,9 @@ fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
     for lane in mine {
         let s = served.iter().find(|(l, _)| l == lane);
         let held = state.sched.slice.held.get(lane).map(|h| h.1.clone());
-        let turned = waits.get(lane) == Some(&0) || state.sched.slice.served.get(lane) == Some(&(START + 1));
+        // turned this hour by command (a fast lane counts its name's turn, as `slice_turn` does)
+        let wait = waits.get(lane).or(waits.get(lane.trim_start_matches("fast:")));
+        let turned = wait == Some(&0) || state.sched.slice.served.get(lane) == Some(&(START + 1));
         assert!(
             s.is_some_and(|(_, why)| why.to_string().contains("fuel")) || held.is_some() || turned,
             "{lane} served within the hour or held with its cause: {served:?} held {held:?}"
