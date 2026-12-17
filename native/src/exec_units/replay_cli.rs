@@ -85,6 +85,36 @@ pub fn main(args: &[String]) -> i32 {
             r["day"].as_str().unwrap_or(""), r["at_war"], r["orders"], r["attack_armies"], r["attack_divisions_lane"], r["attack_divisions_world"],
             r["untasked_world"], r["empty_borders"], r["refused"], r["holds"]);
     }
+    // THE MAIN ATTACK BY ONE ARMY, per game day (owner, "Attack width"): the mobile armies the lane
+    // chose, the orders it sent them (gathering detaches, their own front and offensive), the
+    // group offensives it still sent, and the days a group only held beside its attacking army
+    let mob: std::collections::BTreeSet<String> =
+        rp.records.iter().filter(|r| r["kind"] == "mobile_army").filter_map(|r| r["chosen"].as_str().map(str::to_string)).collect();
+    let groups: std::collections::BTreeSet<String> =
+        rp.records.iter().filter(|r| r["kind"] == "mobile_army").filter_map(|r| r["group"].as_str().map(str::to_string)).collect();
+    let mut per: std::collections::BTreeMap<i64, [usize; 6]> = std::collections::BTreeMap::new();
+    for x in &rp.sent {
+        let e = per.entry(x.hour.div_euclid(24)).or_default();
+        let army = x.args["army"].as_str().unwrap_or("");
+        let into = x.args["into"].as_str().unwrap_or("");
+        e[0] += 1;
+        match x.tool.as_str() {
+            "hoi4_army_detach" if mob.contains(into) || mob.contains(army) => e[1] += 1,
+            "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan" if mob.contains(army) => e[2] += 1,
+            "hoi4_army_offensive" if groups.contains(army) => e[3] += 1,
+            _ => {}
+        }
+        if x.verdict != "applied" {
+            e[4] += 1;
+        }
+    }
+    for r in rp.records.iter().filter(|r| r["kind"] == "group_holds") {
+        per.entry(r["hour"].as_i64().unwrap_or(0).div_euclid(24)).or_default()[5] += 1;
+    }
+    println!("MOBILE armies {mob:?} of groups {groups:?}");
+    for (d, e) in &per {
+        println!("MOBILE day {d} orders {} mobile_detach {} mobile_own_line {} group_offensive {} refused {} group_holds {}", e[0], e[1], e[2], e[3], e[4], e[5]);
+    }
     // the division roles the lane saw (its daily `mobile` rows): the first and the most mobile
     let mobile: Vec<&Value> = rp.records.iter().filter(|r| r["kind"] == "mobile").collect();
     if let (Some(first), Some(most)) = (mobile.first(), mobile.iter().max_by_key(|r| r["mobile"].as_u64().unwrap_or(0))) {
