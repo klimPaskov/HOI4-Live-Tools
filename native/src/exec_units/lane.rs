@@ -1105,7 +1105,11 @@ impl UnitsLane {
         for (d, x) in march {
             out.intents.entry(d).or_insert(x);
         }
-        self.mem.pocket_claimed = out.intents.iter().filter(|(_, (it, _))| matches!(it, control::Intent::Close { .. } | control::Intent::Wall { .. })).map(|(d, _)| d.clone()).collect();
+        rep.records.append(&mut out.records);
+        let claimed: BTreeSet<String> = out.intents.iter().filter(|(_, (it, _))| matches!(it, control::Intent::Close { .. } | control::Intent::Wall { .. })).map(|(d, _)| d.clone()).collect();
+        // a division whose pocket task ended this hour goes back to its front this hour
+        control::note_pocket_released(&mut self.mem.ledger, &claimed, hour);
+        self.mem.pocket_claimed = claimed;
         // THE DISCONNECTED STRETCH (before the group forms): each running land operation's border
         // stretch with no land link through our territory to the rest is held by one army outside
         // any group, kept apart from the structure (never grouped), out of the group's front

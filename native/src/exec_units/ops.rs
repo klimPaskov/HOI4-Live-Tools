@@ -795,6 +795,61 @@ pub struct OpsOut {
     /// armies in an offensive a merge would disturb
     pub busy: BTreeSet<String>,
     pub notes: Vec<String>,
+    /// decision rows (each with its inputs), drained into the lane's records
+    pub records: Vec<Value>,
+}
+
+/// The executing offensive arrows of an army (its group's, then its own) with the divisions they
+/// carry: an arrow executes by its own flag, its root front's, or the army's.
+pub fn executing_arrows<'a>(w: &'a World, a: &'a super::world::Army) -> Vec<&'a super::world::PlanOrder> {
+    let group = a.group.as_deref();
+    let roots = w.groups.iter().filter(|x| Some(x.name.as_str()) == group).flat_map(|x| x.orders.iter()).chain(a.orders.iter());
+    let mut out = Vec::new();
+    for r in roots {
+        for o in std::iter::once(r).chain(r.children.iter()) {
+            if o.kind == "offensive" && !o.division_ids.is_empty() && (o.executing || r.executing || a.executing) {
+                out.push(o);
+            }
+        }
+    }
+    out
+}
+
+/// THE CLOSE ARM TAKES NO DIVISION OFF AN EXECUTING ARROW UNLESS THE POCKET IS WORTH MORE THAN
+/// WHAT THE ARROW LOSES (a Polish war bed: close moves took 79 divisions off the group's executing
+/// arrows for pockets; the offensive starved while they marched). Both in enemy divisions read:
+/// the pocket's worth = the enemy divisions inside it; an arrow's loss = the enemy divisions on
+/// its target states times the share of its divisions the pocket would take. An input not read
+/// is UNKNOWN and counts against the move: the arrow keeps its divisions. Returns the divisions
+/// that may go and one decision row per arrow touched.
+pub fn close_off_arrows(w: &World, a: &super::world::Army, go: Vec<usize>, inside: &[StateId], op: &str, pocket: &str) -> (Vec<usize>, Vec<Value>) {
+    let enemy = |states: &[StateId]| -> Option<f64> {
+        states.iter().filter(|s| !w.is_own(**s)).map(|s| w.states.get(s).and_then(|x| x.enemy_divs)).sum::<Option<f64>>()
+    };
+    let worth = enemy(inside);
+    let arrows = executing_arrows(w, a);
+    let (mut keep, mut rows) = (BTreeSet::new(), Vec::new());
+    for o in &arrows {
+        let taken: Vec<usize> = go.iter().copied().filter(|i| o.division_ids.contains(&w.divs[*i].id)).collect();
+        if taken.is_empty() {
+            continue;
+        }
+        let n = o.division_ids.len().max(taken.len()) as f64;
+        let on_target = enemy(&o.states);
+        let loss = on_target.map(|e| e * taken.len() as f64 / n);
+        let go_off = matches!((worth, loss), (Some(v), Some(l)) if v > l);
+        if !go_off {
+            keep.extend(taken.iter().copied());
+        }
+        let unknown: Vec<&str> = [(worth.is_none(), "pocket_enemy_divisions"), (on_target.is_none(), "arrow_target_enemy_divisions")]
+            .into_iter().filter(|x| x.0).map(|x| x.1).collect();
+        rows.push(json!({"kind": "close_arm_arrow", "operation": op, "army": a.name, "arrow": o.id, "pocket": pocket,
+            "decision": if go_off { "taken_off_arrow" } else { "kept_on_arrow" },
+            "inputs": {"pocket_enemy_divisions": worth, "pocket_states": inside, "arrow_target_states": o.states,
+                "arrow_target_enemy_divisions": on_target, "arrow_divisions": o.division_ids.len(), "taken": taken.len(), "arrow_loss": loss, "unknown": unknown},
+            "reason": if go_off { "the pocket's enemy divisions outweigh the arrow's share of its target's" } else { "the arrow loses more than the pocket is worth, or an input is unknown: its divisions stay on it" }}));
+    }
+    (go.into_iter().filter(|i| !keep.contains(i)).collect(), rows)
 }
 
 /// Pockets from a hoi4_encirclement_candidates answer.
@@ -1492,6 +1547,9 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                         by.truncate(op.params.close_arm_divisions);
                         go = by;
                     }
+                    let key = pk.map(|p| p.key.clone()).unwrap_or_default();
+                    let (go, rows) = close_off_arrows(w, a, go, &inside, &op.id, &key);
+                    out.records.extend(rows);
                     for i in go {
                         out.intents.insert(w.divs[i].id.clone(), (Intent::Close { to: prov }, format!("{}:close:{s}", op.id)));
                     }
@@ -2398,6 +2456,68 @@ mod tests {
         assert_eq!(n, 0, "no close move off the group's arrow: {notes:?}");
         assert!(arms > 0, "the arm keeps its role");
         assert!(notes.iter().any(|x| x.contains("group's arrow over the neck")), "{notes:?}");
+    }
+
+    /// THE CLOSE ARM AND THE EXECUTING ARROW (a Polish war bed: close moves took 79 divisions off
+    /// the group's executing arrows for pockets): the arm's mobile divisions carried by an
+    /// executing arrow go to the pocket only when its enemy divisions outweigh the arrow's share
+    /// of its target's; an unread count keeps them on the arrow; each choice is a row with inputs.
+    #[test]
+    fn a_close_arm_takes_divisions_off_an_executing_arrow_only_for_a_pocket_worth_more() {
+        let mut w = synth::line(3, 72, 2.0);
+        w.provs.get_mut(&11).unwrap().neighbours.push((10020, 0.0));
+        w.provs.get_mut(&10020).unwrap().neighbours.push((11, 0.0));
+        let m = model(&w);
+        let mut op = op_on(&w);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        w.states.get_mut(&1001).unwrap().enemy_divs = Some(0.0);
+        let m = model(&w);
+        step(&mut op, &w, &m, Some(true), &[], 24);
+        let pk = Pocket { key: "1003-1002".into(), states: vec![1003], neck: vec![1002], arms: vec![(1, 1002)], value: 133.4, effort: 4.6 };
+        step(&mut op, &w, &m, Some(true), std::slice::from_ref(&pk), 48);
+        assert_eq!(op.phase, Phase::Close);
+        for d in w.divs.iter_mut() {
+            d.fast = false;
+        }
+        let fast: Vec<usize> = w.armies[0].divs.iter().copied().take(2).collect();
+        for i in &fast {
+            w.divs[*i].fast = true;
+            w.divs[*i].org = 1.0;
+            w.divs[*i].strength = 1.0;
+        }
+        let ids: Vec<String> = fast.iter().map(|i| w.divs[*i].id.clone()).collect();
+        // the army's own executing arrow on state 1001 carries the two fast and two more
+        let mut carried = ids.clone();
+        carried.extend(w.armies[0].divs.iter().skip(2).take(2).map(|i| w.divs[*i].id.clone()));
+        use crate::exec_units::world::PlanOrder;
+        w.armies[0].orders = vec![PlanOrder { id: 7, kind: "front".into(), executing: true,
+            children: vec![PlanOrder { id: 8, kind: "offensive".into(), executing: true, states: vec![1001], division_ids: carried, ..Default::default() }], ..Default::default() }];
+        let closing = |w: &World| -> (BTreeSet<String>, Vec<Value>) {
+            let out = outputs(std::slice::from_ref(&op), w, &m);
+            (out.intents.iter().filter(|(_, (i, _))| matches!(i, Intent::Close { .. })).map(|(d, _)| d.clone()).collect(), out.records)
+        };
+        // the arrow's target holds 8 enemy divisions: taking 2 of its 4 costs 4; a pocket of 2 is worth less
+        w.states.get_mut(&1001).unwrap().enemy_divs = Some(8.0);
+        w.states.get_mut(&1003).unwrap().enemy_divs = Some(2.0);
+        let (c, rows) = closing(&w);
+        assert!(c.is_empty(), "kept on the arrow: {c:?}");
+        let row = rows.iter().find(|r| r["kind"] == "close_arm_arrow").expect("a decision row");
+        assert_eq!((row["decision"].clone(), row["inputs"]["arrow_loss"].clone(), row["inputs"]["pocket_enemy_divisions"].clone()),
+            (json!("kept_on_arrow"), json!(4.0), json!(2.0)));
+        // a pocket of 6 is worth more than the arrow's 4: they close
+        w.states.get_mut(&1003).unwrap().enemy_divs = Some(6.0);
+        let (c, rows) = closing(&w);
+        assert_eq!(c, ids.iter().cloned().collect::<BTreeSet<_>>());
+        assert!(rows.iter().any(|r| r["decision"] == "taken_off_arrow"));
+        // the pocket's count not read: UNKNOWN counts against the move
+        w.states.get_mut(&1003).unwrap().enemy_divs = None;
+        let (c, rows) = closing(&w);
+        assert!(c.is_empty());
+        assert!(rows.iter().any(|r| r["inputs"]["unknown"] == json!(["pocket_enemy_divisions"])));
+        // no arrow carries them: they close as before
+        w.armies[0].orders.clear();
+        let (c, _) = closing(&w);
+        assert_eq!(c.len(), 2);
     }
 
     #[test]

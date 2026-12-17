@@ -1560,11 +1560,23 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
         // within a game day), the group's divisions are put over its fronts by the game's own
         // distribute (each front keeps the divisions by it, an offensive takes a front's new ones);
         // at most once a game day, never while a cover stands or a re-plan runs
+        // (a division whose pocket task ended since the group's last distribute goes back the
+        // hour it ended: a new cause, not the day's wait)
         let short = front_short(w, p, ledger, &roots, hour);
+        let prev = ledger.sent.get(&format!("{gobj}|distribute")).map(|s| (s.hour, s.cause.clone()));
+        let last = prev.as_ref().map(|x| x.0);
+        let released = released_since(w, p, ledger, last);
         if let Some((on, free, total)) = short.filter(|_| p.covers.is_empty() && !ledger.replan.contains_key(g)) {
-            if let Some((o, r)) = push(ledger, &gobj, "distribute", "hoi4_army_plan", json!({"army": g, "distribute": true}), format!("{}:front_manned", p.op), 3.0, SETTLE,
+            let base = format!("{}:front_manned", p.op);
+            // with no new release the cause stands (the day's wait holds), whichever form it had
+            let cause = match released.iter().map(|(_, h)| *h).max() {
+                Some(h) => format!("{base}:pocket_released:{h}"),
+                None => prev.map(|x| x.1).filter(|c| c.starts_with(&base)).unwrap_or(base),
+            };
+            if let Some((o, r)) = push(ledger, &gobj, "distribute", "hoi4_army_plan", json!({"army": g, "distribute": true}), cause, 3.0, SETTLE,
                 format!("{}: the group's fronts hold {on} of its {total} divisions while {free} stand free off them: put over its fronts again", p.op)) {
                 records.push(json!({"kind": "front_manning", "operation": p.op, "group": g, "hour": hour, "on_front": on, "free_off_front": free, "group_divisions": total,
+                    "pocket_released": released.iter().map(|(d, h)| json!([d, h])).collect::<Vec<_>>(), "last_distribute": last,
                     "roots": roots.iter().map(|r| json!([r.id, r.divisions])).collect::<Vec<_>>(),
                     "reason": "the group's front no longer carries its free divisions: the group's divisions go over its fronts again"}));
                 orders.push(o);
@@ -2140,7 +2152,11 @@ fn front_short(w: &World, p: &GroupPlan, ledger: &Ledger, roots: &[&super::world
     let divs: Vec<&super::world::Div> = p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
         .flat_map(|a| a.divs.iter().filter_map(|d| w.divs.get(*d))).collect();
     let total = divs.len() as u32;
+    // a division released from its pocket task is free whatever its last close move
     let busy = |d: &super::world::Div| {
+        if ledger.pocket_released.contains_key(&d.id) {
+            return false;
+        }
         let k = format!("division:{}|", d.id);
         ledger.sent.range(k.clone()..).take_while(|(key, _)| key.starts_with(&k)).any(|(_, s)| hour - s.hour < SETTLE)
     };
@@ -2152,6 +2168,16 @@ fn front_short(w: &World, p: &GroupPlan, ledger: &Ledger, roots: &[&super::world
     }
     let free = divs.iter().filter(|d| !listed.contains(d.id.as_str()) && d.plan_order.is_none_or(|o| !ids.contains(&o)) && !d.in_combat && !busy(d)).count() as u32;
     (free > 0 && on < total).then_some((on, free, total))
+}
+
+/// The group's divisions released from a pocket task after `since` (the group's last distribute;
+/// None: any), with the hour each was released.
+fn released_since(w: &World, p: &GroupPlan, ledger: &Ledger, since: Option<GameHour>) -> Vec<(String, GameHour)> {
+    p.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i]))
+        .flat_map(|a| a.divs.iter().filter_map(|d| w.divs.get(*d)))
+        .filter_map(|d| ledger.pocket_released.get(&d.id).map(|h| (d.id.clone(), *h)))
+        .filter(|(_, h)| since.is_none_or(|s| *h > s))
+        .collect()
 }
 
 /// The enemy state facing the group's roots nearest its objective that is not out (see simple_war).
@@ -2744,6 +2770,36 @@ mod front_tests {
         let (p, w, mut ledger) = stripped(true);
         let (orders, _) = simple_war(&GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, 4800);
         assert!(!orders.iter().any(|o| o.args["distribute"] == json!(true)), "fresh orders of another hand stand");
+    }
+
+    /// A POCKET TASK ENDS, ITS DIVISIONS GO BACK THAT HOUR (a Polish war bed: 25 divisions held by
+    /// close moves stood off the fronts while the daily distribute waited its day, then was
+    /// starved): the hour the operation's pocket task lets them go the group distributes again,
+    /// within the day, even over their close moves of the last hours; the hour after, the day's
+    /// wait stands again.
+    #[test]
+    fn divisions_released_from_a_pocket_go_back_to_their_front_the_hour_the_task_ends() {
+        let (p, w, mut ledger) = stripped(true);
+        let plans = GroupPlans::of(std::slice::from_ref(&p));
+        // d3..d7 held by the pocket's close moves (their moves sent at 4790): not free, no distribute
+        let held: BTreeSet<String> = (3..8).map(|i| format!("d{i}")).collect();
+        control::note_pocket_released(&mut ledger, &held, 4795);
+        let (orders, _) = simple_war(&plans, &w, &mut ledger, 4795);
+        assert!(!orders.iter().any(|o| o.args["distribute"] == json!(true)), "held by the pocket");
+        // a distribute of the day already went (an hour before the task ended)
+        ledger.sent.insert("group:Army Group 1|distribute".into(), Sent { hour: 4796, cause: format!("{}:front_manned", p.op), state: SentState::Pending, order_id: "x".into() });
+        // the pocket task ends at 4800: released at once, the close moves notwithstanding
+        control::note_pocket_released(&mut ledger, &BTreeSet::new(), 4800);
+        assert_eq!(ledger.pocket_released.len(), 5);
+        let (orders, recs) = simple_war(&plans, &w, &mut ledger, 4800);
+        assert!(orders.iter().any(|o| o.args["distribute"] == json!(true)), "back on the front the hour the task ended: {recs:?}");
+        let row = recs.iter().find(|r| r["kind"] == "front_manning").expect("a row");
+        assert_eq!(row["pocket_released"].as_array().map(Vec::len), Some(5));
+        assert_eq!(row["last_distribute"], json!(4796));
+        // nothing new released: the day's wait holds again
+        control::note_pocket_released(&mut ledger, &BTreeSet::new(), 4801);
+        let (again, _) = simple_war(&plans, &w, &mut ledger, 4801);
+        assert!(!again.iter().any(|o| o.args["distribute"] == json!(true)), "one distribute per release");
     }
 
     /// Campaign game 5, Army Group 2 (GA:405): a group front on one province (state 74), the
