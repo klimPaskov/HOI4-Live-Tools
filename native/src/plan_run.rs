@@ -870,6 +870,9 @@ thread_local! {
     /// The cadence's full run is running: the lanes' sweeps by command are the slices' (see
     /// [`lanes_turns`]).
     static CADENCE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The core's published picture the cadence's turns read their wake facts from (None: no
+    /// core, the facts are UNKNOWN; see [`wake_turn`]).
+    static CADENCE_PICTURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// One row a game day under the hosted core: the tick lanes the ownership table switched off,
@@ -1720,6 +1723,13 @@ struct SliceMem {
     /// the running full run reached its lanes' turns (`lanes_turns`): a full run that ended
     /// before them (an event's answer) did not use up the game day's full run
     lanes_ran: bool,
+    /// the core picture's facts at the last turn (`wake_turn`): a change against them wakes the
+    /// lanes that answer it
+    facts: Option<crate::tick_cadence::WakeFacts>,
+    /// lane key -> (the hour a change woke it, the change); cleared by the lane's turn
+    woken: BTreeMap<String, (GameHour, String)>,
+    /// what raised the lane the last slice served (its row's `lane_why`)
+    why: Option<String>,
 }
 
 /// The lanes' last turns (see [`lanes`]).
@@ -19031,6 +19041,11 @@ pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
 /// plan the last full tick merged. The turn's row (kind, cause, inputs) is kept for the run's
 /// answer (`turn`).
 fn cadence_turn(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) -> Result<Tick> {
+    // the game's changes since the last turn wake the lanes that answer them (from the core's
+    // picture of the hour: no read of its own)
+    let picture = CADENCE_PICTURE.with(|c| c.borrow().clone());
+    let facts = picture.as_deref().map(|run| wake_facts(run, plan)).unwrap_or_default();
+    let woke = wake_turn(state, facts, now);
     // the events open now, against those the last full run saw (UNKNOWN when unread)
     let open: Option<Vec<String>> = tools
         .call("hoi4_events", &json!({}))
@@ -19044,6 +19059,7 @@ fn cadence_turn(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str,
         new_event,
     );
     let inputs = json!({"last_full_hour": state.sched.slice.last_full, "plan_kept": state.sched.slice.plan.is_some(),
+        "woke": woke, "facts_unknown": state.sched.slice.facts.as_ref().map(|f| f.unknown()),
         "events_open": open.as_ref().map(|o| o.len()),
         "new_event": new_event.map_or(json!("UNKNOWN"), |n| json!(n))});
     if full {
@@ -19076,6 +19092,150 @@ fn cadence_turn(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str,
     out
 }
 
+/// The wake facts of the core's picture `run` (sections the core read this hour; see
+/// `tick_cadence::WakeFacts`): nothing read from the game. A section missing from the picture,
+/// or without the field, leaves its fact UNKNOWN.
+fn wake_facts(run: &str, plan: &Value) -> crate::tick_cadence::WakeFacts {
+    use std::collections::BTreeSet;
+    let read = |tool: &str| crate::exec_core::published_read(run, tool, &json!({}));
+    let mut f = crate::tick_cadence::WakeFacts::default();
+    let country = read("hoi4_country_status");
+    f.hour = country.as_ref().map_or(0, |p| p.hour);
+    if let Some(c) = &country {
+        // the air lane's own judgement of fuel: its days cover an operation's deadline
+        let need = plan["units"]["assess"]["deadline_days"]
+            .as_i64()
+            .unwrap_or(crate::exec_units::assess::AssessParams::default().deadline_days) as f64;
+        f.fuel_short = c.body["fields"]["fuel"]["value"].as_f64().map(|d| d < need);
+        f.states = c.body["fields"]["states_controlled"]["value"]
+            .as_i64()
+            .or_else(|| c.body["fields"]["states_controlled"].as_i64());
+    }
+    // every object the game marks short, by its resource or equipment (or its key)
+    fn shorts(v: &Value, key: &str, out: &mut BTreeSet<String>) {
+        match v {
+            Value::Object(m) => {
+                if m.get("short") == Some(&json!(true)) || m.get("shortage").is_some_and(|s| s["short"] == json!(true)) {
+                    let name = ["resource", "equipment", "archetype"].iter().find_map(|k| m.get(*k).and_then(Value::as_str));
+                    out.insert(name.unwrap_or(key).to_string());
+                }
+                for (k, x) in m {
+                    shorts(x, k, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| shorts(x, key, out)),
+            _ => {}
+        }
+    }
+    f.short = read("hoi4_production_shortages").map(|p| {
+        let mut out = BTreeSet::new();
+        shorts(&p.body, "", &mut out);
+        out
+    });
+    // every tag named under an `enemies` key (strings or objects with a tag)
+    fn enemies(v: &Value, out: &mut BTreeSet<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    if k == "enemies" {
+                        for e in x.as_array().into_iter().flatten() {
+                            if let Some(t) = e.as_str().or_else(|| e["tag"].as_str()) {
+                                out.insert(t.to_string());
+                            }
+                        }
+                    } else {
+                        enemies(x, out);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| enemies(x, out)),
+            _ => {}
+        }
+    }
+    f.enemies = read("hoi4_wars").map(|p| {
+        let mut out = BTreeSet::new();
+        enemies(&p.body, &mut out);
+        out
+    });
+    // the techs in research: every `tech`/`technology` string
+    fn techs(v: &Value, out: &mut BTreeSet<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    match (k.as_str(), x.as_str()) {
+                        ("tech" | "technology", Some(t)) if !t.is_empty() => {
+                            out.insert(t.to_string());
+                        }
+                        _ => techs(x, out),
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| techs(x, out)),
+            _ => {}
+        }
+    }
+    f.research = read("hoi4_research").map(|p| {
+        let mut out = BTreeSet::new();
+        techs(&p.body, &mut out);
+        out
+    });
+    f.building = read("hoi4_construction_queue").and_then(|p| {
+        ["queue", "projects", "items"].iter().find_map(|k| p.body[*k].as_array().map(|a| a.len() as i64))
+    });
+    f.alerts = read("hoi4_alerts")
+        .map(|p| list(&p.body, "alerts").iter().filter_map(|a| a["alert"].as_str().map(str::to_string)).collect());
+    f
+}
+
+/// THE CADENCE'S WAKES: the picture's facts against the last turn's (once a picture hour): each
+/// change wakes the lanes that answer it (`tick_cadence::wakes`), an alert raised the lane its
+/// route names (`plan_manage::alert_lane`). Returns the wakes of this turn for its row.
+fn wake_turn(state: &mut State, facts: crate::tick_cadence::WakeFacts, now: GameHour) -> Vec<Value> {
+    let mut out = Vec::new();
+    let before = state.sched.slice.facts.take();
+    if let Some(b) = before.as_ref().filter(|b| b.hour != facts.hour || facts.hour == 0) {
+        let (lanes, raised) = crate::tick_cadence::wakes(b, &facts);
+        let alerts = raised.into_iter().filter_map(|a| plan_manage::alert_lane(&a).map(|l| (l, format!("alert {a} raised"))));
+        for (lane, why) in lanes.into_iter().chain(alerts) {
+            out.push(json!([lane, why]));
+            state.sched.slice.woken.insert(lane.to_string(), (now, why));
+        }
+    }
+    state.sched.slice.facts = match before {
+        // the same picture hour: keep the facts the last change was judged against
+        Some(b) if b.hour == facts.hour && facts.hour != 0 => Some(b),
+        _ => Some(facts),
+    };
+    out
+}
+
+/// Each lane's urgency for the slices' order (`tick_cadence::Urgency`): its plan rows newly due
+/// (`due_fresh`), a change or alert that woke it after its last turn, the hours it has been owed
+/// the input; pure.
+fn slice_urgency(
+    state: &State,
+    candidates: &[(&'static str, &'static str)],
+    waits: &BTreeMap<String, GameHour>,
+    now: GameHour,
+) -> BTreeMap<String, crate::tick_cadence::Urgency> {
+    let mut out = BTreeMap::new();
+    for (name, key) in candidates {
+        let wait = waits.get(*key).or(waits.get(*name)).copied();
+        let woken = state.sched.slice.woken.get(*key).or(state.sched.slice.woken.get(*name));
+        // a wake the lane already answered (it turned since) raises it no more
+        let woken = woken.filter(|(at, _)| wait.is_none_or(|w| now.saturating_sub(w) <= *at)).map(|w| w.1.clone());
+        let u = crate::tick_cadence::Urgency {
+            due: state.sched.due_fresh.contains_key(key) || state.sched.due_fresh.contains_key(name),
+            woken,
+            owed_h: state.sched.owed.get(key).or(state.sched.owed.get(name)).map(|o| now.saturating_sub(o.0)),
+        };
+        if u != crate::tick_cadence::Urgency::default() {
+            out.insert(key.to_string(), u);
+        }
+    }
+    out
+}
+
 /// A CADENCE SLICE (see [`cadence_turn`]): the dated row due first, else the lane waiting longest
 /// (one lane, input allowed: [`slice_turn`]), then the lanes by command until the wall of one game
 /// hour from the slice's start is spent (reads past it are cut, orders never). A core input order
@@ -19094,6 +19254,10 @@ fn slice_tick(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, n
     let held_before: BTreeMap<&'static str, GameHour> =
         state.sched.slice.held.iter().map(|(k, v)| (*k, v.0)).collect();
     let mut lines = Vec::new();
+    // THE DUE CHECK RUNS IN THE SLICES (it ran in the full run alone: a row falling due between
+    // two full runs waited for the next one): within its own budget, the least recently judged first
+    due_eval(state, tools, plan, now);
+    state.sched.slice.why = None;
     let (lane, wait) = match dated_turn(state, tools, plan, lease, now)? {
         Some(line) => {
             lines.push(line);
@@ -19122,7 +19286,7 @@ fn slice_tick(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, n
         .map(|(k, v)| json!([k, v.1]))
         .collect();
     state.sched.slice.row = json!({"kind": "slice", "by": "tick_cadence", "hour": now, "lane": lane,
-        "lane_wait_h": wait, "held": held, "by_command": by_command, "cut": TICK_CUT.with(|c| c.get()),
+        "lane_wait_h": wait, "lane_why": state.sched.slice.why.take(), "held": held, "by_command": by_command, "cut": TICK_CUT.with(|c| c.get()),
         "hour_wall_ms": hour_ms.round(), "wall_ms": began.elapsed().as_millis() as u64, "speed": speed});
     if lines.is_empty() {
         return Ok(Tick::Nothing);
@@ -19155,7 +19319,8 @@ fn slice_turn(
         .collect();
     let candidates: Vec<(&'static str, &'static str)> = all.iter().map(|(n, k, _)| (*n, *k)).collect();
     let waits = lane_waits(state, now);
-    for (name, key) in crate::tick_cadence::slice_order(&candidates, &waits) {
+    let urgency = slice_urgency(state, &candidates, &waits, now);
+    for (name, key) in crate::tick_cadence::slice_order(&candidates, &waits, &urgency) {
         // a lane turned in this game hour is not waiting (the slices stop when none waits)
         if state.sched.tick_turned.contains(key) || waits.get(key).or(waits.get(name)).is_some_and(|w| *w == 0) {
             continue;
@@ -19211,6 +19376,12 @@ fn slice_turn(
         } else {
             add_day_turn(state, key, now);
         }
+        // the lane answered what raised it
+        state.sched.slice.why = urgency.get(key).and_then(|u| u.why());
+        state.sched.slice.woken.remove(key);
+        state.sched.slice.woken.remove(name);
+        state.sched.due_fresh.remove(key);
+        state.sched.due_fresh.remove(name);
         if input {
             state.round.lanes_turn(now);
             state.sched.owed.remove(key);
@@ -19577,6 +19748,7 @@ pub fn run(
         // under the hosted core's cadence each call is one turn: a full tick at most once a game
         // day, else a slice (`scheduler.slices: false` keeps the full tick every turn)
         let cadence = crate::tick_cadence::in_cadence() && plan["scheduler"]["slices"] != json!(false);
+        CADENCE_PICTURE.with(|c| *c.borrow_mut() = core_on.then(|| core_run_name(plan_path)));
         let ticked = if cadence {
             cadence_turn(state, tick_tools, &plan, lease, now)
         } else {

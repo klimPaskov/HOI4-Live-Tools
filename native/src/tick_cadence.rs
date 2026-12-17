@@ -123,15 +123,170 @@ pub fn turn_kind(last_full: Option<GameHour>, hour: GameHour, kept_plan: bool, n
     }
 }
 
-/// The slice's lane order: the lane waiting longest first (a lane never turned before any that
-/// turned), then by name; `waits` are game hours since each lane's last turn (`lane_waits`, a lane
-/// looked up by its key, else its name). Pure.
-pub fn slice_order<'a>(candidates: &[(&'a str, &'a str)], waits: &std::collections::BTreeMap<String, GameHour>) -> Vec<(&'a str, &'a str)> {
+/// The starvation bound: a lane waiting this long outranks every other urgency.
+pub const STARVE: GameHour = 2 * DAY;
+
+/// What raises a lane in the slices' order besides its wait (`plan_run::slice_urgency`): its plan
+/// rows newly due, a change of the game it answers or an alert it owns raised (`woken`, with the
+/// change), the hours it has been owed the input.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Urgency {
+    pub due: bool,
+    pub woken: Option<String>,
+    pub owed_h: Option<GameHour>,
+}
+
+impl Urgency {
+    /// Why the lane is raised, for the slice's row.
+    pub fn why(&self) -> Option<String> {
+        if self.due {
+            return Some("plan rows newly due".into());
+        }
+        if let Some(w) = &self.woken {
+            return Some(w.clone());
+        }
+        self.owed_h.map(|h| format!("owed the input {h} h"))
+    }
+}
+
+/// A lane's class in the slices' order (higher first): 4 waiting past [`STARVE`] (never turned
+/// counts here), 3 raised (rows newly due, a change it answers, an alert it owns), 2 waiting a
+/// game day, 1 owed the input, 0 quiet. The wait orders lanes within a class. Pure.
+pub fn urgency_class(u: Option<&Urgency>, wait: GameHour) -> u8 {
+    if wait >= STARVE {
+        4
+    } else if u.is_some_and(|u| u.due || u.woken.is_some()) {
+        3
+    } else if wait >= DAY {
+        2
+    } else if u.is_some_and(|u| u.owed_h.is_some()) {
+        1
+    } else {
+        0
+    }
+}
+
+/// THE SLICES BY URGENCY (owner, 17 Dec 2026: management by event and priority, not another
+/// interval; SCHED1: slices that chose by the longest wait alone left a lane due an hour ago
+/// behind quiet lanes, and fuel short, a war begun, a state lost woke nobody): the lane order is
+/// [`urgency_class`] first, then the longest wait (a lane never turned waits longest), then the
+/// key. `waits` are game hours since each lane's last turn (`lane_waits`), `urgency` what raised
+/// a lane; both looked up by the lane's key, else its name. Pure.
+pub fn slice_order<'a>(
+    candidates: &[(&'a str, &'a str)],
+    waits: &std::collections::BTreeMap<String, GameHour>,
+    urgency: &std::collections::BTreeMap<String, Urgency>,
+) -> Vec<(&'a str, &'a str)> {
     let wait = |(name, key): &(&str, &str)| waits.get(*key).or(waits.get(*name)).copied().unwrap_or(GameHour::MAX);
+    let class = |c: &(&str, &str)| urgency_class(urgency.get(c.1).or(urgency.get(c.0)), wait(c));
     let mut out = candidates.to_vec();
-    out.sort_by(|a, b| wait(b).cmp(&wait(a)).then_with(|| a.1.cmp(b.1)));
+    out.sort_by(|a, b| class(b).cmp(&class(a)).then_with(|| wait(b).cmp(&wait(a))).then_with(|| a.1.cmp(b.1)));
     out.dedup_by(|a, b| a.1 == b.1);
     out
+}
+
+/// What the core's hourly picture says about the changes a lane answers (`plan_run::wake_facts`,
+/// from sections the core already read: no read of its own). None: UNKNOWN (the section was not
+/// in the picture or carried no such field); an UNKNOWN fact wakes nobody and is named in the
+/// slice's row.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WakeFacts {
+    pub hour: GameHour,
+    /// fuel below the operations' need (`hoi4_country_status` fuel days against the plan's
+    /// operation deadline, as the air lane judges it)
+    pub fuel_short: Option<bool>,
+    /// resources and equipment the game shows short (`hoi4_production_shortages`)
+    pub short: Option<std::collections::BTreeSet<String>>,
+    /// the tags at war with us (`hoi4_wars`)
+    pub enemies: Option<std::collections::BTreeSet<String>>,
+    /// states we control (`hoi4_country_status` states_controlled)
+    pub states: Option<i64>,
+    /// techs in research (`hoi4_research`): one gone from the set finished
+    pub research: Option<std::collections::BTreeSet<String>>,
+    /// construction projects queued (`hoi4_construction_queue`): fewer, one finished
+    pub building: Option<i64>,
+    /// the game's open alerts (`hoi4_alerts`)
+    pub alerts: Option<std::collections::BTreeSet<String>>,
+}
+
+impl WakeFacts {
+    /// The facts that could not be read (named in the row).
+    pub fn unknown(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for (k, none) in [
+            ("fuel", self.fuel_short.is_none()),
+            ("shortages", self.short.is_none()),
+            ("wars", self.enemies.is_none()),
+            ("states", self.states.is_none()),
+            ("research", self.research.is_none()),
+            ("construction", self.building.is_none()),
+            ("alerts", self.alerts.is_none()),
+        ] {
+            if none {
+                out.push(k);
+            }
+        }
+        out
+    }
+}
+
+/// The lanes a change of the game wakes and the change, from the hour before to this one (a fact
+/// UNKNOWN on either side wakes nobody). Alerts raised are returned apart (their owning lane is
+/// the manage table's route). Pure.
+pub fn wakes(before: &WakeFacts, now: &WakeFacts) -> (Vec<(&'static str, String)>, Vec<String>) {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut wake = |lanes: &[&'static str], why: String| {
+        for l in lanes {
+            out.push((*l, why.clone()));
+        }
+    };
+    if let (Some(false), Some(true)) = (before.fuel_short, now.fuel_short) {
+        wake(&["fuel", "trade", "fast:trade", "resources", "import_budget"], "fuel fell short of the operations' need".into());
+    }
+    if let (Some(b), Some(n)) = (&before.short, &now.short) {
+        let new: Vec<&String> = n.difference(b).collect();
+        if !new.is_empty() {
+            let names: Vec<&str> = new.iter().map(|s| s.as_str()).collect();
+            wake(&["trade", "fast:trade", "resources", "import_budget", "equipment"], format!("short now: {}", names.join(", ")));
+        }
+    }
+    if let (Some(b), Some(n)) = (&before.enemies, &now.enemies) {
+        let begun: Vec<&str> = n.difference(b).map(|s| s.as_str()).collect();
+        let ended: Vec<&str> = b.difference(n).map(|s| s.as_str()).collect();
+        if !begun.is_empty() {
+            wake(
+                &["diplomacy", "call_allies", "faction", "volunteers", "navy", "convoys", "templates", "fuel", "trade", "fast:trade", "fast:politics"],
+                format!("war begun with {}", begun.join(", ")),
+            );
+        }
+        if !ended.is_empty() {
+            wake(
+                &["occupation", "diplomacy", "faction", "templates", "decommission", "fast:politics"],
+                format!("war ended with {}", ended.join(", ")),
+            );
+        }
+    }
+    if let (Some(b), Some(n)) = (before.states, now.states) {
+        if n < b {
+            wake(&["occupation", "logistics", "navy", "convoys", "resources", "trade"], format!("states lost: {b} -> {n}"));
+        }
+    }
+    if let (Some(b), Some(n)) = (&before.research, &now.research) {
+        let done: Vec<&str> = b.difference(n).map(|s| s.as_str()).collect();
+        if !done.is_empty() {
+            wake(&["designs", "line_designs", "templates", "equipment", "fast:research"], format!("research finished: {}", done.join(", ")));
+        }
+    }
+    if let (Some(b), Some(n)) = (before.building, now.building) {
+        if n < b {
+            wake(&["equipment", "fast:factories", "balance", "production"], format!("construction finished: {b} -> {n} queued"));
+        }
+    }
+    let raised = match (&before.alerts, &now.alerts) {
+        (Some(b), Some(n)) => n.difference(b).cloned().collect(),
+        _ => Vec::new(),
+    };
+    (out, raised)
 }
 
 /// The cadence's state and counters (pure: the clock and the run are given).
@@ -508,7 +663,8 @@ mod tests {
                 let begin = wall.get();
                 let waits = waits_at(now);
                 let names: Vec<(&str, &str)> = lanes.iter().map(|l| (l.0.as_str(), l.0.as_str())).collect();
-                let order: Vec<String> = slice_order(&names, &waits).into_iter().map(|(n, _)| n.to_string()).collect();
+                let order: Vec<String> =
+                    slice_order(&names, &waits, &Default::default()).into_iter().map(|(n, _)| n.to_string()).collect();
                 let cost = |n: &str| lanes.iter().find(|l| l.0 == n).map(|l| (l.1, l.2)).unwrap_or((0.0, 0.0));
                 let mut acted = false;
                 let mut row = Value::Null;
@@ -620,6 +776,32 @@ mod tests {
         }
     }
 
+    /// STEP 3 OF THE EVENT-DRIVEN CADENCE (design, not built; SCHED1 17 Dec 2026): with the full
+    /// run's RECORDED walls (one run 3.9 s in peace, median 8.5 s, p90 41.8 s, at 3.5 s a game
+    /// day) one full run blocks every lane for one to twelve game days. The design: the full run
+    /// becomes resumable steps in the same urgency queue as the slices (strategy, the military
+    /// block, events, picks, dated rows, due rows, owed lanes, the war's rounds), a cursor kept
+    /// in the cadence's state; each turn runs steps until one game hour of wall is spent (the
+    /// `SLICE_UNTIL` bound the slices already use: reads past it cut, orders never) and the next
+    /// turn resumes at the cursor; the hourly army path keeps its priority (a core input order
+    /// waiting cuts any turn, `TICK_CUT`); a step whose inputs did not change since its last
+    /// run is skipped (finding 4/5: no costly assessment without a changed input). Proof: this
+    /// test passes with the full run cut into steps of at most one game hour of wall. Today it
+    /// fails: the worst wait with a 3.9 s full run is past a day and one order's hours.
+    #[test]
+    #[ignore = "step 3 not built: the full run is one blocking piece (see the doc)"]
+    fn with_the_recorded_full_run_walls_every_lane_turns_within_a_day_and_one_input_order() {
+        let order_hours = (3000.0 / (3500.0 / DAY as f64)).ceil() as GameHour;
+        for full_ms in [3900.0, 8500.0, 41_800.0] {
+            let (after, rows, _) = campaign(false, full_ms, 30);
+            let worst = after.values().copied().max().unwrap_or(0);
+            assert!(worst <= DAY + order_hours + 1, "full run {full_ms} ms: worst wait {worst} h");
+            for f in rows.iter().filter(|r| r["kind"] == "fault") {
+                assert!(f["lanes"].as_array().unwrap().iter().all(|l| l.as_str().unwrap().contains(" (")), "{f}");
+            }
+        }
+    }
+
     /// The cadence's turn: a full run first, a game day after the last one ended, when no merged plan is kept and
     /// when an event the last full run did not see is open; events UNKNOWN count against the
     /// slice. The slice's order: never turned first, then the longest wait.
@@ -635,8 +817,59 @@ mod tests {
         assert!(turn_kind(Some(h - 1), h, true, None).1.contains("UNKNOWN"));
         let waits: std::collections::BTreeMap<String, GameHour> =
             [("navy".to_string(), 30), ("fast:trade".to_string(), 50), ("mio".to_string(), 2)].into_iter().collect();
-        let order = slice_order(&[("mio", "mio"), ("trade", "fast:trade"), ("navy", "navy"), ("fuel", "fuel")], &waits);
+        let order =
+            slice_order(&[("mio", "mio"), ("trade", "fast:trade"), ("navy", "navy"), ("fuel", "fuel")], &waits, &Default::default());
         assert_eq!(order.iter().map(|o| o.1).collect::<Vec<_>>(), ["fuel", "fast:trade", "navy", "mio"]);
+    }
+
+    /// THE SLICES BY URGENCY (owner, 17 Dec 2026: management by event and priority): a lane whose
+    /// plan rows fell due an hour ago turns before a quiet lane waiting 30 hours; a lane past the
+    /// starvation bound before both; a fuel shortage in the core's picture wakes the fuel and
+    /// trade lanes, which then turn before the quiet lane; a fact UNKNOWN on either side wakes
+    /// nobody; the wait only breaks ties.
+    #[test]
+    fn a_lane_due_an_hour_ago_turns_before_a_quiet_one_waiting_thirty_hours() {
+        use std::collections::{BTreeMap, BTreeSet};
+        let waits: BTreeMap<String, GameHour> =
+            [("quiet", 30), ("due", 1), ("starving", STARVE + 1), ("fuel", 3), ("fast:trade", 2), ("calm", 5)]
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+        let lanes = [("quiet", "quiet"), ("due", "due"), ("starving", "starving"), ("fuel", "fuel"), ("trade", "fast:trade"), ("calm", "calm")];
+        let mut urgency: BTreeMap<String, Urgency> = BTreeMap::new();
+        urgency.insert("due".into(), Urgency { due: true, ..Default::default() });
+        let order: Vec<&str> = slice_order(&lanes, &waits, &urgency).into_iter().map(|o| o.1).collect();
+        assert_eq!(order[..3], ["starving", "due", "quiet"], "{order:?}");
+        // the wait alone breaks ties among the quiet
+        assert_eq!(order[3..], ["calm", "fuel", "fast:trade"]);
+
+        // a fuel shortage between two hours of the picture wakes the fuel and trade lanes
+        let before = WakeFacts { hour: 10, fuel_short: Some(false), enemies: Some(BTreeSet::new()), ..Default::default() };
+        let now = WakeFacts { hour: 11, fuel_short: Some(true), enemies: Some(BTreeSet::new()), ..Default::default() };
+        let (woke, _) = wakes(&before, &now);
+        for lane in ["fuel", "trade", "fast:trade"] {
+            assert!(woke.iter().any(|(l, w)| *l == lane && w.contains("fuel")), "{lane}: {woke:?}");
+        }
+        for (lane, why) in &woke {
+            urgency.insert(lane.to_string(), Urgency { woken: Some(why.clone()), ..Default::default() });
+        }
+        let order: Vec<&str> = slice_order(&lanes, &waits, &urgency).into_iter().map(|o| o.1).collect();
+        assert_eq!(order[..5], ["starving", "fuel", "fast:trade", "due", "quiet"], "{order:?}");
+        // UNKNOWN on either side wakes nobody; the unknown facts are named
+        let unread = WakeFacts { hour: 11, ..Default::default() };
+        assert!(wakes(&before, &unread).0.is_empty());
+        assert!(wakes(&unread, &now).0.is_empty());
+        assert!(unread.unknown().contains(&"fuel"));
+        // a war begun, a state lost, a research finished, an alert raised
+        let a = WakeFacts { hour: 1, enemies: Some(BTreeSet::new()), states: Some(40), research: Some(["t1".to_string()].into()),
+            alerts: Some(BTreeSet::new()), ..Default::default() };
+        let b = WakeFacts { hour: 2, enemies: Some(["POL".to_string()].into()), states: Some(39), research: Some(BTreeSet::new()),
+            alerts: Some(["no_national_focus".to_string()].into()), ..Default::default() };
+        let (woke, raised) = wakes(&a, &b);
+        assert!(woke.iter().any(|(l, w)| *l == "diplomacy" && w.contains("war begun with POL")), "{woke:?}");
+        assert!(woke.iter().any(|(l, w)| *l == "occupation" && w.contains("states lost")));
+        assert!(woke.iter().any(|(l, w)| *l == "designs" && w.contains("research finished: t1")));
+        assert_eq!(raised, ["no_national_focus"]);
     }
 
     /// The loop stops with the core and drives the tick on its own thread: active (the

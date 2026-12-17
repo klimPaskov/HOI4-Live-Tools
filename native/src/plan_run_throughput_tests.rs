@@ -2754,3 +2754,52 @@ fn the_cadence_runs_one_full_tick_a_game_day_and_slices_between() {
     let starved = lanes_without_turn(&state, START + 3 * DAY);
     assert!(starved.iter().all(|l| l.contains(" (")), "every lane without a turn has its cause: {starved:?}");
 }
+
+/// THE CADENCE'S WAKES (SCHED1, campaign 7a4fc8a7: fuel at 1.0-1.2 for two weeks, the fuel and
+/// trade lanes without a turn on 64 of 64 sampled days): fuel falling short of the operations'
+/// need in the core's picture of the next hour wakes the fuel and trade lanes; the slices of that
+/// hour serve them, each slice row saying what raised its lane; nothing is read from the game for it.
+#[test]
+fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
+    use crate::exec_core::{Picture, Section};
+    let run = "cadence-wakes-fuel-test";
+    let publish = |hour: GameHour, fuel_days: f64| {
+        let mut pic = Picture { hour, ..Default::default() };
+        let section = |body: Value| Section { counter: 1, body: std::sync::Arc::new(body), hour, error: None };
+        pic.sections.insert("country".into(), section(json!({"fields": {"fuel": {"value": fuel_days}}})));
+        crate::exec_core::publish(run, &pic);
+    };
+    CADENCE_PICTURE.with(|c| *c.borrow_mut() = Some(run.to_string()));
+    let game = Game::new(false);
+    let mut state = State::default();
+    let mut plan = two_picks();
+    plan["executor"] = json!({"core": true});
+    publish(START, 400.0);
+    cadence_turn(&mut state, &game, &plan, "l", START).unwrap();
+    assert_eq!(std::mem::take(&mut state.sched.slice.row)["kind"], json!("full"));
+    assert!(state.sched.slice.woken.is_empty());
+    // the next hour's picture: fuel for 5 days against an operation's 60
+    publish(START + 1, 5.0);
+    let calls = game.calls.borrow().len();
+    cadence_turn(&mut state, &game, &plan, "l", START + 1).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("slice"), "{row}");
+    let woke = row["inputs"]["woke"].to_string();
+    assert!(woke.contains("\"fuel\"") && woke.contains("\"fast:trade\"") && woke.contains("fuel fell short"), "{row}");
+    assert!(game.calls.borrow()[calls..].iter().all(|c| c.0 != "hoi4_country_status"), "no read of its own");
+    // the slices of the hour serve the woken lanes, each row saying why
+    let mut served: Vec<(String, Value)> = vec![(text(&row["lane"]).to_string(), row["lane_why"].clone())];
+    for _ in 0..80 {
+        if !["fuel", "fast:trade"].iter().any(|l| state.sched.slice.woken.contains_key(*l)) {
+            break;
+        }
+        cadence_turn(&mut state, &game, &plan, "l", START + 1).unwrap();
+        let row = std::mem::take(&mut state.sched.slice.row);
+        served.push((text(&row["lane"]).to_string(), row["lane_why"].clone()));
+    }
+    CADENCE_PICTURE.with(|c| *c.borrow_mut() = None);
+    for lane in ["fuel", "fast:trade"] {
+        let s = served.iter().find(|(l, _)| l == lane);
+        assert!(s.is_some_and(|(_, why)| why.to_string().contains("fuel")), "{lane} served within the hour: {served:?}");
+    }
+}

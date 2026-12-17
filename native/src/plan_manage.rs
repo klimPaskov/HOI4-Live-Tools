@@ -1286,6 +1286,15 @@ pub(super) fn alert_route_kinds(alert: &str) -> &'static [&'static str] {
     }
 }
 
+/// The lane that owns an alert of `hoi4_alerts` (its route's step), if any: a slice raises it
+/// when the alert is raised (`plan_run::wake_turn`).
+pub(super) fn alert_lane(alert: &str) -> Option<&'static str> {
+    match route(alert) {
+        Route::Step(step, _, _) => Some(step),
+        _ => None,
+    }
+}
+
 /// Which step fixes an alert of `hoi4_alerts` (the names of `alerts.rs`).
 fn route(alert: &str) -> Route {
     match alert {
