@@ -345,9 +345,12 @@ fn an_attack_worth_it_once_planned_is_funded_as_a_preparation() {
                 "{t}: a preparation without its hour, force or the attack-now value: {row}");
         }
     }
-    // the main enemy, outnumbered about three to one, is either attacked now or prepared for
+    // the main enemy, outnumbered about three to one, is attacked now, prepared for, or its
+    // preparation is dropped on the number its later attack is worth (with the attackers capped
+    // by what the stretches' width and relief carry, that number is what decides)
     let fra = a.decisions.iter().find(|d| d["kind"] == "operation_shape" && d["tag"] == "FRA").cloned().unwrap_or_default();
-    chk!(fails, fra["shape"] != "hold" && fra["pool_share"].as_u64() > Some(0), "the main enemy is still held with no force: {fra}");
+    chk!(fails, fra["shape"] != "hold" && fra["pool_share"].as_u64() > Some(0) || fra["wait"]["later_value"].is_number() && fra["wait"]["why"].as_str().is_some_and(|w| w.starts_with("dropped")),
+        "the main enemy is held with no force and no priced preparation: {fra}");
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
