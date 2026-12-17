@@ -157,13 +157,13 @@ How the setup app and the kit install and call HOI4 Live Tools: [Integration](do
 You need Python 3.9 or newer and an MCP client. macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.sh | sh
+curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.ps1 | iex
+irm https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.ps1 | iex
 ```
 
 The installer checks every file against the release checksums, installs for your user and registers the servers
@@ -186,7 +186,7 @@ changes a system setting.
 
 <br>
 
-Download `hoi4-live-tools-1.5.0-beta.2.zip` from the
+Download `hoi4-live-tools-1.5.0.zip` from the
 [releases](https://github.com/klimPaskov/HOI4-Live-Tools/releases), unpack it and run `python3 install.py`
 (Windows: `python install.py`) in that folder. On macOS and Linux it also downloads the native runtime of the same
 release.

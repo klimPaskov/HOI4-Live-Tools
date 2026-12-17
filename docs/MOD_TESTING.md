@@ -146,7 +146,7 @@ With no `plan.json` in the run folder the session is a testing session: read, ac
 tools take the input lease first (`hoi4_input_lease {"op": "acquire", "holder": "<your client's name>"}`), then pass
 its `lease_token` and a fresh `request_id` with each call. This manual route ran in the game through the developer
 test setup; started from an installed release it is not proven yet. One command that does all of this through the
-registered `hoi4-live-play` server is not in 1.5.0-beta.2.
+registered `hoi4-live-play` server is not in 1.5.0.
 
 ## Windows: the mod-testing toolkit
 

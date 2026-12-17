@@ -6,7 +6,9 @@ reading the game compare.
 
 ## Supported builds
 
-The macOS runtime in a release reads exactly one game build: **1.20.1.0** in 1.5.0-beta.2, **1.19.4.1** in 1.4.2.
+**1.20.3.0 is covered on Windows only, through the Python server (it reads the screen).** The native runtime in 1.5.0, on macOS and on Linux, still reads 1.20.1.0 and refuses 1.20.3.0 with `unsupported_build`; no native table exists for 1.20.2 or 1.20.3. A Linux copy of the game on 1.20.3.0 therefore cannot be read by the released Linux runtime, and checks of ours on such a copy use the game's own logs and files, not Live Tools memory reads.
+
+The macOS runtime in a release reads exactly one game build: **1.20.1.0** in 1.5.0, **1.19.4.1** in 1.4.2.
 The Linux runtime
 reads every build that has a table in `native/layouts/` (1.20.1.0 today).
 
@@ -15,6 +17,7 @@ reads every build that has a table in `native/layouts/` (1.20.1.0 today).
 | macOS | 1.19.4.1 (checksum f584) | Mach-O UUID `DFA875A5-25BA-35E0-9736-627F8A5C4396` | the canonical build: the sources hold its values; a runtime built straight from the sources reads it (not the released one) | any version, limited |
 | Linux | 1.19.4.1 | GNU build ID `2265e6e7c1f527bf4b1f2c4b4ca3efd4371dc082` | no longer accepted (its table moved to 1.20.0.0) | not available |
 | Windows | any | | not yet (see [Windows](#windows)) | supported, last run on 1.19.4.2 |
+| Windows | 1.20.3.0 (open beta) | | none (`unsupported_build`) | supported; the top bar is read from the game's TrueType fonts, as the beta ships no `.fnt` files. [LIVE PROOF DATE AND RESULT: fill in] |
 | Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet | supported |
 | macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed | |
 | macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed (reads, input, save, in-process module); **the one the released macOS runtime reads** | |

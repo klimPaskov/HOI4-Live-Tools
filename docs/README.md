@@ -1,6 +1,6 @@
 # Documentation
 
-These pages describe HOI4 Live Tools as it is on the default branch and in the pre-release 1.5.0-beta.2; the latest
+These pages describe HOI4 Live Tools as it is on the default branch and in the release 1.5.0; the latest
 stable release is 1.4.2 ([Install](INSTALL.md) covers both). Start with the [project README](../README.md); to test a mod,
 start with [Testing a mod or scenario](MOD_TESTING.md).
 

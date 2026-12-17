@@ -1,6 +1,6 @@
 # Status
 
-This page says what the current pre-release (1.5.0-beta.2, 4 December 2026; the latest stable release is 1.4.2, see
+This page says what the current release (1.5.0, 18 December 2026; the previous stable release is 1.4.2, see
 [Install](INSTALL.md)) does on each system, what has been tested live and what has not.
 
 ## Platforms

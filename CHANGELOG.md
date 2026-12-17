@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 - 2026-12-18
+
+Windows (Python server): reads HOI4 1.20.3.0. macOS and Linux: the native runtime is unchanged from 1.5.0-beta.2 and reads 1.20.1.0 only; 1.20.3.0 is not claimed there. No native table for 1.20.2 or 1.20.3 exists.
 - Number reading on game 1.20.3.0 and later: the game no longer ships `.fnt` bitmap fonts, so the top bar, army, decision and production numbers were not read. The glyph templates are now built from the game's own `truetypefont` blocks (`interface/*.gfx`) and the font files listed in `gfx/fonts/truetype_fonts.font`; a `.fnt` is still used first when it exists (1.20.2 and earlier). Unit-tested on invented definitions and rendered text; not yet checked in the game.
 
 - **Licence.** HOI4 Live Tools is now licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE`): free to
