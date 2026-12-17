@@ -23,6 +23,20 @@ macro_rules! chk {
     };
 }
 
+thread_local! {
+    /// the side value the odds give our divisions over the foe's, when a test fixes it (None: the
+    /// odds module's own); a recorded hour passes only at a neutral 1.0 too
+    static FOE: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
+fn gr() -> GroundRules {
+    let r = GroundRules::vanilla();
+    match FOE.with(|f| f.get()) {
+        Some(v) => GroundRules { foe_value: v, ..r },
+        None => r,
+    }
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/force_balance.json")).unwrap()
 }
@@ -42,7 +56,7 @@ fn picture(m: &Value, enemy_scale: f64) -> Picture {
     };
     // what the reads show per segment (no estimate fed)
     let w0 = World::from_picture(&base(vec![]), &TemplateBook::default(), &json!({}));
-    let m0 = FrontModel::build(&w0, &TemplateBook::default(), &FrontParams { conserve: false, ..FrontParams::default() }, &GroundRules::vanilla());
+    let m0 = FrontModel::build(&w0, &TemplateBook::default(), &FrontParams { conserve: false, ..FrontParams::default() }, &gr());
     let rp = crate::exec_enemy::Params::default();
     let mut known: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     for s in &m0.segments {
@@ -78,12 +92,12 @@ fn run(m: &Value, conserve: bool, enemy_scale: f64, prev: Option<&Allocation>) -
     let p = picture(m, enemy_scale);
     let w = World::from_picture(&p, &TemplateBook::default(), &json!({}));
     let fp = FrontParams { conserve, ..FrontParams::default() };
-    let model = FrontModel::build(&w, &TemplateBook::default(), &fp, &GroundRules::vanilla());
+    let model = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr());
     let focus: BTreeSet<String> = m["focus"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
     let at_war: BTreeSet<String> = model.segments.iter().filter(|s| s.relation == Relation::War).map(|s| s.tag.clone()).collect();
     let war_due: BTreeSet<String> = m["war_due_tags"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|t| !at_war.contains(t)).collect();
     let ap = AllocParams { focus, war_due, front: front_tasks(&w, &BTreeMap::new()), ..AllocParams::default() };
-    let a = allocate(&w, &model, &fp, &GroundRules::vanilla(), &ap, &BTreeMap::new(), prev, 1 + prev.map_or(0, |p| p.made_at));
+    let a = allocate(&w, &model, &fp, &gr(), &ap, &BTreeMap::new(), prev, 1 + prev.map_or(0, |p| p.made_at));
     (w, model, a)
 }
 
@@ -105,7 +119,11 @@ fn the_recorded_hours_hold_what_they_must_and_fund_the_main_effort() {
     let f = fixture();
     let mut table = Vec::new();
     let mut fails: Vec<String> = Vec::new();
-    for (name, m) in f["moments"].as_object().unwrap() {
+    let sides = [Some(1.0), None];
+    for (side, (name, m)) in sides.iter().flat_map(|v| f["moments"].as_object().unwrap().iter().map(move |x| (*v, x))) {
+        FOE.with(|c| c.set(side));
+        let name = format!("{name} foe_value {:.3}", gr().foe_value);
+        let name = name.as_str();
         let (_, m0, a0) = run(m, false, 1.0, None);
         let (w, model, a) = run(m, true, 1.0, None);
         let owned = w.divs.len();
