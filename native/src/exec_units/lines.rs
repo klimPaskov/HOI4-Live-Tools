@@ -1977,27 +1977,12 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
                             // stay until the new one stands: the Applied arm above)
                             let base = format!("{}:replan{}:{name}", p.op, rp.n);
                             if arrow_clear(w, ledger, p, hour, true, &mut orders, &mut records) {
-                                // THE STALLED ARROWS GO AHEAD OF THEIR SUCCESSOR, in the same pass
-                                // (campaign game 6: 6 of 6 successors drawn beside the manned
-                                // stalled arrow came back with no division, group_attached none;
-                                // the stalled one went, the successor stayed empty a game day and
-                                // the group's offensive was drawn again on a clear field, where it
-                                // took 18 at once): the removals run first, the new arrow is a
-                                // first drawing and the game hands it the group's divisions
-                                for id in &rp.stalled {
-                                    let key = format!("{gobj}|delete:{id}");
-                                    if ledger.sent.contains_key(&key) || !group_arrows(w, g).iter().any(|o| o.id == *id) {
-                                        continue;
-                                    }
-                                    let cause = format!("{}:replan{}:remove:{id}", p.op, rp.n);
-                                    let oid = format!("u:{hour}:{:016x}", control::fxhash(&key));
-                                    ledger.sent.insert(key, Sent { hour, cause: cause.clone(), state: SentState::Pending, order_id: oid.clone() });
-                                    records.push(json!({"kind": "battle_line", "operation": p.op, "hour": hour, "chosen": "hoi4_army_plan", "group_plan": true,
-                                        "args": {"army": g, "delete_order": id}, "replan": rp.n,
-                                        "reason": format!("{}: the stalled offensive {id} is removed ahead of its successor (a new arrow beside a manned one is drawn empty)", p.op)}));
-                                    orders.push(Order { id: oid, lane: LANE, tool: "hoi4_army_plan".into(), args: json!({"army": g, "delete_order": id}),
-                                        objects: vec![format!("army_group:{g}")], cause, value: 3.5, expect: None, undoes: vec![] });
-                                }
+                                // THE STALLED ARROWS STAY UNTIL THEIR SUCCESSOR STANDS (the audited
+                                // Poland bed: the stalled one removed ahead of its successor left the
+                                // attacking group without an executing arrow 4 game days; a campaign
+                                // record removed nine stalled arrows that way in one month): the
+                                // Applied arm removes them once the successor is read, and a successor
+                                // still empty a game day after is drawn again as a first drawing
                                 // (manned = an arrow drawn since the stall holds divisions; the
                                 // stalled ones always do, and counting them restarted the drawing
                                 // count on every re-plan: 496 arrows from one front in a campaign)

@@ -3085,9 +3085,9 @@ fn a_manned_arrow_into_the_enemy_is_never_removed_before_its_successor_stands() 
                 s.state = SentState::Applied;
             }
         }
-        // a stall re-plan of the arrow (campaign game 6: 6 of 6 successors drawn beside the manned
-        // stalled arrow came back empty): the stalled arrow goes in the pass that draws its
-        // successor, ahead of it, never in a pass without one
+        // a stall re-plan of the arrow: the stalled arrow stays until its successor stands in the
+        // read (the audited Poland bed: removed ahead of it, the group stood 4 game days without an
+        // executing arrow); this read never shows the successor, so the stalled arrow stays
         ledger.replan.insert(g.clone(), Replan { hour: t1 + 6, n: 1, stalled: vec![7], stalled_states: [10].into_iter().collect() });
         let mut drawn = false;
         let mut gone = 0;
@@ -3098,16 +3098,15 @@ fn a_manned_arrow_into_the_enemy_is_never_removed_before_its_successor_stands() 
             seen.extend(orders.iter().map(|o| format!("{h} order {} {} {}", o.tool, o.args, o.cause)));
             let off = orders.iter().position(|o| o.tool == "hoi4_army_offensive" && o.cause.starts_with("op_pol:replan1:"));
             drawn |= off.is_some();
-            if let Some(d) = orders.iter().position(|o| o.args["delete_order"].as_i64() == Some(7)) {
+            if orders.iter().any(|o| o.args["delete_order"].as_i64() == Some(7)) {
                 gone += 1;
-                assert!(off.is_some_and(|f| d < f), "hour {h}: the stalled manned arrow went without its successor drawn after it: {seen:#?}");
             }
             for s in ledger.sent.values_mut() {
                 s.state = SentState::Applied;
             }
         }
         assert!(drawn, "the re-plan draws its arrow: {seen:#?}");
-        assert_eq!(gone, 1, "the stalled arrow goes once, ahead of its successor: {seen:#?}");
+        assert_eq!(gone, 0, "the stalled arrow stays while its successor is not read: {seen:#?}");
     }
 }
 
@@ -3164,11 +3163,9 @@ fn a_re_planned_arrow_the_game_makes_empty_replaces_the_stalled_one() {
     let dels = |o: &[super::core_draft::Order], id: i64| o.iter().filter(|o| o.args["delete_order"].as_i64() == Some(id)).count();
     let (orders, _) = simple_war(&crate::exec_units::lines::GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, t1 + 1);
     assert_eq!(offs(&orders), 1, "the re-plan draws its arrow");
-    // the stalled arrow goes ahead of it in the same pass (break before make: campaign game 6's
-    // 6 of 6 successors drawn beside it came back empty)
-    let at = |id: i64| orders.iter().position(|o| o.args["delete_order"].as_i64() == Some(id));
-    let off_at = orders.iter().position(|o| o.tool == "hoi4_army_offensive");
-    assert!(at(7).is_some_and(|d| off_at.is_some_and(|f| d < f)), "the stalled arrow is removed ahead of its successor: {orders:?}");
+    // the stalled arrow stays until its successor stands in the read (removed ahead of it, the
+    // audited Poland bed's group stood 4 game days without an executing arrow)
+    assert_eq!(dels(&orders, 7), 0, "the stalled arrow is not removed before its successor is read: {orders:?}");
     // the game made it without divisions: Diverged, judged on a newer picture
     for s in ledger.sent.values_mut().filter(|s| s.state == SentState::Pending) {
         s.state = SentState::Refused(JUDGED.into());
@@ -3186,7 +3183,7 @@ fn a_re_planned_arrow_the_game_makes_empty_replaces_the_stalled_one() {
         }
     }
     assert_eq!(drawn, 0, "no second arrow while the successor stands");
-    assert_eq!(gone, 0, "the stalled arrow went once, with the drawing");
+    assert_eq!(gone, 1, "the stalled arrow goes once, when its successor stands in the read");
     assert!(ledger.replan.contains_key(&g), "the re-plan waits for the hand-over");
     // the game hands the successor the divisions
     let (w3, p3) = manned_arrow_read(&[(99, 44, 72)], t1 + 14);

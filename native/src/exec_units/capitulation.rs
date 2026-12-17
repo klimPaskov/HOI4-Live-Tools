@@ -257,6 +257,14 @@ mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(ops[0].armies().contains("Army 7") && ops[0].armies().contains("Army 5"));
         assert!(crate::exec_units::ops::adopt_groups(&mut ops, &w, 100 + 3 * DAY).is_empty(), "adopted once");
+        // a split group: one army taken by another live operation; the free one is adopted, never
+        // left without an owner
+        let other = Operation::new("op_side", vec!["BEL".into()], vec![crate::exec_units::ops::Axis { group: None, armies: vec!["Army 7".into()], from_states: vec![], objectives: vec![] }], 100);
+        let mut ops = vec![other, Operation::new("op_france", vec!["FRA".into()], vec![], 100)];
+        let rows = crate::exec_units::ops::adopt_groups(&mut ops, &w, 100 + 2 * DAY);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["armies"], serde_json::json!(["Army 5"]), "{rows:?}");
+        assert!(ops[1].armies().contains("Army 5") && !ops[1].armies().contains("Army 7"));
         // a front facing no enemy at war is still released after its day
         w.hostile.clear();
         let mut st = CapState::default();

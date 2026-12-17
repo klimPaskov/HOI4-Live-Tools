@@ -1224,6 +1224,7 @@ impl UnitsLane {
         // a fallback line whose army's group plan stands would be refused at the emit (the army
         // is the group's): the defence mans its states with divisions it claims instead
         let mut fallback_by_defence: BTreeSet<String> = BTreeSet::new();
+        let mut fold_now: BTreeSet<super::world::StateId> = BTreeSet::new();
         if plan["units"]["defend"]["enabled"].as_bool() != Some(false) {
             let running = self.mem.ops.iter().any(|o| o.owns() && o.kind == Kind::Land && o.phase >= Phase::Breakthrough);
             let mut lines: Vec<Vec<super::world::StateId>> = Vec::new();
@@ -1243,6 +1244,7 @@ impl UnitsLane {
             due.extend(declare_rows(plan).filter(|(_, at)| Some(*at) == next_at).map(|(t, _)| t));
             let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines, &due);
             self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
+            fold_now.extend(ans.fold_now.iter().copied());
             arb.offer(ans.intents, "defence", &a, hour);
             for r in ans.records {
                 // one row an answer a game day (the ledger keeps the orders from repeating)
@@ -2047,7 +2049,22 @@ impl UnitsLane {
             let unsettled = self.mem.creates.iter().filter(|(h, s)| hour - *h < DAY && !shown(s)).count();
             // by border side: a division on the cover never joins the attack's army (structure_sides)
             let sides = self.structure_sides(plan, &w, &m);
-            for fold in super::layout::unassigned_sided(&w, &lp, unsettled, today, &sides) {
+            // a state the defence could not man while divisions of no army stand next to it: its
+            // fold is not held to the day's creation limit (super::defend::Answer::fold_now)
+            let mut folds = super::layout::unassigned_sided(&w, &lp, unsettled, today, &sides);
+            if !fold_now.is_empty() {
+                let urgent = super::layout::unassigned_sided(&w, &lp, 0, 0, &sides);
+                for f in folds.iter_mut() {
+                    if let super::layout::Fold::Wait(state, why) = f {
+                        if let Some(u) = urgent.iter().find(|u| matches!(u, super::layout::Fold::Create(x) | super::layout::Fold::Join(x, _) | super::layout::Fold::Assign(x) if *x == *state && fold_now.contains(x))) {
+                            rep.records.push(json!({"kind": "army_layout", "hour": hour, "chosen": "fold_now", "state": *state, "waited": why.clone(),
+                                "reason": "the defence's answer is short next to these divisions of no army: folded now, past the day's creation limit"}));
+                            *f = u.clone();
+                        }
+                    }
+                }
+            }
+            for fold in folds {
                 match fold {
                     super::layout::Fold::Assign(state) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}"),
                         "hoi4_army_assign", json!({"state_id": state}), vec![format!("state:{state}")], settle),

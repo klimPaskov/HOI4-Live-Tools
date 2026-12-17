@@ -55,6 +55,9 @@ impl DefendParams {
 pub struct Answer {
     pub intents: OpIntents,
     pub records: Vec<Value>,
+    /// states where divisions of no army stand near a state this answer could not man in full:
+    /// the layout folds them into an army this hour, before the day's creation limit
+    pub fold_now: std::collections::BTreeSet<StateId>,
 }
 
 /// The defence's events: (kind, state) for each undefended threatened own state and each lost
@@ -225,6 +228,25 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
         cands.truncate(want);
+        // A SHORT ANSWER WITH DIVISIONS OF NO ARMY NEAR IS A FAULT THE SAME HOUR, and those
+        // divisions are folded into an army at once (the lane's layout step, past its daily
+        // creation limit): next hour they can be ordered
+        if cands.len() < want {
+            let near: Vec<usize> = pool
+                .iter()
+                .map(|(_, i)| *i)
+                .filter(|i| !used.contains(i) && w.divs[*i].army.is_none() && !cut.contains(i))
+                .filter(|i| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1))
+                .collect();
+            if !near.is_empty() {
+                let at: std::collections::BTreeSet<StateId> = near.iter().filter_map(|i| w.divs[*i].state).collect();
+                out.fold_now.extend(at.iter().copied());
+                out.records.push(json!({"kind": "fault", "fault": "defence_without_army", "code": "defence_without_army", "hour": hour, "event": kind, "chosen": "fold_now",
+                    "state": s, "want": want, "candidates": cands.len(), "without_army": near.len(), "fold_states": at,
+                    "divisions": near.iter().take(12).map(|i| w.divs[*i].id.clone()).collect::<Vec<_>>(),
+                    "reason": "the answer is short while divisions of no army stand next to the state: they cannot be ordered until folded into an army, which the layout does this hour"}));
+            }
+        }
         // a state next to the enemy empty for a game day is a fault (the answer is not reaching it)
         if kind == "undefended" && hour - first >= DAY && !w.divs.iter().any(|d| d.state == Some(s)) {
             out.records.push(json!({"kind": "fault", "fault": "border_state_empty", "code": "border_state_empty", "hour": hour, "event": "undefended_day", "chosen": "fault",
@@ -395,6 +417,10 @@ mod tests {
         }
         let ans = answer(&w, &m, &a, &claims, false, &DefendParams::default(), &mut seen, 7);
         assert!(ans.intents.is_empty(), "{:?}", ans.intents);
+        // ...and the state is not left with no answer: the same hour a fault names them and the
+        // states they stand in are folded into an army at once
+        assert!(ans.records.iter().any(|r| r["fault"] == "defence_without_army" && r["without_army"].as_u64() > Some(0)), "{:?}", ans.records);
+        assert!(ans.fold_now.contains(&1), "{:?}", ans.fold_now);
     }
 
     /// Cut from a lost campaign: the province graph is asked once per new state and kept by the
