@@ -177,6 +177,9 @@ pub struct Segment {
     /// `need_by_odds` that adds up over segments (the enemy reader's reserve can stand at one
     /// segment at a time, so its share counts once where segments are summed)
     pub need_by_odds_seen: usize,
+    /// `need_by_odds` against the enemy's best single concentration (before the enemy was
+    /// conserved): what a stretch the reserve cannot reach holds by itself
+    pub need_by_odds_worst: usize,
     pub coverage: Coverage,
     /// victory points and ground across
     pub value: f64,
@@ -557,6 +560,7 @@ impl FrontModel {
                 need_if_war,
                 need_by_odds: by_odds,
                 need_by_odds_seen: by_odds_seen.min(by_odds),
+                need_by_odds_worst: by_odds,
                 coverage,
                 value: vp + theirs.len() as f64,
                 battles: theirs
@@ -697,9 +701,13 @@ mod tests {
             let seen = s.enemy_seen.unwrap();
             let want = seen + (13.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
             assert!((s.enemy_attack.unwrap() - want).abs() < 1e-9 && want < 13.5, "seen {seen} plus half of it: {} {:?}", s.key, s.enemy_attack);
-            assert!(s.enemy >= Some(27.0), "the hold keeps the expectation: {:?}", s.enemy);
-            assert!(s.attack_mean.p > s.attack.p, "{}", s.key);
+            // one enemy: the hold is charged what is seen plus its share of the reader's mean
+            // unseen force; the worst case stays the concentration the reserve answers
+            assert!(s.enemy_worst >= Some(27.0), "the worst case is kept: {:?}", s.enemy_worst);
+            assert!(s.enemy >= Some(seen) && s.enemy < Some(13.5), "the hold is charged from the mean: {:?}", s.enemy);
+            assert!(s.attack_mean.p >= s.attack.p, "{}", s.key);
         }
+        assert!(m.reserve_answer > 0, "the concentration is answered by the reserve");
     }
     #[test]
     fn every_border_is_a_segment_and_coverage_follows_the_need() {
@@ -756,14 +764,15 @@ mod tests {
         let m4 = model(&w4);
         let (s0, s4) = (&a.segments[a.by_key["1:E"]], &m4.segments[m4.by_key["1:E"]]);
         assert!(s4.need >= s0.need);
-        assert!(s4.enemy >= Some(40.0), "no reserve: the worst case");
+        assert!(s4.enemy_worst >= Some(40.0), "no reserve: the worst case is the concentration");
+        assert!(m4.reserve_answer > 0, "and the reserve answers it");
         // a reserve one state away arrives inside the horizon: the expectation is enough
         w4.reserve_state = Some(2);
         w4.adj.entry(2).or_default().insert(1);
         w4.adj.entry(1).or_default().insert(2);
         let m5 = model(&w4);
         let s5 = &m5.segments[m5.by_key["1:E"]];
-        assert!(s5.enemy < Some(40.0) && s5.enemy >= Some(10.0), "{:?}", s5.enemy);
+        assert!(s5.enemy_worst < Some(40.0) && s5.enemy_worst >= Some(10.0), "{:?}", s5.enemy_worst);
         let c = model(&w3);
         assert!(c.material_change(Some(&a)));
     }
