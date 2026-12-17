@@ -41,6 +41,79 @@ WAR_SHIFT_WINDOW_DAYS = 60
 RECOVERY_DAYS = 365
 # the marker an advanced declaration carries in its why: the drift never pushes it back out (adapt.advance)
 ADVANCED = "[advanced "
+# The plan supplied to the run is the owner's approved plan (OWNER-DIRECTION 16 Dec 14:08: its dates and rows stay):
+# the planner records its dated rows once, at its first update, in _meta.approved_rows; no automatic rule moves, shifts
+# or removes them, and the gates refuse a candidate that does (gates.invariants). Rows added during the run (next goals,
+# re-plan rules, stage rows) are the planner's own and adapt. CAMP39 c5cd11ea 1618/1823: the drift moved P3's exit
+# "date >= 1940.5.10" to 1941.04.23 and P4 was never entered while the West war ran.
+APPROVED = "approved_rows"
+APPROVED_FIELDS = ("expect", "latest", "prior_source")
+
+
+# ---------------------------------------------------------------------------------------------- approved rows
+def _dated_lists():
+    out = {k: tuple(v) for k, v in list(DATED_LISTS.items()) + list(COND_LISTS.items())}
+    for k in PRIOR_LISTS:
+        out.setdefault(k, ())
+    return out
+
+
+def approved_rows(plan, stage=False):
+    """{"<list>:<id>": {field: value}}: the dated fields (the list's date fields, expect, latest, prior_source) of
+    every row with an id in the plan's dated lists, and focus_deadlines:<focus>. Rows a stage wrote during the run
+    (source "stage") are the planner's own and left out unless `stage`."""
+    out = {}
+    for key, fields in _dated_lists().items():
+        rows = plan.get(key) if isinstance(plan, dict) else None
+        for r in rows if isinstance(rows, list) else []:
+            if isinstance(r, dict) and r.get("id") and (stage or r.get("source") != "stage"):
+                out["%s:%s" % (key, r["id"])] = {f: r[f] for f in fields + APPROVED_FIELDS if f in r}
+    dl = plan.get("focus_deadlines") if isinstance(plan, dict) else None
+    for k, v in (dl.items() if isinstance(dl, dict) else ()):
+        out["focus_deadlines:%s" % k] = {"by": v}
+    return out
+
+
+def approved(plan):
+    """The approved rows recorded in the plan's _meta, or None (a plan the planner has not seen yet: nothing kept)."""
+    m = plan.get("_meta") if isinstance(plan, dict) else None
+    got = m.get(APPROVED) if isinstance(m, dict) else None
+    return got if isinstance(got, dict) else None
+
+
+def with_approved(plan):
+    """The plan with its approved rows recorded (a copy; unchanged when already recorded)."""
+    if approved(plan) is not None:
+        return plan
+    out = dict(plan)
+    out["_meta"] = dict(plan.get("_meta") or {}, **{APPROVED: approved_rows(plan)})
+    return out
+
+
+def approved_changes(base, plan):
+    """["<list>:<id> <field> <old> -> <new>" or "<list>:<id> removed"]: the approved rows `plan` no longer carries
+    as recorded in `base` (approved())."""
+    now = approved_rows(plan, stage=True)
+    out = []
+    for k in sorted(base or {}):
+        if k not in now:
+            out.append("%s removed" % k)
+            continue
+        was, got = base[k] or {}, now[k]
+        for f in sorted(set(was) | set(got)):
+            if was.get(f) != got.get(f):
+                out.append("%s %s %s -> %s" % (k, f, json_short(was.get(f)), json_short(got.get(f))))
+    return out
+
+
+def json_short(v):
+    import json
+    return json.dumps(v, ensure_ascii=False, sort_keys=True)[:80]
+
+
+def _kept(plan):
+    """The keys of the rows no automatic rule may change (approved())."""
+    return set(approved(plan) or ())
 
 
 # ---------------------------------------------------------------------------------------------- re-plan keys
@@ -89,7 +162,8 @@ def replan(plan, snap, offers, refused, why, tree=None):
             k for k in path if k in done), tree)
         if tail != [k for k in path if k not in done]:
             ops.append({"op": "replace_tail", "key": "focus_path", "items": tail})
-            listed = set(tail) | done | {k for k in plan.get("focus_fallback") or [] if k not in unav}
+            listed = set(tail) | done | {k for k in plan.get("focus_fallback") or [] if k not in unav} | \
+                {k.partition(":")[2] for k in _kept(plan) if k.startswith("focus_deadlines:")}
             for key in ("focus_deadlines", "focus_when"):
                 d = plan.get(key)
                 if isinstance(d, dict) and set(d) - listed:
@@ -210,7 +284,9 @@ def drift(plan, snap, plan_state=None, window=400, since=None, detail=False, rep
                          "measured": False})
     missed = _missed_checkpoints(plan, plan_state)
     for ck in plan.get("checkpoints") or []:
-        if isinstance(ck, dict) and ck.get("id") in missed:
+        if isinstance(ck, dict) and ck.get("id") in missed and not _moved(ck):
+            # a checkpoint a shift has moved is not counted again: its lateness was answered once (CAMP39 c5cd11ea
+            # 1618: a missed `by` moved to today was missed again next update, 7 shifts, 348 days)
             d = day_of(ck.get("by"))
             if d is not None and today - window <= d < today:
                 must = ck.get("must") if isinstance(ck.get("must"), list) else [ck.get("must")] if ck.get("must") else []
@@ -234,6 +310,14 @@ def drift(plan, snap, plan_state=None, window=400, since=None, detail=False, rep
         rows.sort(key=lambda r: -r["days_late"])
         return late[len(late) // 2][0], [w for _, w in late], rows
     return late[len(late) // 2][0], [w for _, w in late]
+
+
+MOVED = re.compile(r"moved -?\d+ days")
+
+
+def _moved(row):
+    """True when a shift has moved the row (its prior_source or why carries the move)."""
+    return bool(MOVED.search(str(row.get("prior_source") or "")) or MOVED.search(str(row.get("why") or "")))
 
 
 def _shift_text(text, start, days):
@@ -268,6 +352,7 @@ def shift(plan, snap, days, why, missed=(), basis=None):
     # a declaration moves only on lateness measured whole: a checkpoint with an atom the snapshot cannot measure (an
     # absent army or template, a value not read) is no reason to move a war (CAMP39 18b95510)
     basis = [b for b in (basis or []) if not b.get("unmeasurable")]
+    kept = _kept(plan)
     ops, war_shifts, held, reasons = [], {}, [], []
     for key, fields in list(DATED_LISTS.items()) + list(COND_LISTS.items()):
         rows = plan.get(key)
@@ -275,7 +360,8 @@ def shift(plan, snap, days, why, missed=(), basis=None):
             continue
         out, changed = [], False
         for r in rows:
-            if not isinstance(r, dict):
+            if not isinstance(r, dict) or "%s:%s" % (key, r.get("id")) in kept:
+                # an approved row keeps its dates: the lateness is a reading for the planner (adapt.lateness)
                 out.append(r)
                 continue
             rd = days
@@ -332,8 +418,8 @@ def shift(plan, snap, days, why, missed=(), basis=None):
             ops.append({"op": "set", "key": key, "value": out})
     dl = plan.get("focus_deadlines")
     if isinstance(dl, dict):
-        moved = {k: (date_text(day_of(v) + days) if day_of(v) is not None and day_of(v) >= start else v)
-                 for k, v in dl.items()}
+        moved = {k: (date_text(day_of(v) + days) if day_of(v) is not None and day_of(v) >= start
+                     and "focus_deadlines:%s" % k not in kept else v) for k, v in dl.items()}
         if moved != dl:
             ops.append({"op": "set", "key": "focus_deadlines", "value": moved})
     if not ops:
@@ -344,6 +430,19 @@ def shift(plan, snap, days, why, missed=(), basis=None):
             % ", ".join(str(h) for h in held)
     return {"summary": summary, "reason": why, "escalated": True, "ops": ops, "war_shifts": war_shifts,
             "war_held": held, "reasons": reasons}
+
+
+def lateness(plan, snap, plan_state=None, since=None, measured=None):
+    """The planner's reading of how late the state runs against the plan (drift), or None when on time: days, the
+    late expectations, and the note that the approved plan keeps its dates, so the planner answers the lateness with
+    directives (forces, production, operations), never by moving the plan."""
+    days, evidence, basis = measured or drift(plan, snap, plan_state, since=since, detail=True)
+    if not days:
+        return None
+    return {"kind": "lateness", "days": days, "date": snap.get("date"), "late": evidence[:6],
+            "rows": [{k: b.get(k) for k in ("checkpoint", "focus", "by", "days_late", "required")} for b in basis[:6]],
+            "approved_rows_kept": len(_kept(plan)),
+            "note": "the approved plan keeps its dates and rows: answer the lateness with directives, not plan moves"}
 
 
 def _war_room(row, fields, days):
@@ -422,9 +521,11 @@ def advance(plan, snap):
     idle = snap.get("idle") if isinstance(snap.get("idle"), dict) else {}
     idle_ok = bool(idle.get("at_war")) and (idle.get("share") or 0) >= r_["idle_share"]
     flat = _cannot_improve(plan, snap)
+    kept = _kept(plan)
     out, changed, war_shifts, reasons = [], False, {}, []
     for r in rows:
-        if not (isinstance(r, dict) and r.get("action") in DECLARE_ACTIONS and r.get("id")) or r.get("target") in wars:
+        if not (isinstance(r, dict) and r.get("action") in DECLARE_ACTIONS and r.get("id")) or r.get("target") in wars \
+                or "diplomacy:%s" % r["id"] in kept:
             out.append(r)
             continue
         atoms = _positive_atoms(r.get("when"))
@@ -686,6 +787,9 @@ def adapt(plan, snap, offers=None, refused=None, plan_state=None, kinds=(), tree
             patches.append(early)
             notes.append(early["summary"])
         days, evidence, basis = drift(plan, snap, plan_state, since=since, detail=True, report=report)
+        if days >= MIN_DRIFT and _kept(plan) and report is not None:
+            # the approved rows keep their dates: the lateness is a reading in the date record and the packet
+            report.append(lateness(plan, snap, plan_state, since, (days, evidence, basis)))
         if days >= MIN_DRIFT:
             p = shift(dict(plan, diplomacy=early["ops"][0]["value"]) if early else plan, snap, days, "the state runs %d days behind the researched expectations (%s)"
                       % (days, "; ".join(evidence[:3])), _missed_checkpoints(plan, plan_state), basis)
