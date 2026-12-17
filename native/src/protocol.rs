@@ -244,7 +244,8 @@ fn daily_ticks(
                 )
             })
             .unwrap_or_default();
-        Ok(crate::tick_cadence::TickResult { acted, carried, due_cut, starved, turns, waits })
+        let turn = body["turn"].clone();
+        Ok(crate::tick_cadence::TickResult { acted, carried, due_cut, starved, turns, waits, turn })
     };
     let record = |rows: Vec<Value>, counters: Value, fact: Option<Value>| {
         for r in &rows {

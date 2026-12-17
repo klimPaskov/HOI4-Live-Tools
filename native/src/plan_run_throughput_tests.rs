@@ -2716,3 +2716,41 @@ fn n_owed_lanes_each_have_the_input_within_twice_their_count_of_ticks() {
         assert!(served.values().all(|&t| t <= 2 * n as u64), "n {n}: {served:?}");
     }
 }
+
+/// THE CADENCE'S TURNS (the class fix of the old tick's starvation, see `cadence_turn`): the first
+/// turn is a full tick that keeps its merged plan and the events it saw and leaves the sweeps by
+/// command to the slices; the turns after it in the same game day are slices under that plan,
+/// each serving the lane waiting longest and judging lanes by command; the next game day's first
+/// turn is full again. Each turn's row says which, why, and its inputs.
+#[test]
+fn the_cadence_runs_one_full_tick_a_game_day_and_slices_between() {
+    let game = Game::new(false);
+    let mut state = State::default();
+    let mut plan = two_picks();
+    plan["executor"] = json!({"core": true});
+    cadence_turn(&mut state, &game, &plan, "l", START).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("full"), "{row}");
+    assert_eq!(row["cause"], json!("no full run yet"));
+    assert!(state.sched.slice.plan.is_some(), "the merged plan is kept for the slices");
+    assert!(state.sched.cmd_hour.is_empty(), "the full tick leaves the sweeps by command to the slices");
+    // a slice in the same game day: the lane waiting longest, then lanes by command
+    cadence_turn(&mut state, &game, &plan, "l", START + 1).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("slice"), "{row}");
+    assert_eq!(row["cause"], json!("the full run of this game day is done"));
+    assert!(row["lane"].is_string(), "a slice serves a lane: {row}");
+    assert_eq!(row["inputs"]["new_event"], json!(false), "{row}");
+    let first = row["lane"].as_str().unwrap().to_string();
+    cadence_turn(&mut state, &game, &plan, "l", START + 2).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("slice"));
+    assert_ne!(row["lane"].as_str().unwrap(), first, "the next slice serves the next longest wait");
+    // the next game day begins with a full tick
+    cadence_turn(&mut state, &game, &plan, "l", START + DAY).unwrap();
+    assert_eq!(state.sched.slice.row["kind"], json!("full"));
+    assert_eq!(state.sched.slice.row["cause"], json!("a new game day"));
+    // a lane not reached under the slices is named with its cause
+    let starved = lanes_without_turn(&state, START + 3 * DAY);
+    assert!(starved.iter().all(|l| l.contains(" (")), "every lane without a turn has its cause: {starved:?}");
+}
