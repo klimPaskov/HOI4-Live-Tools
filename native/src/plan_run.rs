@@ -864,6 +864,12 @@ thread_local! {
     /// The ownership table's facts of the running tick under the hosted core (None: no core, the
     /// tick owns what it runs): `State::act` refuses an order of a family another owner holds.
     static TICK_FACTS: std::cell::Cell<Option<crate::ownership::Facts>> = const { std::cell::Cell::new(None) };
+    /// A cadence slice's wall bound (the wall of one game hour from the slice's start, see
+    /// [`slice_tick`]): reads past it are cut, orders never.
+    static SLICE_UNTIL: std::cell::Cell<Option<Wall>> = const { std::cell::Cell::new(None) };
+    /// The cadence's full run is running: the lanes' sweeps by command are the slices' (see
+    /// [`lanes_turns`]).
+    static CADENCE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One row a game day under the hosted core: the tick lanes the ownership table switched off,
@@ -1081,6 +1087,12 @@ impl Tools for TickReads<'_> {
                 TICK_CUT.with(|c| c.set(true));
                 return Err(Error::new("tick_budget", "the tick yields to a core input order waiting"));
             }
+            // a cadence slice is bounded to the wall of one game hour (its first lane's turn is
+            // not: the bound is set after it)
+            if SLICE_UNTIL.with(|c| c.get()).is_some_and(|t| Wall::now() >= t) {
+                TICK_CUT.with(|c| c.set(true));
+                return Err(Error::new("tick_budget", "the slice's game hour of wall is spent"));
+            }
             let due = self
                 .clock_at
                 .get()
@@ -1196,6 +1208,54 @@ impl TickReads<'_> {
         }
         Some(p)
     }
+}
+
+/// What a tick's call was, for the run's cost: a read (memory, the core's picture or shared),
+/// an order by the game's own command, or an input sequence (a mouse order or a panel read).
+#[derive(Clone, Copy)]
+enum CostClass {
+    Read,
+    Command,
+    Input,
+}
+
+/// The wall the tick's calls on this thread took so far, by class: (calls, milliseconds) each.
+#[derive(Default, Clone, Copy)]
+struct TickCost {
+    read: (u64, f64),
+    command: (u64, f64),
+    input: (u64, f64),
+}
+
+impl TickCost {
+    fn add(&mut self, class: CostClass, took: Duration) {
+        let slot = match class {
+            CostClass::Read => &mut self.read,
+            CostClass::Command => &mut self.command,
+            CostClass::Input => &mut self.input,
+        };
+        slot.0 += 1;
+        slot.1 += took.as_secs_f64() * 1000.0;
+    }
+}
+
+thread_local! {
+    static TICK_COST: std::cell::RefCell<TickCost> = std::cell::RefCell::new(TickCost::default());
+}
+
+/// The wall of the tick's calls on this thread so far by class, and the reads it made from the
+/// game by tool (the most first): where a run's seconds went (the cadence's day row `run_cost`;
+/// the rest of a run's wall is its own judgement).
+pub(crate) fn tick_cost() -> Value {
+    let c = TICK_COST.with(|c| *c.borrow());
+    let ms = |v: f64| (v * 10.0).round() / 10.0;
+    let mut tools: Vec<(String, u64)> = READ_TOOLS.with(|m| m.borrow().iter().map(|(k, v)| (k.clone(), *v)).collect());
+    tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    tools.truncate(12);
+    json!({"reads": {"calls": c.read.0, "ms": ms(c.read.1)},
+           "orders_by_command": {"calls": c.command.0, "ms": ms(c.command.1)},
+           "input": {"calls": c.input.0, "ms": ms(c.input.1)},
+           "reads_from_game_by_tool": tools.into_iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()})
 }
 
 /// The tick's reads on this thread so far: answered from the core's picture, shared inside the
@@ -1326,8 +1386,9 @@ impl Tools for Metered<'_> {
         let sent = crate::pause_guard::sent_on_this_thread();
         let began = Wall::now();
         let out = self.inner.call(name, args);
+        let took = began.elapsed();
         if input_call && out.is_ok() {
-            note_tool_secs(name, began.elapsed().as_secs_f64());
+            note_tool_secs(name, took.as_secs_f64());
         }
         let moved = crate::pause_guard::sent_on_this_thread() != sent;
         let by_command = match &out {
@@ -1340,6 +1401,15 @@ impl Tools for Metered<'_> {
         if input {
             INPUT_CALLS.with(|c| c.set(c.get() + 1));
         }
+        // the run's wall by what took it (the cadence's day row, `run_cost`)
+        let class = if input {
+            CostClass::Input
+        } else if args.get("request_id").is_some() {
+            CostClass::Command
+        } else {
+            CostClass::Read
+        };
+        TICK_COST.with(|c| c.borrow_mut().add(class, took));
         if args.get("request_id").is_some() && out.is_ok() {
             note_tool_input(name, input);
         }
@@ -1637,9 +1707,23 @@ struct Persist {
     note: Option<String>,
 }
 
+/// The cadence's turns (see [`cadence_turn`]): the last full run's hour, the plan it merged (the
+/// slices run under it), the events it saw open, the lanes a slice held with their causes, and the
+/// last turn's row.
+#[derive(Default)]
+struct SliceMem {
+    last_full: Option<GameHour>,
+    plan: Option<Value>,
+    events: Vec<String>,
+    held: BTreeMap<&'static str, (GameHour, String)>,
+    row: Value,
+}
+
 /// The lanes' last turns (see [`lanes`]).
 #[derive(Default)]
 struct Sched {
+    /// The cadence's full runs and slices (see [`cadence_turn`]).
+    slice: SliceMem,
     /// The lane the last tick was cut in at its budget: offered first in the next tick.
     carried: Option<&'static str>,
     /// The day of the next dated declaration (set at each tick's start, see
@@ -5108,6 +5192,27 @@ pub fn tick(
     lease: &str,
     now: GameHour,
 ) -> Result<Tick> {
+    tick_with(state, tools, plan, lease, now, full_tick)
+}
+
+/// The full tick's work (see [`tick`]): judgement, events, picks, the lanes, the war's day.
+fn full_tick(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) -> Result<Tick> {
+    let out = tick_inner(state, tools, plan, lease, now);
+    let out = war_day_turn(state, tools, plan, lease, now, out);
+    outcome_turn(state, tools, plan, lease, now, out)
+}
+
+type TickWork = fn(&mut State, &dyn Tools, &Value, &str, GameHour) -> Result<Tick>;
+
+/// A tick's work through the cost meter and the slow reads' cache (a full tick or a slice).
+fn tick_with(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    work: TickWork,
+) -> Result<Tick> {
     // every call of the tick through the cost meter (see `Metered`, `lanes_turns`); the slow
     // panel reads answered from the game hour's or day's first answer (see `SlowReads`) outside
     // it, so an answer kept costs no input
@@ -5134,9 +5239,7 @@ pub fn tick(
             }
         }
     }
-    let out = tick_inner(state, &slow, plan, lease, now);
-    let out = war_day_turn(state, &slow, plan, lease, now, out);
-    let out = outcome_turn(state, &slow, plan, lease, now, out);
+    let out = work(state, &slow, plan, lease, now);
     TICK_GATE.with(|c| c.set(None));
     TOOL_SECS.with(|m| {
         for (name, secs) in m.borrow().iter() {
@@ -5372,6 +5475,10 @@ fn tick_inner(
     // (plan_formations.rs)
     let concentrated = plan_formations::concentrate(plan);
     let plan = concentrated.as_ref().unwrap_or(plan);
+    // the cadence's slices run under the plan this full run merged (see `cadence_turn`)
+    if CADENCE_FULL.with(|c| c.get()) {
+        state.sched.slice.plan = Some(plan.clone());
+    }
     state.moves.rules = MoveRules::of(plan);
     state.bulk = bulk_paths(plan);
     // operations own their armies from their prepare on: worked out before any step orders one
@@ -5397,6 +5504,9 @@ fn tick_inner(
         .iter()
         .map(|e| text(&e["event"]).to_string())
         .collect();
+    if CADENCE_FULL.with(|c| c.get()) {
+        state.sched.slice.events = open_keys.clone();
+    }
     // THE PATIENCE CLOCK STARTS WHEN THE EVENT IS FIRST LISTED, not when its turn first comes:
     // a tick that answered another event first returned before it, and its wait began a tick
     // later (bu193fd, 4 Dec 2026: DOD_yugoslavia.32 opened 1939.02.08 with germany.55; its wait
@@ -5793,7 +5903,11 @@ fn lanes_turns(
     // never in a declaring tick: its sweep is by command only, and a mouse order there puts the
     // declaration late (p10a 1939.08.31.15: the input sweep sent a 9.9 s general trait in the
     // last declaring tick; the next tick came 27 game hours later, Poland was declared 09.02.14)
-    if many && !state.sched.hold_sweep && !state.sched.sweep_by_command && !input_rounds_off(plan) {
+    // THE CADENCE'S FULL RUN LEAVES THE SWEEPS TO THE SLICES (see `cadence_turn`): its judgement,
+    // picks, dated, due and owed turns and the war's rounds stay; every other lane is served by
+    // the slices between full runs, longest wait first
+    let many_sweeps = many && !CADENCE_FULL.with(|c| c.get());
+    if many_sweeps && !state.sched.hold_sweep && !state.sched.sweep_by_command && !input_rounds_off(plan) {
         input_sweep(
             state,
             tools,
@@ -5805,7 +5919,7 @@ fn lanes_turns(
             &mut lines,
         )?;
     }
-    if many && !state.sched.hold_sweep && in_process_orders() > 0 {
+    if many_sweeps && !state.sched.hold_sweep && in_process_orders() > 0 {
         let outer = state.sched.input_yield;
         state.sched.input_yield = outer || state.sched.sweep_by_command;
         let swept = sweep(state, tools, plan, lease, now, &mut lines);
@@ -5815,7 +5929,7 @@ fn lanes_turns(
     }
     // every lane the tick's turns left is judged by command once a game hour (see
     // `command_round`), whatever held the input in this tick (a declaration due, the war's turn)
-    if many {
+    if many_sweeps {
         command_round(state, tools, plan, lease, now, &mut lines)?;
     }
     trace_lanes(
@@ -6192,6 +6306,20 @@ fn command_round(
             Err(e) if e.code == "tick_budget" => None,
             Err(e) => return Err(e),
         };
+        // the tick (or a cadence slice) was cut in this lane's turn: the turn does not count,
+        // and the round ends (every later read would be cut too)
+        if TICK_CUT.with(|c| c.get()) {
+            let _ = close_turn(state, key, opened, None);
+            state.sched.cmd_hour.remove(key);
+            if key == name {
+                match last {
+                    Some(t) => state.sched.turns.insert(name, t),
+                    None => state.sched.turns.remove(name),
+                };
+            }
+            trace_lanes(now, &format!("command {key} cut: the turn does not count"));
+            break;
+        }
         let (result, input) = close_turn(state, key, opened, result);
         state.round.timed(name, result.is_some(), at);
         record_turn(state, name, result.as_ref(), &before, now);
@@ -18878,15 +19006,230 @@ pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
             let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).or(state.sched.owed.get(*n).map(|o| &o.0)).copied().unwrap_or(now);
             now.saturating_sub(last) >= DAY
         })
-        .map(|n| match (state.sched.blocked.get(n), state.sched.owed.get(n)) {
-            (Some((code, at)), _) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
-            (None, Some((at, what))) => format!("{n} (owed the input since {}: {what})", hour_ymd(*at)),
-            (None, None) => n.to_string(),
+        .map(|n| match (state.sched.blocked.get(n), state.sched.owed.get(n), state.sched.slice.held.get(n)) {
+            (Some((code, at)), _, _) => format!("{n} (blocked: {code} at {})", hour_ymd(*at)),
+            (None, Some((at, what)), _) => format!("{n} (owed the input since {}: {what})", hour_ymd(*at)),
+            (None, None, Some((at, why))) => format!("{n} (held by a slice at {}: {why})", hour_ymd(*at)),
+            // under the cadence's slices a lane not reached waited behind longer waits
+            (None, None, None) if state.sched.slice.last_full.is_some() => {
+                format!("{n} (not reached: the slices served longer waits first)")
+            }
+            (None, None, None) => n.to_string(),
         })
         .collect();
     out.sort();
     out.dedup();
     out
+}
+
+/// THE CADENCE'S TURN (see `tick_cadence::turn_kind`): under the hosted core's cadence each
+/// `hoi4_plan_run` call is one turn, a full tick at most once a game day, else a slice under the
+/// plan the last full tick merged. The turn's row (kind, cause, inputs) is kept for the run's
+/// answer (`turn`).
+fn cadence_turn(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) -> Result<Tick> {
+    // the events open now, against those the last full run saw (UNKNOWN when unread)
+    let open: Option<Vec<String>> = tools
+        .call("hoi4_events", &json!({}))
+        .ok()
+        .map(|e| list(&e, "events").iter().map(|e| text(&e["event"]).to_string()).collect());
+    let new_event = open.as_ref().map(|o| o.iter().any(|k| !state.sched.slice.events.contains(k)));
+    let (full, cause) = crate::tick_cadence::turn_kind(
+        state.sched.slice.last_full,
+        now,
+        state.sched.slice.plan.is_some(),
+        new_event,
+    );
+    let inputs = json!({"last_full_hour": state.sched.slice.last_full, "plan_kept": state.sched.slice.plan.is_some(),
+        "events_open": open.as_ref().map(|o| o.len()),
+        "new_event": new_event.map_or(json!("UNKNOWN"), |n| json!(n))});
+    if full {
+        state.sched.slice.last_full = Some(now);
+        let began = Wall::now();
+        CADENCE_FULL.with(|c| c.set(true));
+        let out = tick(state, tools, plan, lease, now);
+        CADENCE_FULL.with(|c| c.set(false));
+        // the next full run comes a game day after this one ended (a full run that outlasts its
+        // day still leaves a game day to the slices)
+        let ended = TICK_HOUR.with(|c| c.get()).unwrap_or(now).max(now);
+        state.sched.slice.last_full = Some(ended);
+        state.sched.slice.row = json!({"kind": "full", "by": "tick_cadence", "hour": now, "cause": cause,
+            "inputs": inputs, "wall_ms": began.elapsed().as_millis() as u64});
+        return out;
+    }
+    let kept = state.sched.slice.plan.clone().unwrap_or_else(|| plan.clone());
+    let out = tick_with(state, tools, &kept, lease, now, slice_tick);
+    state.sched.slice.row["cause"] = json!(cause);
+    state.sched.slice.row["inputs"] = inputs;
+    out
+}
+
+/// A CADENCE SLICE (see [`cadence_turn`]): the dated row due first, else the lane waiting longest
+/// (one lane, input allowed: [`slice_turn`]), then the lanes by command until the wall of one game
+/// hour from the slice's start is spent (reads past it are cut, orders never). A core input order
+/// waiting cuts it as it cuts any tick of the cadence (the hourly army path keeps priority).
+fn slice_tick(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) -> Result<Tick> {
+    state.clock = now;
+    if plan["active"] == json!(false) {
+        return Ok(Tick::Idle);
+    }
+    state.sched.begin_tick(now);
+    let at_war = state.war_active;
+    state.sched.war_watch.roll(now, at_war);
+    let began = Wall::now();
+    let speed = state.done.get("spdw:read_speed").copied().unwrap_or(3).clamp(1, 5);
+    let hour_ms = plan_speed::day_ms(state, speed) / DAY as f64;
+    let held_before: BTreeMap<&'static str, GameHour> =
+        state.sched.slice.held.iter().map(|(k, v)| (*k, v.0)).collect();
+    let mut lines = Vec::new();
+    let (lane, wait) = match dated_turn(state, tools, plan, lease, now)? {
+        Some(line) => {
+            lines.push(line);
+            (Some("dated"), None)
+        }
+        None => {
+            let (lane, wait, line) = slice_turn(state, tools, plan, lease, now)?;
+            lines.extend(line);
+            (lane, wait)
+        }
+    };
+    let bound = began + Duration::from_secs_f64(hour_ms / 1000.0);
+    let by_command = Wall::now() < bound && !TICK_CUT.with(|c| c.get());
+    if by_command {
+        SLICE_UNTIL.with(|c| c.set(Some(bound)));
+        let out = command_round(state, tools, plan, lease, now, &mut lines);
+        SLICE_UNTIL.with(|c| c.set(None));
+        out?;
+    }
+    let held: Vec<Value> = state
+        .sched
+        .slice
+        .held
+        .iter()
+        .filter(|(k, v)| v.0 == now && held_before.get(*k) != Some(&now))
+        .map(|(k, v)| json!([k, v.1]))
+        .collect();
+    state.sched.slice.row = json!({"kind": "slice", "by": "tick_cadence", "hour": now, "lane": lane,
+        "lane_wait_h": wait, "held": held, "by_command": by_command, "cut": TICK_CUT.with(|c| c.get()),
+        "hour_wall_ms": hour_ms.round(), "wall_ms": began.elapsed().as_millis() as u64, "speed": speed});
+    if lines.is_empty() {
+        return Ok(Tick::Nothing);
+    }
+    let first = lines.remove(0);
+    state.sched.more = lines;
+    Ok(Tick::Acted(first))
+}
+
+/// The slice's lane: the fast and pass lanes the core does not own, the one waiting longest first
+/// (`tick_cadence::slice_order`); a lane held (events open, the war, the opening, the air's
+/// declaration wait) is passed with its cause kept for the day's fault row, and the next one turns.
+/// One lane turns, input allowed. Returns the lane, its wait and its line.
+#[allow(clippy::type_complexity)]
+fn slice_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<(Option<&'static str>, Option<GameHour>, Option<String>)> {
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let all: Vec<(&'static str, &'static str, Step)> = FAST_LANES
+        .iter()
+        .filter(|(name, _)| !crate::exec_owner_lanes::owned_by_core(plan, name))
+        .map(|&(name, step)| (name, fast_key(name), step))
+        .chain(lanes(plan, war_first).into_iter().map(|(name, step)| (name, name, step)))
+        .collect();
+    let candidates: Vec<(&'static str, &'static str)> = all.iter().map(|(n, k, _)| (*n, *k)).collect();
+    let waits = lane_waits(state, now);
+    for (name, key) in crate::tick_cadence::slice_order(&candidates, &waits) {
+        // a lane turned in this game hour is not waiting (the slices stop when none waits)
+        if state.sched.tick_turned.contains(key) || waits.get(key).or(waits.get(name)).is_some_and(|w| *w == 0) {
+            continue;
+        }
+        let cause = if state.sched.events_blocked {
+            Some("events are open over the game")
+        } else if war_holds_lane(state, name, now) {
+            Some("the war holds the lane")
+        } else if opening_holds(state, tools, plan, name, now) {
+            Some("the opening holds the lane")
+        } else if name.starts_with("air") && air_waits_for_war(state, tools, plan, now) {
+            Some("the air waits for the war's declaration")
+        } else {
+            None
+        };
+        if let Some(why) = cause {
+            state.sched.slice.held.insert(key, (now, why.to_string()));
+            continue;
+        }
+        let Some(&(_, _, step)) = all.iter().find(|(_, k, _)| *k == key) else {
+            continue;
+        };
+        state.sched.slice.held.remove(key);
+        let wait = waits.get(key).or(waits.get(name)).copied();
+        let last = state.sched.turns.get(name).copied();
+        if key == name {
+            state.sched.turns.insert(name, now);
+        }
+        state.last_ok = None;
+        let before = all_notes(state);
+        let at = Wall::now();
+        let opened = open_turn(state, key, now);
+        let stepped = step(state, tools, plan, lease, now);
+        let result = match stepped {
+            Ok(r) => r,
+            Err(e) if e.code == "tick_budget" => None,
+            Err(e) => return Err(e),
+        };
+        if TICK_CUT.with(|c| c.get()) {
+            // cut (a core input order waits): the turn does not count
+            let _ = close_turn(state, key, opened, None);
+            if key == name {
+                match last {
+                    Some(t) => state.sched.turns.insert(name, t),
+                    None => state.sched.turns.remove(name),
+                };
+            }
+            return Ok((Some(key), wait, None));
+        }
+        let (result, input) = close_turn(state, key, opened, result);
+        if key == name {
+            turn_counted(state, name, last, now);
+        } else {
+            add_day_turn(state, key, now);
+        }
+        if input {
+            state.round.lanes_turn(now);
+            state.sched.owed.remove(key);
+        }
+        state.round.timed(name, result.is_some(), at);
+        record_turn(state, name, result.as_ref(), &before, now);
+        if result.is_some() {
+            state.sched.turns.insert(name, now);
+            state.round.lane_acted(now);
+            state.round.acted.push(name);
+        }
+        trace_lanes(now, &format!("slice {key} {}", if result.is_some() { "acted" } else { "quiet" }));
+        return Ok((Some(key), wait, result));
+    }
+    Ok((None, None, None))
+}
+
+/// Each old-tick lane the scheduler knows and the game hours since its last turn at `now` (a lane
+/// never turned counts from when it was first seen or owed): the cadence keeps each lane's
+/// longest wait of the game day for its day row; pure.
+pub fn lane_waits(state: &State, now: GameHour) -> BTreeMap<String, GameHour> {
+    state
+        .sched
+        .fair_seen
+        .keys()
+        .chain(state.sched.turns.keys())
+        .chain(state.sched.owed.keys())
+        .map(|n| {
+            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).or(state.sched.owed.get(*n).map(|o| &o.0)).copied().unwrap_or(now);
+            (n.to_string(), now.saturating_sub(last))
+        })
+        .collect()
 }
 
 /// The old tick's step boundary for the executor core (CONTRACT "the core owns the loop"):
@@ -19218,7 +19561,14 @@ pub fn run(
             ownership_day_row(state, &plan, f, now);
         }
         let tick_began = Wall::now();
-        let ticked = tick(state, tick_tools, &plan, lease, now);
+        // under the hosted core's cadence each call is one turn: a full tick at most once a game
+        // day, else a slice (`scheduler.slices: false` keeps the full tick every turn)
+        let cadence = crate::tick_cadence::in_cadence() && plan["scheduler"]["slices"] != json!(false);
+        let ticked = if cadence {
+            cadence_turn(state, tick_tools, &plan, lease, now)
+        } else {
+            tick(state, tick_tools, &plan, lease, now)
+        };
         TICK_FACTS.with(|c| c.set(None));
         let step = match ticked {
             // what the tick did not reach goes in the next one (its lane is offered first)
@@ -19332,6 +19682,8 @@ pub fn run(
                 break json!(why);
             }
             Tick::Idle => break json!("plan inactive (active:false)"),
+            // the cadence's turn is one tick: the cadence runs the next (at once when it acted)
+            Tick::Nothing if cadence => break json!("cadence turn"),
             Tick::Nothing => {
                 // The first time nothing is left to do while the game is still paused, the
                 // opening is set up: the feed says so once, and a player waiting to unpause
@@ -19342,6 +19694,9 @@ pub fn run(
                 nothing_pause(state)
             }
         };
+        if cadence {
+            break json!("cadence turn");
+        }
         if Wall::now() + pause >= deadline {
             break json!("deadline");
         }
@@ -19412,6 +19767,9 @@ pub fn run(
         "alarms": alarms,
         "game_hour": state.last_hour,
         "elapsed_seconds": start.elapsed().as_secs_f64()});
+    if crate::tick_cadence::in_cadence() {
+        result["turn"] = std::mem::take(&mut state.sched.slice.row);
+    }
     let mut timing: Vec<(String, u32, u128)> = timed
         .spent
         .borrow()

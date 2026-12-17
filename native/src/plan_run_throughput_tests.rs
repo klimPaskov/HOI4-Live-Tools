@@ -2289,6 +2289,49 @@ fn tick_reads<'a>(game: &'a Game, picture: Option<&str>) -> TickReads<'a> {
 }
 
 #[test]
+fn the_tick_takes_every_section_the_core_read_this_hour_from_its_picture() {
+    // campaign 1939.08-1940.07 (7a4fc8a7): the old tick's 70 runs made 6,895 reads from the game
+    // (17 s of wall a run, a run every 4-5 game days at war); fleets, air, the country, the
+    // stockpile, the commanders, the alerts and research were read by the core in the same hour
+    let run = "tick-reads-sections-test";
+    use crate::exec_core::{Picture, Section};
+    let mut pic = Picture { hour: START, ..Default::default() };
+    let section = |body: Value| Section { counter: 1, body: std::sync::Arc::new(body), hour: START, error: None };
+    for name in ["fleets", "air", "country", "stockpile", "commanders", "alerts", "research", "supply"] {
+        pic.sections.insert(name.into(), section(json!({"from": "picture", "section": name})));
+    }
+    crate::exec_core::publish(run, &pic);
+    TICK_HOUR.with(|c| c.set(Some(START + 1)));
+    let game = Game::new(true);
+    let reads = tick_reads(&game, Some(run));
+    for (tool, args) in [
+        ("hoi4_fleets", json!({})),
+        ("hoi4_air", json!({})),
+        ("hoi4_country_status", json!({})),
+        ("hoi4_stockpile", json!({})),
+        ("hoi4_commanders", json!({})),
+        ("hoi4_alerts", json!({})),
+        ("hoi4_research", json!({})),
+        ("hoi4_supply", json!({"summary": true})),
+    ] {
+        assert_eq!(reads.call(tool, &args).unwrap()["from"], "picture", "{tool}");
+    }
+    assert_eq!(game.calls.borrow().len(), 0, "{:?}", game.calls.borrow());
+    // other arguments are another read: from the game
+    reads.call("hoi4_supply", &json!({"summary": false})).unwrap();
+    assert_eq!(game.count("hoi4_supply"), 1);
+    // the tick's own fleet order: the fleets of a picture built before it come from the game
+    let game = Game::new(true);
+    let reads = tick_reads(&game, Some(run));
+    reads.call("hoi4_fleet_mission", &json!({"request_id": "f"})).unwrap();
+    reads.call("hoi4_fleets", &json!({})).unwrap();
+    assert_eq!(game.count("hoi4_fleets"), 1, "the picture predates the fleet order");
+    // the run's cost names its reads by class
+    let cost = tick_cost();
+    assert!(cost["reads"]["calls"].is_u64() && cost["input"]["ms"].is_f64(), "{cost}");
+}
+
+#[test]
 fn the_tick_reads_armies_wars_and_events_from_the_cores_picture_of_the_hour() {
     // q67 war bed (14 Dec 2026): the core read armies and wars every game hour in its picture and
     // the old tick read them again from the game (about 935 armies and 400 wars reads, 43 s of a
@@ -2672,4 +2715,42 @@ fn n_owed_lanes_each_have_the_input_within_twice_their_count_of_ticks() {
         assert_eq!(served.len(), n, "all {n} served: {served:?}");
         assert!(served.values().all(|&t| t <= 2 * n as u64), "n {n}: {served:?}");
     }
+}
+
+/// THE CADENCE'S TURNS (the class fix of the old tick's starvation, see `cadence_turn`): the first
+/// turn is a full tick that keeps its merged plan and the events it saw and leaves the sweeps by
+/// command to the slices; the turns after it in the same game day are slices under that plan,
+/// each serving the lane waiting longest and judging lanes by command; the next game day's first
+/// turn is full again. Each turn's row says which, why, and its inputs.
+#[test]
+fn the_cadence_runs_one_full_tick_a_game_day_and_slices_between() {
+    let game = Game::new(false);
+    let mut state = State::default();
+    let mut plan = two_picks();
+    plan["executor"] = json!({"core": true});
+    cadence_turn(&mut state, &game, &plan, "l", START).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("full"), "{row}");
+    assert_eq!(row["cause"], json!("no full run yet"));
+    assert!(state.sched.slice.plan.is_some(), "the merged plan is kept for the slices");
+    assert!(state.sched.cmd_hour.is_empty(), "the full tick leaves the sweeps by command to the slices");
+    // a slice in the same game day: the lane waiting longest, then lanes by command
+    cadence_turn(&mut state, &game, &plan, "l", START + 1).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("slice"), "{row}");
+    assert_eq!(row["cause"], json!("the full run of this game day is done"));
+    assert!(row["lane"].is_string(), "a slice serves a lane: {row}");
+    assert_eq!(row["inputs"]["new_event"], json!(false), "{row}");
+    let first = row["lane"].as_str().unwrap().to_string();
+    cadence_turn(&mut state, &game, &plan, "l", START + 2).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("slice"));
+    assert_ne!(row["lane"].as_str().unwrap(), first, "the next slice serves the next longest wait");
+    // the next game day begins with a full tick
+    cadence_turn(&mut state, &game, &plan, "l", START + DAY).unwrap();
+    assert_eq!(state.sched.slice.row["kind"], json!("full"));
+    assert_eq!(state.sched.slice.row["cause"], json!("a game day since the last full run ended"));
+    // a lane not reached under the slices is named with its cause
+    let starved = lanes_without_turn(&state, START + 3 * DAY);
+    assert!(starved.iter().all(|l| l.contains(" (")), "every lane without a turn has its cause: {starved:?}");
 }
