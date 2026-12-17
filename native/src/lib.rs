@@ -11,6 +11,7 @@ pub(crate) mod decision_facts;
 pub mod division_section;
 pub mod doctor;
 pub mod error;
+pub mod air_estimate;
 pub mod exec_air;
 pub mod exec_theatre;
 pub mod exec_core;
