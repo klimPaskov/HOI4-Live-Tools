@@ -307,9 +307,19 @@ impl Recovery {
         match action {
             Action::Watch => done = "the owner's own in-line action stands until the deadline".into(),
             Action::Reassign => {
+                // a border whose holders wait for an order that never arrived: that order is
+                // forgotten so its producer sends it again with the allocation's new tasks
+                let forgot = match (&e.order, e.class) {
+                    (Some(id), Class::BorderUncovered) => {
+                        let before = mem.ledger.sent.len();
+                        mem.ledger.sent.retain(|_, s| &s.order_id != id);
+                        before - mem.ledger.sent.len()
+                    }
+                    _ => 0,
+                };
                 if let Some(a) = mem.alloc.as_mut() {
                     a.made_at = a.made_at.min(hour - DAY);
-                    done = "the allocation re-runs this hour".into();
+                    done = if forgot > 0 { format!("the allocation re-runs this hour; the undelivered order {} is sent again", e.order.as_deref().unwrap_or("")) } else { "the allocation re-runs this hour".into() };
                     self.requested.push("allocation".into());
                 } else {
                     done = "no allocation yet: it runs this hour anyway".into();
@@ -409,18 +419,40 @@ impl Recovery {
         // 3. a border with an enemy at war (or due) below its hold need
         if let (true, Some(a)) = (at_war, mem.alloc.as_ref()) {
             let enemies: BTreeSet<&str> = mem.ops.iter().filter(|o| o.live()).flat_map(|o| o.enemies.iter().map(String::as_str)).chain(mem.war_due.iter().map(String::as_str)).collect();
+            // A TASK IS NOT A HOLDER (a live campaign: 42 holders tasked on the French border, none
+            // of them there, no fault for ten days, the border state lost): a division counts where
+            // it stands or where it marches to; tasked and elsewhere is its own fault, naming the
+            // order it waits for, and the remedy runs
             let mut standing: BTreeMap<&str, usize> = BTreeMap::new();
-            for t in a.task.values() {
+            let mut absent: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            for (d, t) in &a.task {
                 if let Task::Hold(s) | Task::Attack(s) = t {
-                    *standing.entry(s.as_str()).or_default() += 1;
+                    match (seg_state(s), mem.div_at.get(d)) {
+                        (Some(st), Some((at, to))) if *at == Some(st) || *to == Some(st) => *standing.entry(s.as_str()).or_default() += 1,
+                        _ => absent.entry(s.as_str()).or_default().push(d.as_str()),
+                    }
                 }
             }
             for (seg, (need, _)) in &a.quota {
                 let tag = seg.rsplit(':').next().unwrap_or("");
+                if *need == 0 || !enemies.contains(tag) {
+                    continue;
+                }
                 let have = standing.get(seg.as_str()).copied().unwrap_or(0) + a.covered.get(seg).copied().unwrap_or(0);
-                if *need > 0 && enemies.contains(tag) && have < *need {
+                let away = absent.get(seg.as_str()).map_or(&[][..], Vec::as_slice);
+                if have < *need {
                     rows.push(json!({"kind": "fault", "fault": "border_below_hold", "stretch": seg, "hour": hour, "need": need, "standing": have,
-                        "reason": format!("border {seg} with an enemy at war holds {have} of its hold need {need}")}));
+                        "tasked_absent": away.len(),
+                        "reason": format!("border {seg} with an enemy at war holds {have} of its hold need {need} (standing there or marching to it; {} tasked elsewhere)", away.len())}));
+                }
+                if !away.is_empty() {
+                    // the order the absent holders wait for: the newest ledger entry naming the stretch
+                    let waits = mem.ledger.sent.iter().filter(|(_, x)| x.cause.contains(seg.as_str())).max_by_key(|(_, x)| x.hour);
+                    let order = waits.map(|(k, x)| json!({"id": x.order_id, "key": k, "cause": x.cause, "hour": x.hour, "state": format!("{:?}", x.state)}));
+                    rows.push(json!({"kind": "fault", "fault": "hold_not_delivered", "stretch": seg, "hour": hour, "need": need, "standing": have,
+                        "tasked_absent": away.len(), "divisions": away.iter().take(8).collect::<Vec<_>>(), "order": order,
+                        "reason": format!("{} divisions tasked to hold {seg} neither stand there nor march to it; {}", away.len(),
+                            waits.map_or("no order naming the stretch was sent".to_string(), |(k, x)| format!("waiting for {k} ({:?} since hour {})", x.state, x.hour)))}));
                 }
             }
         }
@@ -440,6 +472,11 @@ impl Recovery {
         }
         rows
     }
+}
+
+/// The own state of a stretch key (`<own state>:<enemy tag>`).
+fn seg_state(key: &str) -> Option<super::world::StateId> {
+    key.split(':').next().and_then(|s| s.parse().ok())
 }
 
 /// A ledger key and state of the kind and code a `refused_repeatedly` object names.
@@ -581,11 +618,44 @@ mod tests {
         a.quota.insert("43:FRA".into(), (1, 0));
         a.task.insert("d1".into(), Task::Hold("42:FRA".into()));
         a.covered.insert("43:FRA".into(), 1);
+        m.div_at.insert("d1".into(), (Some(42), None));
         let rows = hour(&mut m, vec![], None, &json!({}), H);
         let f = kinds(&rows, "fault");
         assert_eq!(f.len(), 1, "only the French border short (a neutral is not an enemy at war): {f:?}");
         assert_eq!((f[0]["stretch"].as_str(), f[0]["standing"].as_u64()), (Some("42:FRA"), Some(1)));
         assert_eq!(kinds(&rows, "recovery")[0]["by"], "allocation:hold");
+    }
+
+    /// The recorded French border of 1940.05.13 (campaign 9de596bb: allocation D:67033 wants
+    /// hold 21 on 42:FRA and 21 on 978:FRA, no front division covers either; the armies read
+    /// RR:613 shows the holders' armies standing in states 51, 56, 57): the tasks were counted as
+    /// holders and no fault came for ten days. Counted where they stand, both borders are short,
+    /// the undelivered holds are named, and the remedy sends the order they wait for again.
+    #[test]
+    fn replay_0513_tasked_holders_elsewhere_are_not_a_held_border() {
+        let mut m = mem_with_alloc();
+        m.ops.push(Operation::new("op_france", vec!["FRA".into()], vec![], H));
+        let a = m.alloc.as_mut().unwrap();
+        a.quota.insert("42:FRA".into(), (21, 0));
+        a.quota.insert("978:FRA".into(), (21, 0));
+        a.covered.insert("42:BEL".into(), 11);
+        for (i, (seg, at)) in std::iter::repeat_n(("42:FRA", 57), 21).chain(std::iter::repeat_n(("978:FRA", 51), 19)).chain(std::iter::repeat_n(("978:FRA", 978), 2)).enumerate() {
+            a.task.insert(format!("d{i}"), Task::Hold(seg.into()));
+            m.div_at.insert(format!("d{i}"), (Some(at), None));
+        }
+        // one holder of 42 is on the march there: it counts
+        m.div_at.insert("d0".into(), (Some(57), Some(42)));
+        m.ledger.sent.insert("army:Army 7|front".into(), crate::exec_units::control::Sent { hour: H - 5 * DAY, cause: "fallback:42:FRA:thin".into(), state: SentState::Applied, order_id: "u:1:aa".into() });
+        let rows = hour(&mut m, vec![], None, &json!({}), H);
+        let below: Vec<_> = kinds(&rows, "fault").into_iter().filter(|f| f["fault"] == "border_below_hold").map(|f| (f["stretch"].as_str().unwrap().to_string(), f["standing"].as_u64().unwrap())).collect();
+        assert_eq!(below, vec![("42:FRA".to_string(), 1), ("978:FRA".to_string(), 2)], "counted where they stand, both French stretches are short");
+        let absent: Vec<_> = kinds(&rows, "fault").into_iter().filter(|f| f["fault"] == "hold_not_delivered").collect();
+        assert_eq!(absent.len(), 2);
+        assert_eq!(absent[0]["tasked_absent"], 20);
+        assert_eq!(absent[0]["order"]["key"], "army:Army 7|front", "the fault names the order the holders wait for");
+        let rec = kinds(&rows, "recovery");
+        assert!(rec.iter().any(|r| r["by"] == "allocation:hold" && r["reason"].as_str().unwrap().contains("sent again")), "{rec:?}");
+        assert!(!m.ledger.sent.contains_key("army:Army 7|front"), "the order the holders waited for goes again");
     }
 
     #[test]

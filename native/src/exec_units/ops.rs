@@ -1043,6 +1043,8 @@ pub fn group_arrow_over(w: &World, a: &super::world::Army, neck: &[StateId]) -> 
 /// Claims, intents and army wishes of every operation, from this picture (never stored).
 pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
     let mut out = OpsOut::default();
+    // the own states on a border at war: an army on one holds a war, whatever operation prepares
+    let war_states: BTreeSet<StateId> = m.segments.iter().filter(|s| s.relation == Relation::War).map(|s| s.own_state).collect();
     for op in ops.iter().filter(|o| o.owns()) {
         let pk = op.pocket.as_ref();
         let neck: Vec<StateId> = pk.map(|p| p.neck.iter().copied().filter(|s| !w.is_own(*s)).collect()).unwrap_or_default();
@@ -1171,6 +1173,10 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 // operation, waiting in Prepare, stopped the group's executing armies for two
                 // weeks of war): an army that executes keeps executing while it waits
                 (Phase::Prepare, _) if a.executing => None,
+                // NOR THE HOLDERS OF A BORDER AT WAR (a live campaign: the western operation's
+                // Prepare stopped the armies of the operation already fighting on that border):
+                // an army in battle or standing on a border at war is not stopped by a preparation
+                (Phase::Prepare, _) if a.divs.iter().any(|&i| w.divs[i].in_combat || w.divs[i].state.is_some_and(|s| war_states.contains(&s))) => None,
                 (Phase::Prepare, _) => Some((false, format!("{}:prepare", op.id))),
                 (Phase::Reduce, "wall") => Some((false, format!("{}:hold the ring", op.id))),
                 (Phase::Breakthrough | Phase::Exploit | Phase::Close, _) | (Phase::Reduce, _) => {
@@ -1178,7 +1184,8 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 }
                 _ => None,
             };
-            if let Some(wn) = want {
+            // a stop never overrides another operation's go for the same army
+            if let Some(wn) = want.filter(|(go, _)| *go || out.armies_want.get(&army).is_none_or(|(g, _)| !*g)) {
                 out.armies_want.insert(army.clone(), wn);
             }
         }
@@ -1187,6 +1194,42 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
         }
     }
     out
+}
+
+/// A GROUP FRONT AT WAR ALWAYS HAS AN OPERATION: a group with a front facing an enemy at war that
+/// no live operation's armies include is adopted by the live land operation on that enemy (the
+/// furthest along), as one more axis of its armies. One row per adoption, with its inputs.
+pub fn adopt_groups(ops: &mut [Operation], w: &World, hour: GameHour) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for g in &w.groups {
+        let taken: BTreeSet<String> = ops.iter().filter(|o| o.live()).flat_map(|o| o.armies()).collect();
+        if g.armies.is_empty() || g.armies.iter().any(|a| taken.contains(a)) {
+            continue;
+        }
+        let faced: BTreeSet<&str> = g
+            .orders
+            .iter()
+            .filter(|o| o.kind == "front")
+            .flat_map(|o| o.states.iter().flat_map(|s| std::iter::once(s).chain(w.adj.get(s).into_iter().flatten())))
+            .filter_map(|s| w.controller(*s))
+            .filter(|c| w.hostile.contains(*c))
+            .collect();
+        if faced.is_empty() {
+            continue;
+        }
+        let Some(op) = ops
+            .iter_mut()
+            .filter(|o| o.kind == Kind::Land && o.live() && o.enemies.iter().any(|e| faced.contains(e.as_str())))
+            .max_by_key(|o| (o.phase, std::cmp::Reverse(o.id.clone())))
+        else {
+            continue;
+        };
+        op.axes.push(Axis { group: Some(g.name.clone()), armies: g.armies.clone(), from_states: vec![], objectives: vec![] });
+        rows.push(json!({"kind": "operation_adopts_group", "operation": op.id, "hour": hour, "group": g.name, "armies": g.armies,
+            "inputs": {"faces": faced, "operation_enemies": op.enemies, "phase": format!("{:?}", op.phase)},
+            "reason": format!("the group's front faces {faced:?} at war and no live operation had its armies: {} takes it as an axis", op.id)}));
+    }
+    rows
 }
 
 /// Operations from plan rows `operations[]` (the existing plan format: id, enemies, formations[]

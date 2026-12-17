@@ -64,6 +64,9 @@ pub fn offered(method: &str, caps: &Option<BTreeSet<String>>) -> Result<(), Vec<
 pub struct UnitsMemory {
     /// the recovery pass's open faults and detector clocks ([`super::recover`])
     pub recovery: super::recover::Recovery,
+    /// where each division stands this hour and the state it marches to (from the world read):
+    /// a hold counts only divisions physically on its state or on the way there
+    pub div_at: BTreeMap<String, (Option<super::world::StateId>, Option<super::world::StateId>)>,
     /// neighbours whose dated declaration came within its preparation and march lead: their
     /// borders are screened at the war need until the war comes (kept once in: a border filled
     /// to its need shortens the march and must not drop the screen it stands on)
@@ -744,6 +747,7 @@ impl UnitsLane {
         super::mobile::absorb(&mut self.book, pic, plan);
         let mut w = World::from_picture(pic, &self.book, plan);
         w.add_kept_graph(&self.mem.graph_rows);
+        self.mem.div_at = w.divs.iter().map(|d| (d.id.clone(), (d.state, d.heading.and_then(|p| w.state_of_prov(p))))).collect();
         // the reserve's place (the last allocation's) decides whether the enemy's worst case counts
         w.reserve_state = self
             .mem
@@ -1253,6 +1257,7 @@ impl UnitsLane {
         let intents: OpIntents = arb.intents;
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
+        rep.records.extend(super::ops::adopt_groups(&mut self.mem.ops, &w, hour));
         let mut gp = super::lines::group_plans(&self.mem.ops, &w, &m, &self.mem.ledger.group_objective);
         // a cover group is never an operation's group (refused, counted, said)
         let cover = Cover::of(&w, self.structure_sides(plan, &w, &m), self.mem.war_due.iter().chain(&self.joiners).cloned().collect());

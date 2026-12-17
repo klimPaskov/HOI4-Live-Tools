@@ -109,8 +109,10 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
         if !st.orphan_since.contains_key(&grp.name) {
             st.orphan_since.insert(grp.name.clone(), hour);
             let divisions: usize = grp.armies.iter().filter_map(|a| w.army_index.get(a)).map(|i| w.armies[*i].divs.len()).sum();
+            let at_war = grp.orders.iter().any(|o| o.kind == "front" && faces_hostile(o, w));
             rows.push(json!({"kind": "fault", "fault": "group_front_without_owner", "hour": hour, "group": grp.name, "armies": grp.armies,
-                "divisions": divisions, "drawn_for": st.group_enemies.get(&grp.name),
+                "divisions": divisions, "drawn_for": st.group_enemies.get(&grp.name), "faces_war": at_war,
+                "then": if at_war { "kept: it holds a border at war until an operation on that enemy adopts it" } else { "released after a day" },
                 "reason": "the group has a front no live operation draws: a next owner takes it within a day, else its plan is released to the allocator"}));
         }
     }
@@ -119,7 +121,12 @@ pub fn release(st: &mut CapState, w: &World, live_groups: &BTreeSet<String>, led
             continue;
         }
         let drawn_for = st.group_enemies.get(&grp.name).cloned();
-        let orphaned = st.orphan_since.get(&grp.name).is_some_and(|h| hour - h >= DAY);
+        // A FRONT AT WAR IS NEVER RELEASED TO NOTHING (a live campaign: two group fronts of 59
+        // and 48 divisions facing the enemy at war were deleted for want of an owner, and the
+        // divisions in plans fell from 107 to 12): an operation on that enemy adopts it
+        // ([`super::ops::adopt_groups`]); with none, the front stays and holds the border
+        let at_war = grp.orders.iter().any(|o| o.kind == "front" && faces_hostile(o, w));
+        let orphaned = st.orphan_since.get(&grp.name).is_some_and(|h| hour - h >= DAY) && !at_war;
         let stale = orphaned
             || match drawn_for {
                 Some(ref en) if !live_groups.contains(&grp.name) => en.iter().all(|e| w.capitulated.contains(e)),
