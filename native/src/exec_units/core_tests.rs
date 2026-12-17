@@ -206,7 +206,9 @@ fn first_hour_on_a_start_the_lane_has_never_seen_builds_the_command_structure() 
         t.dedup();
         t
     });
-    assert!(tools.contains(&"hoi4_army_assign"), "unassigned divisions folded into armies: {tools:?}");
+    // folded into an army with room, or (beside the over-limit army) into a new army: never
+    // assigned to the full one (layout::divisions_beside_a_full_army_never_fold_into_it)
+    assert!(tools.contains(&"hoi4_army_assign") || tools.contains(&"hoi4_army_create"), "unassigned divisions folded into armies: {tools:?}");
     // the group forms first (it has priority over reshaping its armies): the group in this hour,
     // the over-limit army's spill on a later pass
     assert!(tools.contains(&"hoi4_army_group_create"), "armies grouped first: {tools:?}");
