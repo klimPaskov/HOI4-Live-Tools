@@ -172,6 +172,9 @@ pub struct Prov {
     /// the terrain's attack modifier for an attacker into it, when the read gives it
     pub attack_mod: Option<f64>,
     pub width: Option<f64>,
+    /// the width each further attack direction adds in this terrain (common/terrain
+    /// `combat_support_width`), when read
+    pub support_width: Option<f64>,
     /// the terrain's movement cost (province graph `movement_cost`), when read
     pub movement_cost: Option<f64>,
 }
@@ -936,6 +939,7 @@ impl World {
                 attack_mod: p["attack_modifier"].as_f64(),
                 movement_cost: p["movement_cost"].as_f64(),
                 width: p["combat_width"].as_f64(),
+                support_width: p["combat_support_width"].as_f64(),
             },
         );
         let v = self.state_provs.entry(state).or_default();
