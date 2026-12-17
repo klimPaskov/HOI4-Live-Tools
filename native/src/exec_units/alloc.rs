@@ -735,6 +735,15 @@ pub fn allocate(
         let total: f64 = m.segments.iter().filter(|x| x.relation == Relation::War && members.contains(&x.tag.as_str())).map(charge).sum();
         Some(if total > 0.0 { per_day * charge(s) / total } else { 0.0 })
     };
+    let worst_extra = |s: &super::front::Segment| -> Option<usize> {
+        let of_tag = || m.segments.iter().filter(|x| x.tag == s.tag);
+        // the reader's worst case is read only where its estimate reached a segment of the enemy
+        of_tag().find(|x| x.enemy_expected.is_some())?;
+        let free = of_tag().map(|x| (x.enemy_worst.unwrap_or(0.0) - x.enemy_seen.unwrap_or(0.0)).max(0.0)).fold(0.0, f64::max);
+        let total: f64 = of_tag().map(charge).sum();
+        let mine = (free - of_tag().map(|x| (charge(x) - x.enemy_seen.unwrap_or(0.0)).max(0.0)).sum::<f64>()).max(0.0);
+        Some(if total > 0.0 { (mine * charge(s) / total).round() as usize } else { 0 })
+    };
     let stretches_of = |segs: &[usize], quota: &BTreeMap<String, (usize, usize)>| -> Vec<Stretch> {
         segs.iter()
             .map(|&i| {
@@ -751,6 +760,7 @@ pub fn allocate(
                     grow: grow_of(s),
                     plan_stands: s.plan_stands,
                     moving: s.offensive_moving,
+                    worst_extra: worst_extra(s),
                     side: gr.for_foe(&w.side, &s.tag).foe_value,
                     ground: ground(s),
                     value: s.value,
@@ -1323,6 +1333,9 @@ struct Stretch {
     plan_stands: bool,
     /// an offensive of the holders' armies is executing here (a preparation stops it)
     moving: bool,
+    /// the enemy's free mass beyond its charge (the reader's worst case), this stretch's share
+    /// by charge: what a wait is priced against when the enemy's growth is unread
+    worst_extra: Option<usize>,
     /// a foe division's value against one of ours here (its war's ended battles)
     side: f64,
     ground: Ground,
@@ -1554,7 +1567,15 @@ fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, 
         let wait = ((sp.planning_ready - plan_now) / sp.planning_per_day).max(0.0);
         let plan_stands = sts.iter().any(|s| s.plan_stands);
         let grow: Option<f64> = sts.iter().map(|s| s.grow).sum();
-        let added = |s: &Stretch| (s.grow.unwrap_or(0.0) * wait).round().max(0.0) as usize;
+        // AN UNREAD GROWTH COUNTS AGAINST THE WAIT, IT DOES NOT FORBID IT (replayed war beds: every
+        // remaining hold was this UNKNOWN; the live beds read no growth in 421 of 497 shape rows):
+        // with any growth on the front unread, the wait is priced as if the enemy's whole free
+        // mass (its worst case beyond the charge) arrived meanwhile, each stretch its share
+        let added = |s: &Stretch| match grow {
+            Some(_) => (s.grow.unwrap_or(0.0) * wait).round().max(0.0) as usize,
+            None => s.worst_extra.unwrap_or(0),
+        };
+        let worst_read = sts.iter().all(|s| s.worst_extra.is_some());
         // A PREPARATION IS FUNDED (the recorded western hour 1940.05.30: the attack on the main
         // enemy was worth nothing at once, the wait was credited only when a plan stood, and no
         // plan ever stood because no force was given to it: a deadlock). The later attack, at the
@@ -1568,8 +1589,8 @@ fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, 
         let mut later_best: Option<f64> = None;
         let (later, why) = if wait <= 0.0 {
             (None, "the planning is ready now: waiting gains nothing".to_string())
-        } else if grow.is_none() {
-            (None, "UNKNOWN: the enemy's growth is unread (the reader's memory is too short): the wait is not credited".to_string())
+        } else if grow.is_none() && !worst_read {
+            (None, "UNKNOWN: the enemy's growth is unread and so is its worst case (no estimate reached its segments): the wait is not credited".to_string())
         } else {
             let later_sts: Vec<Stretch> = sts
                 .iter()
@@ -1586,6 +1607,7 @@ fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, 
             later_best = all.iter().map(|c| c.value).reduce(f64::max);
             let best = all.into_iter().filter(|c| c.value > 0.0).max_by(|a, b| a.value.total_cmp(&b.value));
             let why = match (&best, later_best) {
+                (Some(_), _) if grow.is_none() => "the best attack once the planning is ready, against the enemy's whole free mass arriving meanwhile (its growth UNKNOWN, counted against): its force is assigned now".to_string(),
                 (Some(_), _) => "the best attack once the planning is ready, against the enemy the wait lets arrive, grow and dig in: its force is assigned now".to_string(),
                 (None, Some(v)) => format!("dropped: the attack once planned is worth {v:.2} against the enemy after the wait (no gain)"),
                 (None, None) => "dropped: no attack shape is allowed on this front".to_string(),
@@ -1610,6 +1632,7 @@ fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, 
         });
         wait_row = Some(json!({"wait_days": r2(wait), "go_in_days": later.as_ref().map(|_| r2(wait)), "planning_now": r2(plan_now), "planning_ready": r2(sp.planning_ready),
             "planning_a_day": sp.planning_per_day, "plan_stands": plan_stands, "offensive_moving": moving, "enemy_growth_a_day": grow.map(r2),
+            "growth_priced_at": if grow.is_some() { "read" } else if worst_read { "UNKNOWN: priced at the enemy's worst case beyond its charge" } else { "UNKNOWN: not priced, its worst case is unread too" },
             "foes_now": sts.iter().map(|s| s.foes.len()).sum::<usize>(), "foes_after_wait": sts.iter().map(|s| s.foes_later.len() + added(s)).sum::<usize>(),
             "entrenched_after_wait": true, "horizon_share": r2(f), "credited": later.is_some(), "later_value": later_best.map(r2),
             "prepare_value": prepare.as_ref().map(|c| r2(c.value)), "attack_now_value": attack_now.is_finite().then(|| r2(attack_now)),
@@ -2719,17 +2742,17 @@ mod tests {
         assert_eq!(p.needed_groups, 3);
     }
 
-    /// WAITING AT WAR COSTS WHAT IS READ: with nothing read of the enemy's growth or no plan
-    /// standing, the wait is not credited and a weak enemy is attacked now; with a plan standing
-    /// and the growth read, the wait is weighed, and an enemy that grows faster makes it worth less
+    /// WAITING AT WAR COSTS WHAT IS READ: with nothing read of the enemy's growth the wait is
+    /// priced against the enemy's worst case and a weak enemy is attacked now; with the growth
+    /// read the wait is weighed, and an enemy that grows faster makes it worth less
     #[test]
     fn waiting_at_war_is_weighed_against_what_the_enemy_gains_meanwhile() {
         let w = synth::line(6, 120, 3.0);
         let shape = |a: &Allocation| a.decisions.iter().find(|d| d["kind"] == "operation_shape").cloned().expect("a shape row");
         let (m, a) = run(&w, None);
         let r = shape(&a);
-        assert_eq!(r["wait"]["credited"], false, "{r}");
-        assert_ne!(r["shape"], "hold", "a weak enemy is attacked now when the wait cannot be weighed: {r}");
+        assert!(r["wait"]["growth_priced_at"].as_str().is_some_and(|x| x.starts_with("UNKNOWN")), "{r}");
+        assert_ne!(r["shape"], "hold", "a weak enemy is attacked now when the wait counts the unread growth against it: {r}");
         let tag = m.segments[0].tag.clone();
         // no plan stands: with the growth read the later attack is still priced (a preparation
         // funds the force a plan needs; waiting for a plan that no force makes was a deadlock)
@@ -2758,6 +2781,6 @@ mod tests {
         ally.enemy_growth.insert(tag.clone(), (Some(0.0), Some("axis".into())));
         ally.enemy_growth.insert("ALLY".into(), (None, Some("axis".into())));
         let r = shape(&run(&ally, None).1);
-        assert!(r["wait"]["enemy_growth_a_day"].is_null() && r["wait"]["credited"] == false, "{r}");
+        assert!(r["wait"]["enemy_growth_a_day"].is_null() && r["wait"]["growth_priced_at"].as_str().is_some_and(|x| x.starts_with("UNKNOWN")), "{r}");
     }
 }
