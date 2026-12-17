@@ -478,6 +478,17 @@ pub fn cover(w: &World, st: &Stretch, need_read: bool) -> Value {
         "arrives_in_hours": json!(last)})
 }
 
+/// THE STRUCTURE WAITS FOR THE STRETCH READ (two beds of one build and save: the structure's day
+/// pass grouped the stretch's holder three hours before the stretch was first read in one, and
+/// three hours after in the other; only the second kept it apart): `read` per land operation
+/// (the hour first seen, its stretches read). The structure waits (true) while an operation is
+/// unread and younger than `interval`; one unread past it is named and holds it no longer.
+pub fn structure_wait(read: &BTreeMap<String, (i64, bool)>, hour: i64, interval: i64) -> (bool, Vec<String>) {
+    let wait = read.values().any(|(first, done)| !done && hour - first < interval);
+    let overdue = read.iter().filter(|(_, (first, done))| !done && hour - first >= interval).map(|(o, _)| o.clone()).collect();
+    (wait, overdue)
+}
+
 /// The hour the slowest transfer of a sizing arrives (the order's hour plus its march), None
 /// when nothing is sent or no march time is known.
 pub fn arrives(s: &Sizing, hour: i64) -> Option<i64> {
@@ -691,5 +702,21 @@ mod tests {
         w.armies[h].group = None;
         let s1 = split(&w, &m, &graph, &own, "op", &qrs, &kept).unwrap().into_iter().find(|s| s.states.contains(&1)).unwrap();
         assert_eq!((s1.army.as_deref(), s1.kept), (Some("H"), true), "outside a group it stays kept");
+    }
+
+    /// Both orders of the recorded race: the structure's pass at hour 81 with the operation seen
+    /// and its stretch not yet read waits; the read at 84 releases it (and the holder is a task
+    /// army then, never grouped); an operation never read holds it one interval only, then named.
+    #[test]
+    fn the_structure_waits_for_each_operations_first_stretch_read() {
+        let day = 24;
+        let mut read: BTreeMap<String, (i64, bool)> = BTreeMap::new();
+        assert_eq!(structure_wait(&read, 81, day), (false, vec![]), "no operation: nothing to wait for");
+        read.insert("computed:POL".into(), (80, false));
+        assert_eq!(structure_wait(&read, 81, day), (true, vec![]), "structure before the read: waits");
+        read.get_mut("computed:POL").unwrap().1 = true;
+        assert_eq!(structure_wait(&read, 87, day), (false, vec![]), "after the read: goes");
+        read.insert("computed:X".into(), (80, false));
+        assert_eq!(structure_wait(&read, 80 + day, day), (false, vec!["computed:X".to_string()]), "unread past a day: named, no longer holds");
     }
 }
