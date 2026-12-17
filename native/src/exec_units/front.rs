@@ -226,8 +226,13 @@ pub struct FrontModel {
     /// one stretch, and the attack pool's figures in the allocation's shapes
     pub fighters: Vec<Fighter>,
     /// the reserve that answers the enemy's best single concentration: the most divisions any
-    /// segment needs against that concentration beyond its conserved hold ([`conserve`])
+    /// segment needs against that concentration beyond its conserved hold, behind the line
+    /// counted ([`conserve`]): the recorded demand
     pub reserve_answer: usize,
+    /// the line part of that answer (the most any segment's first line needs beyond its
+    /// conserved hold): what the allocation withholds from the attack, net of what the attack
+    /// leaves uncommitted
+    pub reserve_line: usize,
 }
 
 /// ONE ENEMY, NOT ONE PER SEGMENT (beds 677fb02a-1403 and 253fe3db-1912: every Polish segment was
@@ -258,7 +263,7 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
     // over the segments it can reach is what is charged; with no mean read the worst stands (an
     // unread input counts against the action)
     let free: HashMap<String, (f64, f64, f64)> = free.into_iter().map(|(t, (mean, hi, f, read))| (t, (if read { mean.min(hi) } else { hi }, hi, f))).collect();
-    let mut answer = 0;
+    let (mut answer, mut line_answer) = (0, 0);
     for s in m.segments.iter_mut() {
         let (Some(worst), Some(&(u, _, front))) = (s.enemy, free.get(&s.tag)) else { continue };
         // this foe's side value (its war's ended battles; the neutral prior when none)
@@ -283,7 +288,17 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
         let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
         let floor = if s.relation == Relation::Peace && s.enemy.is_none() { 0 } else { (p.per_province * s.frontage).ceil() as usize };
         let need = floor.max(by_odds);
-        answer = answer.max(s.need.saturating_sub(need));
+        // THE RESERVE ANSWERS IN DEPTH: a hold is sized on its first line (defenders_needed
+        // stops where the frontage's width is full), so on a narrow front the line's need against
+        // the concentration equals the conserved one and nothing answered 40 against 10; the
+        // reserve is what the concentration needs behind the line beyond what the conserved
+        // enemy needs, both counted in depth (like against like). That is the recorded demand;
+        // the allocation withholds only the line part (a recorded war bed: withholding the depth
+        // too took 20 divisions from the operation for the western screen's worst case: the
+        // defence must enable the offensive, not eat it)
+        let in_depth = |n: f64| defenders_in_depth(&vec![foe; n.round().max(0.0) as usize], &g_def, r, p.hold_confidence, 96);
+        line_answer = line_answer.max(s.need.saturating_sub(need));
+        answer = answer.max(s.need.saturating_sub(need)).max(in_depth(worst).saturating_sub(in_depth(charged).max(need)));
         s.enemy = Some(charged);
         s.need = need;
         s.need_if_war = need.max((p.per_province * s.frontage).ceil() as usize);
@@ -306,6 +321,23 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
         s.defend = odds::defence(&foes, &s.own.iter().map(|i| fighter_of(w, book, *i, true, Some(&s.tag))).collect::<Vec<_>>(), &g_def, r);
     }
     m.reserve_answer = answer;
+    m.reserve_line = line_answer;
+}
+
+/// The fewest infantry defenders, those behind the line counted (the odds' depth term), whose
+/// defence odds against `att` reach `confidence`, up to `max`.
+fn defenders_in_depth(att: &[Fighter], g: &Ground, r: &GroundRules, confidence: f64, max: usize) -> usize {
+    if att.is_empty() {
+        return 0;
+    }
+    let mut def = Vec::new();
+    for n in 1..=max {
+        def.push(Fighter::infantry());
+        if odds::defence(att, &def, g, r).p >= confidence {
+            return n;
+        }
+    }
+    max
 }
 
 /// One of our divisions as the odds see it; against a named foe whose mix is known and with the
