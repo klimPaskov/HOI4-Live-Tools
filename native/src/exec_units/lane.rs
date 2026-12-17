@@ -114,6 +114,9 @@ pub struct UnitsMemory {
     pub structure_day: Option<GameHour>,
     /// each group's mobile army on the main axis (the last structure pass's `mobile_army` plan)
     pub mobile_armies: BTreeSet<String>,
+    /// the mobile armies whose own offensive reads with divisions (`attacking_armies`, the
+    /// hour's rules): the emit guard's `attacking`
+    pub attacking_armies: BTreeSet<String>,
     /// the armies the last structure pass saw: a changed set (armies created, merged, lost) is
     /// structured again at once, not a day later
     pub structure_armies: BTreeSet<String>,
@@ -693,6 +696,8 @@ impl UnitsLane {
         let mut f = super::emit_guard::GroupFacts::of(pic, &self.mem.ledger);
         let released = super::capitulation::released_groups(&self.mem.cap);
         f.planned.retain(|g| !released.contains(g));
+        f.mobile = self.mem.mobile_armies.clone();
+        f.attacking = self.mem.attacking_armies.clone();
         f
     }
 
@@ -1624,8 +1629,8 @@ impl UnitsLane {
         // the armies of a group whose plan stands (its front read, or ours sent and not refused):
         // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
         // refuses whatever still names them)
-        let mut gfacts = self.group_facts(pic);
-        gfacts.attacking = self.attacking_armies(&w);
+        self.mem.attacking_armies = self.attacking_armies(&w);
+        let gfacts = self.group_facts(pic);
         let planned_armies: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         cp.never_stop.extend(planned_armies.iter().cloned());
         cp.never_stop.extend(holders.iter().cloned());
@@ -1873,9 +1878,17 @@ impl UnitsLane {
             self.mem.mobile_armies = mobile.iter().map(|p| p.army.clone()).collect();
             rep.records.extend(mrows.into_iter().map(|mut r| {
                 r["hour"] = json!(hour);
-                r["orders"] = json!("none yet: the emit guard refuses an army order beside the group's standing plan");
+                r["orders"] = json!("detach: fast divisions in from the group's other armies, line divisions out to their room (the guard passes them inside the group)");
                 r
             }));
+            let mobile_orders: Vec<(StructOrder, String)> = mobile
+                .iter()
+                .flat_map(|p| {
+                    let ins = p.into.iter().map(|(from, d)| (StructOrder::Detach { from: from.clone(), into: p.army.clone(), divisions: d.clone() }, format!("mobile army {} gathers the group's fast divisions on the main axis", p.army)));
+                    let outs = p.out.iter().map(|(to, d)| (StructOrder::Detach { from: p.army.clone(), into: to.clone(), divisions: d.clone() }, format!("mobile army {} makes room: line divisions to {to}", p.army)));
+                    ins.chain(outs).collect::<Vec<_>>()
+                })
+                .collect();
             if !border.is_empty() {
                 let stands = |n: &str| w.army_index.get(n).map(|i| w.armies[*i].states.keys().copied().collect::<BTreeSet<u32>>()).unwrap_or_default();
                 sp.orders.retain(|(o, why)| {
@@ -1966,6 +1979,9 @@ impl UnitsLane {
                 });
                 rep.records.extend(rows);
             }
+            // the mobile plan's detaches go after the reshaping guards above (the one exception to
+            // them: inside the group, never a division in battle, the source keeps its front)
+            sp.orders.extend(mobile_orders);
             // THE GROUP HAS PRIORITY OVER RESHAPING (a live bed: the group held "to the next pass"
             // 94 times because some army was reshaped in every pass; no group ever formed): a pass
             // that forms a group forms it from the armies as they stand and sends no merge or
@@ -2200,8 +2216,8 @@ impl UnitsLane {
             "open": faults + gates + lost, "faults": faults, "gates": gates, "own_states_lost": lost})));
         // (an army of a group whose plan stands draws no line of its own: skipped like one reshaped)
         // (taken again after the group orders of this hour: a group front sent this hour stands)
-        let mut gfacts = self.group_facts(pic);
-        gfacts.attacking = self.attacking_armies(&w);
+        self.mem.attacking_armies = self.attacking_armies(&w);
+        let gfacts = self.group_facts(pic);
         let planned_now: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         let mut skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
         // A STRETCH'S HOLDER ATTACKS WHEN ITS OWN ODDS SAY SO (live beds: a 24-division holder cut
