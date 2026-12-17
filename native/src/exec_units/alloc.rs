@@ -1862,6 +1862,31 @@ pub fn sides_join(a: Side, b: Side) -> bool {
     a == b || a == Side::Interior || b == Side::Interior
 }
 
+/// `sides_join` for the command structure: while an attack is on or dated (`attack_on`), an
+/// interior army (no division on a border) joins only the attack or another interior army, never
+/// a cover: what stands behind the line is the attack's to take after the cover's hold need.
+pub fn sides_fit(a: Side, b: Side, attack_on: bool) -> bool {
+    a == b || (sides_join(a, b) && !(attack_on && (a == Side::Screen || b == Side::Screen)))
+}
+
+/// A group's side from the borders its armies really cover or attack (each army by its own
+/// divisions; interior armies decide nothing): Some(side) when one side, Interior when none,
+/// None when mixed (`mixed_groups` splits it).
+pub fn group_real_side(w: &World, group: &str, sides: &BTreeMap<u32, Side>) -> Option<Side> {
+    let s: BTreeSet<Side> = w
+        .armies
+        .iter()
+        .filter(|a| a.group.as_deref() == Some(group) && !a.divs.is_empty())
+        .map(|a| army_side(w, a, sides))
+        .filter(|s| *s != Side::Interior)
+        .collect();
+    match s.len() {
+        0 => Some(Side::Interior),
+        1 => s.into_iter().next(),
+        _ => None,
+    }
+}
+
 /// `structure` with each army's hold need (`hold_needs`): an army smaller than the need of its
 /// piece of the border is a remnant.
 pub fn structure_with(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSet<String>, hold: &BTreeMap<String, usize>) -> StructPlan {
@@ -1893,8 +1918,15 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     let room = |size: &HashMap<String, usize>, i: usize| (w.armies[i].limit as usize).saturating_sub(size[&w.armies[i].name]);
     let shares_state = |a: usize, b: usize| w.armies[a].states.keys().any(|s| w.armies[b].states.contains_key(s));
     let home = army_sides(w, sides);
-    let side_of = |i: usize| home.get(&w.armies[i].name).copied().unwrap_or(Side::Interior);
-    let joins = |i: usize, j: usize| sides_join(side_of(i), side_of(j));
+    // AN ARMY WITHOUT A SIDE DECIDES NOTHING (a lost war bed: a 2-division interior army paired
+    // with the western cover army, every later army joined that cover group as "interior", and its
+    // cover front claimed 97 divisions while the Polish attack got 0-1): while an attack is on or
+    // dated, an interior army goes with the attack, never into the cover
+    let attack_on = sides.values().any(|s| *s == Side::Attack);
+    // (nor does it take its group's side then: it stands behind the line whatever group it is in)
+    let behind: Vec<bool> = w.armies.iter().map(|a| attack_on && army_side(w, a, sides) == Side::Interior).collect();
+    let side_of = |i: usize| if behind[i] { Side::Interior } else { home.get(&w.armies[i].name).copied().unwrap_or(Side::Interior) };
+    let joins = |i: usize, j: usize| sides_fit(side_of(i), side_of(j), attack_on);
     let mut splitting: BTreeSet<String> = BTreeSet::new();
     // 00. A MIXED GROUP IS SPLIT ONCE, by whole armies (a group front takes every army of the
     // group): the side with fewer divisions leaves, into a group of its side with room, else
@@ -2108,11 +2140,42 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     }
     // 3. ungrouped line armies: into new groups filled to the marshal limit (any number of them)
     let glimit = w.groups.iter().map(|g| g.limit as usize).max().unwrap_or(5).max(2);
-    let ungrouped: Vec<String> = alive
+    let mut ungrouped: Vec<String> = alive
         .iter()
         .filter(|i| w.armies[**i].group.is_none() && !splitting.contains(&w.armies[**i].name))
         .map(|i| w.armies[*i].name.clone())
         .collect();
+    // A WRONGLY FORMED GROUP IS REGROUPED, NEVER GROWN: while an attack is on or dated, the
+    // interior armies of a cover group (no division on a border) leave it for the attack once its
+    // covering armies stand at their hold need (unknown need: they stay, said)
+    let mut strays: BTreeSet<String> = BTreeSet::new();
+    if attack_on {
+        for g in w.groups.iter().filter(|g| !mixed.contains(&g.name) && group_real_side(w, &g.name, sides) == Some(Side::Screen)) {
+            let members: Vec<usize> = alive.iter().copied().filter(|i| w.armies[*i].group.as_deref() == Some(g.name.as_str())).collect();
+            let inner: Vec<usize> = members
+                .iter()
+                .copied()
+                .filter(|i| army_side(w, &w.armies[*i], sides) == Side::Interior && !busy.contains(&w.armies[*i].name) && !splitting.contains(&w.armies[*i].name))
+                .collect();
+            if inner.is_empty() {
+                continue;
+            }
+            let covers: Vec<usize> = members.iter().copied().filter(|i| !inner.contains(i)).collect();
+            let need: Option<usize> = covers.iter().map(|i| hold.get(&w.armies[*i].name).copied()).sum();
+            let have: usize = covers.iter().map(|i| size[&w.armies[*i].name]).sum();
+            let names: Vec<String> = inner.iter().map(|i| w.armies[*i].name.clone()).collect();
+            match need {
+                Some(n) if have >= n => {
+                    strays.extend(names.iter().cloned());
+                    ungrouped.extend(names);
+                }
+                _ => plan.kept.push((
+                    g.name.clone(),
+                    format!("cover group: {} stay (its covering armies hold {have} of a hold need {})", names.join(", "), need.map_or("UNKNOWN".to_string(), |n| n.to_string())),
+                )),
+            }
+        }
+    }
     let all_line = alive.len();
     plan.needed_groups = all_line.div_ceil(glimit);
     // first into the existing groups with room under their marshal's limit (the armies there
@@ -2122,7 +2185,9 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     // (the room left after the mixed groups' leavers joined)
     let mut room: Vec<(String, usize)> = w.groups.iter().map(|g| (g.name.clone(), room_left.get(&g.name).copied().unwrap_or(0))).collect();
     let mut group_joins: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let group_side = |g: &str| w.armies.iter().find(|x| x.group.as_deref() == Some(g)).and_then(|x| home.get(&x.name).copied()).unwrap_or(Side::Interior);
+    // (a group's side is its armies' real borders, never the first army's; a stray is interior)
+    let group_side = |g: &str| group_real_side(w, g, sides).unwrap_or(Side::Interior);
+    let own = |a: &str| if strays.contains(a) { Side::Interior } else { side_of(w.army_index[a]) };
     for a in &ungrouped {
         // the group whose armies stand nearest (a shared state), else the one with most room;
         // only a group of the army's side
@@ -2130,7 +2195,7 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         let best = room
             .iter_mut()
             // (never into a mixed group, which is being split: by its armies' own sides)
-            .filter(|(g, r)| *r > 0 && !mixed.contains(g) && sides_join(side_of(ai), group_side(g)))
+            .filter(|(g, r)| *r > 0 && !mixed.contains(g) && Some(g.as_str()) != w.armies[ai].group.as_deref() && sides_fit(own(a), group_side(g), attack_on))
             .max_by_key(|(g, r)| {
                 let near = w.armies.iter().any(|b| {
                     b.group.as_deref() == Some(g.as_str()) && b.states.keys().any(|s| w.armies[ai].states.contains_key(s))
@@ -2148,16 +2213,21 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
     for (group, armies) in group_joins {
         plan.orders.push((
             StructOrder::Join { armies: armies.clone(), group: group.clone() },
-            format!("{} without a field marshal joins {group} (room under its limit)", armies.join(", ")),
+            if armies.iter().any(|a| strays.contains(a)) {
+                format!("{} stand behind the line in a cover group while an attack is on or dated: they join {group} (room under its limit)", armies.join(", "))
+            } else {
+                format!("{} without a field marshal joins {group} (room under its limit)", armies.join(", "))
+            },
         ));
     }
     // new groups one side at a time (interior armies go with the attack, else the screen)
     let mut by_side: BTreeMap<Side, Vec<String>> = BTreeMap::new();
     for a in rest {
-        by_side.entry(side_of(w.army_index[&a])).or_default().push(a);
+        by_side.entry(own(&a)).or_default().push(a);
     }
     if let Some(inner) = by_side.remove(&Side::Interior) {
-        let to = if by_side.contains_key(&Side::Attack) { Side::Attack } else { Side::Screen };
+        // (never into the cover while an attack is on or dated: then they form their own group)
+        let to = if by_side.contains_key(&Side::Attack) { Side::Attack } else if attack_on { Side::Interior } else { Side::Screen };
         by_side.entry(to).or_default().extend(inner);
     }
     for rest in by_side.into_values() {
@@ -2172,6 +2242,10 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
         }
     } else {
         for a in rest {
+            if strays.contains(&a) {
+                plan.kept.push((a, "behind the line in a cover group: no group of the attack has room and no army to group with".into()));
+                continue;
+            }
             // every group full and one army left over (6 armies at a limit of 5): it forms a new
             // group with the grouped army nearest to it (a shared state, else the smallest), so
             // no army stands outside a group (a live 1939 declaration bed: 5 + 1 alone at the end)
@@ -2179,7 +2253,7 @@ pub fn structure_sided(w: &World, task_armies: &BTreeSet<String>, busy: &BTreeSe
             let donor = alive
                 .iter()
                 .map(|i| &w.armies[*i])
-                .filter(|b| b.name != a && b.group.is_some() && !busy.contains(&b.name) && !b.divs.is_empty() && sides_join(side_of(ai), home.get(&b.name).copied().unwrap_or(Side::Interior)))
+                .filter(|b| b.name != a && b.group.is_some() && !busy.contains(&b.name) && !b.divs.is_empty() && sides_fit(own(&a), home.get(&b.name).copied().unwrap_or(Side::Interior), attack_on))
                 .max_by_key(|b| (b.states.keys().any(|s| w.armies[ai].states.contains_key(s)), std::cmp::Reverse(b.divs.len())));
             match donor {
                 Some(b) => plan.orders.push((
@@ -2759,6 +2833,82 @@ mod tests {
         assert!(w.armies.len() <= divs.div_ceil(24) + 1, "{} armies for {divs}", w.armies.len());
         let final_plan = structure(&w, &none, &none);
         assert!(final_plan.orders.is_empty(), "{:?}", final_plan.orders);
+    }
+
+    /// The failed Polish war bed's structure (STATE-split1: hours 60791082-60791090): a cover army
+    /// on the western border, an attack army on the target's border, a 2-division interior army a
+    /// stale order created, then the field armies behind the line. `pre`: the cover army and the
+    /// small interior army already formed one group (the failed run's hour 60791087).
+    fn split_world(order: &[usize], pre: bool) -> (World, BTreeMap<u32, Side>, BTreeMap<String, usize>) {
+        let spec: [(&str, usize, u32); 7] = [("Cover", 20, 978), ("Attack", 10, 10), ("Small", 2, 75), ("F4", 12, 76), ("F5", 12, 77), ("F6", 12, 78), ("F7", 12, 79)];
+        let mut w = World::default();
+        for &k in order {
+            let (n, d, s) = spec[k];
+            let g = (pre && (n == "Cover" || n == "Small")).then_some("AG1");
+            army(n, d, g, &mut w, s);
+        }
+        if pre {
+            w.groups.push(crate::exec_units::world::Group { name: "AG1".into(), limit: 5, armies: vec!["Cover".into(), "Small".into()], ..Default::default() });
+        }
+        let sides: BTreeMap<u32, Side> = [(978, Side::Screen), (10, Side::Attack)].into_iter().collect();
+        // the western border's hold need (the bed's war_due row: need 13), the attack's even share
+        let hold: BTreeMap<String, usize> = spec.iter().map(|(n, _, s)| (n.to_string(), if *s == 978 { 13 } else { 8 })).collect();
+        (w, sides, hold)
+    }
+
+    /// Run the structure to rest; per army with divisions, its group's real side (none: ungrouped).
+    fn settle(mut w: World, sides: &BTreeMap<u32, Side>, hold: &BTreeMap<String, usize>) -> BTreeMap<String, Option<Side>> {
+        for _ in 0..8 {
+            let p = structure_sided(&w, &BTreeSet::new(), &BTreeSet::new(), hold, sides);
+            if p.orders.is_empty() {
+                break;
+            }
+            apply(&mut w, &p);
+            for g in w.groups.iter_mut() {
+                g.armies = w.armies.iter().filter(|a| a.group.as_deref() == Some(g.name.as_str())).map(|a| a.name.clone()).collect();
+            }
+        }
+        w.armies.iter().filter(|a| !a.divs.is_empty()).map(|a| (a.name.clone(), a.group.as_ref().and_then(|g| group_real_side(&w, g, sides)))).collect()
+    }
+
+    /// AN ARMY WITHOUT A SIDE DECIDES NOTHING; ARMIES OF DIFFERENT SIDES NEVER SHARE A GROUP; THE
+    /// STRUCTURE CONVERGES TO ONE RESULT WHATEVER ORDER THE ARMIES ARRIVE IN (the failed bed: the
+    /// small interior army paired with the cover army, every later army joined that group and its
+    /// cover front claimed 97 divisions). Every permutation, with and without the wrongly formed
+    /// group: no army behind the line ends in the cover's group, and the cover keeps its own.
+    #[test]
+    fn group_sides_follow_real_borders_whatever_the_army_order() {
+        let mut orders: Vec<Vec<usize>> = vec![(0..7).collect(), (0..7).rev().collect(), vec![2, 0, 3, 4, 1, 5, 6], vec![2, 0, 1, 6, 5, 4, 3], vec![3, 4, 5, 6, 2, 0, 1]];
+        orders.push(vec![0, 2, 6, 3, 5, 1, 4]);
+        let mut seen: Option<BTreeMap<String, Option<Side>>> = None;
+        for pre in [false, true] {
+            for o in &orders {
+                let (w, sides, hold) = split_world(o, pre);
+                let got = settle(w, &sides, &hold);
+                for (a, s) in &got {
+                    if a == "Cover" {
+                        assert_ne!(*s, Some(Side::Attack), "order {o:?} pre {pre}: the cover army is in the attack's group: {got:?}");
+                    } else {
+                        assert_ne!(*s, Some(Side::Screen), "order {o:?} pre {pre}: {a} (attack or behind the line) ended in the cover's group: {got:?}");
+                    }
+                }
+                // (which field army merges into which may follow the order; the cover side may not)
+                // (the cover army alone: ungrouped, or the one army left in the wrongly formed group)
+                let cover_of = |g: &BTreeMap<String, Option<Side>>| -> usize { g.iter().filter(|(a, s)| *a != "Cover" && **s == Some(Side::Screen)).count() };
+                if let Some(prev) = &seen {
+                    assert_eq!(cover_of(&got), cover_of(prev), "order {o:?} pre {pre}: the cover side depends on the order: {got:?} vs {prev:?}");
+                }
+                seen = Some(got);
+            }
+        }
+        // the cover's own hold need unmet: the interior army stays in the cover group, said (UNKNOWN or short)
+        let (w, sides, mut hold) = split_world(&[0, 1, 2, 3, 4, 5, 6], true);
+        hold.insert("Cover".into(), 40);
+        let p = structure_sided(&w, &BTreeSet::new(), &BTreeSet::new(), &hold, &sides);
+        assert!(p.kept.iter().any(|(g, why)| g == "AG1" && why.contains("hold need 40")), "{:?}", p.kept);
+        hold.remove("Cover");
+        let p = structure_sided(&w, &BTreeSet::new(), &BTreeSet::new(), &hold, &sides);
+        assert!(p.kept.iter().any(|(g, why)| g == "AG1" && why.contains("UNKNOWN")), "{:?}", p.kept);
     }
 
     #[test]
