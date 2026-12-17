@@ -229,16 +229,22 @@ fn daily_ticks(
             .map_err(|e| format!("{}: {}", e.code, e.message))?;
         let acted = body["actions"].as_array().is_some_and(|a| !a.is_empty());
         let hour = tools.call("hoi4_time", &json!({})).ok().and_then(|t| t["date"]["raw"].as_i64()).unwrap_or(0);
-        let (carried, due_cut, starved, turns) = PLAN_STATE
+        let (carried, due_cut, starved, turns, waits) = PLAN_STATE
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|s| {
                 let (c, d) = crate::plan_run::tick_carry(s);
-                (c.map(str::to_string), d, crate::plan_run::lanes_without_turn(s, hour), crate::plan_run::lane_turns_today(s, hour))
+                (
+                    c.map(str::to_string),
+                    d,
+                    crate::plan_run::lanes_without_turn(s, hour),
+                    crate::plan_run::lane_turns_today(s, hour),
+                    crate::plan_run::lane_waits(s, hour),
+                )
             })
-            .unwrap_or((None, false, Vec::new(), Value::Null));
-        Ok(crate::tick_cadence::TickResult { acted, carried, due_cut, starved, turns })
+            .unwrap_or_default();
+        Ok(crate::tick_cadence::TickResult { acted, carried, due_cut, starved, turns, waits })
     };
     let record = |rows: Vec<Value>, counters: Value, fact: Option<Value>| {
         for r in &rows {

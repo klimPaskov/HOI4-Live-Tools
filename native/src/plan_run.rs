@@ -1198,6 +1198,54 @@ impl TickReads<'_> {
     }
 }
 
+/// What a tick's call was, for the run's cost: a read (memory, the core's picture or shared),
+/// an order by the game's own command, or an input sequence (a mouse order or a panel read).
+#[derive(Clone, Copy)]
+enum CostClass {
+    Read,
+    Command,
+    Input,
+}
+
+/// The wall the tick's calls on this thread took so far, by class: (calls, milliseconds) each.
+#[derive(Default, Clone, Copy)]
+struct TickCost {
+    read: (u64, f64),
+    command: (u64, f64),
+    input: (u64, f64),
+}
+
+impl TickCost {
+    fn add(&mut self, class: CostClass, took: Duration) {
+        let slot = match class {
+            CostClass::Read => &mut self.read,
+            CostClass::Command => &mut self.command,
+            CostClass::Input => &mut self.input,
+        };
+        slot.0 += 1;
+        slot.1 += took.as_secs_f64() * 1000.0;
+    }
+}
+
+thread_local! {
+    static TICK_COST: std::cell::RefCell<TickCost> = std::cell::RefCell::new(TickCost::default());
+}
+
+/// The wall of the tick's calls on this thread so far by class, and the reads it made from the
+/// game by tool (the most first): where a run's seconds went (the cadence's day row `run_cost`;
+/// the rest of a run's wall is its own judgement).
+pub(crate) fn tick_cost() -> Value {
+    let c = TICK_COST.with(|c| *c.borrow());
+    let ms = |v: f64| (v * 10.0).round() / 10.0;
+    let mut tools: Vec<(String, u64)> = READ_TOOLS.with(|m| m.borrow().iter().map(|(k, v)| (k.clone(), *v)).collect());
+    tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    tools.truncate(12);
+    json!({"reads": {"calls": c.read.0, "ms": ms(c.read.1)},
+           "orders_by_command": {"calls": c.command.0, "ms": ms(c.command.1)},
+           "input": {"calls": c.input.0, "ms": ms(c.input.1)},
+           "reads_from_game_by_tool": tools.into_iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()})
+}
+
 /// The tick's reads on this thread so far: answered from the core's picture, shared inside the
 /// tick, made from the game (the cadence's day row).
 pub(crate) fn tick_read_counts() -> Value {
@@ -1326,8 +1374,9 @@ impl Tools for Metered<'_> {
         let sent = crate::pause_guard::sent_on_this_thread();
         let began = Wall::now();
         let out = self.inner.call(name, args);
+        let took = began.elapsed();
         if input_call && out.is_ok() {
-            note_tool_secs(name, began.elapsed().as_secs_f64());
+            note_tool_secs(name, took.as_secs_f64());
         }
         let moved = crate::pause_guard::sent_on_this_thread() != sent;
         let by_command = match &out {
@@ -1340,6 +1389,15 @@ impl Tools for Metered<'_> {
         if input {
             INPUT_CALLS.with(|c| c.set(c.get() + 1));
         }
+        // the run's wall by what took it (the cadence's day row, `run_cost`)
+        let class = if input {
+            CostClass::Input
+        } else if args.get("request_id").is_some() {
+            CostClass::Command
+        } else {
+            CostClass::Read
+        };
+        TICK_COST.with(|c| c.borrow_mut().add(class, took));
         if args.get("request_id").is_some() && out.is_ok() {
             note_tool_input(name, input);
         }
@@ -18887,6 +18945,23 @@ pub fn lanes_without_turn(state: &State, now: GameHour) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// Each old-tick lane the scheduler knows and the game hours since its last turn at `now` (a lane
+/// never turned counts from when it was first seen or owed): the cadence keeps each lane's
+/// longest wait of the game day for its day row; pure.
+pub fn lane_waits(state: &State, now: GameHour) -> BTreeMap<String, GameHour> {
+    state
+        .sched
+        .fair_seen
+        .keys()
+        .chain(state.sched.turns.keys())
+        .chain(state.sched.owed.keys())
+        .map(|n| {
+            let last = state.sched.turns.get(*n).or(state.sched.fair_seen.get(*n)).or(state.sched.owed.get(*n).map(|o| &o.0)).copied().unwrap_or(now);
+            (n.to_string(), now.saturating_sub(last))
+        })
+        .collect()
 }
 
 /// The old tick's step boundary for the executor core (CONTRACT "the core owns the loop"):

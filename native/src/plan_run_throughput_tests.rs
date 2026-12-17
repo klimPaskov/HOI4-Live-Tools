@@ -2289,6 +2289,49 @@ fn tick_reads<'a>(game: &'a Game, picture: Option<&str>) -> TickReads<'a> {
 }
 
 #[test]
+fn the_tick_takes_every_section_the_core_read_this_hour_from_its_picture() {
+    // campaign 1939.08-1940.07 (7a4fc8a7): the old tick's 70 runs made 6,895 reads from the game
+    // (17 s of wall a run, a run every 4-5 game days at war); fleets, air, the country, the
+    // stockpile, the commanders, the alerts and research were read by the core in the same hour
+    let run = "tick-reads-sections-test";
+    use crate::exec_core::{Picture, Section};
+    let mut pic = Picture { hour: START, ..Default::default() };
+    let section = |body: Value| Section { counter: 1, body: std::sync::Arc::new(body), hour: START, error: None };
+    for name in ["fleets", "air", "country", "stockpile", "commanders", "alerts", "research", "supply"] {
+        pic.sections.insert(name.into(), section(json!({"from": "picture", "section": name})));
+    }
+    crate::exec_core::publish(run, &pic);
+    TICK_HOUR.with(|c| c.set(Some(START + 1)));
+    let game = Game::new(true);
+    let reads = tick_reads(&game, Some(run));
+    for (tool, args) in [
+        ("hoi4_fleets", json!({})),
+        ("hoi4_air", json!({})),
+        ("hoi4_country_status", json!({})),
+        ("hoi4_stockpile", json!({})),
+        ("hoi4_commanders", json!({})),
+        ("hoi4_alerts", json!({})),
+        ("hoi4_research", json!({})),
+        ("hoi4_supply", json!({"summary": true})),
+    ] {
+        assert_eq!(reads.call(tool, &args).unwrap()["from"], "picture", "{tool}");
+    }
+    assert_eq!(game.calls.borrow().len(), 0, "{:?}", game.calls.borrow());
+    // other arguments are another read: from the game
+    reads.call("hoi4_supply", &json!({"summary": false})).unwrap();
+    assert_eq!(game.count("hoi4_supply"), 1);
+    // the tick's own fleet order: the fleets of a picture built before it come from the game
+    let game = Game::new(true);
+    let reads = tick_reads(&game, Some(run));
+    reads.call("hoi4_fleet_mission", &json!({"request_id": "f"})).unwrap();
+    reads.call("hoi4_fleets", &json!({})).unwrap();
+    assert_eq!(game.count("hoi4_fleets"), 1, "the picture predates the fleet order");
+    // the run's cost names its reads by class
+    let cost = tick_cost();
+    assert!(cost["reads"]["calls"].is_u64() && cost["input"]["ms"].is_f64(), "{cost}");
+}
+
+#[test]
 fn the_tick_reads_armies_wars_and_events_from_the_cores_picture_of_the_hour() {
     // q67 war bed (14 Dec 2026): the core read armies and wars every game hour in its picture and
     // the old tick read them again from the game (about 935 armies and 400 wars reads, 43 s of a

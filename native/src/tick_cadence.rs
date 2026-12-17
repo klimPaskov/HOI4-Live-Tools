@@ -96,6 +96,8 @@ pub struct TickResult {
     /// each lane's counted turns in the run's game day and the lanes owed the input
     /// (`plan_run::lane_turns_today`)
     pub turns: Value,
+    /// each lane's game hours since its last turn at the run's end (`plan_run::lane_waits`)
+    pub waits: std::collections::BTreeMap<String, GameHour>,
 }
 
 /// The cadence's state and counters (pure: the clock and the run are given).
@@ -119,6 +121,14 @@ pub struct Cadence {
     faulted_day: Option<GameHour>,
     /// the last run's per-lane turns of its game day (the day's row carries the day before's)
     last_turns: Option<Value>,
+    /// each lane's longest wait (game hours since its last turn) seen at a run's end this game day
+    day_waits: std::collections::BTreeMap<String, GameHour>,
+    /// the longest wait of each lane over the whole cadence
+    pub longest_waits: std::collections::BTreeMap<String, GameHour>,
+    /// game hours from one run's start to the next one's (the longest, and the last day's)
+    run_gap_max: GameHour,
+    day_gap_max: GameHour,
+    last_start: Option<GameHour>,
 }
 
 impl Cadence {
@@ -147,6 +157,12 @@ impl Cadence {
             return rows;
         }
         self.started += 1;
+        if let Some(prev) = self.last_start {
+            let gap = hour - prev;
+            self.run_gap_max = self.run_gap_max.max(gap);
+            self.day_gap_max = self.day_gap_max.max(gap);
+        }
+        self.last_start = Some(hour);
         let began = Instant::now();
         let out = run();
         self.wall_ms += began.elapsed().as_millis() as u64;
@@ -166,6 +182,12 @@ impl Cadence {
                 self.finished += 1;
                 if !r.turns.is_null() {
                     self.last_turns = Some(r.turns.clone());
+                }
+                for (lane, h) in &r.waits {
+                    let d = self.day_waits.entry(lane.clone()).or_insert(0);
+                    *d = (*d).max(*h);
+                    let l = self.longest_waits.entry(lane.clone()).or_insert(0);
+                    *l = (*l).max(*h);
                 }
                 if r.acted {
                     self.acted += 1;
@@ -195,8 +217,12 @@ impl Cadence {
         let mut rows = Vec::new();
         if self.day.is_some_and(|d| day > d) {
             let now = self.counters();
+            let mut waits: Vec<(String, GameHour)> = std::mem::take(&mut self.day_waits).into_iter().collect();
+            waits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             rows.push(json!({"kind": "day", "by": "tick_cadence", "hour": hour, "counters": now,
-                "since_day_before": self.day_from.clone(), "lanes_day_before": self.last_turns.take()}));
+                "since_day_before": self.day_from.clone(), "lanes_day_before": self.last_turns.take(),
+                "longest_run_gap_h_day_before": std::mem::take(&mut self.day_gap_max),
+                "longest_wait_h_day_before": waits.into_iter().map(|(l, h)| json!([l, h])).collect::<Vec<_>>()}));
         }
         if self.day != Some(day) {
             self.day = Some(day);
@@ -211,7 +237,9 @@ impl Cadence {
         json!({"runs_started": self.started, "runs_finished": self.finished, "runs_failed": self.failed,
             "runs_acted": self.acted, "yielded_to_core_order": self.yielded,
             "hours_a_run_outlasted": self.outlasted_hours, "run_wall_ms": self.wall_ms, "left_to_plan_run_call": self.aside_player,
+            "longest_run_gap_h": self.run_gap_max,
             "tick_reads": crate::plan_run::tick_read_counts(),
+            "run_cost": crate::plan_run::tick_cost(),
             "carried": self.carried.len(), "carried_last": self.carried.iter().rev().take(8).collect::<Vec<_>>(),
             "input_waits_behind_tick": {"count": w.0, "total_ms": (w.1 * 10.0).round() / 10.0, "max_ms": (w.2 * 10.0).round() / 10.0}})
     }
@@ -280,7 +308,7 @@ mod tests {
 
     fn res(acted: bool, carried: Option<&str>, starved: &[&str]) -> Result<TickResult, String> {
         Ok(TickResult { acted, carried: carried.map(str::to_string), due_cut: carried.is_some(),
-            starved: starved.iter().map(|s| s.to_string()).collect(), turns: Value::Null })
+            starved: starved.iter().map(|s| s.to_string()).collect(), turns: Value::Null, waits: Default::default() })
     }
 
     /// With no plan-run call at all the tick runs: again at once while it acts or yielded, else
@@ -335,6 +363,29 @@ mod tests {
         assert!(rows.iter().any(|r| r["kind"] == "fault"), "a new day's fault");
         let fact = waiting_fact(&TickResult { carried: Some("air".into()), due_cut: true, ..Default::default() }, h0);
         assert_eq!((fact["waiting"].clone(), fact["order_due"].clone()), (json!(true), json!(true)));
+    }
+
+    /// The day's row says how long each lane waited and how far apart the runs started: a run
+    /// that outlasts game days is seen as the gap, each lane's wait as its longest of the day.
+    #[test]
+    fn the_day_row_carries_each_lanes_longest_wait_and_the_run_gap() {
+        let mut c = Cadence::default();
+        let h0 = 3000 * DAY;
+        let with = |navy: GameHour, mio: GameHour| {
+            let mut r = TickResult::default();
+            r.waits.insert("navy".into(), navy);
+            r.waits.insert("mio".into(), mio);
+            Ok(r)
+        };
+        c.step(h0, false, || with(30, 2), || Some(h0 + 5));
+        c.step(h0 + 6, false, || with(12, 40), || Some(h0 + 6));
+        let rows = c.step(h0 + DAY + 3, false, || with(0, 0), || Some(h0 + DAY + 3));
+        let day = rows.iter().find(|r| r["kind"] == "day").expect("day row");
+        assert_eq!(day["longest_wait_h_day_before"], json!([["mio", 40], ["navy", 30]]), "{day}");
+        assert_eq!(day["longest_run_gap_h_day_before"], json!(6));
+        assert_eq!(c.longest_waits.get("navy"), Some(&30));
+        assert!(day["counters"]["run_cost"]["reads"].is_object(), "{day}");
+        assert_eq!(day["counters"]["longest_run_gap_h"], json!(6));
     }
 
     /// The loop stops with the core and drives the tick on its own thread: active (the

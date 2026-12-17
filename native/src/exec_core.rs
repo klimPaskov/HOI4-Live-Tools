@@ -98,13 +98,33 @@ impl Picture {
 }
 
 /// The reads another reader of this process (the old tick) may take from the core's picture
-/// instead of the game: the sections and extra reads it asks most, each by exactly its tool and
-/// arguments (a body is that call's answer).
-pub const PICTURE_SERVED: [&str; 4] = [
+/// instead of the game: every section the core reads in its hour but the clock and the panel
+/// reads, and the extra reads, each by exactly its tool and arguments (a body is that call's
+/// answer). The old tick's run was its reads (campaign of 1939.08-1940.07: 6,895 reads from the
+/// game in 70 runs, 17 s of wall a run, a run every 4-5 game days, 30-38 lanes a day without a
+/// turn): a read the core made this hour is not made again.
+pub const PICTURE_SERVED: [&str; 21] = [
     "hoi4_armies",
     "hoi4_wars",
     "hoi4_decisions_state",
     "hoi4_events",
+    "hoi4_country_status",
+    "hoi4_battles",
+    "hoi4_supply",
+    "hoi4_production_lines",
+    "hoi4_production_shortages",
+    "hoi4_stockpile",
+    "hoi4_construction_queue",
+    "hoi4_research",
+    "hoi4_alerts",
+    "hoi4_diplomacy_state",
+    "hoi4_fleets",
+    "hoi4_air",
+    "hoi4_commanders",
+    "hoi4_occupation",
+    "hoi4_mios",
+    "hoi4_special_projects",
+    "hoi4_focus_completed",
 ];
 
 /// One read of a published picture: its game hour, when the picture was built (wall), the body.
