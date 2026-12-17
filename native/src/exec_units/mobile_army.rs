@@ -89,7 +89,7 @@ pub fn plan(w: &World, axis_state: Option<StateId>) -> (Vec<MobilePlan>, Vec<Val
 pub fn op_main_axis(m: &super::front::FrontModel, axis: Option<&String>, enemies: &[String]) -> Vec<StateId> {
     axis.and_then(|k| m.by_key.get(k))
         .map(|i| &m.segments[*i])
-        .filter(|s| enemies.iter().any(|e| *e == s.tag))
+        .filter(|s| enemies.contains(&s.tag))
         .map(|s| s.enemy_states.clone())
         .unwrap_or_default()
 }
@@ -144,8 +144,8 @@ mod tests {
         let m = super::super::front::FrontModel::build(&w, &Default::default(), &Default::default(), &super::super::odds::GroundRules::vanilla());
         let s = &m.segments[1];
         assert!(!s.enemy_states.is_empty());
-        assert_eq!(op_main_axis(&m, Some(&s.key), &[s.tag.clone()]), s.enemy_states);
+        assert_eq!(op_main_axis(&m, Some(&s.key), std::slice::from_ref(&s.tag)), s.enemy_states);
         assert!(op_main_axis(&m, Some(&s.key), &["OTHER".to_string()]).is_empty());
-        assert!(op_main_axis(&m, None, &[s.tag.clone()]).is_empty());
+        assert!(op_main_axis(&m, None, std::slice::from_ref(&s.tag)).is_empty());
     }
 }
