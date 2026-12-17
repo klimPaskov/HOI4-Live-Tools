@@ -3443,7 +3443,7 @@ fn the_first_layout_and_group_keep_the_cover_apart_from_the_attack() {
 
 /// The stretch bed with the exclave's divisions where the recorded war beds had them at the first
 /// split (59 beds; 1939.08.15-17): `grouped` false: in no army (the read's unassigned rows: 11 on
-/// state 5, 2 on 763); true: the 11 on state 5 in an army of a group. Later reads show the
+/// state 5, 2 on 763); true: in armies of a group (the 11 on state 5, the 2 on 763). Later reads show the
 /// divisions in "Army 23" (state 5) and "Army 24" (state 763), outside any group, as the game
 /// answers the holder's formation; a read a game day after the first shows that answer.
 fn exclave_layout(bed: &Value, grouped: bool) -> Value {
@@ -3463,7 +3463,7 @@ fn exclave_layout(bed: &Value, grouped: bool) -> Value {
         }
         for a in armies.iter_mut() {
             if i == 0 {
-                if a["army"] == "Army 1" || a["army"] == "Army 11" {
+                if a["army"] == "Army 1" || a["army"] == "Army 11" || a["army"] == "Army 21" {
                     a["army_group"] = json!("Army Group 1");
                 }
             } else if a["army"] == "Army 1" {
@@ -3494,6 +3494,7 @@ fn a_stretch_gets_its_holder_at_the_first_split_wherever_its_divisions_stand() {
         let war_hour = bed["reads"][2]["hour"].as_i64().unwrap();
         let (_, _, all, records) = run_war_bed(&bed);
         let first = records.iter().find(|r| r["kind"] == "stretch_split").expect("split");
+        eprintln!("[cover grouped={grouped}] lead0 {lead0} rows {:?}", records.iter().filter(|r| r["hour"].as_i64() == Some(lead0) && (r["kind"].as_str().is_some_and(|k| k.starts_with("stretch") || k.starts_with("operation") || k == "fault"))).map(|r| r.to_string().chars().take(300).collect::<String>()).collect::<Vec<_>>());
         assert_eq!(first["hour"].as_i64(), Some(lead0), "{first}");
         let forming: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_holder_forming").collect();
         let fault = records.iter().find(|r| r["fault"] == "stretch_without_holder").expect("a fault names the missing holder");
@@ -3516,8 +3517,10 @@ fn a_stretch_gets_its_holder_at_the_first_split_wherever_its_divisions_stand() {
         assert!(sized["arrives_hour"].as_i64().is_none_or(|a| a <= war_hour), "{sized}");
         assert!(all.iter().any(|(h, o)| *h < war_hour && o.tool == "hoi4_army_front" && o.args["army"] == "Army 23" && o.args["own_states"] == json!([5, 763])));
         assert!(all.iter().all(|(_, o)| o.tool != "hoi4_army_group_create" || !o.args["armies"].as_array().unwrap().iter().any(|a| a == "Army 23")), "never grouped");
-        // nothing moves a division standing on the stretch out of it
-        let moved_out = all.iter().filter(|(_, o)| o.tool == "hoi4_army_move" && o.args["divisions"].as_array().is_some_and(|d| d.iter().any(|x| bed["reads"][1]["armies"]["armies"].as_array().unwrap().iter().any(|a| a["army"] == "Army 23" && a["divisions"].as_array().unwrap().contains(x)))));
-        assert_eq!(moved_out.count(), 0);
+        // nothing moves the holder's divisions away for another task (the fixture's division ids
+        // repeat across armies: the move names its army)
+        let moved_out = all.iter().filter(|(_, o)| o.tool == "hoi4_army_move" && o.args["army"] == "Army 23");
+        let moved_out: Vec<(i64, &str, &Value)> = moved_out.map(|(h, o)| (*h, o.cause.as_str(), &o.args)).collect();
+        assert!(moved_out.is_empty(), "{moved_out:?}");
     }
 }

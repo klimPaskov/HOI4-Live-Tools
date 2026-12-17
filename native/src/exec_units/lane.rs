@@ -1128,7 +1128,7 @@ impl UnitsLane {
                                 format!("its holder is being formed ({})", sent.join(", "))
                             }
                         };
-                        if st.army.is_none() {
+                        if st.army.is_none() && self.mem.stretch_rows.insert(format!("{}|no_holder|{:?}|{hour}", op.id, st.states)) {
                             rep.records.push(json!({"kind": "fault", "fault": "stretch_without_holder", "code": "stretch_without_holder", "operation": op.id, "hour": hour,
                                 "states": st.states, "need": st.need, "missing": missing,
                                 "reason": "a stretch split off the main border has no holding army this hour: nothing is sized or sent to it until one stands"}));
