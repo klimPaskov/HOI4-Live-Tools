@@ -32,6 +32,10 @@ pub struct GroupFacts {
     /// divisions an operation claims to close, wall or reduce its pocket: a move of only these
     /// passes (the pocket's own orders, by division id; nothing else of the group)
     pub pocket_claimed: BTreeSet<String>,
+    /// the armies that attack on their own front and arrow (a group's mobile army on the main
+    /// axis): their own front, offensive and plan orders pass beside their group's holding plan,
+    /// and the group's own offensive and distribute, which would order their divisions too, do not
+    pub attacking: BTreeSet<String>,
 }
 
 impl GroupFacts {
@@ -61,7 +65,7 @@ impl GroupFacts {
 
     /// The row the lane publishes for every other producer (`units:group_plans`).
     pub fn json(&self) -> Value {
-        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups, "pocket_claimed": self.pocket_claimed})
+        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups, "pocket_claimed": self.pocket_claimed, "attacking": self.attacking})
     }
 
     /// From the row the units lane publishes (`units:group_plans`): what another producer (the
@@ -73,6 +77,7 @@ impl GroupFacts {
             planned: set("planned"),
             groups: set("groups"),
             pocket_claimed: set("pocket_claimed"),
+            attacking: set("attacking"),
         }
     }
 
@@ -103,6 +108,22 @@ pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, Stri
         let divs: Vec<&str> = args["divisions"].as_array().into_iter().flatten().filter_map(|d| d.as_str()).collect();
         if !divs.is_empty() && divs.iter().all(|d| f.pocket_claimed.contains(*d)) {
             return None;
+        }
+    }
+    // NO FORMATION ORDERED BY BOTH (owner, "Attack width": attacks are army-level, the group
+    // front only holds): an attacking army's own front, offensive and plan pass; the group's own
+    // offensive and distribute, which would order the attacking army's divisions too, are refused
+    // while one of its armies attacks on its own
+    if let Some(a) = args["army"].as_str() {
+        if f.attacking.contains(a) && matches!(tool, "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
+            return None;
+        }
+        if f.groups.contains(a) {
+            let own_attack = f.attacking.iter().find(|x| f.group_of.get(*x).is_some_and(|g| g == a));
+            let orders_them = tool == "hoi4_army_offensive" || (tool == "hoi4_army_plan" && args["distribute"] == json!(true));
+            if let (Some(x), true) = (own_attack, orders_them) {
+                return Some((x.clone(), a.to_string()));
+            }
         }
     }
     // the group's own orders: front, offensive (whole or per root), execute and mode
@@ -246,5 +267,37 @@ mod tests {
         );
         assert_eq!(out.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), vec!["good"]);
         assert!(rows.iter().any(|r| r["fault"] == "invalid_arguments_at_emit" && r["order"]["id"] == "bad"), "{rows:?}");
+    }
+}
+
+#[cfg(test)]
+mod attack_width_tests {
+    use super::*;
+
+    /// No formation is ordered by both: a group's mobile army attacks with its own front,
+    /// offensive and execute beside its group's holding plan; the group's own offensive and
+    /// distribute are refused while it does; the group's front (its holding) still goes; the
+    /// other armies of the group stay under the group plan.
+    #[test]
+    fn an_attacking_army_takes_its_own_orders_and_the_group_no_longer_orders_its_divisions() {
+        let mut f = GroupFacts::default();
+        for a in ["Army 2", "Army 3"] {
+            f.group_of.insert(a.into(), "Army Group 3".into());
+        }
+        f.groups.insert("Army Group 3".into());
+        f.planned.insert("Army Group 3".into());
+        f.attacking.insert("Army 2".into());
+        assert_eq!(blocked("hoi4_army_offensive", &json!({"army": "Army 2", "state_id": 16, "states": [16, 18]}), &f), None);
+        assert_eq!(blocked("hoi4_army_front", &json!({"army": "Army 2", "state_id": 15}), &f), None);
+        assert_eq!(blocked("hoi4_army_plan", &json!({"army": "Army 2", "execute": true}), &f), None);
+        assert!(blocked("hoi4_army_offensive", &json!({"army": "Army Group 3", "state_id": 16}), &f).is_some(), "the group no longer attacks");
+        assert!(blocked("hoi4_army_plan", &json!({"army": "Army Group 3", "distribute": true}), &f).is_some());
+        assert_eq!(blocked("hoi4_army_front", &json!({"army": "Army Group 3"}), &f), None, "the group still holds");
+        assert!(blocked("hoi4_army_offensive", &json!({"army": "Army 3", "state_id": 16}), &f).is_some(), "a holding army stays under the group");
+        // without an attacking army the group attacks as before
+        f.attacking.clear();
+        assert_eq!(blocked("hoi4_army_offensive", &json!({"army": "Army Group 3", "state_id": 16}), &f), None);
+        let back = GroupFacts::from_published(&{ let mut g = f.clone(); g.attacking.insert("Army 2".into()); g.json() });
+        assert!(back.attacking.contains("Army 2"));
     }
 }
