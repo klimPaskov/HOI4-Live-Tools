@@ -25,6 +25,45 @@ use super::core_draft::{GameHour, Picture};
 pub type StateId = u32;
 pub type ProvId = u32;
 
+/// A division's role, from its template's statistics (or, without them, its held equipment). One
+/// source for every decision that asks what a division is for: the armour axis masses `Armour` and
+/// `Motorised`, attacks never take `Security`, and `Unknown` (no fact read) is named in the
+/// `template_unclassified` fault row and counts as no fast division.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Role {
+    /// hard and fast: tracked armour (hardness at least `units.mobile.hardness_min`, mobile)
+    Armour,
+    /// fast, not hard: motorised or mechanised infantry, fast cavalry-like templates
+    Motorised,
+    /// the line: foot infantry and templates like it
+    Line,
+    /// far weaker in attack per width than the line, not fast: security and garrison templates
+    /// (hold ground behind the front, never attack)
+    Security,
+    /// no statistic and no equipment read for its template
+    #[default]
+    Unknown,
+}
+
+impl Role {
+    pub fn fast(self) -> bool {
+        matches!(self, Role::Armour | Role::Motorised)
+    }
+    /// whether the division may be given an attack
+    pub fn attacks(self) -> bool {
+        !matches!(self, Role::Security)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Armour => "armour",
+            Role::Motorised => "motorised",
+            Role::Line => "line",
+            Role::Security => "security",
+            Role::Unknown => "unknown",
+        }
+    }
+}
+
 /// One own division.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Div {
@@ -46,8 +85,10 @@ pub struct Div {
     /// the battle-plan order holding it: Some(0) none, None unread
     pub plan_order: Option<i64>,
     pub template: Option<String>,
-    /// a fast division (armour, motorised, mechanised): see [`TemplateBook::is_fast`]
+    /// a fast division (armour, motorised, mechanised): `role.fast()`
     pub fast: bool,
+    /// what the division is for (see [`Role`]); `Unknown` when its template has no fact
+    pub role: Role,
     /// true when the row came from a per-division read (else defaults)
     pub read: bool,
 }
@@ -195,6 +236,8 @@ pub struct TemplateFacts {
     pub speed: Option<f64>,
     /// the template's hardness (0..1, from the sim), when known
     pub hardness: Option<f64>,
+    /// the role its statistics give (None: the facts do not say, e.g. a plan row without them)
+    pub role: Option<Role>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -205,6 +248,9 @@ pub struct TemplateBook {
     pub real: HashMap<String, (GameHour, Value)>,
     /// the hour of the last mobile rows (mobile.rs, once a game day)
     pub mobile_row_hour: Option<GameHour>,
+    /// per template the statistics its held equipment gives (the divisions section's
+    /// `template_stats`, from hoi4_supply, every hour): the always-present source of roles
+    pub held: HashMap<String, Value>,
 }
 
 impl TemplateBook {
@@ -222,6 +268,7 @@ impl TemplateBook {
                 marines: false,
                 speed: None,
                 hardness: None,
+                role: None,
             })
     }
 
@@ -243,6 +290,7 @@ impl TemplateBook {
                         marines: v["marines"].as_bool().unwrap_or(false),
                         speed: v["speed"].as_f64().or(v["maximum_speed"].as_f64()).filter(|x| *x > 0.0),
                         hardness: v["hardness"].as_f64(),
+                        role: None,
                     },
                 );
             }
@@ -266,9 +314,37 @@ pub fn fast_by_equipment(row: &Value) -> bool {
     })
 }
 
+/// HEURISTIC (stated), only without template statistics: the role a division row's held
+/// equipment gives. A motor or tracked archetype held makes it fast (armour when the archetype is
+/// armour or a chassis); an equipment list without one makes it line; no equipment list read:
+/// `Unknown`.
+pub fn role_by_equipment(row: &Value) -> Role {
+    let Some(eq) = row["equipment"].as_array() else {
+        return Role::Unknown;
+    };
+    let held = |stems: &[&str]| {
+        eq.iter().any(|e| {
+            let a = e["archetype"].as_str().unwrap_or("");
+            e["have"].as_f64().unwrap_or(1.0) > 0.0 && stems.iter().any(|s| a.contains(s))
+        })
+    };
+    if held(&["armor", "tank", "chassis"]) {
+        Role::Armour
+    } else if fast_by_equipment(row) {
+        Role::Motorised
+    } else {
+        Role::Line
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct World {
     pub hour: GameHour,
+    /// enemy divisions shown per enemy province next to ours (hoi4_wars
+    /// `enemy_divisions_by_province`); None: not read (a gap is then UNKNOWN, never assumed)
+    pub enemy_at: Option<HashMap<ProvId, f64>>,
+    /// the enemy-held states that per-province read covers (a province of another state is UNKNOWN)
+    pub enemy_at_states: BTreeSet<StateId>,
     pub player: Option<String>,
     pub divs: Vec<Div>,
     pub div_index: HashMap<String, usize>,
@@ -323,6 +399,11 @@ pub struct World {
     /// per enemy: a foe division's value against one of ours (odds::side_value_by_battles over
     /// this war's ended battles against it); an enemy without one is valued at the neutral prior
     pub side: BTreeMap<String, super::odds::SideValue>,
+    /// per foe: its divisions-weighted mix as a player can know it (foe_side.rs); our divisions'
+    /// classes against it come from their held statistics (front.rs fighter_of)
+    pub foe_facts: BTreeMap<String, super::odds::SideFacts>,
+    /// our line template (the most fielded with held statistics): the class reference against a foe
+    pub own_line: Option<String>,
     /// where the reserve stands (the last allocation's reserve segment's own state)
     pub reserve_state: Option<StateId>,
     /// what the reserve is to march: its speed, kind, and whether strategic redeployment is offered
@@ -410,6 +491,12 @@ fn ratio(row: &Value, key: &str, ratio_key: &str, max_key: &str) -> Option<f64> 
 }
 
 impl World {
+    /// The role of own division `i` (index into `divs`): the one call every decision uses to ask
+    /// what a division is for (armour axis, attack candidates, exploitation, holding ground).
+    pub fn role(&self, i: usize) -> Role {
+        self.divs.get(i).map_or(Role::Unknown, |d| d.role)
+    }
+
     /// The state a province lies in, from the kept province graph (else the state's province
     /// lists): every move names its target's state (the move tool refuses one without it).
     pub fn state_of_prov(&self, p: ProvId) -> Option<StateId> {
@@ -620,6 +707,7 @@ impl World {
             .flatten()
             .filter_map(|a| Some((a["id"].as_str()?.to_string(), a["name"].as_str()?.to_string())))
             .collect();
+        let mut unclassified: BTreeSet<String> = BTreeSet::new();
         for row in b["divisions"].as_array().into_iter().flatten() {
             let Some(id) = row["id"].as_str() else { continue };
             let i = self.add_div(id);
@@ -646,11 +734,25 @@ impl World {
             d.plan_order = row["plan_order"].as_i64();
             d.template = row["template"].as_str().map(str::to_string);
             let facts = book.by_name.get(d.template.as_deref().unwrap_or(""));
-            d.fast = match facts {
-                Some(f) => f.fast,
-                None => !module && fast_by_equipment(row),
+            d.role = match facts {
+                Some(f) => f.role.unwrap_or(if f.fast { Role::Motorised } else { Role::Line }),
+                None => role_by_equipment(row),
             };
+            let _ = module;
+            d.fast = d.role.fast();
+            if d.role == Role::Unknown {
+                unclassified.insert(d.template.clone().unwrap_or_else(|| "(no template read)".into()));
+            }
             d.read = true;
+        }
+        if !unclassified.is_empty() {
+            self.unread.insert(
+                "template_unclassified".into(),
+                format!(
+                    "no statistics and no held equipment read for template(s) {}: their divisions count as no fast division",
+                    unclassified.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            );
         }
         // states of divisions fill the army's state counts when the armies read had none
         for a in &mut self.armies {
@@ -681,6 +783,20 @@ impl World {
 
     fn read_wars(&mut self, b: &Value) {
         let wars = &b["wars"];
+        // the enemy divisions the player's map shows per province of enemy-held states next to ours
+        if let Some(m) = b["enemy_divisions_by_province"].as_object() {
+            let at = self.enemy_at.get_or_insert_with(HashMap::new);
+            for (st, provs) in m {
+                if let Ok(st) = st.parse::<StateId>() {
+                    self.enemy_at_states.insert(st);
+                }
+                for (p, n) in provs.as_object().into_iter().flatten() {
+                    if let (Ok(p), Some(n)) = (p.parse::<ProvId>(), n.as_f64()) {
+                        at.insert(p, n);
+                    }
+                }
+            }
+        }
         for e in wars["enemies"].as_array().into_iter().flatten() {
             if let Some(t) = tag_of(e) {
                 self.enemies.insert(t);

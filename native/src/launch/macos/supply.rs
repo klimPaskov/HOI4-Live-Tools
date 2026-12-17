@@ -236,7 +236,7 @@ pub(super) fn report(process: &dyn Process, strength_below: f64) -> Result<Value
         let mut headings = super::armies::division_headings(r, image).unwrap_or_default();
         // F67: a battle-plan march shows in the movement path, not the order target
         headings.extend(super::armies::division_path_ends(r, image).unwrap_or_default());
-        Ok(assemble(&Facts {
+        let mut out = assemble(&Facts {
             divisions: &divisions,
             totals: &totals,
             buildings: &buildings,
@@ -244,7 +244,57 @@ pub(super) fn report(process: &dyn Process, strength_below: f64) -> Result<Value
             supply_error,
             headings: &headings,
             strength_below,
-        }))
+        });
+        // the statistics each fielded template has with the equipment one of its divisions holds: what the executor
+        // classes division roles by on every hour (no sim call, no name)
+        let mut stats = serde_json::Map::new();
+        for t in &templates {
+            let Some(d) = divisions.iter().find(|d| d.template == t.address && d.held.is_some()) else {
+                continue;
+            };
+            let variants = units::sample_variants(r, image, d.address).ok();
+            stats.insert(t.name.clone(), template_role_stats(&t.subunits, &t.support_units, variants.as_ref()));
+        }
+        out["template_stats"] = Value::Object(stats);
+        Ok(out)
+    })
+}
+
+/// A template's role statistics from its definitions and the equipment variants one of its divisions holds
+/// (`validated:false`, not modifier-exact): `width` and `battalions` from the definitions; `speed` the slowest
+/// combat battalion's main equipment speed, 0 when any combat battalion marches on foot (its equipment carries
+/// no speed: the speed is the sub-unit's own, not read); `hardness` the combat battalions' mean main-equipment
+/// hardness; `breakthrough`, `soft_attack`, `hard_attack`, `defense`, `armor` (the highest armour) summed over
+/// battalions and companies (equipment plus the sub-unit's own values). `variants_read` false: equipment unread,
+/// only the definition sums.
+pub(super) fn template_role_stats(
+    subunits: &[units::SubUnit],
+    support: &[units::SubUnit],
+    variants: Option<&BTreeMap<String, units::Variant>>,
+) -> Value {
+    let main = |u: &units::SubUnit| -> Option<&units::Variant> { variants?.get(&u.need.first()?.0) };
+    let stat = |u: &units::SubUnit, k: &str| main(u).and_then(|v| v.stats.get(k).copied()).unwrap_or(0.0);
+    let all: Vec<&units::SubUnit> = subunits.iter().chain(support.iter()).collect();
+    let sum = |k: &str| all.iter().map(|u| stat(u, k) + u.unit_stats.get(k).copied().unwrap_or(0.0)).sum::<f64>();
+    let speeds: Vec<f64> = subunits.iter().map(|u| stat(u, "maximum_speed")).collect();
+    let speed = if !speeds.is_empty() && speeds.iter().all(|s| *s > 0.0) {
+        speeds.iter().copied().fold(f64::INFINITY, f64::min)
+    } else {
+        0.0
+    };
+    let n = subunits.len().max(1) as f64;
+    let hardness = subunits.iter().map(|u| stat(u, "hardness")).sum::<f64>() / n;
+    let armor = all
+        .iter()
+        .map(|u| stat(u, "armor_value") + u.unit_stats.get("armor_value").copied().unwrap_or(0.0))
+        .fold(0.0, f64::max);
+    json!({
+        "width": round(subunits.iter().chain(support.iter()).map(|u| u.width).sum::<f64>(), 2),
+        "battalions": subunits.len(),
+        "speed": round(speed, 2), "hardness": round(hardness, 3), "armor": round(armor, 2),
+        "breakthrough": round(sum("breakthrough"), 2), "soft_attack": round(sum("soft_attack"), 2),
+        "hard_attack": round(sum("hard_attack"), 2), "defense": round(sum("defense"), 2),
+        "variants_read": variants.is_some(), "validated": false,
     })
 }
 
@@ -620,6 +670,36 @@ pub(super) fn assemble(f: &Facts<'_>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unit(key: &str, width: f64, equipment: &str) -> units::SubUnit {
+        units::SubUnit { key: key.into(), width, need: vec![(equipment.into(), 10.0)], ..Default::default() }
+    }
+    fn variant(stats: &[(&'static str, f64)]) -> units::Variant {
+        units::Variant { name: String::new(), stats: stats.iter().copied().collect() }
+    }
+
+    #[test]
+    fn template_role_stats_come_from_the_held_equipment_whatever_the_names() {
+        // a mod's names: a tracked battalion and a lorried one, against a foot battalion
+        let v: BTreeMap<String, units::Variant> = [
+            ("zz_tracks".to_string(), variant(&[("maximum_speed", 10.0), ("hardness", 0.9), ("breakthrough", 30.0), ("armor_value", 20.0)])),
+            ("zz_lorry".to_string(), variant(&[("maximum_speed", 12.0), ("hardness", 0.1), ("breakthrough", 3.0)])),
+            ("zz_rifles".to_string(), variant(&[("breakthrough", 3.0), ("defense", 20.0)])),
+        ]
+        .into_iter()
+        .collect();
+        let fast = template_role_stats(&[unit("a", 2.0, "zz_tracks"), unit("b", 2.0, "zz_lorry")], &[], Some(&v));
+        assert_eq!(fast["speed"], json!(10.0));
+        assert_eq!(fast["hardness"], json!(0.5));
+        assert_eq!(fast["armor"], json!(20.0));
+        assert_eq!(fast["width"], json!(4.0));
+        // one foot battalion: the division marches on foot
+        let foot = template_role_stats(&[unit("a", 2.0, "zz_tracks"), unit("c", 2.0, "zz_rifles")], &[], Some(&v));
+        assert_eq!(foot["speed"], json!(0.0));
+        let unread = template_role_stats(&[unit("c", 2.0, "zz_rifles")], &[], None);
+        assert_eq!(unread["variants_read"], json!(false));
+        assert_eq!(unread["width"], json!(2.0));
+    }
 
     #[test]
     fn the_supply_defines_are_read_as_the_game_loads_them_a_later_file_wins() {

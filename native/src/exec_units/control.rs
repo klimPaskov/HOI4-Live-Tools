@@ -263,6 +263,26 @@ pub struct Ledger {
     /// division -> the order last held from it as changing nothing: a hold counts in
     /// [`DROPPED_UNCHANGED`] once, not again every hour it stays held
     pub dropped: BTreeMap<String, String>,
+    /// division -> the game hour its pocket task (close, wall, reduce) ended: the group's fronts
+    /// take it back that hour, not at the next daily distribute
+    pub pocket_released: BTreeMap<String, GameHour>,
+    /// the divisions an operation's pocket task held at the last hour
+    pub pocket_held: BTreeSet<String>,
+}
+
+/// THE POCKET TASK ENDS, THE DIVISION GOES BACK (a Polish war bed: 25 divisions taken off the
+/// fronts by close moves in the first week stood off them until the next daily distribute, which
+/// waited a day and more): the divisions held last hour by a pocket task and not this hour are
+/// released at this hour; releases older than a day are forgotten.
+pub fn note_pocket_released(ledger: &mut Ledger, held: &BTreeSet<String>, hour: GameHour) {
+    for d in ledger.pocket_held.difference(held) {
+        ledger.pocket_released.insert(d.clone(), hour);
+    }
+    for d in held {
+        ledger.pocket_released.remove(d);
+    }
+    ledger.pocket_released.retain(|_, h| hour - *h < super::core_draft::DAY);
+    ledger.pocket_held = held.clone();
 }
 
 impl Ledger {

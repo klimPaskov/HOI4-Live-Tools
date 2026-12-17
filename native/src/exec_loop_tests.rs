@@ -1421,11 +1421,12 @@ fn a_starved_lane_goes_before_a_flooding_lane_of_higher_value() {
     let mut q: Vec<(Order, GameHour)> = (0..8).map(|i| (mk("air", &format!("a{i}"), 5.0), 100)).collect();
     q.push((mk("units", "u1", 1.0), 99));
     q.push((mk("research", "r1", 9.0), 100));
-    let fresh = BTreeMap::from([("air", 100), ("units", 99)]);
+    let sh = |lane: &'static str| share_of(&mk(lane, "x", 0.0));
+    let fresh = BTreeMap::from([(sh("air"), 100), (sh("units"), 99)]);
     let (b, rest) = pick_batch(q.clone(), 100, &fresh, Some(4));
     assert_eq!(b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(), ["r1", "a0", "a1", "a2"]);
     assert_eq!(rest.len(), 6);
-    let starved = BTreeMap::from([("air", 100), ("units", 100 - STARVE_HOURS)]);
+    let starved = BTreeMap::from([(sh("air"), 100), (sh("units"), 100 - STARVE_HOURS)]);
     let (b, _) = pick_batch(q, 100, &starved, Some(4));
     assert_eq!(b.iter().map(|(o, _)| o.id.as_str()).collect::<Vec<_>>(), ["u1", "r1", "a0", "a1"]);
     // the cap: what the poster runs in POST_SPAN_HOURS of wall, never under POST_CAP_MIN
@@ -1433,6 +1434,63 @@ fn a_starved_lane_goes_before_a_flooding_lane_of_higher_value() {
     assert_eq!(post_cap(Some(10.0), 60.0), Some(POST_CAP_MIN));
     assert_eq!(post_cap(None, 60.0), None);
     assert_eq!(post_cap(Some(83.0), 0.0), None);
+}
+
+/// FAIR SHARES WITHIN A LANE (a Polish war bed, hours 60791510-540: the poster was free about
+/// one hour in six with a cap of 4; the units lane decided 2-4 pocket moves (value 4) every hour;
+/// the group's daily distribute over its fronts (value 3, decided 60791516) waited behind them,
+/// every posted move restarted the whole lane's wait, and after a day it was closed as never
+/// ran: 12 times in 8 days). Now the share (lane, kind) keeps its own wait: a starved air share
+/// the starved shares (air, moves,
+/// distribute) take turns in the next free batch, so the distribute goes in it.
+#[test]
+fn war_bed_a_groups_distribute_is_not_starved_by_hourly_pocket_moves_of_its_own_lane() {
+    let mv = |h: GameHour, i: usize| {
+        let mut o = Order::new("units", format!("u:{h}:m{i}"), "hoi4_army_move", json!({}));
+        o.objects = vec![format!("division:{h}{i}")];
+        o.value = 4.0;
+        o
+    };
+    let mut dist = Order::new("units", "u:60791516:distribute", "hoi4_army_plan", json!({"army": "Army Group 1", "distribute": true}));
+    dist.objects = vec!["army_group:Army Group 1".into()];
+    dist.value = 3.0;
+    let air = |i: usize| {
+        let mut o = Order::new("air", format!("air:rebase:{i}"), "hoi4_air_rebase", json!({}));
+        o.value = 2.0;
+        o
+    };
+    assert_ne!(share_of(&dist), share_of(&mv(0, 0)), "a group's plan order and a move are two shares of one lane");
+    let free = [60791513, 60791520, 60791522, 60791531, 60791536];
+    let (mut outbox, mut waits, mut posted_at) = (Vec::<(Order, GameHour)>::new(), BTreeMap::new(), None);
+    for h in 60791510..=60791540 {
+        // cut by tolerance, as the core does every hour
+        outbox.retain(|(o, d): &(Order, GameHour)| h - d <= order_tolerance(o).1);
+        let mut new: Vec<Order> = (0..3).map(|i| mv(h, i)).collect();
+        if h == 60791512 {
+            new.extend((0..4).map(air));
+        }
+        if h == 60791516 {
+            new.push(dist.clone());
+        }
+        for o in new {
+            waits.entry(share_of(&o)).or_insert(h);
+            outbox.push((o, h));
+        }
+        if free.contains(&h) {
+            let (batch, rest) = take_share(std::mem::take(&mut outbox), h, &mut waits, Some(POST_CAP_MIN));
+            outbox = rest;
+            if batch.iter().any(|(o, _)| o.id == dist.id) {
+                posted_at.get_or_insert(h);
+            }
+        }
+    }
+    assert_eq!(posted_at, Some(60791520), "the distribute goes in the first free batch after its share starved, not never");
+    // a newer decision replacing a waiting one keeps the share's start
+    let mut waits = BTreeMap::from([(share_of(&dist), 60791516)]);
+    let mut again = dist.clone();
+    again.id = "u:60791519:distribute".into();
+    let (b, _) = take_share(vec![(mv(60791519, 0), 60791519), (again, 60791519)], 60791519, &mut waits, Some(1));
+    assert_eq!(b[0].0.id, "u:60791519:distribute", "starved since 60791516, before the higher value move");
 }
 
 /// THE WIRE ID: a live war bed's air ids (up to 96 bytes) made run:hour:id over the journal's 96 and

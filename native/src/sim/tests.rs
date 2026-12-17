@@ -1184,3 +1184,25 @@ fn search_on_the_real_files() {
     };
     assert!(r_after("best: ") + 1e-9 >= r_after("| incumbent "), "{txt}");
 }
+
+/// Offline dump for the side-value validation: SIM_LIST (a JSON array of [tag, template]) resolved
+/// at each country's history start from HOI4_GAME_DIR; one JSON line per template to SIM_OUT.
+/// HOI4_GAME_DIR=... SIM_LIST=... SIM_OUT=... cargo test --release -- --ignored dump_history_templates
+#[test]
+#[ignore]
+fn dump_history_templates() {
+    let (Some(g), Some(list), Some(out)) = (env_dir("HOI4_GAME_DIR"), std::env::var_os("SIM_LIST"), std::env::var_os("SIM_OUT")) else {
+        return;
+    };
+    let list: Vec<(String, String)> = serde_json::from_str(&std::fs::read_to_string(list).unwrap()).unwrap();
+    let mut lines = String::new();
+    for (tag, tpl) in list {
+        let q = json!({"op": "division", "game_dir": g, "country": tag, "state": "start", "template": tpl, "detail": true, "record": false});
+        let row = match call(&NoGame, q.as_object().unwrap()) {
+            Ok(v) => json!({"tag": tag, "template": tpl, "stats": v["stats"]}),
+            Err(e) => json!({"tag": tag, "template": tpl, "error": e.code}),
+        };
+        lines.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(out, lines).unwrap();
+}

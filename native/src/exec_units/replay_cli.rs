@@ -1,0 +1,121 @@
+//! The replay command: `replay_war <recording> [--bed N] [--plan FILE] [--trace OUT] [--against TRACE]`.
+//! A recording is a recorder's directory (`recorder`: every decided hour's whole input), a war-bed JSON (the fixtures' format, or what the recorder writes) or a battery
+//! `raw_reads.jsonl` (its plan from `--plan`, else `plan.cut.json` beside it). Prints per game day
+//! what the lane would order, which rule held or stopped what, the divisions with an attack order,
+//! the divisions without a task, the empty borders and the orders refused; then every chain check;
+//! with `--against` the first day where this build's orders differ from the other build's trace
+//! (written by `--trace`). Exit 1 when a check fails, 2 on a usage or read error.
+//!
+//! Open loop: the world does not react (see [`super::replay`]); the command says so in its output.
+
+use serde_json::{json, Value};
+
+use super::chain_checks;
+use super::replay::{self, Recording};
+
+fn load(path: &str, bed: usize, plan: Option<&str>) -> Result<Recording, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    if path.ends_with(".jsonl") {
+        let plan_path = plan.map(String::from).unwrap_or_else(|| std::path::Path::new(path).with_file_name("plan.cut.json").to_string_lossy().into_owned());
+        let plan: Value = std::fs::read_to_string(&plan_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
+        let mut rec = Recording::from_raw_reads(path, &text, plan);
+        if rec.plan == json!({}) {
+            rec.lacks.push("the plan".into());
+        }
+        return Ok(rec);
+    }
+    let f: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let b = f["beds"].get(bed).cloned().unwrap_or(f);
+    let mut rec = Recording::from_bed(&format!("{path}#{bed}"), &b);
+    if let Some(p) = plan {
+        rec.plan = serde_json::from_str(&std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?).map_err(|e| format!("{p}: {e}"))?;
+    }
+    Ok(rec)
+}
+
+/// Run the command; returns the exit code.
+pub fn main(args: &[String]) -> i32 {
+    let mut path = None;
+    let (mut bed, mut plan, mut trace, mut against) = (0usize, None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--bed" => bed = it.next().and_then(|x| x.parse().ok()).unwrap_or(0),
+            "--plan" => plan = it.next().cloned(),
+            "--trace" => trace = it.next().cloned(),
+            "--against" => against = it.next().cloned(),
+            x if !x.starts_with("--") && path.is_none() => path = Some(x.to_string()),
+            _ => {
+                eprintln!("usage: replay_war <recording.json|raw_reads.jsonl> [--bed N] [--plan FILE] [--trace OUT] [--against TRACE]");
+                return 2;
+            }
+        }
+    }
+    let Some(path) = path else {
+        eprintln!("usage: replay_war <recording.json|raw_reads.jsonl> [--bed N] [--plan FILE] [--trace OUT] [--against TRACE]");
+        return 2;
+    };
+    let (rec, rp) = if std::path::Path::new(&path).is_dir() {
+        // a recorder's directory: every segment's hours, each segment's deltas its own
+        let hours: Vec<_> = super::recorder::read_dir(std::path::Path::new(&path)).iter().flat_map(|t| super::recorder::hours(t)).collect();
+        if hours.is_empty() {
+            eprintln!("{path}: no recorded hours");
+            return 2;
+        }
+        replay::run_hours(&path, &hours)
+    } else {
+        match load(&path, bed, plan.as_deref()) {
+            Ok(r) => {
+                let rp = replay::run(&r);
+                (r, rp)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
+    };
+    let days = replay::days(&rec, &rp);
+    println!("REPLAY {} (open loop: the world does not react; each hour is the recorded build's read) hours {} days {} orders {} in {:.0} ms",
+        rec.name, rp.hours, days.len(), rp.sent.len(), rp.ms);
+    println!("LACKS {}", if rec.lacks.is_empty() { "nothing".to_string() } else { rec.lacks.join("; ") });
+    let rows: Vec<Value> = days.iter().map(replay::day_json).collect();
+    for r in &rows {
+        println!("{} war {} orders {} attack armies {} (divisions lane {} / read {}) untasked {} empty borders {} refused {} holds {}",
+            r["day"].as_str().unwrap_or(""), r["at_war"], r["orders"], r["attack_armies"], r["attack_divisions_lane"], r["attack_divisions_world"],
+            r["untasked_world"], r["empty_borders"], r["refused"], r["holds"]);
+    }
+    let v = chain_checks::check_all(&rp, &days);
+    println!("CHECKS {:?}", chain_checks::tally(&v));
+    for x in &v {
+        println!("FAIL {} {} {}", x.check, x.date, x.detail);
+    }
+    if let Some(t) = trace {
+        let body: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        if let Err(e) = std::fs::write(&t, body) {
+            eprintln!("{t}: {e}");
+            return 2;
+        }
+    }
+    if let Some(a) = against {
+        let other: Vec<Value> = std::fs::read_to_string(&a).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        match first_difference(&rows, &other) {
+            Some((day, mine, theirs)) => println!("DIFFERS from {a} first on {day}: this build {mine} | the other {theirs}"),
+            None => println!("SAME orders as {a} on every day both replayed"),
+        }
+    }
+    i32::from(!v.is_empty())
+}
+
+/// The first day two traces' order signatures differ, with what each ordered only.
+pub fn first_difference(mine: &[Value], other: &[Value]) -> Option<(String, Value, Value)> {
+    for r in mine {
+        let Some(o) = other.iter().find(|o| o["day"] == r["day"]) else { continue };
+        if r["signature"] != o["signature"] {
+            let a: Vec<&Value> = r["signature"].as_array().into_iter().flatten().filter(|x| !o["signature"].as_array().is_some_and(|s| s.contains(x))).collect();
+            let b: Vec<&Value> = o["signature"].as_array().into_iter().flatten().filter(|x| !r["signature"].as_array().is_some_and(|s| s.contains(x))).collect();
+            return Some((r["day"].as_str().unwrap_or("").to_string(), json!(a), json!(b)));
+        }
+    }
+    None
+}

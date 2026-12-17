@@ -189,7 +189,9 @@ impl exec_core::Lane for UnitsCoreLane {
         self.decided = Some(pic.hour);
         self.guards_seen = guards(mem, &guard_keys(pic, &Value::Null));
         self.inner.joiners = joiners(mem, &keys);
-        self.decide_with(pic, g, plan, outcomes)
+        let d = self.decide_with(pic, g.clone(), plan, outcomes);
+        super::recorder::hour(pic, &g, &self.inner.joiners, plan, outcomes, &d);
+        d
     }
 }
 
