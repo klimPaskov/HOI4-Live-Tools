@@ -1717,7 +1717,7 @@ fn due_construction_plan_items_reach_the_core_lane_before_its_rows() {
     let mem: std::collections::BTreeMap<String, Value> = Default::default();
     let h = crate::plan_predicate::date_hour("1937.7.1").unwrap();
     let pic = |hour: GameHour| {
-        let mut p = pic_of(hour, &["free_civilian_factories"], &[("hoi4_economy", json!({"player": "ZZA", "civilian_factories_idle": 11}))]);
+        let mut p = pic_of(hour, &["free_civilian_factories"], &[("hoi4_economy", json!({"player": "ZZA", "civilian_factories_idle": 20}))]);
         let row = |id: i64, free: i64| json!({"state_id": id, "owner": "ZZA", "controller": "ZZA", "buildings": {"infrastructure": 5, "arms_factory": 1}, "slots": {"free": free, "queued": 0},
             "factories_start": {"civilian": 2, "military": 1}});
         p.extra.insert(crate::exec_core::extra_key("hoi4_states", &room_args("ZZA")), std::sync::Arc::new(json!({"states": [row(42, 8), row(55, 3)]})));
@@ -1725,14 +1725,21 @@ fn due_construction_plan_items_reach_the_core_lane_before_its_rows() {
     };
     let mut lane = ConstructionLane::default();
     let d = lane.decide(&pic(h), &mem, &plan, &[], &[]);
-    let sent: Vec<Value> = d.orders.iter().map(|o| o.args.clone()).collect();
-    assert_eq!(sent, vec![json!({"building": "arms_factory", "state_id": 42, "count": 1})], "{:?}", d.records);
-    let r = d.records.iter().find(|r| r["kind"] == "choose").unwrap();
+    let sent: Vec<(String, Value)> = d.orders.iter().map(|o| (o.tool.clone(), o.args.clone())).collect();
+    assert_eq!(sent, vec![
+        ("hoi4_railway_build".to_string(), json!({"from_nearest_node": true, "from_province": 1, "to_province": 2})),
+        ("hoi4_construction_add".to_string(), json!({"building": "arms_factory", "state_id": 42, "count": 1}))], "{:?}", d.records);
+    let r = d.records.iter().find(|r| r["kind"] == "choose" && r["chose"]["order"] == "hoi4_construction_add").unwrap();
     assert!(r["why"].as_str().unwrap().starts_with("the construction plan's item cp_arms_42"), "{r}");
     // a day later the item is not queued again; the row's civilian factory follows
     let d = lane.decide(&pic(h + DAY), &mem, &plan, &[], &[]);
     let sent: Vec<Value> = d.orders.iter().map(|o| o.args["building"].clone()).collect();
-    assert_eq!(sent, vec![json!("industrial_complex")], "{:?}", d.records);
+    assert_eq!(sent.first(), Some(&json!("industrial_complex")), "{:?}", d.records);
+    assert!(d.orders.iter().all(|o| o.tool != "hoi4_railway_build" && o.args["building"] != "arms_factory"), "{:?}", d.orders);
+    // the railway (a path, no state) has its writer: the core lays it from the path's two ends
+    let (jobs, _) = construction_plan_jobs(&plan, &Default::default(), None, |_| Some(true));
+    let rail = jobs.iter().find(|j| j["item"] == "cp_rail").unwrap_or_else(|| panic!("{jobs:?}"));
+    assert_eq!(rail["args"], json!({"from_nearest_node": true, "from_province": 1, "to_province": 2}));
     // a when the core cannot judge is UNKNOWN: the item waits and is named
     let (jobs, waits) = construction_plan_jobs(&plan, &Default::default(), None, |_| None);
     assert!(jobs.is_empty() && waits.iter().any(|w| w.contains("cp_arms_42") && w.contains("UNKNOWN")), "{waits:?}");
