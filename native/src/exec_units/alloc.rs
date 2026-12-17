@@ -829,7 +829,9 @@ pub fn allocate(
             let p_scored = stretch_rate(&sts[i], f, (!at_war(segs)).then_some(sp.planning_ready), gr, sp).2;
             let q = quota.get_mut(&s.key).unwrap();
             let front_here = cov(sts[i].seg);
-            let attacks = n > 0 || (q.0 + front_here > 0 && p_scored >= fp.attack_confidence);
+            // a cut-off stretch's holders are its only cover (nothing else can reach it): they keep
+            // holding, whatever the odds of an attack from it
+            let attacks = !cut_states.contains(&s.own_state) && (n > 0 || (q.0 + front_here > 0 && p_scored >= fp.attack_confidence));
             if attacks {
                 *q = (0, q.0 + n);
                 if front_here > 0 {
@@ -1483,7 +1485,8 @@ fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, 
         cands = attack_candidates(sts, pool, cap, Some(ready), hops, own, gr, sp);
         cands.push(hold(0.0, None));
     }
-    cands.sort_by(|a, b| b.value.total_cmp(&a.value));
+    // a tie goes to holding: an attack worth no more than standing still is not made
+    cands.sort_by(|a, b| b.value.total_cmp(&a.value).then((a.shape != Shape::Hold).cmp(&(b.shape != Shape::Hold))));
     let mut allowed: Vec<Candidate> = cands.iter().filter(|c| sp.allowed.contains(&c.shape)).cloned().collect();
     if allowed.is_empty() {
         // a forced shape this front cannot take (no pocket to close): holding
@@ -2300,7 +2303,9 @@ mod tests {
         let (m, a) = run(&w, None);
         assert_eq!(a.hold_shortfall, 0);
         for s in &m.segments {
-            assert!(a.quota[&s.key].0 >= s.need.min(1), "{}", s.key);
+            // an attacked stretch is held by its attackers (its holders join the attack quota)
+            let q = a.quota[&s.key];
+            assert!(q.0 + q.1 >= s.need.min(1), "{}: {q:?}", s.key);
         }
         let opened = a.quota.values().filter(|q| q.1 > 0).count();
         assert_eq!(opened, m.segments.len(), "a weak enemy is attacked everywhere: {:?}", a.quota);
@@ -2381,7 +2386,7 @@ mod tests {
         w.reserve_state = None;
         let (m, a) = run(&w, None);
         for s in &m.segments {
-            assert!(s.enemy >= Some(21.0), "the hold keeps the worst case: {:?}", s.enemy);
+            assert!(s.enemy_worst >= Some(21.0), "the worst case is kept (it sizes the reserve's answer): {:?}", s.enemy_worst);
             // what is seen plus the reinforcement that can reach it, never above the reader's mean
             let seen = s.enemy_seen.unwrap();
             let want = seen + (4.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
