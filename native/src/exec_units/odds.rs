@@ -23,22 +23,18 @@
 //!     odds p = r^k / (1 + r^k) with sharpness k.
 //!   - the side: the attacker of [`closed_form`] and the defender of [`defence`] are OUR divisions
 //!     (every caller: an attack we size, a hold we size); the other side's value is multiplied by
-//!     the foe value q (below), its read class times what a foe's division has been worth against ours.
-//!   - k, j, g, a and q are fitted ([`FIT_SOURCE`]) by logistic regression on 6,988 ended battles the
+//!     the foe value q: 1 when nothing is read, else [`side_value`] (both sides' templates: ours
+//!     read, theirs fairly seen or estimated) moved by this war's ended battles
+//!     ([`side_value_by_battles`]). No side is favoured blind and no country is named.
+//!   - k, j, g and a are fitted ([`FIT_SOURCE`]) by logistic regression on 6,988 ended battles the
 //!     beds read (hoi4_battles: each battle's first read against who was winning at its last read;
-//!     battles we attack AND battles we defend, five enemies; fit on one half of the runs, scored on
-//!     the other): k 2.2, j 0.62, g 3.33 per unit of planning, the defender's advantage a 1.26
-//!     (10-90% by run bootstrap 1.17-1.34) and q 1/1.4. Held-out Brier 0.089 against 0.115 for the
-//!     earlier fit (k 1.25, j 1.6, g 4.8, a 1.1, q 1), which had no side term: it under-rated our
-//!     attacks (predicted 0.76, won 0.92 against Poland) and over-rated the enemy's (0.28 predicted,
-//!     0.05 won), so a hold asked 19 of ours for 15 attackers. With a free side term the defender's
-//!     advantage is real (the engine below agrees in direction: equal line infantry in the open
-//!     needs 2.2:1 without planning, 1.5:1 with full planning); without it the pooled fit puts the
-//!     advantage at 1.0, because our side's quality hides it. The side gap measured per enemy:
-//!     3.8 Poland, 3.3 Belgium, 3.2 Netherlands, 2.2 France, 1.4 the Soviet Union; q takes the
-//!     smallest (the strongest enemy on record), so no front is rated above its worst recorded case.
-//!     A caller that has read the foe's templates passes their class; the gap beyond templates
-//!     (technology, doctrine, air, leaders) is what q stands for until a war's own battles refine it.
+//!     battles we attack AND battles we defend, five enemies): the defender's advantage a 1.26 (10-90%
+//!     by run bootstrap 1.17-1.34; the engine below agrees in direction: equal line infantry in the
+//!     open needs 2.2:1 without planning, 1.5:1 with full planning) is identified only with a
+//!     per-enemy side term (pooled, the side gap hides it and the fit puts a at 1.0); k 1.73, j 0.81,
+//!     g 4.85 per unit of planning are refitted at q 1 (Brier 0.111 against 0.115 for k 1.25, j 1.6,
+//!     g 4.8, a 1.1). The side gap measured per enemy was large (3.8 to 1.4): it is the side value's
+//!     job, not a constant's.
 //! - [`sim_odds`] (operation sizing, cached by the caller): hoi4_sim's expected-value hourly
 //!   battle (`sim::combat::run`) over the same divisions and multipliers, its winner and end hour
 //!   mapped to the same p.
@@ -74,12 +70,104 @@ pub struct GroundRules {
     pub planning_gain: f64,
     /// the defender's advantage a: the defender's value is multiplied by it (fitted, [`FIT_SOURCE`])
     pub defender_advantage: f64,
-    /// q: a foe division's value against one of ours of the same class (fitted, [`FIT_SOURCE`])
+    /// q: a foe division's value against one of ours of the same class: 1 when nothing is read;
+    /// [`GroundRules::with_side`] takes it from [`side_value`] and this war's battles
     pub foe_value: f64,
 }
 
+/// How a side's facts were obtained: read (our own templates), estimated (what a player fairly
+/// sees or the game files' start templates give), or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basis {
+    Read,
+    Estimated,
+    None,
+}
+
+/// A side's mean line division as the side value compares it (hoi4_sim's units: soft and hard
+/// attack, defence, breakthrough, organisation; strength as a share of full; hardness 0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SideFacts {
+    pub soft: f64,
+    pub hard: f64,
+    pub defence: f64,
+    pub breakthrough: f64,
+    pub org: f64,
+    pub strength: f64,
+    pub hardness: f64,
+    pub basis: Basis,
+}
+
+/// A foe division's value against one of ours, with how it was obtained and its band (low, high).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SideValue {
+    pub value: f64,
+    pub basis: &'static str,
+    pub band: (f64, f64),
+    /// this war's ended battles that moved it
+    pub battles: u32,
+}
+
+/// Half-width of the side value's band in log terms by basis: both read 0.1, one estimated 0.35,
+/// nothing read 0.7. Modelling choices, named here, until the recorded wars fit them.
+const SIDE_BAND: [f64; 3] = [0.1, 0.35, 0.7];
+
+/// One division's fighting power as the closed form values it: the geometric mean of what it
+/// deals (attacks against the other side's hardness) and what it withstands (defence and
+/// breakthrough together, organisation), times its strength share.
+fn power(f: &SideFacts, other_hardness: f64) -> f64 {
+    let h = other_hardness.clamp(0.0, 1.0);
+    let deals = f.soft.max(0.0) * (1.0 - h) + f.hard.max(0.0) * h;
+    let holds = 0.5 * (f.defence.max(0.0) + f.breakthrough.max(0.0)) * f.org.max(0.0);
+    (deals * holds).sqrt() * f.strength.clamp(0.0, 1.5)
+}
+
+/// A foe division's value against one of ours from both sides' facts: their power over ours.
+/// 1.0, basis "none", when either side is missing or unusable (no side is favoured blind).
+pub fn side_value(ours: Option<&SideFacts>, theirs: Option<&SideFacts>) -> SideValue {
+    let none = SideValue { value: 1.0, basis: "none", band: ((-SIDE_BAND[2]).exp(), SIDE_BAND[2].exp()), battles: 0 };
+    let (Some(o), Some(t)) = (ours, theirs) else { return none };
+    if o.basis == Basis::None || t.basis == Basis::None {
+        return none;
+    }
+    let (po, pt) = (power(o, t.hardness), power(t, o.hardness));
+    if !(po > 0.0 && pt > 0.0 && po.is_finite() && pt.is_finite()) {
+        return none;
+    }
+    let value = pt / po;
+    let (basis, w) = if o.basis == Basis::Read && t.basis == Basis::Read { ("read", SIDE_BAND[0]) } else { ("estimated", SIDE_BAND[1]) };
+    SideValue { value, basis, band: (value * (-w).exp(), value * w.exp()), battles: 0 }
+}
+
+/// The running correction of a side value by this war's ended battles against that foe, each
+/// (won by us, our predicted chance at its start): one step on log value with the prior's weight
+/// (in battles) as its precision, both directions; the band narrows with the battles counted.
+pub fn side_value_by_battles(prior: &SideValue, battles: &[(bool, f64)], prior_weight: f64) -> SideValue {
+    if battles.is_empty() {
+        return *prior;
+    }
+    let (mut surprise, mut info) = (0.0, 0.0);
+    for (won, p) in battles {
+        let p = p.clamp(0.01, 0.99);
+        surprise += f64::from(u8::from(*won)) - p;
+        info += p * (1.0 - p);
+    }
+    // we won more than predicted: the foe is worth less than thought
+    let value = (prior.value.max(1e-6).ln() - surprise / (prior_weight.max(1e-6) + info)).exp();
+    let n = battles.len() as u32;
+    let half = 0.5 * (prior.band.1.max(1e-6) / prior.band.0.max(1e-6)).ln() / (1.0 + f64::from(n) / prior_weight.max(1e-6)).sqrt();
+    SideValue { value, basis: prior.basis, band: (value * (-half).exp(), value * half.exp()), battles: prior.battles + n }
+}
+
+impl GroundRules {
+    /// These rules with the foe valued by `s`.
+    pub fn with_side(&self, s: &SideValue) -> GroundRules {
+        GroundRules { foe_value: s.value, ..self.clone() }
+    }
+}
+
 /// Where the fitted constants of [`GroundRules::vanilla`] come from (the decision rows carry it).
-pub const FIT_SOURCE: &str = "odds2 fit: 6,988 ended hoi4_battles reads, battles we attack and defend, POL/FRA/SOV/BEL/HOL; logistic with a per-enemy side term; held-out by run halves Brier 0.089 (earlier 0.115); defender's advantage 1.26 (1.17-1.34); foe value 1/1.4 = the smallest side gap on record";
+pub const FIT_SOURCE: &str = "odds2 fit: 6,988 ended hoi4_battles reads, battles we attack and defend, five enemies; logistic with a per-enemy side term for the defender's advantage 1.26 (1.17-1.34 by run bootstrap); k 1.73, depth 0.81, planning 4.85 refitted at foe value 1 (Brier 0.111, earlier 0.115); the side value comes from side_value, not from the fit";
 
 impl GroundRules {
     /// Vanilla 1.20 values (00_defines.lua; the same numbers hoi4_sim's tests carry). Used only
@@ -92,11 +180,12 @@ impl GroundRules {
             air_full: -0.35,
             width_per_province: 70.0,
             width_extra_direction: 35.0,
-            sharpness: 2.2,
-            depth_exponent: 0.62,
-            planning_gain: 3.33,
+            sharpness: 1.73,
+            depth_exponent: 0.81,
+            planning_gain: 4.85,
             defender_advantage: 1.26,
-            foe_value: 1.0 / 1.4,
+            // nothing read about either side: neither is favoured ([`side_value`] sets it)
+            foe_value: 1.0,
         }
     }
 
@@ -591,45 +680,57 @@ mod tests {
         assert!(tired.value() < 0.25 * Fighter::infantry().value() + 0.1);
     }
 
-    /// The recorded answer to "how many of ours hold 15 average attackers": 19 under the earlier
-    /// fit (no side term, advantage 1.1), 11 under the fitted one (open ground, no planning, 4
-    /// provinces of frontage so the width does not cap), within the run-bootstrap band of a.
+    /// The recorded answer to "how many of ours hold 15 average attackers" with nothing read about
+    /// either side: 19 under the earlier fit (advantage 1.1), 16 now (open ground, no planning,
+    /// 4 provinces of frontage so the width does not cap); a foe read as weaker asks fewer.
     #[test]
     fn fifteen_average_attackers_are_held_by_the_fitted_number() {
         let r = GroundRules::vanilla();
+        assert_eq!(r.foe_value, 1.0);
         let g = Ground { frontage: 4.0, entrenched: true, ..Ground::default() };
         let foes = vec![Fighter::infantry(); 15];
         let n = defenders_needed(&foes, Fighter::infantry(), &g, &r, 0.6, 96);
-        assert!((10..=12).contains(&n), "{n}");
-        // the same question under the earlier fit asked 19 or more
-        let old = GroundRules { sharpness: 1.25, depth_exponent: 1.6, planning_gain: 4.8, defender_advantage: 1.1, foe_value: 1.0, ..r.clone() };
+        assert!((15..=17).contains(&n), "{n}");
+        let old = GroundRules { sharpness: 1.25, depth_exponent: 1.6, planning_gain: 4.8, defender_advantage: 1.1, ..r.clone() };
         assert!(defenders_needed(&foes, Fighter::infantry(), &g, &old, 0.6, 96) >= 19);
-        // a planned enemy attack (planning 0.2) asks more, but far below the earlier fit's 50
-        let planned = Ground { planning: 0.2, ..g };
-        let p = defenders_needed(&foes, Fighter::infantry(), &planned, &r, 0.6, 96);
-        assert!(n < p && p <= 21, "{p}");
+        let weaker = r.with_side(&SideValue { value: 0.7, basis: "read", band: (0.6, 0.8), battles: 0 });
+        assert!(defenders_needed(&foes, Fighter::infantry(), &g, &weaker, 0.6, 96) < n);
     }
 
-    /// Guard both ways: the defender's advantage rises (1.1 -> 1.26) and yet our attack at equal
-    /// numbers is rated higher than before (the side term: under-rated, won 0.92 at 0.76 against
-    /// Poland), and the enemy's attack on us lower; the strongest recorded enemy stays the bound.
+    fn line(soft: f64, defence: f64, breakthrough: f64, org: f64, basis: Basis) -> SideFacts {
+        SideFacts { soft, hard: 1.65, defence, breakthrough, org, strength: 1.0, hardness: 0.0, basis }
+    }
+
+    /// Sides swapped: the weaker country reads worse odds than the stronger one, in attack and in
+    /// defence; nothing read is 1 (no side favoured blind); the value never names a country.
     #[test]
-    fn a_larger_defender_advantage_does_not_lower_our_attack_odds() {
+    fn the_weaker_side_reads_worse_odds_with_the_sides_swapped() {
+        let strong = line(15.4, 30.9, 8.7, 41.9, Basis::Read);
+        let weak = line(11.0, 31.5, 4.85, 50.9, Basis::Estimated);
         let r = GroundRules::vanilla();
-        let old = GroundRules { sharpness: 1.25, depth_exponent: 1.6, planning_gain: 4.8, defender_advantage: 1.1, foe_value: 1.0, ..r.clone() };
-        assert!(r.defender_advantage > old.defender_advantage);
-        let g = Ground { frontage: 2.0, planning: 0.2, entrenched: true, ..Ground::default() };
+        assert_eq!(side_value(None, Some(&weak)).value, 1.0);
+        assert_eq!(side_value(Some(&strong), Some(&SideFacts { basis: Basis::None, ..weak })).basis, "none");
+        let as_strong = side_value(Some(&strong), Some(&weak));
+        let as_weak = side_value(Some(&weak), Some(&strong));
+        assert!(as_strong.value < 1.0 && as_weak.value > 1.0, "{as_strong:?} {as_weak:?}");
+        assert!((as_strong.value * as_weak.value - 1.0).abs() < 1e-9);
+        assert_eq!(as_strong.basis, "estimated");
+        let g = Ground { frontage: 2.0, entrenched: true, ..Ground::default() };
         let six = vec![Fighter::infantry(); 6];
-        let ours_new = closed_form(&six, &six, &g, &r).p;
-        let ours_old = closed_form(&six, &six, &g, &old).p;
-        assert!(ours_new >= ours_old, "{ours_new} {ours_old}");
-        let theirs_new = 1.0 - defence(&six, &six, &g, &r).p;
-        let theirs_old = 1.0 - defence(&six, &six, &g, &old).p;
-        assert!(theirs_new < theirs_old, "{theirs_new} {theirs_old}");
-        // the side term is the weakest recorded gap: at equal value without planning our attack is
-        // still below even (the advantage outweighs it), so no unread front is called easy
-        let flat = Ground { planning: 0.0, ..g };
-        assert!(closed_form(&six, &six, &flat, &r).p < 0.6);
+        let (rs, rw) = (r.with_side(&as_strong), r.with_side(&as_weak));
+        assert!(closed_form(&six, &six, &g, &rs).p > closed_form(&six, &six, &g, &rw).p);
+        assert!(defence(&six, &six, &g, &rs).p > defence(&six, &six, &g, &rw).p);
+    }
+
+    /// The running correction moves both ways and narrows the band with the battles counted.
+    #[test]
+    fn this_wars_battles_move_the_side_value_both_ways() {
+        let prior = SideValue { value: 1.0, basis: "none", band: (0.5, 2.0), battles: 0 };
+        let won = side_value_by_battles(&prior, &[(true, 0.5); 20], 20.0);
+        let lost = side_value_by_battles(&prior, &[(false, 0.5); 20], 20.0);
+        assert!(won.value < 1.0 && lost.value > 1.0, "{won:?} {lost:?}");
+        assert!(won.band.1 / won.band.0 < 4.0 && won.battles == 20);
+        assert_eq!(side_value_by_battles(&prior, &[], 20.0), prior);
         assert!(FIT_SOURCE.contains("1.26"));
     }
 
