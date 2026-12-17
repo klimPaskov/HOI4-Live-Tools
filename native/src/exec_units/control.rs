@@ -840,6 +840,22 @@ pub fn control_with(
         if out.intents.contains_key(&d.id) {
             continue;
         }
+        // 3b. a SPENT MOBILE division (the `mobile` row's "pull the spent mobile divisions out":
+        // decided 39 and 86 times in two records with no order) out of the fight: on an attack,
+        // not fighting, organisation below the spent share: back to its stretch's rear to recover
+        // (the ledger keeps it there until organisation is back). Its stretch's rear unread: it
+        // stays, and the hold is named.
+        if d.fast && !d.in_combat && d.org < super::mobile::MobileParams::default().spent_org && matches!(task, Some(Task::Attack(_))) {
+            let here = m.div_segment.get(&i).copied().or(seg_i);
+            match here.and_then(|s| m.segments[s].rear) {
+                Some(rear) if d.province != Some(rear) => {
+                    out.intents.insert(d.id.clone(), Intent::Withdraw { to: rear });
+                    continue;
+                }
+                Some(_) => {}
+                None => out.held.push((d.id.clone(), "spent mobile division: its stretch's rear is unread, it stays".into())),
+            }
+        }
         // 4. the allocation's task
         let it = match (task, seg_i) {
             (Some(Task::Reserve(_)), Some(s)) => {
@@ -865,7 +881,11 @@ pub fn control_with(
                         || a.orders.iter().any(|o| o.states.contains(&seg.own_state))
                 });
                 let fits = |h: &str| room.get(h).copied().unwrap_or(0) > 0;
-                match holder(w, m, k) {
+                // AN ATTACKER IS NEVER MADE A HOLDER: a Hold division joins the stretch's holder
+                // army; an Attack division stays in its own (attacking) army and follows its orders
+                // there (a group front's holder army took the attackers and stood them in its line)
+                let attacker = matches!(task, Some(Task::Attack(_)));
+                match if attacker { Some(army.to_string()) } else { holder(w, m, k) } {
                     Some(h) if h != army && !d.in_combat && !present && !fits(&h) => {
                         // the holder is full: the division serves the segment under its own army
                         // (moved there when it stands elsewhere)
@@ -904,11 +924,24 @@ pub fn control_with(
                         }
                     }
                     _ => {
-                        // exploit: a fast division on an attack whose enemy across is gone
-                        let broke = matches!(task, Some(Task::Attack(_))) && d.fast && seg.enemy == Some(0.0);
+                        // exploit: a fast division on an attack drives into the gap: an enemy
+                        // province across where the map shows no enemy division (the whole stretch
+                        // empty, or a hole a won battle left). The per-province read unread: the gap
+                        // is UNKNOWN and nothing drives (it counts against the move)
+                        let attack = matches!(task, Some(Task::Attack(_))) && d.fast;
                         let idle = d.heading.is_none() && !d.in_combat;
-                        match (broke && idle, seg.enemy_provinces.first()) {
-                            (true, Some(next)) => Intent::Exploit { to: *next },
+                        let gap = if seg.enemy == Some(0.0) {
+                            seg.enemy_provinces.first().copied()
+                        } else {
+                            w.enemy_at.as_ref().and_then(|at| {
+                                seg.enemy_provinces.iter().copied().find(|p| {
+                                    w.state_of_prov(*p).is_some_and(|st| w.enemy_at_states.contains(&st))
+                                        && at.get(p).is_none_or(|n| *n <= 0.0)
+                                })
+                            })
+                        };
+                        match (attack && idle, gap) {
+                            (true, Some(next)) => Intent::Exploit { to: next },
                             _ => {
                                 if d.plan_order == Some(0) {
                                     match order_for(w, army, d.state) {
@@ -1305,6 +1338,60 @@ mod tests {
     fn go(r: &Run, ops: &OpIntents, ledger: &mut Ledger, hour: GameHour) -> Control {
         let mut hops = Hops::new(&r.w);
         control(&r.w, &r.m, &r.a, ops, &ControlParams::default(), ledger, &mut hops, hour)
+    }
+
+    /// A strong line against a weak enemy: every stretch attacked, every 9th division fast.
+    fn attacking() -> Run {
+        let mut w = synth::line(6, 120, 3.0);
+        for d in w.divs.iter_mut() {
+            d.org = 1.0;
+            d.in_combat = false;
+            d.heading = None;
+        }
+        setup(w)
+    }
+
+    fn fast_attacker(r: &Run) -> usize {
+        (0..r.w.divs.len())
+            .find(|i| r.w.divs[*i].fast && matches!(r.a.task.get(&r.w.divs[*i].id), Some(Task::Attack(_))))
+            .expect("a fast attacker")
+    }
+
+    #[test]
+    fn a_spent_mobile_division_out_of_the_fight_is_withdrawn_to_recover() {
+        let mut r = attacking();
+        let i = fast_attacker(&r);
+        r.w.divs[i].org = 0.2;
+        let id = r.w.divs[i].id.clone();
+        let c = go(&r, &OpIntents::new(), &mut Ledger::default(), 10);
+        assert!(matches!(c.intents[&id], Intent::Withdraw { .. }), "{:?}", c.intents[&id]);
+    }
+
+    #[test]
+    fn a_fast_attacker_drives_into_an_enemy_province_the_map_shows_empty() {
+        let mut r = attacking();
+        let i = fast_attacker(&r);
+        let id = r.w.divs[i].id.clone();
+        // unread per-province enemy: the gap is unknown, no drive (enemy 3 a stretch)
+        let c = go(&r, &OpIntents::new(), &mut Ledger::default(), 10);
+        assert!(!matches!(c.intents[&id], Intent::Exploit { .. }), "{:?}", c.intents[&id]);
+        // read, and the stretch's enemy provinces show no division: it drives on
+        let states: Vec<u32> = r.w.states.keys().copied().collect();
+        r.w.enemy_at = Some(HashMap::new());
+        r.w.enemy_at_states = states.into_iter().collect();
+        let c = go(&r, &OpIntents::new(), &mut Ledger::default(), 10);
+        assert!(matches!(c.intents[&id], Intent::Exploit { .. }), "{:?}", c.intents[&id]);
+    }
+
+    #[test]
+    fn an_attacker_is_never_transferred_into_the_holder_army() {
+        let r = attacking();
+        let c = go(&r, &OpIntents::new(), &mut Ledger::default(), 10);
+        for (id, t) in &r.a.task {
+            if matches!(t, Task::Attack(_)) {
+                assert!(!matches!(c.intents.get(id), Some(Intent::Transfer { .. }) | Some(Intent::Rail { .. })), "{id}: {:?}", c.intents.get(id));
+            }
+        }
     }
 
     #[test]

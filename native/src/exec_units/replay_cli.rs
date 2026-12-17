@@ -85,6 +85,12 @@ pub fn main(args: &[String]) -> i32 {
             r["day"].as_str().unwrap_or(""), r["at_war"], r["orders"], r["attack_armies"], r["attack_divisions_lane"], r["attack_divisions_world"],
             r["untasked_world"], r["empty_borders"], r["refused"], r["holds"]);
     }
+    // the division roles the lane saw (its daily `mobile` rows): the first and the most mobile
+    let mobile: Vec<&Value> = rp.records.iter().filter(|r| r["kind"] == "mobile").collect();
+    if let (Some(first), Some(most)) = (mobile.first(), mobile.iter().max_by_key(|r| r["mobile"].as_u64().unwrap_or(0))) {
+        println!("ROLES rows {} first mobile {} roles {} | most mobile {} roles {} ready {} spent {} unclassified {}",
+            mobile.len(), first["mobile"], first["roles"], most["mobile"], most["roles"], most["ready"], most["spent"], most["template_unclassified"]);
+    }
     let v = chain_checks::check_all(&rp, &days);
     println!("CHECKS {:?}", chain_checks::tally(&v));
     for x in &v {

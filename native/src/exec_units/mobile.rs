@@ -15,7 +15,7 @@
 //! out and refit, each with its numbers) and `force_demand` (per family the mobile divisions the
 //! owned operations want and the ones held, by when) for the production side.
 use super::core_draft::{GameHour, Picture, DAY};
-use super::world::{TemplateBook, TemplateFacts, World};
+use super::world::{Role, TemplateBook, TemplateFacts, World};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -42,6 +42,9 @@ pub struct MobileParams {
     pub reread_days: i64,
     /// templates read through the sim in one hour at most
     pub reads_per_hour: usize,
+    /// a template that is not mobile and attacks with less than this share of the line's attack per
+    /// width is security (holds ground, never attacks)
+    pub security_ratio: f64,
 }
 
 impl Default for MobileParams {
@@ -57,6 +60,7 @@ impl Default for MobileParams {
             stat_classes: true,
             reread_days: 7,
             reads_per_hour: 2,
+            security_ratio: 0.6,
         }
     }
 }
@@ -79,6 +83,7 @@ impl MobileParams {
             reads_per_hour: m["reads_per_hour"]
                 .as_u64()
                 .map_or(d.reads_per_hour, |v| v as usize),
+            security_ratio: f("security_ratio", d.security_ratio),
         }
     }
 }
@@ -156,6 +161,11 @@ impl Stats {
 
 /// Whether a template is mobile against the line template, and why.
 pub fn classify(t: &Stats, line: &Stats, p: &MobileParams) -> (bool, String) {
+    // the held-equipment statistics give no speed to a template marching on foot (its speed is the
+    // sub-unit's own): a template on engines against a line on foot is mobile
+    if line.speed <= 0.0 && t.speed > 0.0 {
+        return (true, format!("speed {:.1} on engines, the line on foot", t.speed));
+    }
     if line.speed > 0.0 && t.speed >= p.speed_ratio * line.speed {
         return (
             true,
@@ -194,7 +204,34 @@ pub fn classify(t: &Stats, line: &Stats, p: &MobileParams) -> (bool, String) {
     )
 }
 
-/// Take this hour's sim answers into the book and class every template read against the line.
+/// The held-equipment statistics per template of this hour (the divisions section's
+/// `template_stats`, else a hoi4_supply read's), when the picture carries them.
+fn held_stats(pic: &Picture) -> Option<&serde_json::Map<String, Value>> {
+    pic.body("divisions")
+        .and_then(|b| b["template_stats"].as_object())
+        .or_else(|| pic.extra_of("hoi4_supply").find_map(|b| b["template_stats"].as_object()))
+}
+
+/// The role of a template from its statistics against the line's, with the reason.
+pub fn role_of(s: &Stats, line: &Stats, p: &MobileParams) -> (Role, String) {
+    let (fast, why) = classify(s, line, p);
+    if fast {
+        let armour = s.hardness >= p.hardness_min;
+        return (if armour { Role::Armour } else { Role::Motorised }, why);
+    }
+    let per_w = |x: &Stats| (x.soft_attack + x.hard_attack) / x.width.max(1.0);
+    if per_w(line) > 0.0 && per_w(s) < p.security_ratio * per_w(line) {
+        return (
+            Role::Security,
+            format!("attack/width {:.2} < {} x line {:.2}, not mobile", per_w(s), p.security_ratio, per_w(line)),
+        );
+    }
+    (Role::Line, why)
+}
+
+/// Take this hour's sim answers and held-equipment statistics into the book and class every
+/// template against the line (the most fielded template) of the same source: the held statistics
+/// (every hour, every fielded template) first, the sim's for a template they lack.
 pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
     let mut changed = false;
     for (k, v) in pic.extra.iter().filter(|(k, _)| k.starts_with("hoi4_sim ")) {
@@ -213,57 +250,100 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
         book.real.insert(name, (pic.hour, stats));
         changed = true;
     }
-    if !changed {
-        return;
+    if let Some(m) = held_stats(pic) {
+        for (name, v) in m {
+            if book.held.get(name) != Some(v) {
+                book.held.insert(name.clone(), v.clone());
+                changed = true;
+            }
+        }
     }
     let p = MobileParams::from_plan(plan);
+    if !changed {
+        plan_facts(book, plan);
+        return;
+    }
     let counts = fielded(pic);
-    let stats: BTreeMap<&String, Stats> = book
+    let plan_rows = TemplateBook::from_plan(plan);
+    let line_of = |stats: &BTreeMap<String, Stats>| {
+        stats
+            .iter()
+            .max_by(|a, b| {
+                let n = |x: &String| counts.get(x).copied().unwrap_or(0);
+                n(a.0).cmp(&n(b.0)).then(b.0.cmp(a.0))
+            })
+            .map(|(_, s)| *s)
+    };
+    // a template none of whose battalions had a variant read has no role fact: Unknown, named
+    let held: BTreeMap<String, Stats> = book
+        .held
+        .iter()
+        .filter(|(_, v)| v["variants_read"].as_bool() != Some(false) && !v["speed"].is_null())
+        .filter_map(|(n, v)| Some((n.clone(), Stats::of(v)?)))
+        .collect();
+    let sim: BTreeMap<String, Stats> = book
         .real
         .iter()
-        .filter_map(|(n, (_, v))| Some((n, Stats::of(v)?)))
+        .filter(|(n, _)| !held.contains_key(*n))
+        .filter_map(|(n, (_, v))| Some((n.clone(), Stats::of(v)?)))
         .collect();
-    let Some(line) = stats
-        .iter()
-        .max_by(|a, b| {
-            let n = |x: &String| counts.get(x).copied().unwrap_or(0);
-            n(a.0).cmp(&n(b.0)).then(b.0.cmp(a.0))
-        })
-        .map(|(_, s)| *s)
-    else {
-        return;
+    let sim_line = {
+        let all: BTreeMap<String, Stats> = book.real.iter().filter_map(|(n, (_, v))| Some((n.clone(), Stats::of(v)?))).collect();
+        line_of(&all)
     };
-    let plan_rows = TemplateBook::from_plan(plan);
-    for (name, s) in &stats {
-        // a plan row about the template wins (the strategist's own model)
-        if plan_rows.by_name.contains_key(*name) {
-            continue;
-        }
-        let (fast, _) = classify(s, &line, &p);
-        let rel = |a: f64, b: f64| {
-            if p.stat_classes && b > 0.0 {
-                a / b
-            } else {
-                1.0
+    for (stats, line) in [(&held, line_of(&held)), (&sim, sim_line)] {
+        let Some(line) = line else { continue };
+        for (name, s) in stats {
+            let (role, _) = role_of(s, &line, &p);
+            book.stat_role.insert(name.clone(), role);
+            // a plan row about the template wins (the strategist's own model): plan_facts
+            if plan_rows.by_name.contains_key(name) {
+                continue;
             }
-        };
-        book.by_name.insert(
-            (*name).clone(),
-            TemplateFacts {
-                fast,
-                attack: rel(
-                    s.soft_attack + s.hard_attack,
-                    line.soft_attack + line.hard_attack,
-                ),
-                defence: rel(s.defense, line.defense),
-                breakthrough: rel(s.breakthrough, line.breakthrough),
-                width: s.width,
-                paratroopers: false,
-                marines: false,
-                speed: (s.speed > 0.0).then_some(s.speed),
-                hardness: Some(s.hardness),
-            },
-        );
+            let rel = |a: f64, b: f64| {
+                if p.stat_classes && b > 0.0 {
+                    a / b
+                } else {
+                    1.0
+                }
+            };
+            book.by_name.insert(
+                name.clone(),
+                TemplateFacts {
+                    fast: role.fast(),
+                    attack: rel(s.soft_attack + s.hard_attack, line.soft_attack + line.hard_attack),
+                    defence: rel(s.defense, line.defense),
+                    breakthrough: rel(s.breakthrough, line.breakthrough),
+                    width: s.width,
+                    paratroopers: false,
+                    marines: false,
+                    speed: (s.speed > 0.0).then_some(s.speed),
+                    hardness: Some(s.hardness),
+                    role: Some(role),
+                },
+            );
+        }
+    }
+    plan_facts(book, plan);
+}
+
+/// The plan's template rows (`units.templates`, the planner's model) into the book: their `fast`
+/// wins; the role within it comes from the template's statistics when read (armour when hard,
+/// security when it attacks far below the line), else motorised or line. A plan row used to keep
+/// the statistics out and was itself never put in the book: every division counted as not fast
+/// (a recorded Polish war: 40 mobile rows, mobile 0, templates {}).
+fn plan_facts(book: &mut TemplateBook, plan: &Value) {
+    for (name, mut f) in TemplateBook::from_plan(plan).by_name {
+        let stat = book.stat_role.get(&name).copied();
+        f.role = Some(match (f.fast, stat) {
+            (true, Some(Role::Armour)) => Role::Armour,
+            (true, _) => Role::Motorised,
+            (false, Some(Role::Security)) => Role::Security,
+            (false, _) => Role::Line,
+        });
+        if book.by_name.get(&name) != Some(&f) {
+            book.by_name.insert(name, f);
+        }
     }
 }
 
@@ -313,6 +393,13 @@ pub fn spent_mobile(w: &World, divs: &[usize], p: &MobileParams) -> Vec<usize> {
 
 /// A template's family for the production side, by its statistics.
 pub fn family(f: &TemplateFacts, p: &MobileParams) -> &'static str {
+    if let Some(r) = f.role.filter(|r| *r != Role::Unknown) {
+        return match r {
+            Role::Armour => "armour",
+            Role::Motorised => "motorised",
+            _ => "line",
+        };
+    }
     if f.hardness.is_some_and(|h| h >= p.hardness_min) {
         "armour"
     } else if f.fast {
@@ -393,12 +480,16 @@ pub fn rows(
     let ready = mobile_with(w, book, &all, &p);
     let spent = spent_mobile(w, &all, &p);
     let fast = w.divs.iter().filter(|d| d.fast).count();
+    let mut roles: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for d in &w.divs {
+        *roles.entry(d.role.name()).or_default() += 1;
+    }
     let classes: BTreeMap<&String, Value> = book
-        .real
+        .by_name
         .keys()
         .filter_map(|n| {
             let f = book.by_name.get(n)?;
-            Some((n, json!({"mobile": f.fast, "family": family(f, &p), "speed": f.speed, "hardness": f.hardness,
+            Some((n, json!({"mobile": f.fast, "role": f.role.map(|r| r.name()), "family": family(f, &p), "speed": f.speed, "hardness": f.hardness,
                 "width": f.width, "attack": (f.attack * 100.0).round() / 100.0, "breakthrough": (f.breakthrough * 100.0).round() / 100.0})))
         })
         .collect();
@@ -407,6 +498,7 @@ pub fn rows(
     };
     let mut out = vec![
         json!({"kind": "mobile", "hour": w.hour, "mobile": fast, "ready": ready.len(), "spent": spent.len(),
+        "roles": roles, "template_unclassified": w.unread.get("template_unclassified"),
         "ready_divisions": id(&ready), "spent_divisions": id(&spent), "templates": classes,
         "chosen": if spent.is_empty() { "lead with the ready mobile divisions" } else { "pull the spent mobile divisions out to recover" },
         "rule": format!("mobile by statistics against the line template (speed x{}, hardness {}, breakthrough/width x{}); spent below {} organisation",
@@ -455,6 +547,149 @@ mod tests {
             !classify(&st(4.0, 0.1, 9.0, 18.0), &line, &p).0,
             "another infantry"
         );
+    }
+
+    /// The live shape of the fault: the divisions section's rows (from hoi4_supply) carry the
+    /// template name and no equipment, and no sim answer arrived (a recorded Polish bed, 1824
+    /// DR:5326: mobile 0, templates {}). `stats`: the section's `template_stats`, or none (before).
+    /// The templates are the recorded German ones (the bed's hoi4_division_templates answer); the
+    /// statistics are written as the held-equipment read gives them (a 1939 equipment set).
+    fn polish_hour(stats: bool) -> Picture {
+        use crate::exec_units::core_draft::Section;
+        use std::sync::Arc;
+        let mut pic = crate::exec_units::synth::line_picture(6, 120, 3.0);
+        let key = pic.extra.keys().find(|k| k.starts_with("hoi4_supply")).cloned().unwrap();
+        let body = pic.extra.remove(&key).unwrap();
+        // of 120: every 9th armour, every 13th motorised, every 17th security, the rest line
+        let template = |i: usize| match i {
+            i if i % 9 == 0 => "Panzer-Division",
+            i if i % 13 == 0 => "Infanterie-Division (mot.)",
+            i if i % 17 == 0 => "Sicherungs-Division",
+            i if i % 2 == 0 => "Gebirgs-Division",
+            _ => "Infanterie-Division",
+        };
+        let rows: Vec<Value> = body["divisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut r = r.clone();
+                r.as_object_mut().unwrap().remove("equipment");
+                r["template"] = json!(template(i));
+                r
+            })
+            .collect();
+        let st = |w: f64, speed: f64, hard: f64, bt: f64, soft: f64, ha: f64| {
+            json!({"width": w, "battalions": 9, "speed": speed, "hardness": hard, "breakthrough": bt,
+                   "soft_attack": soft, "hard_attack": ha, "defense": 180.0, "armor": 0.0, "variants_read": true})
+        };
+        let mut section = json!({"divisions": rows});
+        if stats {
+            section["template_stats"] = json!({
+                "Infanterie-Division": st(18.0, 0.0, 0.0, 8.0, 30.0, 4.0),
+                "Gebirgs-Division": st(18.0, 0.0, 0.0, 7.0, 27.0, 3.0),
+                "Infanterie-Division (mot.)": st(18.0, 12.0, 0.1, 8.0, 30.0, 4.0),
+                "Panzer-Division": st(20.0, 10.0, 0.7, 70.0, 45.0, 20.0),
+                "Sicherungs-Division": st(10.0, 0.0, 0.0, 2.0, 6.0, 1.0),
+            });
+        }
+        pic.sections.insert("divisions".into(), Section { counter: 1, body: Arc::new(section), error: None });
+        pic
+    }
+
+    #[test]
+    fn a_recorded_polish_hour_knows_its_armour_and_masses_it_on_the_armour_axis() {
+        use crate::exec_units::alloc::{allocate, AllocParams, Task};
+        use crate::exec_units::front::{FrontModel, FrontParams};
+        use crate::exec_units::odds::GroundRules;
+        let plan = json!({});
+        // before: rows without equipment, no sim answer: nothing is fast, and it is named
+        let mut book = TemplateBook::default();
+        let pic = polish_hour(false);
+        absorb(&mut book, &pic, &plan);
+        let w = World::from_picture(&pic, &book, &plan);
+        assert_eq!(w.divs.iter().filter(|d| d.fast).count(), 0);
+        assert!(w.unread.contains_key("template_unclassified"), "a missing fact is named: {:?}", w.unread);
+        // after: the section's template statistics class every template
+        let mut book = TemplateBook::default();
+        let pic = polish_hour(true);
+        absorb(&mut book, &pic, &plan);
+        let w = World::from_picture(&pic, &book, &plan);
+        let n = |r: Role| w.divs.iter().filter(|d| d.role == r).count();
+        assert_eq!(n(Role::Armour), 14, "every 9th of 120");
+        assert_eq!(n(Role::Motorised), 8);
+        assert_eq!(n(Role::Security), 7);
+        assert_eq!(n(Role::Unknown), 0);
+        assert!(!w.unread.contains_key("template_unclassified"));
+        assert_eq!(w.divs.iter().filter(|d| d.fast).count(), 22);
+        let rows = rows(&w, &mut book, &plan, 1, None);
+        assert_eq!(rows[0]["mobile"], json!(22), "{}", rows[0]);
+        assert_eq!(rows[0]["templates"]["Panzer-Division"]["role"], json!("armour"));
+        // the chain on: an armour axis is chosen and the armour attacks on it
+        let (fp, gr) = (FrontParams::default(), GroundRules::vanilla());
+        let m = FrontModel::build(&w, &book, &fp, &gr);
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 10);
+        let axis = a.armour_axis.clone().expect("an armour axis");
+        let on_axis = a
+            .task
+            .iter()
+            .filter(|(d, t)| w.divs[w.div_index[*d]].role == Role::Armour && **t == Task::Attack(axis.clone()))
+            .count();
+        assert!(on_axis > 0, "armour attacks on the axis {axis}: {:?}", a.task);
+    }
+
+    #[test]
+    fn the_plans_template_rows_reach_the_book_and_the_statistics_refine_the_role() {
+        // the recorded war (units_rec 1-23 Sept 1939): the plan carried units.templates for every
+        // template and the sim answered; the plan rows kept the statistics out and were never put in
+        // the book: 40 mobile rows with mobile 0, templates {}
+        let plan = json!({"units": {"templates": {
+            "Panzer-Division": {"fast": true, "width": 14.0}, "Infanterie-Division (mot.)": {"fast": true},
+            "Infanterie-Division": {"fast": false}, "Gebirgs-Division": {"fast": false}, "Sicherungs-Division": {"fast": false}}}});
+        let mut book = TemplateBook::default();
+        let pic = polish_hour(false);
+        absorb(&mut book, &pic, &plan);
+        let w = World::from_picture(&pic, &book, &plan);
+        assert_eq!(w.divs.iter().filter(|d| d.fast).count(), 22, "plan rows alone: 14 + 8 fast");
+        assert_eq!(w.divs.iter().filter(|d| d.role == Role::Motorised).count(), 22, "no statistics: motorised, not armour");
+        let pic = polish_hour(true);
+        absorb(&mut book, &pic, &plan);
+        let w = World::from_picture(&pic, &book, &plan);
+        let n = |r: Role| w.divs.iter().filter(|d| d.role == r).count();
+        assert_eq!((n(Role::Armour), n(Role::Motorised), n(Role::Security)), (14, 8, 7));
+    }
+
+    #[test]
+    fn a_template_no_rule_has_seen_is_classed_by_its_statistics() {
+        // a mod's template names, a mod's line on engines (no foot line): only the numbers count
+        let p = MobileParams::default();
+        let s = |speed: f64, hard: f64, bt: f64, soft: f64| Stats { width: 20.0, speed, hardness: hard, breakthrough: bt, soft_attack: soft, hard_attack: 2.0, defense: 100.0 };
+        let line = s(0.0, 0.0, 8.0, 30.0);
+        assert_eq!(role_of(&s(14.0, 0.85, 90.0, 50.0), &line, &p).0, Role::Armour);
+        assert_eq!(role_of(&s(11.0, 0.2, 9.0, 30.0), &line, &p).0, Role::Motorised);
+        assert_eq!(role_of(&s(0.0, 0.0, 2.0, 5.0), &line, &p).0, Role::Security);
+        assert_eq!(role_of(&s(0.0, 0.0, 9.0, 28.0), &line, &p).0, Role::Line);
+        // through the book: a template named nothing like a rule
+        let mut book = TemplateBook::default();
+        let mut pic = polish_hour(true);
+        let mut body = (*pic.sections["divisions"].body).clone();
+        body["template_stats"]["Xq-77 Stoßverband"] = json!({"width": 22.0, "speed": 9.0, "hardness": 0.8, "breakthrough": 80.0, "soft_attack": 40.0, "hard_attack": 25.0, "defense": 60.0});
+        body["divisions"][1]["template"] = json!("Xq-77 Stoßverband");
+        pic.sections.get_mut("divisions").unwrap().body = std::sync::Arc::new(body);
+        absorb(&mut book, &pic, &json!({}));
+        let w = World::from_picture(&pic, &book, &json!({}));
+        assert_eq!(w.role(1), Role::Armour);
+        assert!(w.divs[1].fast);
+        // a template whose held equipment gave no variant: no fact, Unknown and named, never line
+        let mut book = TemplateBook::default();
+        let mut body = (*pic.sections["divisions"].body).clone();
+        body["template_stats"]["Xq-77 Stoßverband"] = json!({"width": 22.0, "speed": null, "hardness": null, "variants_read": false});
+        pic.sections.get_mut("divisions").unwrap().body = std::sync::Arc::new(body);
+        absorb(&mut book, &pic, &json!({}));
+        let w = World::from_picture(&pic, &book, &json!({}));
+        assert_eq!(w.role(1), Role::Unknown);
+        assert!(w.unread["template_unclassified"].contains("Xq-77"), "{:?}", w.unread);
     }
 
     fn world(rows: &[(&str, bool, f64)]) -> World {

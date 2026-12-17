@@ -79,6 +79,9 @@ pub fn body_from(
         player.as_deref(),
         &mut h,
     );
+    let mut out = out;
+    // per template the statistics its held equipment gives (hoi4_supply): what division roles are classed by
+    out["template_stats"] = supply.get("template_stats").cloned().unwrap_or(Value::Null);
     Ok(out)
 }
 
