@@ -80,7 +80,10 @@ pub(super) fn sea_regions(
             "the in-process module is not connected (naval dominance needs it)",
         )
     })?;
-    let parts: Vec<Vec<u64>> = regions.chunks(CHUNK).map(|p| p.iter().map(|r| r.0).collect()).collect();
+    let parts: Vec<Vec<u64>> = regions
+        .chunks(CHUNK)
+        .map(|p| p.iter().map(|r| r.0).collect())
+        .collect();
     // in a picture every chunk after the first is asked at once on its own one-off connection: the module runs each
     // on the game's main thread, so asked one after another a picture waited for the main thread once per chunk
     // (five times for the 304 regions of 1.20: 46-52 ms of the fleets section's 76-85 ms, the picture's critical path)
@@ -91,7 +94,9 @@ pub(super) fn sea_regions(
             None => Ok(None),
         })
     };
-    let answers = gather(&parts, on_image, &extra, &mut |objs| read_chunk(&mut ch, objs))?;
+    let answers = gather(&parts, on_image, &extra, &mut |objs| {
+        read_chunk(&mut ch, objs)
+    })?;
     let mut out = Vec::new();
     for ((_, id, name), m) in regions.iter().zip(&answers) {
         if let Some(v) = row(*id, name.as_deref(), m, threshold) {
@@ -115,13 +120,19 @@ fn gather(
     let mut done: Vec<Option<Vec<Value>>> = vec![None; parts.len()];
     if concurrent && parts.len() > 1 {
         let later = std::thread::scope(|s| {
-            let handles: Vec<_> = parts[1..].iter().map(|p| s.spawn(move || extra(p))).collect();
+            let handles: Vec<_> = parts[1..]
+                .iter()
+                .map(|p| s.spawn(move || extra(p)))
+                .collect();
             let first = own(&parts[0]);
             let later: Vec<Result<Option<Vec<Value>>>> = handles
                 .into_iter()
                 .map(|h| {
                     h.join().unwrap_or_else(|_| {
-                        Err(Error::new("internal_error", "a dominance chunk's thread panicked"))
+                        Err(Error::new(
+                            "internal_error",
+                            "a dominance chunk's thread panicked",
+                        ))
                     })
                 })
                 .collect();
@@ -183,7 +194,12 @@ mod tests {
     }
     impl FakeModule {
         fn new(want: usize) -> Self {
-            FakeModule { in_flight: Default::default(), cv: Default::default(), peak: Default::default(), want }
+            FakeModule {
+                in_flight: Default::default(),
+                cv: Default::default(),
+                peak: Default::default(),
+                want,
+            }
         }
         fn answer(&self, objs: &[u64]) -> Vec<Value> {
             let mut n = self.in_flight.lock().unwrap();
@@ -191,14 +207,21 @@ mod tests {
             self.peak.fetch_max(*n, std::sync::atomic::Ordering::SeqCst);
             self.cv.notify_all();
             let bound = std::time::Duration::from_millis(500);
-            let (mut n, _) = self.cv.wait_timeout_while(n, bound, |n| *n < self.want).unwrap();
+            let (mut n, _) = self
+                .cv
+                .wait_timeout_while(n, bound, |n| *n < self.want)
+                .unwrap();
             *n -= 1;
             objs.iter().map(|o| json!({"obj": format!("0x{o:x}"), "naval": true, "own": *o as i64, "enemy": 0})).collect()
         }
     }
 
     fn parts(regions: u64) -> Vec<Vec<u64>> {
-        (1..=regions).collect::<Vec<_>>().chunks(CHUNK).map(<[u64]>::to_vec).collect()
+        (1..=regions)
+            .collect::<Vec<_>>()
+            .chunks(CHUNK)
+            .map(<[u64]>::to_vec)
+            .collect()
     }
 
     #[test]
@@ -207,13 +230,29 @@ mod tests {
         let p = parts(304);
         let seq = {
             let m = FakeModule::new(1);
-            gather(&p, false, &|_| panic!("no second connection outside a picture"), &mut |o| Ok(m.answer(o))).unwrap()
+            gather(
+                &p,
+                false,
+                &|_| panic!("no second connection outside a picture"),
+                &mut |o| Ok(m.answer(o)),
+            )
+            .unwrap()
         };
         let m = FakeModule::new(p.len());
-        let got = gather(&p, true, &|o| Ok(Some(m.answer(o))), &mut |o| Ok(m.answer(o))).unwrap();
-        assert_eq!(got, seq, "the concurrent read answers exactly as the sequential one, in region order");
+        let got = gather(&p, true, &|o| Ok(Some(m.answer(o))), &mut |o| {
+            Ok(m.answer(o))
+        })
+        .unwrap();
+        assert_eq!(
+            got, seq,
+            "the concurrent read answers exactly as the sequential one, in region order"
+        );
         assert_eq!(got.len(), 304);
-        assert_eq!(m.peak.load(std::sync::atomic::Ordering::SeqCst), p.len(), "every chunk waited for one drain");
+        assert_eq!(
+            m.peak.load(std::sync::atomic::Ordering::SeqCst),
+            p.len(),
+            "every chunk waited for one drain"
+        );
     }
 
     #[test]
