@@ -109,6 +109,8 @@ pub fn unassigned_sided(w: &World, p: &LayoutParams, unsettled: usize, created_t
             continue;
         }
         let complete = standing + unsettled + creates >= wanted;
+        // an army posted and not yet read, or created in this pass, has room for them
+        let any_room = unsettled + creates > 0 || w.armies.iter().any(|a| !a.divs.is_empty() && cap(a) > a.divs.len() + joined.get(&a.name).copied().unwrap_or(0));
         if complete || created_today + creates >= p.creates_per_day {
             let best = w
                 .armies
@@ -126,7 +128,11 @@ pub fn unassigned_sided(w: &World, p: &LayoutParams, unsettled: usize, created_t
                 }
                 *joined.entry(army.name.clone()).or_default() += n;
                 out.push(Fold::Join(state, army.name.clone()));
-            } else if side != Side::Interior && created_today + creates < p.creates_per_day {
+            } else if (side != Side::Interior || !any_room) && created_today + creates < p.creates_per_day {
+                // A FULL LAYOUT IS NOT A COMPLETE ONE (a campaign record: 10 divisions of no army
+                // in one state, the army there full, no army created because the count of armies
+                // reached divisions / army size): with no army of any side left with room, the
+                // divisions get a new army within the day's creations, interior ones too
                 creates += 1;
                 out.push(Fold::Create(state));
             } else if side != Side::Interior {
@@ -197,6 +203,22 @@ mod tests {
         let mut w = world(&[3], 1, 10);
         w.armies[0].states.insert(1, 1);
         assert_eq!(unassigned(&w, &p, 0, 0), vec![Fold::Assign(1)]);
+    }
+
+    #[test]
+    fn divisions_no_full_army_can_take_get_a_new_army_though_the_count_is_reached() {
+        // three armies at their generals' limit of 20 (the count the divisions need at the planned
+        // size is reached) and 10 divisions of no army in an interior state: a new army forms
+        // there, within the day's bound
+        let p = LayoutParams::default();
+        let mut w = world(&[10], 3, 20);
+        for a in &mut w.armies {
+            a.limit = 20;
+        }
+        assert_eq!(armies_wanted(&w, &p), 3);
+        let f = unassigned(&w, &p, 0, 0);
+        assert_eq!(f, vec![Fold::Create(1)], "{f:?}");
+        assert_eq!(creates(&unassigned(&w, &p, 0, p.creates_per_day)), 0, "the day's bound holds");
     }
 
     #[test]

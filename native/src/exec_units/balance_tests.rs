@@ -102,6 +102,23 @@ fn run(m: &Value, conserve: bool, enemy_scale: f64, prev: Option<&Allocation>) -
     (w, model, a)
 }
 
+/// Divisions per task kind: (attack, hold, reserve, front, op, none). `free` is the pool the
+/// allocation may assign, not the divisions without a task.
+fn task_counts(w: &World, a: &Allocation) -> (usize, usize, usize, usize, usize, usize) {
+    let mut c = (0, 0, 0, 0, 0, 0);
+    for d in &w.divs {
+        match a.task.get(&d.id) {
+            Some(Task::Attack(_)) => c.0 += 1,
+            Some(Task::Hold(_)) => c.1 += 1,
+            Some(Task::Reserve(_)) => c.2 += 1,
+            Some(Task::Front(..)) => c.3 += 1,
+            Some(Task::Op(..)) => c.4 += 1,
+            None => c.5 += 1,
+        }
+    }
+    c
+}
+
 /// (charged enemy over the focus, seen there, hold need of every border at war or due, attack
 /// quota, attackers incl. front divisions above their hold, shape, armour axis)
 fn figures(model: &FrontModel, a: &Allocation) -> (f64, f64, usize, usize, u64, String) {
@@ -218,4 +235,64 @@ fn nothing_in_the_balance_is_country_specific() {
     let (_, _, b) = run(&r, true, 1.0, None);
     let q = |a: &Allocation| a.quota.iter().map(|(k, q)| (k.replace("POL", "XPL").replace("FRA", "XFR").replace("GER", "XGR"), *q)).collect::<BTreeMap<_, _>>();
     assert_eq!(q(&a), q(&b));
+}
+
+#[test]
+fn explain_the_western_hours() {
+    let f = fixture();
+    for (name, m) in f["moments"].as_object().unwrap().iter().filter(|(k, _)| k.starts_with("camp:1940")) {
+        FOE.with(|c| c.set(Some(1.0)));
+        let (w, model, a) = run(m, true, 1.0, None);
+        eprintln!("[explain] {name} divs {} tasks (attack, hold, reserve, front, op, none) {:?} free {} shares {:?} reserve {:?}", w.divs.len(), task_counts(&w, &a), a.free, a.pool_shares, a.reserve);
+        for d in a.decisions.iter().filter(|d| d["kind"] == "operation_shape") {
+            eprintln!("[explain] {name} shape {d}");
+        }
+        for s in &a.stretches {
+            eprintln!("[explain] {name} stretch {s}");
+        }
+        for s in model.segments.iter().filter(|s| s.relation == Relation::War) {
+            eprintln!("[explain] {name} seg {} terrain {:?} river {:?} forts {:?} planning {} plan_stands {} value {} enemy_attack {:?}", s.key, s.terrain, s.river, s.enemy_forts, s.planning, s.plan_stands, s.value, s.enemy_attack);
+        }
+    }
+}
+
+/// THE SUPERIORITY IS USED OR ITS REFUSAL IS PRICED (the recorded western hours: 235 divisions
+/// against 72 to 84 charged, the main enemy held on every stretch with 120 divisions in reserve,
+/// while the test asked a funded attack only somewhere). Every recorded hour, renamed too: every
+/// enemy at war has its shape row; one we outnumber either is attacked or its row prices the
+/// attack with the whole pool and gives its pool share; the divisions without a task at war are
+/// at most what the reserve withholds plus what no front's attack gains by (both computed, in the
+/// reserve row).
+#[test]
+fn every_outnumbered_enemy_at_war_is_attacked_or_the_refusal_is_priced() {
+    let f = fixture();
+    let mut fails: Vec<String> = Vec::new();
+    FOE.with(|c| c.set(Some(1.0)));
+    for (name, m) in f["moments"].as_object().unwrap() {
+        let text = serde_json::to_string(m).unwrap();
+        let renamed: Value = serde_json::from_str(&text.replace("\"FRA\"", "\"XFR\"").replace(":FRA\"", ":XFR\"").replace("\"DEN\"", "\"XDN\"").replace(":DEN\"", ":XDN\"")).unwrap();
+        for (label, m) in [("", m), (" renamed", &renamed)] {
+            let (w, model, a) = run(m, true, 1.0, None);
+            let at_war: BTreeSet<&str> = model.segments.iter().filter(|s| s.relation == Relation::War).map(|s| s.tag.as_str()).collect();
+            for t in &at_war {
+                let row = a.decisions.iter().find(|d| d["kind"] == "operation_shape" && d["tag"] == *t);
+                chk!(fails, row.is_some(), "{name}{label}: no shape row for {t}, at war");
+                let Some(row) = row else { continue };
+                let charged: f64 = model.segments.iter().filter(|s| s.tag == *t).filter_map(|s| s.enemy).sum();
+                if (w.divs.len() as f64) <= charged || row["shape"] != "hold" {
+                    continue;
+                }
+                chk!(fails, row["value_with_whole_pool"].is_number() && row["pool_share"].is_number() && row["candidates"].as_array().is_some_and(|c| c.iter().any(|c| c["shape"] != "hold")),
+                    "{name}{label}: {t} outnumbered ({} vs {charged:.0}) and held without a priced attack: {row}", w.divs.len());
+            }
+            if !at_war.is_empty() {
+                let idle = w.divs.iter().filter(|d| matches!(a.task.get(&d.id), None | Some(Task::Reserve(_)))).count();
+                let r = a.reserve.clone().unwrap_or_default();
+                let bound = r["withheld"].as_u64().unwrap_or(0) + r["unused"].as_u64().unwrap_or(0);
+                eprintln!("[idle] {name}{label} at war: {idle} of {} without a task (bound {bound}: withheld {} + unused {})", w.divs.len(), r["withheld"], r["unused"]);
+                chk!(fails, idle as u64 <= bound, "{name}{label}: {idle} divisions without a task at war over the computed bound {bound}");
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
 }
