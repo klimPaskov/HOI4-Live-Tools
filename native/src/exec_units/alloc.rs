@@ -122,6 +122,9 @@ pub struct Allocation {
     pub front: BTreeMap<String, FrontTask>,
     /// divisions the allocation spends (no claim, no front task)
     pub free: usize,
+    /// per enemy front at war or of the operation: the divisions of the attack pool it was given
+    /// by the value they add there
+    pub pool_shares: BTreeMap<String, usize>,
     /// per segment key: front-task divisions standing on it, counted toward its hold
     pub covered: BTreeMap<String, usize>,
     /// per segment key the operation attacks: the group front's divisions standing there that
@@ -169,7 +172,7 @@ impl Allocation {
             };
             *by.entry(k.into()).or_default() += 1;
         }
-        json!({"tasks": by, "free": self.free, "front": self.front.len(), "covered": self.covered, "front_attack": self.front_attack, "reserve": self.reserve, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
+        json!({"tasks": by, "free": self.free, "pool_shares": self.pool_shares, "front": self.front.len(), "covered": self.covered, "front_attack": self.front_attack, "reserve": self.reserve, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
                "hold_shortfall": self.hold_shortfall, "moved": self.moved, "attack_ratio": self.attack_ratio,
                "screens": self.screens, "raised": self.raised, "stretches": self.stretches, "shapes": self.decisions,
                "quota": self.quota.iter().filter(|(_, q)| q.0 + q.1 > 0).map(|(k, q)| json!([k, q.0, q.1])).collect::<Vec<_>>()})
@@ -704,7 +707,10 @@ pub fn allocate(
     let mut by_tag: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for &i in &must {
         let s = &m.segments[i];
-        if if focused { focus(s) } else { s.relation == Relation::War } {
+        // EVERY ENEMY AT WAR IS IN THE ONE VALUATION (a campaign record: the operation's focus
+        // listed five countries while a sixth was at war with us; its border was only screened and
+        // its front never valued): the operation's borders and every border at war share the pool
+        if s.relation == Relation::War || (focused && focus(s)) {
             by_tag.entry(s.tag.clone()).or_default().push(i);
         }
     }
@@ -807,15 +813,64 @@ pub fn allocate(
         f.0 = choose_shape(&sts, &own, &pool_f[..attackable.min(pool_f.len())], ap.attack_cap, &mut hops, gr, sp, at_war(segs)).0.value;
     }
     fronts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // ONE POOL BY THE VALUE OF BEATING EACH ENEMY (the recorded western hours: the first front in
+    // the order took what its shape could use and the next took the rest, first come first
+    // served): the pool goes out a step at a time to the front where the next divisions add the
+    // most value per division (sizes up to what is left weighed, as an attack can need a larger
+    // force before it pays); a front whose next divisions add nothing gets none
+    let budget: Vec<usize> = {
+        let chunk = (attackable / 32).max(1);
+        let mut b = vec![0usize; fronts.len()];
+        let mut val = |k: usize, n: usize, hops: &mut Hops| -> f64 {
+            let segs = &by_tag[&fronts[k].1];
+            let sts = stretches_of(segs, &quota);
+            let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+            choose_shape(&sts, &own, &pool_f[..n.min(pool_f.len())], ap.attack_cap, hops, gr, sp, at_war(segs)).0.value
+        };
+        let mut cur: Vec<f64> = (0..fronts.len()).map(|k| val(k, 0, &mut hops)).collect();
+        // per front: (value per division of its best next size, that size), recomputed when it grows
+        let mut gain: Vec<Option<(f64, usize)>> = vec![None; fronts.len()];
+        loop {
+            let left_b = attackable.saturating_sub(b.iter().sum());
+            if left_b == 0 {
+                break;
+            }
+            for k in 0..fronts.len() {
+                if gain[k].is_some_and(|g| g.1 <= left_b) {
+                    continue;
+                }
+                let mut best: Option<(f64, usize)> = None;
+                let mut size = chunk;
+                loop {
+                    let sz = size.min(left_b);
+                    let d = (val(k, b[k] + sz, &mut hops) - cur[k]) / sz as f64;
+                    if best.is_none_or(|x| d > x.0) {
+                        best = Some((d, sz));
+                    }
+                    if sz < size || sz == left_b {
+                        break;
+                    }
+                    size *= 2;
+                }
+                gain[k] = best;
+            }
+            let Some(k) = (0..fronts.len()).filter(|k| gain[*k].is_some_and(|g| g.0 > 1e-9)).max_by(|a, c| gain[*a].unwrap().0.total_cmp(&gain[*c].unwrap().0)) else { break };
+            b[k] += chunk.min(left_b);
+            cur[k] = val(k, b[k], &mut hops);
+            gain[k] = None;
+        }
+        b
+    };
+    out.pool_shares = fronts.iter().zip(&budget).map(|((_, t), n)| (t.clone(), *n)).collect();
     let mut opened: Vec<usize> = Vec::new();
     let mut pool_off = 0;
     // the stretch the strongest attackers went to (the armour axis), by their mean figure
     let mut strongest: Option<(f64, usize)> = None;
-    for (_, tag) in &fronts {
+    for ((_, tag), share) in fronts.iter().zip(&budget) {
         let segs = &by_tag[tag];
         let sts = stretches_of(segs, &quota);
         let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
-        let hi = (pool_off + attackable).min(pool_f.len());
+        let hi = (pool_off + share).min(pool_f.len());
         let (best, runner, cands, wait_row) = choose_shape(&sts, &own, &pool_f[pool_off.min(hi)..hi], ap.attack_cap, &mut hops, gr, sp, at_war(segs));
         let key = |i: usize| m.segments[sts[i].seg].key.clone();
         let mut best_p: Option<(usize, usize, f64)> = None;
@@ -866,7 +921,9 @@ pub fn allocate(
             "attack": best.attack.iter().map(|(i, n)| json!([key(*i), sts[*i].holders.len(), n])).collect::<Vec<_>>(),
             "pocketed": best.pocketed.iter().map(|i| key(*i)).collect::<Vec<_>>(),
             "runner_up": runner.as_ref().map(|r| r.shape.name()), "runner_up_value": runner.as_ref().map(|r| r2(r.value)),
-            "candidates": cands.iter().map(|c| json!({"shape": c.shape.name(), "value": r2(c.value)})).collect::<Vec<_>>(),
+            "candidates": cands.iter().map(|c| json!({"shape": c.shape.name(), "value": r2(c.value), "progress": r2(c.progress), "losses": r2(c.losses),
+                "stretches": c.attack.iter().zip(&c.att).map(|((i, n), f)| json!([key(*i), sts[*i].holders.len(), n, sts[*i].fits, sts[*i].foes.len(),
+                    r2(stretch_rate(&sts[*i], f, (!at_war(segs)).then_some(sp.planning_ready), gr, sp).2)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "allowed": sp.allowed.iter().map(|s| s.name()).collect::<Vec<_>>(), "free": attackable, "wait": wait_row, "why": why}));
         // an attack no stretch of which reaches the confidence is a fault row (the threshold or
         // the odds need a look); the shape still attacks, the numbers chose it
@@ -1271,7 +1328,9 @@ fn stretch_rate(st: &Stretch, extra: &[Fighter], planning: Option<f64>, gr: &Gro
     let att: Vec<Fighter> = st.holders.iter().chain(extra.iter()).copied().collect();
     let o = odds::closed_form(&att, &st.foes, &g, &GroundRules { foe_value: st.side, ..gr.clone() });
     let progress = st.value * o.p * (o.ratio.min(4.0) / 4.0) / sp.days_per_stretch;
-    let loss = n as f64 * (1.0 - o.p) * sp.loss_rate * sp.division_value;
+    // casualties are taken in the width that fights (the depth relieves it, it does not add a
+    // second line of losses): the engaged divisions lose at the losing odds
+    let loss = n.min(st.fits.max(1)) as f64 * (1.0 - o.p) * sp.loss_rate * sp.division_value;
     (progress, loss, o.p)
 }
 
@@ -1297,16 +1356,22 @@ struct Candidate {
 }
 
 /// The extra attackers of `pool` spread over the stretches `set` (each at least `min_each`
-/// while the pool lasts), the rest by marginal net value; what adds nothing stays back.
+/// while the pool lasts), the rest by net value per division added; what adds nothing stays back.
+/// DEPTH IS FORCE (the recorded western hours of a campaign: 235 divisions against 72 to 84
+/// charged, every French stretch held by 11 line divisions at its width of 10, so no attacker
+/// could be added and the attack stayed 11 against 17 to 20 at p 0.22 to 0.32 while 120 divisions
+/// stood in reserve): the width a stretch can engage at once is filled by the best of its holders
+/// and attackers (the odds engage the best first), the rest are its depth and relief (the odds'
+/// depth term, fitted on recorded battles); only the plan's attack cap bounds one stretch. A
+/// small step can lose where a larger one wins (more attackers at low odds first add losses), so
+/// each step weighs sizes up to the stretch's room and takes the best value per division.
 #[allow(clippy::too_many_arguments)]
 fn fill(sts: &[Stretch], set: &[usize], pool: &[Fighter], min_each: usize, cap: usize, planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> Vec<(usize, Vec<Fighter>)> {
     // the pool is best first: each step hands its next divisions to the stretch where they add
     // the most, so the strongest (armour) go where they are worth most
     let mut ex: Vec<Vec<Fighter>> = vec![Vec::new(); set.len()];
     let mut next = 0;
-    // what one stretch can take: the width its holders leave (force past it opens another
-    // stretch or stays free for exploitation and the reserve)
-    let room = |i: usize| cap.min(sts[i].fits.saturating_sub(sts[i].holders.len()));
+    let room = |i: usize| cap.saturating_sub(sts[i].holders.len());
     for (e, &i) in ex.iter_mut().zip(set) {
         let a = min_each.min(pool.len() - next).min(room(i));
         e.extend_from_slice(&pool[next..next + a]);
@@ -1314,22 +1379,33 @@ fn fill(sts: &[Stretch], set: &[usize], pool: &[Fighter], min_each: usize, cap: 
     }
     let step = (pool.len() / 32).max(1);
     while next < pool.len() {
-        let st = step.min(pool.len() - next);
-        let add = &pool[next..next + st];
-        let mut best: Option<(usize, f64)> = None;
+        // (stretch, size, value per division)
+        let mut best: Option<(usize, usize, f64)> = None;
         for (k, &i) in set.iter().enumerate() {
-            if ex[k].len() + st > room(i) {
-                continue;
-            }
-            let with: Vec<Fighter> = ex[k].iter().chain(add.iter()).copied().collect();
-            let d = stretch_net(&sts[i], &with, planning, gr, sp) - stretch_net(&sts[i], &ex[k], planning, gr, sp);
-            if d > 1e-9 && best.is_none_or(|b| d > b.1) {
-                best = Some((k, d));
+            let base = stretch_net(&sts[i], &ex[k], planning, gr, sp);
+            let mut size = step;
+            loop {
+                let size_k = size.min(pool.len() - next).min(room(i).saturating_sub(ex[k].len()));
+                if size_k == 0 {
+                    break;
+                }
+                let with: Vec<Fighter> = ex[k].iter().chain(pool[next..next + size_k].iter()).copied().collect();
+                let d = (stretch_net(&sts[i], &with, planning, gr, sp) - base) / size_k as f64;
+                if d > 1e-9 && best.is_none_or(|b| d > b.2) {
+                    best = Some((k, size_k, d));
+                }
+                if size_k < size {
+                    break;
+                }
+                size *= 2;
             }
         }
-        let Some((k, _)) = best else { break };
-        ex[k].extend_from_slice(add);
-        next += st;
+        let Some((k, n, _)) = best else { break };
+        // the best value per division may need the larger size, but the pool is handed out a
+        // step at a time so another stretch can take the next step where it adds more
+        let n = n.min(step.max(1));
+        ex[k].extend_from_slice(&pool[next..next + n]);
+        next += n;
     }
     set.iter().copied().zip(ex).collect()
 }

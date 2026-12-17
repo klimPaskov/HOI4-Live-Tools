@@ -102,6 +102,23 @@ fn run(m: &Value, conserve: bool, enemy_scale: f64, prev: Option<&Allocation>) -
     (w, model, a)
 }
 
+/// Divisions per task kind: (attack, hold, reserve, front, op, none). `free` is the pool the
+/// allocation may assign, not the divisions without a task.
+fn task_counts(w: &World, a: &Allocation) -> (usize, usize, usize, usize, usize, usize) {
+    let mut c = (0, 0, 0, 0, 0, 0);
+    for d in &w.divs {
+        match a.task.get(&d.id) {
+            Some(Task::Attack(_)) => c.0 += 1,
+            Some(Task::Hold(_)) => c.1 += 1,
+            Some(Task::Reserve(_)) => c.2 += 1,
+            Some(Task::Front(..)) => c.3 += 1,
+            Some(Task::Op(..)) => c.4 += 1,
+            None => c.5 += 1,
+        }
+    }
+    c
+}
+
 /// (charged enemy over the focus, seen there, hold need of every border at war or due, attack
 /// quota, attackers incl. front divisions above their hold, shape, armour axis)
 fn figures(model: &FrontModel, a: &Allocation) -> (f64, f64, usize, usize, u64, String) {
@@ -218,4 +235,23 @@ fn nothing_in_the_balance_is_country_specific() {
     let (_, _, b) = run(&r, true, 1.0, None);
     let q = |a: &Allocation| a.quota.iter().map(|(k, q)| (k.replace("POL", "XPL").replace("FRA", "XFR").replace("GER", "XGR"), *q)).collect::<BTreeMap<_, _>>();
     assert_eq!(q(&a), q(&b));
+}
+
+#[test]
+fn explain_the_western_hours() {
+    let f = fixture();
+    for (name, m) in f["moments"].as_object().unwrap().iter().filter(|(k, _)| k.starts_with("camp:1940")) {
+        FOE.with(|c| c.set(Some(1.0)));
+        let (w, model, a) = run(m, true, 1.0, None);
+        eprintln!("[explain] {name} divs {} tasks (attack, hold, reserve, front, op, none) {:?} free {} shares {:?} reserve {:?}", w.divs.len(), task_counts(&w, &a), a.free, a.pool_shares, a.reserve);
+        for d in a.decisions.iter().filter(|d| d["kind"] == "operation_shape") {
+            eprintln!("[explain] {name} shape {d}");
+        }
+        for s in &a.stretches {
+            eprintln!("[explain] {name} stretch {s}");
+        }
+        for s in model.segments.iter().filter(|s| s.relation == Relation::War) {
+            eprintln!("[explain] {name} seg {} terrain {:?} river {:?} forts {:?} planning {} plan_stands {} value {} enemy_attack {:?}", s.key, s.terrain, s.river, s.enemy_forts, s.planning, s.plan_stands, s.value, s.enemy_attack);
+        }
+    }
 }

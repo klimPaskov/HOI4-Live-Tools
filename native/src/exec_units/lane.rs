@@ -1211,7 +1211,7 @@ impl UnitsLane {
             let a = alloc::allocate(&w, &m, &fp, &self.rules, &ap, &out.claims, self.mem.alloc.as_ref(), hour);
             rep.records.push(json!({"kind": "allocation", "hour": hour, "chosen": a.objective,
                 "value": a.hold_shortfall, "reason": "re-run: front changed materially, new divisions, claims changed or a day passed",
-                "moved": a.moved, "free": a.free, "front": a.front.len(), "covered": a.covered, "tasks": a.json()["tasks"], "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
+                "moved": a.moved, "free": a.free, "pool_shares": a.pool_shares, "front": a.front.len(), "covered": a.covered, "tasks": a.json()["tasks"], "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
 "war_due": a.war_due, "war_due_tags": ap.war_due, "war_due_kept": a.war_due_kept.len(),
                 "side": w.enemies.iter().map(|t| { let s = w.side.get(t).copied().unwrap_or_else(super::odds::side_prior);
                     (t.clone(), json!({"value": (s.value * 1000.0).round() / 1000.0, "battles": s.battles, "basis": if s.battles > 0 { "this war's ended battles against it at their own predictions, prior 1.0 at weight 1" } else { "neutral prior: no battle against it has ended" },
