@@ -716,7 +716,7 @@ pub fn allocate(
     }
     // the attack pool as fighters, best first: the free divisions the holds leave (the holds take
     // the weakest), so the shapes value armour as armour
-    let mut pool_f: Vec<Fighter> = free.iter().filter_map(|i| m.fighters.get(*i).copied()).collect();
+    let mut pool_f: Vec<Fighter> = free.iter().filter(|i| w.role(**i).attacks()).filter_map(|i| m.fighters.get(*i).copied()).collect();
     pool_f.sort_by(|a, b| b.value().total_cmp(&a.value()));
     let width = if pool_f.is_empty() { Fighter::infantry().width } else { pool_f.iter().map(|f| f.width.max(1.0)).sum::<f64>() / pool_f.len() as f64 };
     let fits = |s: &super::front::Segment| (s.frontage.max(1.0) * (gr.width_per_province + gr.width_extra_direction) / width).floor() as usize;
@@ -1121,7 +1121,7 @@ pub fn allocate(
                     out.task.insert(id.clone(), Task::Hold(s.clone()));
                     taken.insert(i);
                 }
-                Some(Task::Attack(s)) if room_att.get(s).copied().unwrap_or(0) > 0 => {
+                Some(Task::Attack(s)) if room_att.get(s).copied().unwrap_or(0) > 0 && w.role(i).attacks() => {
                     *room_att.get_mut(s).unwrap() -= 1;
                     out.task.insert(id.clone(), Task::Attack(s.clone()));
                     taken.insert(i);
@@ -1173,9 +1173,10 @@ pub fn allocate(
         let s = &m.segments[si];
         let axis = Some(&s.key) == out.armour_axis.as_ref();
         let mut room = room_att.get(&s.key).copied().unwrap_or(0);
+        // a division whose role never attacks (security) holds and guards only
         let mut cand: Vec<(bool, u32, usize)> = free
             .iter()
-            .filter(|i| !taken.contains(i))
+            .filter(|i| !taken.contains(i) && w.role(**i).attacks())
             .map(|&i| (axis != w.divs[i].fast, hops.between(w.divs[i].state, s.own_state), i))
             .collect();
         cand.sort();
@@ -2786,6 +2787,23 @@ mod tests {
         let groups = p.orders.iter().filter(|(o, _)| matches!(o, StructOrder::Group { .. })).count();
         assert_eq!(groups, 3);
         assert_eq!(p.needed_groups, 3);
+    }
+
+    /// A SECURITY DIVISION HOLDS AND GUARDS ONLY (its role never attacks): with half the army
+    /// security, the attack still gets attackers and none of them is a security division
+    #[test]
+    fn security_divisions_are_never_given_an_attack() {
+        let mut w = synth::line(6, 200, 2.0);
+        let n = w.divs.len();
+        for d in w.divs.iter_mut().take(n / 2) {
+            d.role = super::super::world::Role::Security;
+        }
+        let (_, a) = run(&w, None);
+        let attackers: Vec<&String> = a.task.iter().filter(|(_, t)| matches!(t, Task::Attack(_))).map(|(d, _)| d).collect();
+        assert!(!attackers.is_empty(), "the attack is still funded: {:?}", a.decisions);
+        for d in attackers {
+            assert!(w.divs[w.div_index[d]].role.attacks(), "{d} is a security division given an attack");
+        }
     }
 
     /// WAITING AT WAR COSTS WHAT IS READ: with nothing read of the enemy's growth the wait is
