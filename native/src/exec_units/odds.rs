@@ -84,8 +84,9 @@ pub enum Basis {
     None,
 }
 
-/// A side's mean line division as the side value compares it (hoi4_sim's units: soft and hard
-/// attack, defence, breakthrough, organisation; strength as a share of full; hardness 0..1).
+/// A side's division (or the divisions-weighted mean of a side's mix) as the side value compares
+/// it, in hoi4_sim's units: soft and hard attack, defence, breakthrough, organisation, armour and
+/// piercing; strength as a share of full; hardness 0..1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SideFacts {
     pub soft: f64,
@@ -95,7 +96,58 @@ pub struct SideFacts {
     pub org: f64,
     pub strength: f64,
     pub hardness: f64,
+    pub armor: f64,
+    pub piercing: f64,
     pub basis: Basis,
+}
+
+impl SideFacts {
+    /// From a `hoi4_sim` statistics object (op division or op side rows); None without attack,
+    /// defence or organisation.
+    pub fn from_stats(v: &Value, basis: Basis) -> Option<SideFacts> {
+        let f = |k: &str| v[k].as_f64().filter(|x| x.is_finite());
+        let (soft, defence, org) = (f("soft_attack")?, f("defense")?, f("organisation")?);
+        Some(SideFacts {
+            soft,
+            hard: f("hard_attack").unwrap_or(0.0),
+            defence,
+            breakthrough: f("breakthrough").unwrap_or(0.0),
+            org,
+            strength: 1.0,
+            hardness: f("hardness").unwrap_or(0.0),
+            armor: f("armor").unwrap_or(0.0),
+            piercing: f("piercing").unwrap_or(0.0),
+            basis,
+        })
+    }
+
+    /// The divisions-weighted mean of a mix (weight, facts); the weakest basis of the mix.
+    pub fn mix(rows: &[(f64, SideFacts)]) -> Option<SideFacts> {
+        let n: f64 = rows.iter().map(|r| r.0.max(0.0)).sum();
+        if n <= 0.0 {
+            return None;
+        }
+        let m = |g: fn(&SideFacts) -> f64| rows.iter().map(|(w, x)| w.max(0.0) * g(x)).sum::<f64>() / n;
+        let basis = if rows.iter().any(|r| r.1.basis == Basis::None) {
+            Basis::None
+        } else if rows.iter().any(|r| r.1.basis == Basis::Estimated) {
+            Basis::Estimated
+        } else {
+            Basis::Read
+        };
+        Some(SideFacts {
+            soft: m(|x| x.soft),
+            hard: m(|x| x.hard),
+            defence: m(|x| x.defence),
+            breakthrough: m(|x| x.breakthrough),
+            org: m(|x| x.org),
+            strength: m(|x| x.strength),
+            hardness: m(|x| x.hardness),
+            armor: m(|x| x.armor),
+            piercing: m(|x| x.piercing),
+            basis,
+        })
+    }
 }
 
 /// A foe division's value against one of ours, with how it was obtained and its band (low, high).
@@ -109,17 +161,44 @@ pub struct SideValue {
 }
 
 /// Half-width of the side value's band in log terms by basis: both read 0.1, one estimated 0.35,
-/// nothing read 0.7. Modelling choices, named here, until the recorded wars fit them.
+/// nothing read 0.7. Modelling choices, named here; the decision takes the value, the band goes
+/// into its row.
 const SIDE_BAND: [f64; 3] = [0.1, 0.35, 0.7];
 
-/// One division's fighting power as the closed form values it: the geometric mean of what it
-/// deals (attacks against the other side's hardness) and what it withstands (defence and
-/// breakthrough together, organisation), times its strength share.
-fn power(f: &SideFacts, other_hardness: f64) -> f64 {
-    let h = other_hardness.clamp(0.0, 1.0);
-    let deals = f.soft.max(0.0) * (1.0 - h) + f.hard.max(0.0) * h;
-    let holds = 0.5 * (f.defence.max(0.0) + f.breakthrough.max(0.0)) * f.org.max(0.0);
+/// The piercing tiers (`NMilitary.PIERCING_THRESHOLDS` and `_DAMAGE_VALUES` of 1.20, the values
+/// hoi4_sim reads from the files): the share of its damage a side deals when its piercing over the
+/// other's armour falls below each threshold.
+const PIERCE_THRESHOLDS: [f64; 4] = [1.0, 0.75, 0.5, 0.0];
+const PIERCE_VALUES: [f64; 4] = [1.0, 0.8, 0.65, 0.5];
+
+fn pierce_share(piercing: f64, armor: f64) -> f64 {
+    if armor <= 0.0 {
+        return PIERCE_VALUES[0];
+    }
+    let r = piercing.max(0.0) / armor;
+    PIERCE_THRESHOLDS.iter().zip(PIERCE_VALUES).find(|(t, _)| r >= **t).map_or(PIERCE_VALUES[3], |(_, v)| v)
+}
+
+/// One division's fighting power against `other` as the closed form values it: the geometric mean
+/// of what it deals (attacks against the other's hardness, times the piercing tier against the
+/// other's armour) and what it withstands (defence and breakthrough together, organisation, over
+/// the share the other's piercing deals against its armour), times
+/// its strength share. Validated out of sample (c10/units/assess/val.py: leave one enemy out
+/// Brier 0.078 against 0.133 for the width class).
+fn power(f: &SideFacts, other: &SideFacts) -> f64 {
+    let h = other.hardness.clamp(0.0, 1.0);
+    let deals = (f.soft.max(0.0) * (1.0 - h) + f.hard.max(0.0) * h) * pierce_share(f.piercing, other.armor);
+    // what it withstands grows as the other's piercing falls short of its armour (the other deals
+    // only its tier's share)
+    let holds = 0.5 * (f.defence.max(0.0) + f.breakthrough.max(0.0)) * f.org.max(0.0) / pierce_share(other.piercing, f.armor);
     (deals * holds).sqrt() * f.strength.clamp(0.0, 1.5)
+}
+
+/// One of our divisions' class against a foe: its power over our line division's, both against
+/// that foe (armour against their piercing, piercing against their armour); None when unusable.
+pub fn class_against(div: &SideFacts, line: &SideFacts, foe: &SideFacts) -> Option<f64> {
+    let (d, l) = (power(div, foe), power(line, foe));
+    (d > 0.0 && l > 0.0 && d.is_finite() && l.is_finite()).then(|| d / l)
 }
 
 /// A foe division's value against one of ours from both sides' facts: their power over ours.
@@ -130,7 +209,7 @@ pub fn side_value(ours: Option<&SideFacts>, theirs: Option<&SideFacts>) -> SideV
     if o.basis == Basis::None || t.basis == Basis::None {
         return none;
     }
-    let (po, pt) = (power(o, t.hardness), power(t, o.hardness));
+    let (po, pt) = (power(o, t), power(t, o));
     if !(po > 0.0 && pt > 0.0 && po.is_finite() && pt.is_finite()) {
         return none;
     }
@@ -167,9 +246,8 @@ pub fn side_value_by_battles(prior: &SideValue, battles: &[(bool, f64)], prior_w
     SideValue { value, basis: prior.basis, band: (value * (-half).exp(), value * half.exp()), battles: prior.battles + n }
 }
 
-/// The neutral starting value of a foe division (nothing read: no side favoured). The template
-/// figure `side_value(ours, theirs)` is left uncalled here: the records hold template names, not
-/// statistics, so nobody could check it against the battles.
+/// The neutral starting value of a foe division (nothing read: no side favoured); the lane takes
+/// `side_value(ours, theirs)` from both sides' files instead whenever the sim answered for both.
 pub fn side_prior() -> SideValue {
     side_value(None, None)
 }
@@ -721,7 +799,7 @@ mod tests {
     }
 
     fn line(soft: f64, defence: f64, breakthrough: f64, org: f64, basis: Basis) -> SideFacts {
-        SideFacts { soft, hard: 1.65, defence, breakthrough, org, strength: 1.0, hardness: 0.0, basis }
+        SideFacts { soft, hard: 1.65, defence, breakthrough, org, strength: 1.0, hardness: 0.0, armor: 0.0, piercing: 1.0, basis }
     }
 
     /// Sides swapped: the weaker country reads worse odds than the stronger one, in attack and in
