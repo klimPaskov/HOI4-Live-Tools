@@ -327,8 +327,7 @@ fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
 
 impl FrontModel {
     pub fn build(w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) -> FrontModel {
-        let mut m = FrontModel::default();
-        m.fighters = (0..w.divs.len()).map(|i| fighter_of(w, book, i, false)).collect();
+        let mut m = FrontModel { fighters: (0..w.divs.len()).map(|i| fighter_of(w, book, i, false)).collect(), ..Default::default() };
         let by_state = w.own_divs_by_state();
         // own state -> neighbour tag -> their states, from the adjacency the reads gave
         let mut pairs: BTreeMap<(StateId, String), BTreeSet<StateId>> = BTreeMap::new();

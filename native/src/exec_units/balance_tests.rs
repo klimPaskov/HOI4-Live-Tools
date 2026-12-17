@@ -15,7 +15,8 @@ use super::world::{TemplateBook, World};
 
 macro_rules! chk {
     ($f:ident, $c:expr, $($m:tt)*) => {
-        if !$c {
+        let ok: bool = $c;
+        if !ok {
             let msg = format!($($m)*);
             eprintln!("[balance RED] {msg}");
             $f.push(msg);
