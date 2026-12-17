@@ -86,6 +86,32 @@ class Overtake(unittest.TestCase):
         self.assertTrue(all(a["status"] == "refused" and "stale" in a["why"] for a in self.acks()))
         self.assertTrue(all("stale" in r["why"] for r in feed.feedback(self.d)["refused"]))
 
+    def test_a_plan_change_elsewhere_does_not_refuse_the_answer(self):
+        tools = Tools(self.clock, 0)
+        u = self.updater(tools)
+        orig, fired = tools.counts, []
+
+        def counts(plan, key=None):
+            out = orig(plan, key)
+            if tools.armed and not fired:           # the executor edits another row while the answer is checked
+                fired.append(1)
+                cur, sha = u.store.read()
+                u.store.apply(dict(cur, planner_rules={"stale_answer_days": 30, "idle_days": 9}), sha, "elsewhere",
+                              proposer="executor", trigger="t", gates="partial")
+            return out
+        tools.counts = counts
+        s = snap(day=700000, date="1940.1.1", wars=["AAA"], wars_known=True, capitulated=[])
+        patch = {"summary": "s", "reason": "r", "ops": [{"op": "extend", "key": "focus_path", "items": ["F_b"]}]}
+        u.proposer = ArmingModel([patch], tools)
+        entry = u.run(TRIG, s, hz.estimate(PLAN, s))
+        rec = [p for p in entry["proposals"] if p.get("proposer") == "model"][-1]
+        self.assertTrue(fired)
+        self.assertTrue(rec["result"].startswith("applied"), rec)
+        self.assertIn("re-applied after a conflict", rec["result"])
+        plan, _ = u.store.read()
+        self.assertEqual(plan["planner_rules"]["idle_days"], 9)       # the other change stays
+        self.assertIn("F_b", plan["focus_path"])                      # and the answer is in
+
 
 if __name__ == "__main__":
     unittest.main()

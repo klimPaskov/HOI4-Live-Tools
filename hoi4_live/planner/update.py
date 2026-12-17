@@ -755,14 +755,21 @@ class Updater:
                 entry["latency"]["model_apply_s"] = round(self.clock() - t0, 2)
                 return
             if not self._store(entry, record, self.proposer.name, accepted, candidate, sha, report["partial"], snap):
-                # the plan changed under the answer (the executor, the stage, another update): the accepted ops
-                # again on the plan in force, no model call
-                plan, sha = self.store.read()
-                candidate, results3, report3 = self._judge(plan, sha, accepted, snap, triggers, menus, done)
-                if any(r["ok"] for r in results3):
-                    record["_suffix"] = " (re-applied after a conflict, %d ops)" % sum(r["ok"] for r in results3)
-                    self._store(entry, record, self.proposer.name, pt.accepted(accepted, results3), candidate, sha,
-                                report3["partial"], snap)
+                # the plan changed under the answer (the executor, the stage, another update): the accepted ops again on
+                # the plan in force, no model call; a change elsewhere in the plan refuses nothing (each op is judged on
+                # the rows it names), and only a change to an op's own rows refuses that op, with the reason
+                for attempt in range(3):
+                    plan, sha = self.store.read()
+                    candidate, results3, report3 = self._judge(plan, sha, accepted, snap, triggers, menus, done)
+                    if not any(r["ok"] for r in results3):
+                        record["rebase_refused"] = [str(r["why"])[:160] for r in results3 if not r["ok"]][:4]
+                        record["result"] = "refused after a conflict: " + "; ".join(record["rebase_refused"])[:400]
+                        break
+                    accepted = pt.accepted(accepted, results3)
+                    record["_suffix"] = " (re-applied after a conflict, %d ops%s)" % (
+                        sum(r["ok"] for r in results3), ", attempt %d" % (attempt + 1) if attempt else "")
+                    if self._store(entry, record, self.proposer.name, accepted, candidate, sha, report3["partial"], snap):
+                        break
         record.pop("_suffix", None)
         entry["latency"]["model_apply_s"] = round(self.clock() - t0, 2)
 

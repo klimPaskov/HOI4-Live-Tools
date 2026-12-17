@@ -472,15 +472,18 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
     if tools is not None and any(r["ok"] for r in results):
         before = tools.counts(incumbent, incumbent_key)
         runs = [0]
+        run_s = []      # wall seconds of each planning-tool judgement: the journal shows where a gate's time went
         facts = []
 
         def judge(plan, sub):
             if runs[0] and stop is not None and stop():
                 raise _Expired()
             runs[0] += 1
+            t_run = time.time()
             exempt = (START_POOL_RULES if _adds_lines_from_now(sub, snap) else ()) + tuple(game_judged)
             after, war_lines = fought(before, tools.counts(plan), snap)
             facts[:] = war_lines
+            run_s.append(round(time.time() - t_run, 2))
             return _worse(before, after, exempt), after
 
         def rebuild(keep):
@@ -554,7 +557,7 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
                     by_i[r["i"]].update(ok=False, why=r["why"])
         if expired:
             report_expired = True
-        steps.append({"gate": "validate+lint", "ok": not refused, "runs": runs[0], **({"expired": True} if expired else {}),
+        steps.append({"gate": "validate+lint", "ok": not refused, "runs": runs[0], "run_seconds": run_s, **({"expired": True} if expired else {}),
                       "detail": sorted({ln for v in refused.values() for ln in v})[:8],
                       "seconds": round(time.time() - t1, 2)})
         if facts:
