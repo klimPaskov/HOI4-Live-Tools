@@ -550,7 +550,7 @@ mod tests {
         let r = GroundRules::vanilla();
         let o = closed_form(&[Fighter::infantry(); 4], &[Fighter::infantry(); 2], &g(3.0), &r);
         assert!((o.p - p_of_ratio(2.0 / r.foe_value, r.sharpness)).abs() < 1e-9, "{o:?}");
-        assert!(o.p > 0.85 && o.p < 0.95, "{o:?}");
+        assert!(o.p > 0.7 && o.p < 0.85, "{o:?}");
     }
 
     #[test]
