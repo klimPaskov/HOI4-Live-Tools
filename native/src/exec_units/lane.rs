@@ -155,8 +155,6 @@ pub struct UnitsMemory {
     pub stretch_forming: super::stretch::Forming,
     /// every stretch's cover as last read (the declaration check's input, `units:coverage:<TAG>`)
     pub stretch_cover: Vec<Value>,
-    /// each land operation's stretch read: the hour it was first seen and whether its stretches were read
-    pub stretch_read: BTreeMap<String, (i64, bool)>,
     /// the plain war path's silenced rules: rule -> (orders it wanted, the hour of its last row)
     pub silenced: BTreeMap<String, (u64, Option<GameHour>)>,
     /// at war: rule -> (orders sent, of them the war path's, its last cause) since `attribution_day`
@@ -1162,10 +1160,8 @@ impl UnitsLane {
         let plan_stands: BTreeSet<String> = self.group_facts(pic).planned;
         let hostile_now = super::lines::hostile_border(&m);
         for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
-            let read = self.mem.stretch_read.entry(op.id.clone()).or_insert((hour, false));
             match super::stretch::split(&w, &m, &self.mem.graph, &self.mem.own_read, &op.id, &op.enemies, &self.mem.stretch_holders) {
                 Ok(mut v) => {
-                    read.1 = true;
                     // EVERY STRETCH HAS A HOLDER FROM THE FIRST READ ON ([`super::stretch::formation`]):
                     // one without forms it now from what stands there or nearest; still none is a
                     // fault of the same hour naming what is missing
@@ -1816,16 +1812,7 @@ impl UnitsLane {
             rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "wait",
                 "reason": format!("the read does not show {} structure orders settled yet: {}", unsettled.len(), unsettled.join(", "))}));
         }
-        // the structure groups no army before every land operation's stretches are read once
-        // (a race: the pass grouped a stretch's holder before its first read); see stretch::structure_wait
-        self.mem.stretch_read.retain(|o, _| running.contains(o));
-        let (stretch_unread, stretch_overdue) = super::stretch::structure_wait(&self.mem.stretch_read, hour, DAY);
-        if !stretch_overdue.is_empty() && self.mem.stretch_rows.insert(format!("overdue|{stretch_overdue:?}|{}", hour.div_euclid(DAY))) {
-            rep.records.push(json!({"kind": "command_structure", "hour": hour, "chosen": "stretch_unread",
-                "reason": format!("operations without a stretch read within a day no longer hold the structure: {}", stretch_overdue.join(", "))}));
-        }
         if (self.mem.structure_day.is_none_or(|d| hour - d >= DAY) || army_set != self.mem.structure_armies)
-            && !stretch_unread
             && !structure_in_flight
             && unsettled.is_empty()
             && offered("structure", &caps).is_ok()
