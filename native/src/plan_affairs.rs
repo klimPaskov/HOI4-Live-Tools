@@ -3299,9 +3299,39 @@ fn fire_check(
     // NEVER BEFORE ITS PLANNED DAY (a war bed on the hold-need check declared on Poland on
     // 08.17 against its planned 09.01, with no operation formed: the plan's date is the time
     // its preparation was given); only a row without a date goes when it is ready
+    // THE TARGET'S STRETCHES SPLIT OFF THE MAIN BORDER (the units lane's `stretches`: a war bed
+    // series lost 5 to 23 provinces of land cut off from the main border in every run with fewer
+    // than four divisions there at the war hour, while the operation's readiness held the border
+    // "held"): each needs its holder's divisions standing there. While one is short and its
+    // holder's divisions are still on the way, the declaration waits for them, only up to their
+    // arrival and only before the row's own latest date (no latest date: it never waits); after
+    // that the war goes as planned and the shortage is a fault. An unread need never holds it.
+    let mut stretch_wait: Vec<String> = Vec::new();
+    let mut stretch_short: Vec<String> = Vec::new();
+    for c in cov.and_then(|c| c["stretches"].as_array()).into_iter().flatten() {
+        let (Some(need), Some(standing)) = (c["need"].as_u64(), c["standing"].as_u64()) else { continue };
+        let short = need.saturating_sub(standing);
+        if short == 0 {
+            continue;
+        }
+        let arriving = c["arriving"].as_u64().unwrap_or(0);
+        let at = c["arrives_hour"].as_i64();
+        let line = format!("stretch {}: {short} short of {need} ({standing} standing, holder {}, {arriving} on the way{})", c["states"], c["holder"],
+            at.map_or(String::new(), |a| format!(" by {}", super::hour_ymd(a))));
+        let on_way = arriving > 0 && at.is_some_and(|a| a > now);
+        if on_way && latest.is_some_and(|l| now < l && at.is_some_and(|a| a <= l)) {
+            stretch_wait.push(line);
+        } else {
+            stretch_short.push(line);
+        }
+    }
+    if !stretch_wait.is_empty() {
+        missing.push(format!("cut-off stretch cover on the way ({})", stretch_wait.join("; ")));
+    }
     let early = planned.is_some_and(|p| now < p);
     let (branch, fire) = match (held, op_ready) {
         _ if early => ("wait_date", false),
+        _ if !stretch_wait.is_empty() && latest.is_none_or(|l| now < l) => ("wait_stretch", false),
         (true, true) => ("fire", true),
         _ if latest.is_some_and(|l| now >= l) => ("forced_latest", true),
         (false, true) => ("wait_borders", false),
@@ -3327,6 +3357,9 @@ fn fire_check(
         row["fault"] = json!("declared_unready");
     } else if !fire && late {
         row["fault"] = json!("declaration_held_past_date");
+    } else if fire && !stretch_short.is_empty() {
+        row["fault"] = json!("declared_stretch_short");
+        row["stretch_short"] = json!(stretch_short);
     } else if fire && !joiner_short.is_empty() {
         row["fault"] = json!("declared_joiner_border_short");
         row["joiner_short"] = json!(joiner_short);
@@ -8207,6 +8240,45 @@ mod tests {
         let item = json!({"target": "NOR", "expect": "1940.02.09"});
         let c = fire_check(&item, "dip_declare_nor", "NOR", &[], &unit, None, at, 0.0);
         assert_eq!((c.branch, c.fire), ("fire", true), "{}", c.row);
+    }
+
+    /// THE TARGET'S CUT-OFF STRETCH IS READ BY THE DECLARATION (59 war beds: land cut off from the
+    /// main border lost 5 to 23 provinces whenever fewer than four divisions stood there at the
+    /// war hour, while the operation's readiness counted the target's border held): its operation
+    /// ready, the declaration waits while the stretch is short and its holder's divisions are on
+    /// the way, only up to their arrival and before the row's latest date; with nothing on the
+    /// way, past that arrival, at the latest date or with no latest date it fires and the
+    /// shortage is a fault; an unread need never holds it.
+    #[test]
+    fn a_short_cut_off_stretch_holds_the_declaration_only_while_its_cover_marches() {
+        let at = crate::plan_predicate::date_hour("1939.09.01").unwrap();
+        let item = json!({"target": "QRS", "expect": "1939.09.01", "latest": "1939.09.10"});
+        let check = |stretch: Value, item: &Value, now: GameHour| {
+            let mut c = unit_border(9, 9, Some(true));
+            c["stretches"] = json!([stretch]);
+            let mut unit = BTreeMap::new();
+            unit.insert("QRS".to_string(), c);
+            fire_check(item, "dip_declare_qrs", "QRS", &[], &unit, None, now, 0.0)
+        };
+        let marching = |need: Value, standing: u64, arrives: GameHour| json!({"states": [1, 2], "holder": "Army 9", "need": need, "standing": standing, "arriving": 8, "arrives_hour": arrives});
+        // short, cover on the way before the latest date: waits, and says why
+        let c = check(marching(json!(12), 3, at + 3 * DAY), &item, at);
+        assert_eq!((c.branch, c.fire), ("wait_stretch", false), "{}", c.row);
+        assert!(c.why.contains("cut-off stretch cover on the way"), "{}", c.why);
+        // past the arrival: fires, the shortage a fault
+        let c = check(marching(json!(12), 3, at + 3 * DAY), &item, at + 4 * DAY);
+        assert_eq!((c.branch, c.fire, c.row["fault"].as_str()), ("fire", true, Some("declared_stretch_short")), "{}", c.row);
+        // arriving after the latest date: never waited for
+        let c = check(marching(json!(12), 3, at + 20 * DAY), &item, at);
+        assert!(c.fire && c.row["fault"] == "declared_stretch_short", "{}", c.row);
+        // no latest date: never waits
+        let open = json!({"target": "QRS", "expect": "1939.09.01"});
+        assert!(check(marching(json!(12), 3, at + 3 * DAY), &open, at).fire);
+        // held, or the need unread: fires with no fault
+        for s in [marching(json!(12), 12, at + 3 * DAY), marching(Value::Null, 0, at + 3 * DAY)] {
+            let c = check(s, &item, at);
+            assert!(c.fire && c.row["fault"].is_null(), "{}", c.row);
+        }
     }
 
     /// The owner's word (13 Dec): force numbers are goals, never gates; declarations go on their

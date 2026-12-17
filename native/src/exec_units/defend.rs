@@ -119,9 +119,19 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
     seen: &mut BTreeMap<(String, StateId), GameHour>, hour: GameHour, fallback: &[Vec<StateId>], due: &BTreeSet<String>) -> Answer {
     let mut out = Answer::default();
     let mut evs = events(w);
-    // the divisions each own state is held with (the allocation's holds of its segments)
+    // the divisions each own state is held with (the allocation's holds of its segments), and
+    // those that attack from it: an attacker stands on the state it attacks from, so an empty
+    // state it is given is manned by it first (a border beside an attacking group stood empty
+    // two days while the allocation's attackers from it waited one state behind); only the
+    // holds set how many a state wants
     let mut holders: BTreeMap<StateId, BTreeSet<&str>> = BTreeMap::new();
+    let mut attackers: BTreeMap<StateId, BTreeSet<&str>> = BTreeMap::new();
     for (d, t) in &a.task {
+        if let Task::Attack(k) = t {
+            if let Some(i) = m.by_key.get(k) {
+                attackers.entry(m.segments[*i].own_state).or_default().insert(d.as_str());
+            }
+        }
         if let Task::Hold(k) = t {
             if let Some(i) = m.by_key.get(k) {
                 holders.entry(m.segments[*i].own_state).or_default().insert(d.as_str());
@@ -204,6 +214,8 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
                 attack_of.insert(i);
                 5
             }
+            // an attack's division with an operation running: only to the state it attacks from
+            Some(Task::Attack(_)) => u8::MAX,
             _ => continue,
         };
         pool.push((tier, i));
@@ -252,7 +264,7 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
                 Some(_) if at_war && kind != "fallback" && spare_front(*i) => Some((4, *i)),
                 Some(_) => None,
             })
-            .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[i].id.as_str())) { 0 } else { t }, i))
+            .map(|(t, i)| (if [&holders, &attackers].iter().any(|by| by.get(&s).is_some_and(|h| h.contains(w.divs[i].id.as_str()))) { 0 } else { t }, i))
             // a war front's hold with an operation running goes only to its own state; a hold
             // event takes the state's holders first and, where they cannot go, the nearest others
             .filter(|(t, _)| *t < u8::MAX)
@@ -264,12 +276,15 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         // arbitration is named in the row)
         let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s)) && !(at_war && spare_front(*i))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
-        // an attack spares only what its state holds over its borders' need
+        // an attack spares only what its state holds over its borders' need; only the divisions
+        // that go spend it (a state beside two events: the first one's unchosen candidates spent
+        // the whole surplus and the lost state next to it was never retaken)
+        let mut left = surplus.clone();
         cands.retain(|c| {
             if c.0 != 4 {
                 return true;
             }
-            match w.divs[c.2].state.and_then(|st| surplus.get_mut(&st)) {
+            match w.divs[c.2].state.and_then(|st| left.get_mut(&st)) {
                 Some(n) if *n > 0 => {
                     *n -= 1;
                     true
@@ -278,6 +293,11 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             }
         });
         cands.truncate(want);
+        for c in cands.iter().filter(|c| c.0 == 4) {
+            if let Some(n) = w.divs[c.2].state.and_then(|st| surplus.get_mut(&st)) {
+                *n = n.saturating_sub(1);
+            }
+        }
         // A SHORT ANSWER WITH DIVISIONS OF NO ARMY NEAR IS A FAULT THE SAME HOUR, and those
         // divisions are folded into an army at once (the lane's layout step, past its daily
         // creation limit): next hour they can be ordered
