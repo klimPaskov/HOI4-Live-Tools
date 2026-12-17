@@ -40,6 +40,8 @@ fn seg(tag: &str, own_state: u32, attack: f64, defend: f64) -> Segment {
         need_if_war: 2,
         need_by_odds: 2,
         need_by_odds_seen: 2,
+        enemy_worst: None,
+        own_terrain: 0.0,
         coverage: Coverage::Held,
         value: 1.0,
         battles: vec![],

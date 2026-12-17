@@ -129,6 +129,11 @@ pub struct Segment {
     pub own: Vec<usize>,
     pub own_value: f64,
     pub enemy: Option<f64>,
+    /// the enemy's best single concentration here (seen plus its whole free mass, the reader's
+    /// worst case) before the enemy was conserved over its segments; `enemy` is the conserved charge
+    pub enemy_worst: Option<f64>,
+    /// the ground on our side of the contact (what a defence has)
+    pub own_terrain: f64,
     /// the enemy divisions the reads show next to it (before the enemy reader's expectation)
     pub enemy_seen: Option<f64>,
     /// the enemy an attack here is sized against: what is seen plus this stretch's share of the
@@ -203,6 +208,73 @@ pub struct FrontModel {
     pub div_segment: HashMap<usize, usize>,
     /// a short fingerprint of what allocation depends on (see [`FrontModel::signature`])
     pub signature: u64,
+    /// every division's attack figure (by division index), for odds of a force not standing on
+    /// one stretch, and the attack pool's figures in the allocation's shapes
+    pub fighters: Vec<Fighter>,
+    /// the reserve that answers the enemy's best single concentration: the most divisions any
+    /// segment needs against that concentration beyond its conserved hold ([`conserve`])
+    pub reserve_answer: usize,
+}
+
+/// ONE ENEMY, NOT ONE PER SEGMENT (beds 677fb02a-1403 and 253fe3db-1912: every Polish segment was
+/// charged the enemy's whole unseen worst case, 430 charged against 43 seen, a hold need of 161 with
+/// 118 divisions owned, and no attack was ever funded). Per enemy, its free mass U is the largest
+/// excess of a segment's worst case over what is seen there (the reader repeats the same unseen
+/// pool on each segment); each segment is charged what is seen there plus U's share by frontage
+/// (what can come at it), so the charges of one enemy sum to seen + U. Its best single
+/// concentration (seen + U on one segment) is answered by the reserve: `reserve_answer` is the
+/// most any segment's need against it exceeds its conserved need. A truly superior enemy stays
+/// superior: what is seen is never spread. The enemy facing our offensive keeps its share there.
+fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) {
+    let mut free: HashMap<String, (f64, f64)> = HashMap::new();
+    for s in &m.segments {
+        let (Some(worst), seen) = (s.enemy, s.enemy_seen.unwrap_or(0.0)) else { continue };
+        let e = free.entry(s.tag.clone()).or_default();
+        e.0 = e.0.max((worst - seen).max(0.0));
+        e.1 += s.frontage.max(1.0);
+    }
+    let mut answer = 0;
+    for s in m.segments.iter_mut() {
+        let (Some(worst), Some(&(u, front))) = (s.enemy, free.get(&s.tag)) else { continue };
+        let seen = s.enemy_seen.unwrap_or(0.0);
+        let charged = seen + u * s.frontage.max(1.0) / front.max(1.0);
+        if charged + 0.5 >= worst {
+            continue;
+        }
+        let g_def = Ground {
+            terrain: s.own_terrain,
+            river: s.river,
+            forts: s.own_forts,
+            planning: 0.0,
+            air_share: s.air_share.map(|x| 1.0 - x),
+            weather: s.weather,
+            frontage: s.frontage,
+            entrenched: true,
+        };
+        let foe = Fighter { class: p.enemy_class, ..Fighter::infantry() };
+        let foes = vec![foe; charged.round().max(0.0) as usize];
+        let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
+        let floor = if s.relation == Relation::Peace && s.enemy.is_none() { 0 } else { (p.per_province * s.frontage).ceil() as usize };
+        let need = floor.max(by_odds);
+        answer = answer.max(s.need.saturating_sub(need));
+        s.enemy = Some(charged);
+        s.need = need;
+        s.need_if_war = need.max((p.per_province * s.frontage).ceil() as usize);
+        s.need_by_odds = by_odds;
+        s.need_by_odds_seen = s.need_by_odds_seen.min(by_odds);
+        s.coverage = if need == 0 || s.own.len() >= need {
+            Coverage::Held
+        } else if s.own.is_empty() {
+            Coverage::Empty
+        } else {
+            Coverage::Thin
+        };
+        let att: Vec<Fighter> = s.own.iter().filter_map(|i| m.fighters.get(*i).copied()).collect();
+        let g_att = Ground { terrain: s.terrain, river: s.river, forts: s.enemy_forts, planning: s.planning, air_share: s.air_share, weather: s.weather, frontage: s.frontage, entrenched: p.entrenched };
+        s.attack = odds::closed_form(&att, &foes, &g_att, r);
+        s.defend = odds::defence(&foes, &s.own.iter().map(|i| fighter_of(w, book, *i, true)).collect::<Vec<_>>(), &g_def, r);
+    }
+    m.reserve_answer = answer;
 }
 
 fn fighter_of(w: &World, book: &TemplateBook, i: usize, defence: bool) -> Fighter {
@@ -229,6 +301,7 @@ fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
 impl FrontModel {
     pub fn build(w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) -> FrontModel {
         let mut m = FrontModel::default();
+        m.fighters = (0..w.divs.len()).map(|i| fighter_of(w, book, i, false)).collect();
         let by_state = w.own_divs_by_state();
         // own state -> neighbour tag -> their states, from the adjacency the reads gave
         let mut pairs: BTreeMap<(StateId, String), BTreeSet<StateId>> = BTreeMap::new();
@@ -440,6 +513,8 @@ impl FrontModel {
                 own_value: att.iter().map(Fighter::value).sum(),
                 own,
                 enemy,
+                enemy_worst: enemy,
+                own_terrain,
                 enemy_seen,
                 enemy_attack,
                 terrain,
@@ -467,6 +542,7 @@ impl FrontModel {
                     .collect(),
             });
         }
+        conserve(&mut m, w, book, p, r);
         let mut fronts: BTreeMap<String, Front> = BTreeMap::new();
         for (i, s) in m.segments.iter().enumerate() {
             fronts
