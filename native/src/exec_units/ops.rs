@@ -1496,20 +1496,23 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                         out.intents.insert(w.divs[i].id.clone(), (Intent::Close { to: prov }, format!("{}:close:{s}", op.id)));
                     }
                 }
-                (Phase::Reduce, "wall") => {
-                    for &i in &a.divs {
-                        if let Some(p) = w.divs[i].province {
-                            out.intents.insert(w.divs[i].id.clone(), (Intent::Wall { at: p }, format!("{}:wall", op.id)));
-                        }
-                    }
-                }
+                // THE RING IS HELD BY THE FRONTS AROUND IT, NOT BY A STOP (a live western bed: the
+                // pocket closed and the ring's armies were stopped and walled, the other armies'
+                // every division marched at the pocket: 146 divisions left their fronts in four
+                // days, the attack orders fell from 127 divisions to 18 and the beaten enemy
+                // recovered): the neck's armies keep their fronts and keep executing; the pocket
+                // is attacked only by the divisions standing on a state that faces it
                 (Phase::Reduce, "reduce") if !inside.is_empty() && faces(a, &inside) => {
                     // the surrounded are attacked by the divisions around them, not in a battle
-                    // already and with organisation to attack
+                    // already and with organisation to attack; a division of the army standing
+                    // elsewhere keeps its own front
+                    let by_pocket = |d: &super::world::Div| {
+                        d.state.is_some_and(|s| m.by_state.get(&s).into_iter().flatten().any(|i| m.segments[*i].enemy_states.iter().any(|e| inside.contains(e))))
+                    };
                     if let Some((s, prov, true)) = target(a, &inside) {
                         for &i in &a.divs {
                             let d = &w.divs[i];
-                            if !d.in_combat && d.org >= 0.5 {
+                            if !d.in_combat && d.org >= 0.5 && by_pocket(d) {
                                 out.intents.insert(d.id.clone(), (Intent::Close { to: prov }, format!("{}:reduce:{s}", op.id)));
                             }
                         }
@@ -1527,7 +1530,6 @@ pub fn outputs(ops: &[Operation], w: &World, m: &FrontModel) -> OpsOut {
                 // an army in battle or standing on a border at war is not stopped by a preparation
                 (Phase::Prepare, _) if a.divs.iter().any(|&i| w.divs[i].in_combat || w.divs[i].state.is_some_and(|s| war_states.contains(&s))) => None,
                 (Phase::Prepare, _) => Some((false, format!("{}:prepare", op.id))),
-                (Phase::Reduce, "wall") => Some((false, format!("{}:hold the ring", op.id))),
                 (Phase::Breakthrough | Phase::Exploit | Phase::Close, _) | (Phase::Reduce, _) => {
                     Some((true, format!("{}:{:?}", op.id, op.phase)))
                 }
@@ -2508,7 +2510,27 @@ mod tests {
         step(&mut op, &w, &m, Some(true), &[], 72);
         assert_eq!(op.phase, Phase::Reduce);
         let out = outputs(std::slice::from_ref(&op), &w, &m);
-        assert!(out.armies_want.values().any(|(e, _)| !e), "the ring's arms stop");
+        assert!(out.armies_want.values().all(|(e, _)| *e), "the ring's arms keep attacking: {:?}", out.armies_want);
+        assert!(!out.intents.values().any(|(i, _)| matches!(i, Intent::Wall { .. })), "no division leaves its front to wall the ring");
+        // the pocket's attackers are the divisions facing it: one of the reducing army standing
+        // on another state keeps its front (the live bed marched whole armies at the pocket)
+        {
+            let mut w = w.clone();
+            let mut op = op.clone();
+            op.pocket = Some(Pocket { key: "1001".into(), states: vec![1001], neck: Vec::new(), arms: Vec::new(), value: 20.0, effort: 2.0 });
+            for d in w.divs.iter_mut() {
+                d.org = 1.0;
+                d.in_combat = false;
+            }
+            let a0: Vec<usize> = w.armies[w.army_index["A0"]].divs.clone();
+            let away = a0[0];
+            w.divs[away].state = Some(3);
+            let m = model(&w);
+            let out = outputs(std::slice::from_ref(&op), &w, &m);
+            let reducers: BTreeSet<&String> = out.intents.iter().filter(|(_, (i, c))| matches!(i, Intent::Close { .. }) && c.contains(":reduce:")).map(|(d, _)| d).collect();
+            assert_eq!(reducers.len(), a0.len() - 1, "the divisions facing the pocket attack it: {:?}", out.intents);
+            assert!(!out.intents.contains_key(&w.divs[away].id), "a division of the reducing army away from the pocket keeps its front");
+        }
         // the pocket is ours: back to exploit, the same pocket is never tried again
         w.states.get_mut(&1003).unwrap().controller = Some(synth::PLAYER.into());
         let m = model(&w);
