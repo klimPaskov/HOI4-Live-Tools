@@ -50,9 +50,26 @@ def as_tuple(date):
     return date_tuple(str(date or "").strip()) if date else None
 
 
+_DAY_CACHE = {}
+
+
 def day(date):
-    """Day number of a date in the game's calendar (365 days a year, no 29 February)."""
-    t = as_tuple(date)
+    """Day number of a date in the game's calendar (365 days a year, no 29 February). Memoised on the text of a
+    date (the lint asks for the same few thousand dates millions of times)."""
+    if isinstance(date, str):
+        try:
+            return _DAY_CACHE[date]
+        except KeyError:
+            pass
+        out = _day_of(as_tuple(date))
+        if len(_DAY_CACHE) > 20000:
+            _DAY_CACHE.clear()
+        _DAY_CACHE[date] = out
+        return out
+    return _day_of(as_tuple(date))
+
+
+def _day_of(t):
     if not t:
         return None
     y, m, d = t

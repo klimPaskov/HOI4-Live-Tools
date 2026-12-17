@@ -88,7 +88,11 @@ class Desk(unittest.TestCase):
         evs, fired, entry = self.step(snap("1939.10.2"), [{"kind": "revision_requested", "detail": {
             "reason": "direct: do not declare war on CCC"}}])
         plan, _ = store.PlanStore(self.run).read()
-        self.assertEqual(plan["diplomacy"], [])
+        # the run's plan is the approved plan: its declaration row stays on its date (a directive may come from the
+        # player's model through hoi4_plan request_revision); the refusal names the row, the constraint goes in
+        self.assertEqual([r["id"] for r in plan["diplomacy"]], ["dip_ccc"])
+        why = json.dumps([p.get("op_results") for p in entry["proposals"] if p.get("proposer") == "directive"])
+        self.assertIn("approved plan row changed: diplomacy:dip_ccc removed", why)
         self.assertNotIn("CCC", plan["war"]["enemies"])
         c = [v for k, v in plan["constraints"].items() if k.startswith("directive.")][0]
         self.assertEqual(c["value"]["forbid"], ["declare_war:CCC"])

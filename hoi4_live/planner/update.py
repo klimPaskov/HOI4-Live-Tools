@@ -313,11 +313,28 @@ class Updater:
         return True
 
     # ------------------------------------------------------------------ the model's answer, per operation
-    def _judge(self, plan, sha, patch, snap, triggers, menus, done):
+    def _judge(self, plan, sha, patch, snap, triggers, menus, done, stop=None):
         offers = self._offers_now(snap)
         return gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(), self.ledger, self.tools,
-                           incumbent_key=sha, done=done, offers=offers,
+                           incumbent_key=sha, done=done, offers=offers, stop=stop,
                            game_judged=("focus.",) if offers and offers.get("focus") is not None else ())
+
+    def _expired(self, snap, patch):
+        """True when the answer built on `snap` no longer fits the state read now (warfacts.premises, the same test the
+        stale-answer guard applies at apply). Asked between the slow steps of a model answer's way in (each planning-tool
+        run is about a minute of wall time with the game running on; CAMP39 c5cd11ea 1618/1823: answers that needed
+        lint took 170-500 s, 50-138 game days, and 7 of 8 were stale at the end and dropped), so a doomed answer
+        frees the model lane at once and its triggers go to a fresh packet instead of after the whole chain."""
+        from . import warfacts as wf
+        from .triggers import SCHEDULE
+        try:
+            plan, _sha = self.store.read()
+            cur = self._now(snap)
+            rule = wf.rules(plan)["stale_answer_days"]
+            max_days = rule if isinstance(rule, (int, float)) else SCHEDULE["war" if snap.get("wars") else "peace"]
+            return bool(wf.premises(snap, cur, patch, max_days))
+        except Exception:  # noqa: BLE001 - a failed check never stops an answer; the guard at apply still runs
+            return False
 
     def _offers_now(self, snap):
         """The offers the worker read for this game day (offers.read), else None."""
@@ -337,23 +354,35 @@ class Updater:
         dirs = patch.get("directives") or []
         if not isinstance(dirs, list) or not dirs:
             return
-        plan, sha = self.store.read()
-        schema_has = ("units.shapes",) if "shapes" in str((plan.get("units") or {}).keys()) else ()
-        ops, acks = sg.translate(plan, dirs, snap, schema_has)
-        if ops:
+        # the plan may change under the answer (the executor, the stage, another update): the answer is rebased on the
+        # newest plan and translated and judged again, and only what then conflicts is refused
+        for attempt in range(3):
+            plan, sha = self.store.read()
+            schema_has = ("units.shapes",) if "shapes" in str((plan.get("units") or {}).keys()) else ()
+            ops, acks = sg.translate(plan, dirs, snap, schema_has)
+            if not ops:
+                break
             why = "; ".join(str(d.get("why") or "")[:160] for d in dirs if isinstance(d, dict))
             dpatch = {"summary": "strategic directives: %s" % ", ".join(a["id"] for a in acks), "escalated": True,
                       "reason": why or "strategic directives", "ops": ops}
             candidate, results, report = self._judge(plan, sha, dpatch, snap, triggers, menus, done)
             acks = sg.finish(acks, results, ops)
             accepted = pt.accepted(dpatch, results)
-            if accepted.get("ops"):
-                drec = {"proposer": "strategic", "summary": dpatch["summary"], "ops": len(ops)}
-                if not self._store(entry, drec, "strategic", accepted, candidate, sha, report["partial"], snap):
-                    for a in acks:
-                        if a["status"] != "refused":
-                            a.update(status="refused", why="the plan changed under the update; asked again next time")
+            if not accepted.get("ops"):
+                break
+            drec = {"proposer": "strategic", "summary": dpatch["summary"], "ops": len(ops)}
+            if self._store(entry, drec, "strategic", accepted, candidate, sha, report["partial"], snap):
+                if attempt:
+                    record["rebased"] = attempt
+                break
+            if attempt == 2:
+                for a in acks:
+                    if a["status"] != "refused":
+                        a.update(status="refused", why="the plan changed under the update 3 times in a row; "
+                                 "the same directive is accepted again on the newest plan")
         record["directives"] = acks
+        from . import feed
+        feed.write_marks(self.run_dir, snap, entry.get("update"), [a["id"] for a in acks])
         sg.record_acks(self.run_dir, acks, entry.get("update"), snap.get("day"))
 
     on_directive = None   # callback(id, result, version): the directive desk reports what it changed
@@ -406,7 +435,7 @@ class Updater:
                                 broken, self.facts, since=since, report=report)
         if report:
             # checkpoints whose unmet atoms cannot be measured: reported, never lateness (RUN/planner/date_moves.jsonl)
-            entry["unmeasurable"] = [r.get("checkpoint") for r in report]
+            entry["unmeasurable"] = [r.get("checkpoint") for r in report if r.get("kind") == "checkpoint_unmeasurable"]
             self._date_moves(report, entry)
         if patch and (any("dates moved" in str(n) for n in notes) or patch.get("war_shifts")) \
                 and snap.get("day") is not None:
@@ -443,6 +472,30 @@ class Updater:
         record.pop("_suffix", None)
         entry["latency"]["adapt_s"] = round(self.clock() - t0, 2)
         return record
+
+    def _approved(self):
+        """(plan, sha): the plan with its approved rows recorded (adapt.approved_rows), once per run, at the planner's
+        first update; a conflict leaves it for the next update. The record carries over a restart and a --continue
+        in plan.json's _meta."""
+        from . import adapt as ad
+        plan, sha = self.store.read()
+        if ad.approved(plan) is not None or not isinstance(plan, dict):
+            return plan, sha
+        try:
+            self.store.note(ad.APPROVED, ad.approved_rows(plan), sha)
+        except Conflict:
+            return plan, sha
+        return self.store.read()
+
+    def _lateness(self, plan, snap, plan_state):
+        from . import adapt as ad
+        seen = self._expectations(plan)
+        since = max([d for d in (seen.get("_first_day"), seen.get("_drift_answered")) if isinstance(d, int)],
+                    default=None)
+        try:
+            return ad.lateness(plan, snap, plan_state, since)
+        except (TypeError, ValueError, KeyError):
+            return None
 
     def _date_moves(self, rows, entry):
         try:
@@ -607,9 +660,16 @@ class Updater:
             record["result"] = "no change" if not record.get("directives") else "directives only"
             return
         plan, sha = self.store.read()
-        candidate, results, report = self._judge(plan, sha, patch, snap, triggers, menus, done)
+        candidate, results, report = self._judge(plan, sha, patch, snap, triggers, menus, done,
+                                                 stop=lambda: self._expired(snap, patch))
         record["gates"] = {k: report[k] for k in ("ok", "partial", "steps")}
         record["op_results"] = results
+        if report.get("expired") or (any(not r["ok"] for r in results) and self._expired(snap, patch)):
+            # stale before the repair round: no second model call and no second lint on an answer that cannot land
+            entry["latency"]["stopped_stale"] = True
+            if self._stale(entry, record, snap, patch, triggers, "gate"):
+                entry["latency"]["model_apply_s"] = round(self.clock() - t0, 2)
+                return
         accepted = pt.accepted(patch, results)
         refused = [r for r in results if not r["ok"]]
         if refused:
@@ -636,7 +696,8 @@ class Updater:
                 if isinstance(fix, dict) and fix.get("ops"):
                     fix = dict(fix, escalated=bool(fix.get("escalated") or patch.get("escalated")),
                                reason=fix.get("reason") or patch.get("reason"))
-                    candidate2, results2, report2 = self._judge(candidate, None, fix, snap, triggers, menus, done)
+                    candidate2, results2, report2 = self._judge(candidate, None, fix, snap, triggers, menus, done,
+                                                                stop=lambda: self._expired(snap, fix))
                     rep.update(ops=len(fix["ops"]), op_results=results2)
                     if any(r["ok"] for r in results2):
                         candidate = candidate2
@@ -687,7 +748,7 @@ class Updater:
             from .triggers import ranked
             triggers = ranked(list(triggers) + carried)
             self.deferred = []
-        plan, sha = self.store.read()
+        plan, sha = self._approved()
         escalated = any(t["class"] == "strategy" for t in triggers)
         menus = mn.build(plan, snap, h, triggers, self.facts, self.ledger)
         default = pt.merge([m["default"] for m in menus.values() if m.get("default")],
@@ -729,7 +790,18 @@ class Updater:
         if war:
             packet["war"] = war
             write_json(os.path.join(self.dir, "war.json"), war)    # the strategist's stage packet reads it
+        fr = pk.fronts_view(snap, self.run_dir)
+        if fr:
+            packet["fronts"] = fr
         packet["strategic"] = sg.view(self.run_dir, plan)
+        from . import feed
+        fb = feed.view(self.run_dir, snap)
+        if fb:
+            packet["feedback"] = fb
+        packet["ages"] = feed.ages(packet, snap)
+        late = self._lateness(plan, snap, plan_state)
+        if late:
+            packet["lateness"] = late     # the approved plan keeps its dates: lateness is a reading (adapt.lateness)
         write_json(os.path.join(folder, "packet.full.json"), packet)
         self._full_packet = packet
         last = read_json(os.path.join(sg.strategy_dir(self.run_dir), "last_answered.json"))

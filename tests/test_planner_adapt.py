@@ -122,7 +122,7 @@ class Dates(unittest.TestCase):
         self.assertEqual(dip["dip_attache"]["when"], "date >= 1938.1.1")   # long past the plan's progress: stays
         cps = {c["id"]: c["by"] for c in out["checkpoints"]}
         self.assertEqual(cps["cp_army"], "1939.9.1")                       # met: stays
-        self.assertEqual(cps["cp_war"], "1940.09.01")                      # missed: moved
+        self.assertEqual(cps["cp_war"], "1940.3.1")     # missed: keeps its date, so its lateness counts once
         self.assertEqual(cps["cp_win"], "1941.07.04")                      # ahead: moved
         self.assertEqual(out["focus_deadlines"]["AAA_iron_war"], "1941.03.04")
         self.assertEqual(out["goals"][0]["by"], "1941.12.02")
@@ -174,8 +174,7 @@ class DriftSince(unittest.TestCase):
         plan, start = self._plan(), day_of("1939.08.14")
         pstate = {"strategy": {"checkpoint_unmet": {"cp_q_1940_1_1": True}}}
         snap = {"day": day_of("1940.03.01"), "date": "1940.03.01", "player": "AAA", "factories_total": 150}
-        patch = adapt.adapt(plan, snap, None, [], pstate, since=start)[0]
-        self.assertIsNotNone(patch)                                          # due while the run played: counts
+        self.assertGreaterEqual(adapt.drift(plan, snap, pstate, since=start)[0], 30)   # due while the run played
         again = dict(snap, day=snap["day"] + 10)
         self.assertEqual(adapt.drift(plan, again, pstate, since=snap["day"]), (0, []))
 

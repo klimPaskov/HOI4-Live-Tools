@@ -80,52 +80,28 @@ class StrategistReaims(unittest.TestCase):
         self.assertIn("war_sov (1941.06.22) is not planned to be won fast", res2[0]["why"])
         self.assertEqual(before["lint"], {})
 
-    def test_an_operation_directive_re_arms_the_free_operation(self):
+    def test_an_operation_directive_never_edits_an_approved_row(self):
+        # 9de596bb: the model's order to pursue FRA was turned into an edit of op_france.execute_on, refused nine
+        # times by the approved-row guard. The intent is now a prior the runtime reads beside the row.
         plan = {"operations": [{"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"],
                                 "execute_on": "at_war_with:HOL"}]}
-        d = {"kind": "operation", "enemy": "FRA", "shape": "broad", "why": "HOL capitulated 05.30; 47 divisions idle"}
+        before = json.dumps(plan, sort_keys=True)
+        d = {"kind": "operation", "enemy": "FRA", "shape": "broad", "stop": "capitulated:FRA",
+             "why": "HOL capitulated 05.30; 47 divisions idle"}
         ops, acks = sg.translate(plan, [d], {"date": "1940.08.12", "day": 1})
-        keyed = {o["key"]: o for o in ops}
-        self.assertEqual(keyed["operations"]["value"][0]["execute_on"], "at_war_with:FRA")
-        self.assertEqual(acks[0]["status"], "adapted")
-        # the same directive on a plan that already executes on FRA with that shape allowed changes nothing the
-        # runtime reads: no_effect, never "adapted" (journal: FRA directives acked adapted with no effect)
-        plan2 = {"operations": [dict(plan["operations"][0], execute_on="at_war_with:FRA")],
-                 "units": {"shapes": {"allowed": ["broad"]}}}
-        _ops, acks2 = sg.translate(plan2, [d], {"date": "1940.08.12", "day": 1}, ("units.shapes",))
+        self.assertEqual({o["key"] for o in ops}, {"strategy.directives"})
+        self.assertEqual(json.dumps(plan, sort_keys=True), before)
+        self.assertEqual(acks[0]["status"], "applied", acks)
+        self.assertIn("directives.rs Directives::operation", acks[0]["reader"])
+        plan2 = dict(plan, strategy={"directives": [dict(d, id="operation_0")]})
+        _ops, acks2 = sg.translate(plan2, [d], {"date": "1940.08.12", "day": 1})
         self.assertEqual(acks2[0]["status"], "no_effect", acks2)
-        self.assertIn("units.shapes.allowed already holds this", acks2[0]["why"])
-        _ops, acks3 = sg.translate(dict(plan2, units={}), [d], {"date": "1940.08.12", "day": 1}, ("units.shapes",))
-        self.assertEqual(acks3[0]["status"], "adapted", acks3)
 
-    def test_the_re_arm_writes_only_the_run_s_working_plan(self):
-        # the campaign bed cuts RUN/plan.json from the standing file; the strategist's re-arm reaches the run's
-        # copy through the plan store and never the standing file (owner 16 Dec: the plan does not change)
-        top = tempfile.mkdtemp()
-        try:
-            standing = os.path.join(top, "plan-saturday.json")
-            plan = {"operations": [{"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"],
-                                    "execute_on": "at_war_with:HOL"}]}
-            with open(standing, "w") as f:
-                json.dump(plan, f)
-            run = os.path.join(top, "run")
-            os.makedirs(run)
-            shutil.copy(standing, os.path.join(run, "plan.json"))
-            before = open(standing, "rb").read()
-            store = st.PlanStore(run)
-            cur, sha = store.read()
-            d = {"kind": "operation", "enemy": "FRA", "shape": "broad", "why": "HOL capitulated"}
-            ops, _acks = sg.translate(cur, [d], {"date": "1940.08.12", "day": 1})
-            self.assertEqual(cur, plan)      # translate stages a copy
-            new = pt.apply(cur, {"escalated": True, "reason": "the strategist re-aims op_france",
-                                 "ops": [o for o in ops if not o["key"].startswith("strategy.")]})
-            store.apply(new, sha, "re-aim")
-            self.assertEqual(open(standing, "rb").read(), before)
-            got, _ = store.read()
-            self.assertEqual(got["operations"][0]["execute_on"], "at_war_with:FRA")
-            self.assertEqual(os.path.realpath(store.path), os.path.realpath(os.path.join(run, "plan.json")))
-        finally:
-            shutil.rmtree(top, ignore_errors=True)
+    def test_removed_kinds_are_refused_with_what_to_do(self):
+        _ops, acks = sg.translate({}, [{"kind": "react", "threat": "x", "priority": ["a"], "why": "w"}],
+                                  {"date": "1940.1.1", "day": 1})
+        self.assertEqual(acks[0]["status"], "refused")
+        self.assertIn("no runtime reader", acks[0]["why"])
 
     def test_an_operation_on_any_of_its_enemies_war_holds_while_one_fights_on(self):
         # warfacts reads an any-of execute condition (a re-armed op or a model edit): HOL out, FRA fights on

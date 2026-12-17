@@ -327,9 +327,24 @@ def is_date(key):
     return bool(key and re.match(r"^\d{1,4}\.\d+\.\d+$", key))
 
 
+_DATE_RE = re.compile(r"^(\d{1,4})[.-](\d+)[.-](\d+)")
+_DATE_CACHE = {}
+
+
 def date_tuple(text):
-    m = re.match(r"^(\d{1,4})[.-](\d+)[.-](\d+)", str(text or ""))
-    return tuple(int(x) for x in m.groups()) if m else None
+    """(y, m, d) of a leading date, else None. Memoised on the text: the lint asks for the same few dates
+    millions of times (the same answer, a tuple of ints)."""
+    key = text if isinstance(text, str) else str(text or "")
+    try:
+        return _DATE_CACHE[key]
+    except KeyError:
+        pass
+    m = _DATE_RE.match(key)
+    out = tuple(int(x) for x in m.groups()) if m else None
+    if len(_DATE_CACHE) > 20000:
+        _DATE_CACHE.clear()
+    _DATE_CACHE[key] = out
+    return out
 
 
 DEFAULT_START = "1936.1.1"
