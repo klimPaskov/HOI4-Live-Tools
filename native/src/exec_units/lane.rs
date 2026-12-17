@@ -1866,7 +1866,7 @@ impl UnitsLane {
             // of each group on the axis's stretch gathers the group's ready fast divisions; for now
             // its decision row only (the Detach orders go once the emit guard lets the mobile
             // army's own orders pass beside its group's holding plan)
-            let axis_state = out.armour_axis.as_ref().and_then(|k| m.by_key.get(k)).map(|i| m.segments[*i].own_state);
+            let axis_state = self.mem.alloc.as_ref().and_then(|al| al.armour_axis.as_ref()).and_then(|k| m.by_key.get(k)).map(|i| m.segments[*i].own_state);
             let (mobile, mrows) = super::mobile_army::plan(&w, axis_state);
             self.mem.mobile_armies = mobile.iter().map(|p| p.army.clone()).collect();
             rep.records.extend(mrows.into_iter().map(|mut r| {
