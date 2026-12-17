@@ -40,7 +40,7 @@ const TICK_RULE_POOLS: [&str; 1] = ["dockyards"];
 
 /// Whether the old tick lane `name` is off because a core lane owns its pool. The core
 /// construction lane reads the construction rows and the construction plan's items that name a
-/// state ([`construction_plan_jobs`]); an item with only a path (a railway) is not placed by it.
+/// state, and its railways ([`construction_plan_jobs`]): the tick's build order step is off.
 pub fn owned_by_core(plan: &Value, name: &str) -> bool {
     plan["executor"]["core"] == json!(true) && CORE_POOLS.contains(&name)
 }
@@ -886,8 +886,11 @@ impl Lane for ConstructionLane {
             self.states = Some((pic.hour, st.clone()));
         }
         for o in outcomes {
-            if let (Some(_), Some(item)) = (games_refusal(&o.result), self.plan_sent.get(&o.id)) {
-                self.plan_queued.remove(item);
+            // refused: the item is due again, unless the railway is already complete
+            if let (Some(why), Some(item)) = (games_refusal(&o.result), self.plan_sent.get(&o.id)) {
+                if !why.contains("railway_complete") {
+                    self.plan_queued.remove(item);
+                }
             }
             if let (Some(why), Some(key)) = (games_refusal(&o.result), self.sent.get(&o.id)) {
                 self.held.insert(key.clone(), sig);
@@ -932,7 +935,8 @@ impl Lane for ConstructionLane {
         // the construction plan's due items first: their `when` holds, not queued yet, their state
         // named (an item with a path, a railway, stays with the tick's step); a `when` the core
         // cannot judge is UNKNOWN and the item waits
-        let (mut jobs, mut row_why) = construction_plan_jobs(plan, &self.plan_queued, |w| plan_when(mem, w, pic.hour));
+        let (mut jobs, mut row_why) = construction_plan_jobs(plan, &self.plan_queued, self.states.as_ref().map(|(_, r)| r),
+            |w| plan_when(mem, w, pic.hour));
         // the default judgment's building first when it is not the row's: a civilian row that no
         // longer pays back before the plan's targets goes after the military factories it names
         let default_first = defaults.first().map(|j| j["building"].clone());
@@ -965,6 +969,27 @@ impl Lane for ConstructionLane {
             .collect();
         let mut used: BTreeSet<i64> = BTreeSet::new();
         let mut placed = 0;
+        // the construction plan's railways first: they take a queue line, no state's slot
+        for job in jobs.iter().filter(|j| j["rail"] == json!(true)) {
+            if placed >= lines {
+                break;
+            }
+            let item = job["item"].as_str().unwrap_or("?").to_string();
+            let oid = format!("construction:rail:{item}");
+            let mut o = Order::new("construction", oid.clone(), "hoi4_railway_build", job["args"].clone());
+            o.objects = vec![format!("railway:{item}")];
+            o.cause = format!("{sig}:rail:{item}");
+            o.facts = vec!["construction".into()];
+            o.max_age = DAY;
+            self.plan_queued.insert(item.clone());
+            self.plan_sent.insert(oid, item.clone());
+            d.records.push(json!({"kind": "choose", "by": "pool:construction",
+                "chose": {"id": format!("railway:{item}"), "order": "hoi4_railway_build", "args": job["args"]},
+                "why": format!("{}; {idle} civilian factories idle", job["why"].as_str().unwrap_or("?"))}));
+            d.orders.push(o);
+            placed += 1;
+        }
+        jobs.retain(|j| j["rail"] != json!(true));
         'jobs: for job in jobs.iter().cycle().take(jobs.len() * lines) {
             if placed >= lines {
                 break;
@@ -1029,19 +1054,83 @@ impl Lane for ConstructionLane {
 /// The construction plan's due items as jobs of the core construction lane, in the plan's order
 /// (its `priority: top` first): `when` holds (`when_holds`: Some(true)), not queued yet, a state
 /// named. The second list names what waits: an item whose `when` the core cannot judge (UNKNOWN,
-/// counted against building it) or one with no state (a railway's path stays with the tick). Pure.
-pub fn construction_plan_jobs(plan: &Value, queued: &HashSet<String>, when_holds: impl Fn(&Value) -> Option<bool>) -> (Vec<Value>, Vec<String>) {
+/// counted against building it) or one with no state (a railway's path stays with the tick).
+/// Already queued or built is read from the game, not only remembered (a restart forgets): a
+/// factory item, the j-th of its building in its state by the plan's order, is done when the
+/// state's read buildings plus its queued slots reach its start factories plus j
+/// (`states`: the own states read); a read without the start factories is UNKNOWN and the item
+/// waits. Pure.
+pub fn construction_plan_jobs(plan: &Value, queued: &HashSet<String>, states: Option<&Value>,
+    when_holds: impl Fn(&Value) -> Option<bool>) -> (Vec<Value>, Vec<String>) {
     let mut items: Vec<&Value> = plan["construction_plan"].as_array().into_iter().flatten().collect();
     items.sort_by_key(|i| (i["priority"] != json!("top"), i["order"].as_i64().unwrap_or(i64::MAX)));
     let mut jobs = Vec::new();
     let mut waits = Vec::new();
+    let kind_of = |b: &str| match b {
+        "industrial_complex" => Some("civilian"),
+        "arms_factory" => Some("military"),
+        "dockyard" => Some("naval"),
+        _ => None,
+    };
+    // the plan's items of each (building, state) so far, in its order: an item's rank j
+    let mut seen: HashMap<(String, i64), i64> = HashMap::new();
     for item in items {
         let key = item["id"].as_str().map_or_else(|| format!("order:{}", item["order"].as_i64().unwrap_or(-1)), str::to_string);
+        let building = item["building"].as_str().unwrap_or("?");
+        // a railway names a path or its two states: the core lays it (the own node nearest its
+        // start when the start is not one, as the tick did); a leg item lays the own part once
+        if item["state"].as_i64().filter(|s| *s > 0).is_none() && matches!(building, "rail_way" | "railway") {
+            if queued.contains(&key) {
+                continue;
+            }
+            let path: Vec<i64> = item["path"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+            let mut a = json!({"from_nearest_node": true});
+            if item["legs"] == json!(true) {
+                a["leg"] = json!(true);
+            }
+            if let (Some(f), Some(t)) = (path.first(), path.last()) {
+                a["from_province"] = json!(f);
+                a["to_province"] = json!(t);
+            } else {
+                for k in ["from_state", "to_state"] {
+                    if let Some(s) = item[k].as_i64().filter(|s| *s > 0) {
+                        a[k] = json!(s);
+                    }
+                }
+            }
+            if a.get("to_province").is_none() && a.get("to_state").is_none() {
+                waits.push(format!("{key}: the railway names no target (no path, no to_state)"));
+                continue;
+            }
+            match when_holds(&item["when"]) {
+                Some(true) => jobs.push(json!({"rail": true, "item": key, "args": a,
+                    "why": format!("the construction plan's item {key} (railway, due: {})", item["when"])})),
+                Some(false) => {}
+                None => waits.push(format!("{key}: its when is UNKNOWN to the core")),
+            }
+            continue;
+        }
+        let Some(state) = item["state"].as_i64().filter(|s| *s > 0) else { continue };
+        let j = {
+            let e = seen.entry((building.to_string(), state)).or_insert(0);
+            *e += item["count"].as_i64().unwrap_or(1).max(1);
+            *e
+        };
         if queued.contains(&key) {
             continue;
         }
-        let building = item["building"].as_str().unwrap_or("?");
-        let Some(state) = item["state"].as_i64().filter(|s| *s > 0) else { continue };
+        let row = states.and_then(|r| r["states"].as_array()).and_then(|a| a.iter().find(|r| r["state_id"] == json!(state)));
+        if let (Some(kind), Some(row)) = (kind_of(building), row) {
+            let have = row["buildings"][building].as_i64().unwrap_or(0) + row["slots"]["queued"].as_i64().unwrap_or(0);
+            match row["factories_start"][kind].as_i64() {
+                Some(start) if have >= start + j => continue,
+                Some(_) => {}
+                None => {
+                    waits.push(format!("{key}: the start {kind} factories of state {state} are UNKNOWN (built or queued cannot be read)"));
+                    continue;
+                }
+            }
+        }
         match when_holds(&item["when"]) {
             Some(true) => jobs.push(json!({"building": building, "count": item["count"].as_i64().unwrap_or(1), "states": [state],
                 "fallback": false, "row": true, "item": key,
