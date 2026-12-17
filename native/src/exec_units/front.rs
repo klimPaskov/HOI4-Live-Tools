@@ -159,6 +159,9 @@ pub struct Segment {
     pub air_share: Option<f64>,
     pub weather: f64,
     pub planning: f64,
+    /// a plan stands on its divisions and the army does not move (an army of theirs has a front
+    /// or offensive line and is not executing): only then does their planning grow
+    pub plan_stands: bool,
     pub attack: Odds,
     /// the attack odds against what the segment is expected to meet (the seen enemy, or the
     /// enemy reader's mean when higher; never its concentrated worst case): what an attack
@@ -470,6 +473,7 @@ impl FrontModel {
                 .or_else(|| w.weather_attack.get(&o).copied())
                 .unwrap_or(0.0);
             let planning = mean(own.iter().filter_map(|i| w.army_of(*i)).map(|a| a.planning)).unwrap_or(0.0);
+            let plan_stands = own.iter().filter_map(|i| w.army_of(*i)).any(|a| !a.orders.is_empty() && !a.executing);
             let att: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, false)).collect();
             let def: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, true)).collect();
             let enemy_n = enemy.unwrap_or(0.0).round().max(0.0) as usize;
@@ -553,6 +557,7 @@ impl FrontModel {
                 air_share,
                 weather,
                 planning,
+                plan_stands,
                 attack,
                 attack_mean,
                 defend,

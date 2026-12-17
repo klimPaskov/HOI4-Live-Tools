@@ -1156,6 +1156,15 @@ impl UnitsLane {
             self.mem.war_due.extend(due);
             self.mem.war_due.retain(|t| declared.contains(t) && !w.enemies.contains(t) && !w.capitulated.contains(t));
             ap.war_due = self.mem.war_due.clone();
+            // the shapes' wait reaches the game's planning cap at its gain a day (the defines as
+            // read, mod-aware), unless the plan names them
+            let sh = &plan["units"]["shapes"];
+            if sh["planning_ready"].as_f64().is_none() {
+                ap.shapes.planning_ready = fig.max;
+            }
+            if sh["planning_per_day"].as_f64().is_none() {
+                ap.shapes.planning_per_day = fig.gain.max(1e-6);
+            }
             // EVERY BORDER THE WAR OPENS (a war bed: France, which joins the Polish war, was
             // screened as a neutral at a quarter of its threat while the Polish preparation took
             // the divisions standing on its border; on the declaration day 1-2 stood of the 9 held
