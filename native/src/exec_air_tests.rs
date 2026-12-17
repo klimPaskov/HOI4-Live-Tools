@@ -343,7 +343,7 @@ fn the_read_full_cover_range_of_a_base_is_reach_without_the_estimate() {
     let base = bases.iter().find(|x| x.state == 66).unwrap();
     assert_eq!(base.full_km.get(&38), Some(&823.0));
     let geo = BTreeMap::from([(66, Geo { x: 0.0, z: 0.0, ..Default::default() }), (98, Geo { x: 1000.0, z: 0.0, region: Some(38), ..Default::default() })]);
-    let axis = vec![AxisRegion { region: 38, target: 98, contact: 1, our_pct: None, fight: 0, power: None }];
+    let axis = vec![AxisRegion { region: 38, target: 98, contact: 1, our_pct: None, fight: 0, power: None, ..Default::default() }];
     let wing = |range_km: f64| Wing { name: "KG 1".into(), kind: String::new(), role: Some("cas"), planes: 84, base_id: 13, base_state: 66, range_km, region: None,
         missions: vec![], standing_by: true, attached: false, transferring: false };
     let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -383,7 +383,7 @@ fn a_new_war_at_sea_flies_the_plans_rows_beside_the_standing_front() {
     let later = crate::plan_predicate::date_hour("1940.5.11").unwrap();
     assert!(!plan_rows(&plan, &f["wars"], &geo, "GER", later).0.iter().any(|r| r.id == "ap_weser_sea_cover"));
     // the wings: every row gets its wings (over its region, or to its base first); the rest the front
-    let axis = vec![AxisRegion { region: 19, target: 28, contact: 1, our_pct: None, fight: 0, power: None }];
+    let axis = vec![AxisRegion { region: 19, target: 28, contact: 1, our_pct: None, fight: 0, power: None, ..Default::default() }];
     let wings: Vec<Wing> = wings_of(&f["air"]).into_iter().map(|mut w| {
         w.missions.clear();
         w.region = None;
@@ -507,7 +507,7 @@ fn close_support_over_a_region_without_attacks_moves_to_one_with_them() {
     // a region our attacks fight in that no border reaches joins the axis by its state
     let mut axis = vec![AxisRegion { region: quiet, target: 1, contact: 1, ..Default::default() }];
     weigh(&mut axis, &BTreeMap::from([(4000, 3)]), &BTreeMap::new(), &BTreeMap::new());
-    assert_eq!(axis[1], AxisRegion { region: -4000, target: 4000, contact: 0, our_pct: None, fight: 3, power: None });
+    assert_eq!(axis[1], AxisRegion { region: -4000, target: 4000, contact: 0, our_pct: None, fight: 3, power: None, ..Default::default() });
 }
 
 const LANDING: &str = include_str!("exec_air_fixtures/q81_sealion_landing.json");
@@ -596,7 +596,7 @@ fn record_axis() -> Vec<AxisRegion> {
         .map(|a| {
             let pct = a["our_pct"].as_f64();
             AxisRegion { region: a["region"].as_i64().unwrap(), target: a["target"].as_i64().unwrap(), contact: a["contact"].as_u64().unwrap() as usize,
-                fight: a["fight"].as_u64().unwrap() as usize, our_pct: pct, power: pct.map(|p| (p / 10.0, 10.0 - p / 10.0)) }
+                fight: a["fight"].as_u64().unwrap() as usize, our_pct: pct, power: pct.map(|p| (p / 10.0, 10.0 - p / 10.0)), ..Default::default() }
         })
         .collect()
 }
@@ -689,7 +689,7 @@ fn the_day_row_counts_the_air_over_each_fought_region() {
 /// front (the axis), never held idle by the row; the row's fault names the row, not a wing.
 #[test]
 fn a_wing_a_row_cannot_fly_flies_the_front_and_the_row_fault_names_the_row() {
-    let axis = vec![AxisRegion { region: 38, target: 98, contact: 2, fight: 3, our_pct: Some(70.0), power: Some((7.0, 3.0)) }];
+    let axis = vec![AxisRegion { region: 38, target: 98, contact: 2, fight: 3, our_pct: Some(70.0), power: Some((7.0, 3.0)), ..Default::default() }];
     let row = PlanRow { id: "ap_cas".into(), mission: "air_superiority", region: 39, base_state: Some(77), airframe: None, planes: 100, near: None };
     let w = fighter("JG 1", 40, None);
     let refused: BTreeSet<(String, i64, i64)> = [("JG 1".to_string(), 39, 13)].into();
@@ -718,9 +718,9 @@ fn the_hold_share_is_the_plans() {
 #[test]
 fn replay_the_land_axis_takes_its_hold_share_before_sea_rows() {
     let axis = vec![
-        AxisRegion { region: 38, target: 87, contact: 5, fight: 31, our_pct: Some(57.2), power: Some((1138.0, 853.1)) },
-        AxisRegion { region: 22, target: 72, contact: 1, fight: 2, our_pct: None, power: None },
-        AxisRegion { region: 19, target: 28, contact: 1, fight: 0, our_pct: Some(33.3), power: Some((95.0, 190.0)) },
+        AxisRegion { region: 38, target: 87, contact: 5, fight: 31, our_pct: Some(57.2), power: Some((1138.0, 853.1)), ..Default::default() },
+        AxisRegion { region: 22, target: 72, contact: 1, fight: 2, our_pct: None, power: None, ..Default::default() },
+        AxisRegion { region: 19, target: 28, contact: 1, fight: 0, our_pct: Some(33.3), power: Some((95.0, 190.0)), ..Default::default() },
     ];
     let mut wings: Vec<Wing> = (0..10).map(|i| fighter(&format!("JG {i}"), 100, Some(38))).collect();
     wings.push(fighter("JG 77", 282, None));
@@ -815,4 +815,95 @@ fn a_core_hold_or_an_older_copys_drop_keeps_the_wings_order() {
 fn an_air_order_is_posted_while_the_lane_still_holds_it() {
     assert_eq!(crate::exec_loop::post_tolerance(MISSION).1, DAY);
     assert_eq!(crate::exec_loop::post_tolerance(REBASE).1, DAY);
+}
+
+const R39H_CAS: &str = include_str!("exec_air_fixtures/r39h_1839_cas.json");
+
+/// The record's close support wings, its state regions and one of its axes (fight, share).
+fn cas_record(axis_key: &str) -> (Vec<Wing>, BTreeMap<i64, Geo>, Vec<AxisRegion>, Value) {
+    let f: Value = serde_json::from_str(R39H_CAS).unwrap();
+    let wings = wings_of(&json!({"wings": f["wings"]}));
+    let geo: BTreeMap<i64, Geo> = f["regions"].as_object().unwrap().iter()
+        .map(|(st, r)| (st.parse().unwrap(), Geo { region: r.as_i64(), ..Default::default() })).collect();
+    let axis = f[axis_key].as_array().unwrap().iter()
+        .map(|a| AxisRegion { region: a["region"].as_i64().unwrap(), target: a["target"].as_i64().unwrap(), contact: a["contact"].as_u64().unwrap() as usize,
+            fight: a["fight"].as_u64().unwrap() as usize, our_pct: a["our_pct"].as_f64(), ..Default::default() })
+        .collect();
+    (wings, geo, axis, f["battles"].clone())
+}
+
+fn cas_over(p: &Planned, region: i64) -> usize {
+    p.wants.iter().filter(|w| w.mission == Some("cas") && w.region == Some(region)).map(|w| w.wings.len()).sum()
+}
+
+/// REPLAY (battery record 6023c604 R39H Poland, hour 60791832): 18 of the 20 close support wings,
+/// 1,329 of 1,474 planes, flew over region 38, whose battles let 684 close support planes in, while
+/// our attacks in region 39 (6 divisions, 54 planes let in) had one wing and region 22 (4 divisions,
+/// 162) one. Now region 38, the main effort (the most of our divisions attacking), keeps its wings
+/// up to what its battles take and the surplus goes to the next attacked regions until their
+/// battles are full; the rest stays over the main effort; the row carries its inputs.
+#[test]
+fn replay_close_support_fills_the_main_attack_up_to_its_battles_then_the_next() {
+    let (wings, geo, mut axis, battles) = cas_record("war_axis");
+    let caps = cas_caps_of(&battles);
+    cap_regions(&mut axis, &caps, &geo);
+    let cap = |r: i64| axis.iter().find(|a| a.region == r).and_then(|a| a.cas_cap);
+    assert_eq!((cap(38), cap(39), cap(22)), (Some(684), Some(54), Some(162)));
+    // before: the record's wings
+    let over = |r: i64| wings.iter().filter(|w| w.region == Some(r)).map(|w| w.planes).sum::<i64>();
+    assert_eq!((over(38), over(22), over(39)), (1402, 72, 0), "the recorded positions");
+    assert_eq!(mark_main(&mut axis, &[], &geo), "the most of our divisions attacking");
+    assert!(axis.iter().find(|a| a.region == 38).unwrap().main);
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let s = Situation { phase: Phase::War, axis: &axis, geo: &geo, km_per_unit: None, pending: &pending, refused: &refused,
+        base_refused: &base_refused, fuel_ok: true, rows: &[], hold_share: 0.6 };
+    let p = plan_wings(&s, &wings, &[]);
+    // after: one wing to region 39 (74 planes, its battles take 54), two to region 22 (72 there + 77
+    // is still under its 162; + 76 fills it)
+    assert_eq!(cas_over(&p, 39), 1, "{:?}", p.wants);
+    assert_eq!(cas_over(&p, 22), 2, "{:?}", p.wants);
+    assert_eq!(cas_over(&p, 38), 0, "the wings kept over the main effort take no order: {:?}", p.wants);
+    let row = &p.records[0];
+    assert_eq!(row["kind"], "cas_on_attack");
+    assert_eq!(row["main_region"], 38);
+    assert!(row["over_main"].as_i64().unwrap() >= 684, "{row}");
+    let r = |reg: i64| row["regions"].as_array().unwrap().iter().find(|x| x["region"] == reg).unwrap().clone();
+    assert!(r(39)["cas"].as_i64().unwrap() >= 54 && r(22)["cas"].as_i64().unwrap() >= 162, "{row}");
+    assert_eq!(row["over_attacks"], json!(1474));
+    // the enemy holding the air over the main effort: close support goes to the next attacked region
+    let lost: Vec<AxisRegion> = axis.iter().cloned().map(|mut a| { if a.region == 38 { a.our_pct = Some(30.0); } a }).collect();
+    let p2 = plan_wings(&Situation { axis: &lost, ..s }, &wings, &[]);
+    assert!(cas_over(&p2, 38) == 0 && cas_over(&p2, 39) + cas_over(&p2, 22) >= 1, "{:?}", p2.wants);
+}
+
+/// REPLAY (the same record, before the war, hour 60791510): the close support went out by contact
+/// states, 8 wings over region 38, 3 over region 22 and 5 over region 39 (its choose rows). The
+/// first operation's contact nearest its objective is the main effort: every close support wing
+/// goes there while no battle shows what it takes.
+#[test]
+fn replay_close_support_before_the_war_waits_over_the_main_effort() {
+    let (mut wings, geo, mut axis, _) = cas_record("prepare_axis");
+    for w in wings.iter_mut() {
+        (w.region, w.missions, w.standing_by) = (None, vec![], true);
+    }
+    assert_eq!(mark_main(&mut axis, &[], &geo), "the first operation's contact nearest its objective");
+    let (pending, refused, base_refused) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let s = Situation { phase: Phase::Prepare, axis: &axis, geo: &geo, km_per_unit: None, pending: &pending, refused: &refused,
+        base_refused: &base_refused, fuel_ok: true, rows: &[], hold_share: 0.6 };
+    let p = plan_wings(&s, &wings, &[]);
+    assert_eq!((cas_over(&p, 38), cas_over(&p, 39), cas_over(&p, 22)), (20, 0, 0), "{:?}", p.wants);
+    assert!(p.records[0]["unread"].as_array().unwrap().iter().any(|u| u == "cas_cap 38"), "{}", p.records[0]);
+    // the units lane's main axis, when published, names the main effort
+    let ops = vec![Operation { id: "computed:POL".into(), main_axis: vec![97], ..Default::default() }];
+    let mut named = axis.clone();
+    assert_eq!(mark_main(&mut named, &ops, &geo), "operation main_axis");
+    let p = plan_wings(&Situation { axis: &named, ..s }, &wings, &[]);
+    assert_eq!(cas_over(&p, 39), 20, "{:?}", p.wants);
+}
+
+#[test]
+fn the_operation_row_carries_the_main_axis() {
+    let mem: BTreeMap<String, Value> = BTreeMap::from([(OPERATION_ROW.to_string(), json!({"hour": 1, "ops": [{"op": "a", "main_axis": [97, 98]}, {"op": "b"}]}))]);
+    let ops = operations(&mem);
+    assert_eq!((ops[0].main_axis.clone(), ops[1].main_axis.clone()), (vec![97, 98], vec![]));
 }
