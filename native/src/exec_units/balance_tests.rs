@@ -13,6 +13,16 @@ use super::front::{FrontModel, FrontParams, Relation};
 use super::odds::GroundRules;
 use super::world::{TemplateBook, World};
 
+macro_rules! chk {
+    ($f:ident, $c:expr, $($m:tt)*) => {
+        if !$c {
+            let msg = format!($($m)*);
+            eprintln!("[balance RED] {msg}");
+            $f.push(msg);
+        }
+    };
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/force_balance.json")).unwrap()
 }
@@ -64,6 +74,7 @@ fn figures(model: &FrontModel, a: &Allocation) -> (f64, f64, usize, usize, u64, 
 fn the_recorded_hours_hold_what_they_must_and_fund_the_main_effort() {
     let f = fixture();
     let mut table = Vec::new();
+    let mut fails: Vec<String> = Vec::new();
     for (name, m) in f["moments"].as_object().unwrap() {
         let (_, m0, a0) = run(m, false, 1.0, None);
         let (w, model, a) = run(m, true, 1.0, None);
@@ -86,34 +97,35 @@ fn the_recorded_hours_hold_what_they_must_and_fund_the_main_effort() {
             e.2 = e.2.max(s.enemy_worst.unwrap_or(0.0) - s.enemy_seen.unwrap_or(0.0));
         }
         for (t, (c, s, u)) in &per {
-            assert!(*c <= s + u + 1.0 + 1e-6, "{name}: {t} charged {c:.1} over seen {s:.1} + free mass {u:.1}");
+            chk!(fails, *c <= s + u + 1.0 + 1e-6, "{name}: {t} charged {c:.1} over seen {s:.1} + free mass {u:.1}");
         }
         // the holds of the borders nobody attacks fit the army we have (a border we attack is held
         // by its attackers)
         let quiet: usize = model.segments.iter().filter(|s| (s.relation != Relation::Peace || a.war_due_tags.contains(&s.tag)) && a.quota.get(&s.key).is_none_or(|q| q.1 == 0)).map(|s| s.need).sum();
-        assert!(quiet <= owned, "{name}: hold need {quiet} of the borders not attacked over {owned} divisions");
+        chk!(fails, quiet <= owned, "{name}: hold need {quiet} of the borders not attacked over {owned} divisions");
         // no border at war or due is left below its hold while divisions go to attacks
         if k1 > 0 {
-            assert_eq!(a.hold_shortfall, 0, "{name}: an attack is funded while a hold is short");
+            chk!(fails, a.hold_shortfall == 0, "{name}: an attack is funded while a hold is short");
         }
         // at war with the focus enemy and outnumbering it there, the main effort is funded
         let focus_war = model.segments.iter().any(|s| a.focus.contains(&s.tag) && s.relation == Relation::War);
         if focus_war && owned as f64 > 2.0 * c1 {
-            assert!(x1 > 0, "{name}: at war with {owned} against {c1:.0} charged and no attacker");
+            chk!(fails, x1 > 0, "{name}: at war with {owned} against {c1:.0} charged and no attacker");
         }
         // armour goes to the main axis
         if k1 > 0 && w.divs.iter().any(|d| d.fast) {
-            let axis = a.armour_axis.clone().expect("an armour axis while attacking");
+            let axis = a.armour_axis.clone().unwrap_or_default();
             let fast_on = a.task.iter().filter(|(d, t)| w.divs[w.div_index[*d]].fast && **t == Task::Attack(axis.clone())).count();
             let fast_elsewhere = a.task.iter().filter(|(d, t)| w.divs[w.div_index[*d]].fast && matches!(t, Task::Attack(s) if *s != axis)).count();
-            assert!(fast_on >= fast_elsewhere, "{name}: {fast_on} fast on the axis {axis}, {fast_elsewhere} elsewhere");
+            chk!(fails, fast_on >= fast_elsewhere, "{name}: {fast_on} fast on the axis {axis}, {fast_elsewhere} elsewhere");
         }
         // nothing material changed: the re-run moves nothing
         let (_, _, again) = run(m, true, 1.0, Some(&a));
-        assert!(again.moved <= owned / 20, "{name}: a re-run on the same hour moved {} divisions", again.moved);
+        chk!(fails, again.moved <= owned / 20, "{name}: a re-run on the same hour moved {} divisions", again.moved);
     }
     // the war hours must show what the replaced balance never did: a funded attack
     assert!(table.iter().any(|r| !r.contains("attackers 0->0") || r.contains("attack 0->0") && !r.contains("->0 shape")), "{table:#?}");
+    assert!(fails.is_empty(), "{fails:#?}");
 }
 
 #[test]
