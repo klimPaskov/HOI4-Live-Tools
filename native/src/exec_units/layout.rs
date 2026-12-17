@@ -109,7 +109,8 @@ pub fn unassigned_sided(w: &World, p: &LayoutParams, unsettled: usize, created_t
             continue;
         }
         let complete = standing + unsettled + creates >= wanted;
-        let any_room = w.armies.iter().any(|a| !a.divs.is_empty() && cap(a) > a.divs.len() + joined.get(&a.name).copied().unwrap_or(0));
+        // an army posted and not yet read, or created in this pass, has room for them
+        let any_room = unsettled + creates > 0 || w.armies.iter().any(|a| !a.divs.is_empty() && cap(a) > a.divs.len() + joined.get(&a.name).copied().unwrap_or(0));
         if complete || created_today + creates >= p.creates_per_day {
             let best = w
                 .armies
