@@ -1740,3 +1740,44 @@ fn due_construction_plan_items_reach_the_core_lane_before_its_rows() {
     assert!(owners::pays_back_too_late(Some(&json!("arms_factory")), "industrial_complex"));
     assert!(!owners::pays_back_too_late(Some(&json!("industrial_complex")), "industrial_complex"));
 }
+
+/// chain36 (1936.07 -> 1939.08): one pooled count against the route's land goal ("85 fielded meet
+/// the 74-division goal", DR:17683): 0 of the 10 planned Panzer-Division (M) trained while rifles
+/// piled up (139402 against a need of 82520). Each template the force design names is counted
+/// alone against its own goal, cumulative by ready date.
+#[test]
+fn each_designed_template_trains_against_its_own_goal() {
+    let plan = json!({"executor": {"core": true},
+        "_targets": [{"id": "t_land", "kind": "force.land", "expect": "1939.9.1", "need": {"attack_divisions": {"est": 74}}}],
+        "force_design": {"land": [
+            {"template": "Panzer-Division (M)", "count": 10, "ready": "1939.9.1"},
+            {"template": "Infanterie-Division", "count": 72, "ready": "1939.9.1"},
+            {"template": "Infanterie-Division", "count": 36, "ready": "1939.9.1"},
+            {"template": "Infanterie-Division", "count": 20, "ready": "1940.5.10"}]}});
+    assert_eq!(template_goals(&plan, "Infanterie-Division"),
+        vec![(108, crate::plan_predicate::date_hour("1939.9.1").unwrap()), (128, crate::plan_predicate::date_hour("1940.5.10").unwrap())]);
+    let h = crate::plan_predicate::date_hour("1939.3.1").unwrap();
+    let lane = TrainingLane {
+        details: Some((h, json!({"templates": [
+            {"template": "Panzer-Division (M)", "divisions_using_template": 0, "totals": {"training_days": 90.0, "manpower": 12000.0,
+                "equipment_need": {"medium_tank_chassis": 250.0}}},
+            {"template": "Infanterie-Division", "divisions_using_template": 85, "totals": {"training_days": 90.0, "manpower": 10000.0,
+                "equipment_need": {"infantry_equipment": 1000.0}}}]}))),
+        templates: Some((h, json!({"templates": [{"template": "Panzer-Division (M)", "queued_lines": 0}, {"template": "Infanterie-Division", "queued_lines": 0}]}))),
+        ..Default::default()
+    };
+    let mut p = Picture { hour: h, ..Default::default() };
+    p.sections.insert("stockpile".into(), crate::exec_core::Section { counter: 1, hour: h, error: None, body: std::sync::Arc::new(json!({"equipment": [
+        {"archetype": "medium_tank_chassis", "stockpile": 2600.0, "fielded_short": 0.0, "produced_per_day": 2.0, "factories": 1.0},
+        {"archetype": "infantry_equipment", "stockpile": 139402.0, "fielded_short": 0.0, "produced_per_day": 49.0, "factories": 19.0}]}))});
+    p.sections.insert("country".into(), crate::exec_core::Section { counter: 1, hour: h, error: None, body: std::sync::Arc::new(json!({"manpower": 900000.0}))});
+    let tank = lane.need(&p, &plan, "Panzer-Division (M)", None).unwrap();
+    assert_eq!(tank.short, Some(10), "{}", tank.why);
+    assert!(tank.lines > 0 && tank.why.contains("force design"), "{tank:?}");
+    let inf = lane.need(&p, &plan, "Infanterie-Division", None).unwrap();
+    assert_eq!(inf.short, Some(23), "{}", inf.why);
+    // the factories' demand: each designed template's next goal at its own need
+    let g = lane.goal_demand(&plan, h);
+    assert_eq!(g["short"], 33, "{g}");
+    assert_eq!(g["need"]["medium_tank_chassis"], 2500.0, "{g}");
+}

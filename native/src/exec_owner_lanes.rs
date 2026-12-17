@@ -2352,6 +2352,30 @@ fn land_goals(plan: &Value, now: GameHour) -> (Vec<(u64, GameHour)>, Option<u64>
     (ahead, rows.iter().map(|(e, _)| *e).max())
 }
 
+/// The plan's force design goals of one template (`force_design.land` rows naming it): the
+/// divisions it fields by each ready date, cumulative over its rows up to that date, earliest
+/// first. Empty when the design names no row of it: the route's pooled land goal decides. Pure.
+pub fn template_goals(plan: &Value, template: &str) -> Vec<(u64, GameHour)> {
+    let mut rows: Vec<(GameHour, u64)> = plan["force_design"]["land"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["template"] == json!(template))
+        .filter_map(|r| Some((r["ready"].as_str().and_then(crate::plan_predicate::date_hour)?, r["count"].as_u64()?)))
+        .collect();
+    rows.sort();
+    let mut sum = 0;
+    let mut out: Vec<(u64, GameHour)> = Vec::new();
+    for (at, n) in rows {
+        sum += n;
+        match out.last_mut() {
+            Some(last) if last.1 == at => last.0 = sum,
+            _ => out.push((sum, at)),
+        }
+    }
+    out
+}
+
 /// What training a template can do now: the lines to open and why, every bound named.
 #[derive(Debug, PartialEq)]
 pub struct TrainingNeed {
@@ -2381,7 +2405,15 @@ pub fn training_need(
     let totals = &template["totals"];
     let days = totals["training_days"].as_f64().filter(|d| *d > 0.0);
     let name = template["template"].as_str().unwrap_or("?");
-    let (ahead, largest) = land_goals(plan, now);
+    // the template's own goal from the force design (its fielded and queued divisions counted by
+    // the caller), else the route's pooled land goal
+    let design = template_goals(plan, name);
+    let scope = if design.is_empty() { "the" } else { "its force design's" };
+    let (ahead, largest) = if design.is_empty() {
+        land_goals(plan, now)
+    } else {
+        (design.iter().filter(|(_, at)| *at > now).copied().collect(), design.last().map(|g| g.0))
+    };
     let mut said: Vec<String> = Vec::new();
     // the horizon: the first theatre a division started now is ready for
     let (goal, horizon) = match days {
@@ -2411,8 +2443,8 @@ pub fn training_need(
     };
     let gap = goal.map(|g| g.saturating_sub(fielded + queued));
     match (goal, gap) {
-        (Some(g), Some(0)) => said.push(format!("{fielded} fielded and {queued} queued meet the {g}-division goal: only the spare equipment trains")),
-        (Some(g), Some(n)) => said.push(format!("{n} short of the {g}-division goal by {horizon:.0} days")),
+        (Some(g), Some(0)) => said.push(format!("{fielded} fielded and {queued} queued meet {scope} {g}-division goal: only the spare equipment trains")),
+        (Some(g), Some(n)) => said.push(format!("{n} short of {scope} {g}-division goal by {horizon:.0} days")),
         _ => said.push("no land force goal: the equipment decides".into()),
     }
     // the equipment a line started now draws while it trains: the stock after the fielded
@@ -2558,6 +2590,17 @@ impl TrainingLane {
     }
     /// What the queued lines of every template still draw per equipment archetype (their lines x
     /// each division's need: the game equips a line as it trains).
+    fn queued_of(&self, template: &str) -> u64 {
+        self.templates.as_ref().map_or(0, |(_, t)| {
+            t["templates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|r| r["template"] == json!(template))
+                .filter_map(|r| r["queued_lines"].as_u64())
+                .sum()
+        })
+    }
     fn queued_draw(&self) -> HashMap<String, f64> {
         let mut out: HashMap<String, f64> = HashMap::new();
         let Some((_, t)) = self.templates.as_ref() else {
@@ -2581,6 +2624,26 @@ impl TrainingLane {
     /// queued counted) at the most fielded template's need, by the goal's date. A goal, never a
     /// gate: it is demand for the factories months ahead. Null without a goal ahead.
     fn goal_demand(&self, plan: &Value, now: GameHour) -> Value {
+        // the force design's templates: each one's next goal ahead at its own need, summed
+        if let Some((_, d)) = self.details.as_ref() {
+            let mut need: HashMap<String, f64> = HashMap::new();
+            let (mut goal, mut short, mut first, mut names) = (0u64, 0u64, None::<GameHour>, Vec::new());
+            for t in d["templates"].as_array().into_iter().flatten() {
+                let Some(name) = t["template"].as_str() else { continue };
+                let Some((g, at)) = template_goals(plan, name).into_iter().find(|(_, at)| *at > now) else { continue };
+                let s = g.saturating_sub(self.fielded(name) + self.queued_of(name));
+                goal += g;
+                short += s;
+                first = Some(first.map_or(at, |f: GameHour| f.min(at)));
+                names.push(name.to_string());
+                for (k, per) in t["totals"]["equipment_need"].as_object().into_iter().flatten() {
+                    *need.entry(k.clone()).or_insert(0.0) += per.as_f64().unwrap_or(0.0) * s as f64;
+                }
+            }
+            if let Some(at) = first {
+                return json!({"goal": goal, "short": short, "days": (at - now) as f64 / 24.0, "template": names.join(", "), "need": need});
+            }
+        }
         let (ahead, _) = land_goals(plan, now);
         let Some((goal, at)) = ahead.first().copied() else { return Value::Null };
         let short = goal.saturating_sub(self.fielded_all() + self.queued_all());
@@ -2667,13 +2730,19 @@ impl TrainingLane {
             .and_then(|s| s["equipment"].as_array().cloned())
             .unwrap_or_default();
         let manpower = Self::manpower(pic);
+        // a template the force design names is counted alone against its own goal
+        let (fielded, queued) = if template_goals(plan, template).is_empty() {
+            (self.fielded_all(), self.queued_all())
+        } else {
+            (self.fielded(template), self.queued_of(template))
+        };
         Some(training_need(
             plan,
             row,
             &stock,
             manpower,
-            self.fielded_all(),
-            self.queued_all(),
+            fielded,
+            queued,
             &self.queued_draw(),
             wanted,
             pic.hour,
