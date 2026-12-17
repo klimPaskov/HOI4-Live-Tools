@@ -1,5 +1,5 @@
 //! The replay command: `replay_war <recording> [--bed N] [--plan FILE] [--trace OUT] [--against TRACE]`.
-//! A recording is a war-bed JSON (the fixtures' format, or what the recorder writes) or a battery
+//! A recording is a recorder's directory (`recorder`: every decided hour's whole input), a war-bed JSON (the fixtures' format, or what the recorder writes) or a battery
 //! `raw_reads.jsonl` (its plan from `--plan`, else `plan.cut.json` beside it). Prints per game day
 //! what the lane would order, which rule held or stopped what, the divisions with an attack order,
 //! the divisions without a task, the empty borders and the orders refused; then every chain check;
@@ -55,14 +55,26 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("usage: replay_war <recording.json|raw_reads.jsonl> [--bed N] [--plan FILE] [--trace OUT] [--against TRACE]");
         return 2;
     };
-    let rec = match load(&path, bed, plan.as_deref()) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("{e}");
+    let (rec, rp) = if std::path::Path::new(&path).is_dir() {
+        // a recorder's directory: every segment's hours, each segment's deltas its own
+        let hours: Vec<_> = super::recorder::read_dir(std::path::Path::new(&path)).iter().flat_map(|t| super::recorder::hours(t)).collect();
+        if hours.is_empty() {
+            eprintln!("{path}: no recorded hours");
             return 2;
         }
+        replay::run_hours(&path, &hours)
+    } else {
+        match load(&path, bed, plan.as_deref()) {
+            Ok(r) => {
+                let rp = replay::run(&r);
+                (r, rp)
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
     };
-    let rp = replay::run(&rec);
     let days = replay::days(&rec, &rp);
     println!("REPLAY {} (open loop: the world does not react; each hour is the recorded build's read) hours {} days {} orders {} in {:.0} ms",
         rec.name, rp.hours, days.len(), rp.sent.len(), rp.ms);

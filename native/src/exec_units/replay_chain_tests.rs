@@ -162,3 +162,95 @@ fn every_recorded_war_bed_replays_through_the_lane_and_the_chain_checks() {
         }
     }
 }
+
+fn core_picture(p: &super::core_draft::Picture) -> crate::exec_core::Picture {
+    crate::exec_core::Picture {
+        hour: p.hour,
+        sections: p.sections.iter().map(|(k, s)| (k.clone(), crate::exec_core::Section { counter: s.counter, body: s.body.clone(), hour: p.hour, error: s.error.clone() })).collect(),
+        changed: p.changed.clone(),
+        extra: p.extra.clone(),
+        ..Default::default()
+    }
+}
+
+/// THE RECORDER'S RECORDING REPLAYS TO THE SAME ORDERS ON THE SAME BUILD: a live-like run of the
+/// core's units lane over a recorded bed's first three game days, each hour recorded (deltas: a
+/// section is written only when it changed); the recording read back gives every hour's picture
+/// whole, and the replay through a fresh lane gives the same orders hour by hour with the live
+/// verdicts (the first order, refused live, is refused in the replay).
+#[test]
+fn a_recorded_run_replays_to_the_same_orders_hour_by_hour() {
+    use super::recorder::{self, Recorder};
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    let rec = Recording::from_bed("b", &f["beds"][0]);
+    let mut lane = super::core_lane::UnitsCoreLane::default();
+    let mut r = Recorder::new(std::path::Path::new("/nonexistent"), 1);
+    let (mut text, mut live) = (String::new(), Vec::new());
+    let mut outcomes: Vec<crate::exec_core::Outcome> = Vec::new();
+    let mut refused_one = None;
+    let start = rec.reads[0].hour;
+    for (i, read) in rec.reads.iter().enumerate().take(4) {
+        let to = rec.reads.get(i + 1).map_or(read.hour + 24, |x| x.hour).min(start + 72);
+        for hour in read.hour..to {
+            let pic = core_picture(&rec.picture(hour, read));
+            let d = lane.decide_with(&pic, Default::default(), &rec.plan, &outcomes);
+            let line = r.line(&pic, &Default::default(), &Default::default(), &rec.plan, &outcomes, &d);
+            if hour > start {
+                assert!(line["s"].get("clock").is_none(), "an unchanged section is not written again");
+            }
+            text.push_str(&format!("{line}\n"));
+            outcomes = d.orders.iter().map(|o| {
+                let refuse = refused_one.is_none();
+                if refuse {
+                    refused_one = Some((hour, o.args.clone()));
+                }
+                crate::exec_core::Outcome { id: o.id.clone(), lane: o.lane, tool: o.tool.clone(), hour,
+                    result: if refuse { crate::exec_core::Result_::Refused("action_not_applied".into()) } else { crate::exec_core::Result_::Applied } }
+            }).collect();
+            live.extend(d.orders.iter().map(|o| (hour, o.tool.clone(), o.args.clone())));
+        }
+    }
+    // the last hour's verdicts reach the recording on a closing line
+    let hours = recorder::hours(&text);
+    assert_eq!(hours.len() as i64, 72);
+    assert!(hours.iter().all(|h| h.pic.get("armies").is_some() && h.pic.get("wars").is_some()));
+    let (_, rp) = replay::run_hours("b", &hours);
+    let again: Vec<(i64, String, Value)> = rp.sent.iter().map(|s| (s.hour, s.tool.clone(), s.args.clone())).collect();
+    assert!(!live.is_empty());
+    assert_eq!(again, live, "the same build replays the same orders");
+    let (h, args) = refused_one.expect("an order in three days");
+    assert!(rp.sent.iter().any(|s| s.hour == h && s.args == args && s.verdict == "action_not_applied"), "the live verdict reaches the replay");
+}
+
+#[test]
+fn the_recorder_is_off_in_a_campaign_unless_switched_on_and_bounded_in_size() {
+    use super::recorder::{wanted, Recorder};
+    let fair = json!({"mode": "fair"});
+    let test = json!({"mode": "test"});
+    assert!(wanted(None, None, &test).is_none(), "off without the switch");
+    assert!(wanted(Some("/r"), None, &test).is_some());
+    assert!(wanted(Some("/r"), None, &json!({})).is_none(), "a plan without a test mode is a campaign");
+    assert!(wanted(Some("/r"), None, &fair).is_none(), "a FAIR campaign records nothing by default");
+    assert!(wanted(Some("/r"), Some("1"), &fair).is_some());
+    let dir = std::env::temp_dir().join(format!("units-rec-{}", std::process::id()));
+    let mut r = Recorder::new(&dir, 1);
+    let big = json!({"h": 1, "pad": "x".repeat(400_000)});
+    assert!(r.write(&big) > 0);
+    assert!(r.write(&big) > 0);
+    assert_eq!(r.write(&big), 0, "past the bound nothing more is written");
+    let text = super::recorder::read_dir(&dir).concat();
+    assert!(text.lines().last().unwrap().contains("size_bound"), "one closing line names the bound");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The replay command through the test runner: `REPLAY_WAR="<recording> [args]; <recording> ..."` runs it per recording and
+/// prints its table (nothing without the variable). Fails only when the command cannot read the
+/// recording; the checks' findings print, they are the lane's.
+#[test]
+fn replay_war_from_the_environment() {
+    let Ok(cmd) = std::env::var("REPLAY_WAR") else { return };
+    for one in cmd.split(';').filter(|c| !c.trim().is_empty()) {
+        let args: Vec<String> = one.split_whitespace().map(String::from).collect();
+        assert_ne!(super::replay_cli::main(&args), 2, "{one}");
+    }
+}

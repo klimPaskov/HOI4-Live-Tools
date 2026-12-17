@@ -466,3 +466,84 @@ pub fn day_json(r: &DayRow) -> Value {
         "untasked_world": r.world.untasked.len(), "empty_borders": r.world.empty_borders.iter().map(|(t, s)| format!("{t}:{s}")).collect::<Vec<_>>(),
         "refused": refused, "holds": holds, "signature": signature(r)})
 }
+
+/// A recorder's recording (`recorder::hours`) replayed through the core's units lane (the enemy
+/// reader included), every recorded hour's own picture, guard and joiner rows and plan. An order
+/// this build gives as the recorded build gave it gets the live verdict; any other the gate's, else
+/// applied. Returns the recording's armies and wars as reads (for [`days`]) and the replay.
+pub fn run_hours(name: &str, hours: &[super::recorder::Hour]) -> (Recording, Replay) {
+    use crate::exec_core::{Outcome as COutcome, Result_};
+    let t0 = std::time::Instant::now();
+    // the live verdict of each recorded order: "tool args" at its hour -> its result
+    let mut live: BTreeMap<(i64, String), Value> = BTreeMap::new();
+    let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
+    for h in hours {
+        for o in &h.outcomes {
+            by_id.insert(o["id"].as_str().unwrap_or("").to_string(), o["result"].clone());
+        }
+    }
+    for h in hours {
+        for o in &h.orders {
+            if let Some(r) = by_id.get(o["id"].as_str().unwrap_or("")) {
+                live.insert((h.pic.hour, format!("{} {}", o["tool"].as_str().unwrap_or(""), o["args"])), r.clone());
+            }
+        }
+    }
+    let mut lane = super::core_lane::UnitsCoreLane::default();
+    let mut core = crate::exec_rules::Ledger::default();
+    let rules: Vec<Box<dyn crate::exec_rules::Rule>> = vec![Box::new(crate::exec_rules::UnchangedCause), Box::new(crate::exec_rules::UndoPair)];
+    let mut outcomes: Vec<COutcome> = Vec::new();
+    let mut out = Replay { name: name.to_string(), ..Default::default() };
+    let mut rec = Recording { name: name.to_string(), ..Default::default() };
+    for h in hours {
+        if rec.player.is_empty() {
+            rec.player = h.pic.get("clock").and_then(|c| c["player"].as_str()).unwrap_or("").to_string();
+        }
+        if let (Some(a), Some(w)) = (h.pic.get("armies"), h.pic.get("wars")) {
+            let fresh = rec.reads.last().is_none_or(|r| r.armies != *a || rec.wars.get(r.wars) != Some(w));
+            if fresh {
+                let idx = rec.wars.iter().position(|x| x == w).unwrap_or_else(|| {
+                    rec.wars.push(w.clone());
+                    rec.wars.len() - 1
+                });
+                rec.reads.push(Read { hour: h.pic.hour, armies: a.clone(), wars: idx, battles: None, divisions: None });
+            }
+        }
+        lane.inner.joiners = h.joiners.clone();
+        let d = lane.decide_with(&h.pic, h.guards.clone(), &h.plan, &outcomes);
+        outcomes.clear();
+        out.hours += 1;
+        let hour = h.pic.hour;
+        for c in &d.orders {
+            let (_, refused) = crate::exec_rules::check_all(vec![c.clone()], &h.pic, &core, &rules);
+            let mut sent = Sent { hour, tool: c.tool.clone(), args: c.args.clone(), object: c.objects.first().cloned().unwrap_or_default(), verdict: "applied".into() };
+            let res = if let Some((_, why)) = refused.first() {
+                let name = why.split_once(": ").map_or(why.as_str(), |x| x.0).to_string();
+                sent.verdict = format!("gate:{name}");
+                Result_::Refused(name)
+            } else {
+                let r = match live.get(&(hour, format!("{} {}", c.tool, c.args))) {
+                    Some(v) if v["refused"].is_string() => Result_::Refused(v["refused"].as_str().unwrap_or("").to_string()),
+                    Some(v) if v["diverged"].is_string() => Result_::Diverged(v["diverged"].as_str().unwrap_or("").to_string()),
+                    _ => Result_::Applied,
+                };
+                core.record(c, &COutcome { id: c.id.clone(), lane: c.lane, tool: c.tool.clone(), hour, result: r.clone() });
+                if let Result_::Refused(code) | Result_::Diverged(code) = &r {
+                    sent.verdict = code.clone();
+                }
+                r
+            };
+            out.sent.push(sent);
+            outcomes.push(COutcome { id: c.id.clone(), lane: c.lane, tool: c.tool.clone(), hour, result: res });
+        }
+        out.records.extend(d.records.into_iter().map(|mut x| {
+            if x.get("hour").is_none() {
+                x["hour"] = json!(hour);
+            }
+            x
+        }));
+    }
+    rec.lacks = vec!["reads the run did not make (the recording holds what the lane saw, nothing more)".into()];
+    out.ms = t0.elapsed().as_secs_f64() * 1000.0;
+    (rec, out)
+}

@@ -41,6 +41,7 @@ pub mod march;
 pub mod mobile;
 pub mod odds;
 pub mod ops;
+pub mod recorder;
 pub mod recover;
 pub mod replay;
 pub mod replay_cli;
