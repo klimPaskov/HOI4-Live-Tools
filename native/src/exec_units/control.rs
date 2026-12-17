@@ -132,6 +132,9 @@ pub struct ControlParams {
     /// armies of an operation's group whose plan runs: never stood down on odds or supply alone
     /// (a stop is the operation's decision, with its reason)
     pub never_stop: BTreeSet<String>,
+    /// army group -> its mobile army on the main axis (the structure pass's `mobile_army` plan):
+    /// an Attack division on the main-axis stretch goes into it
+    pub mobile: BTreeMap<String, String>,
     /// the march model: a placement move's own march time is its damping window (see
     /// [`Ledger::last_move`])
     pub march: super::march::MarchParams,
@@ -149,6 +152,7 @@ impl Default for ControlParams {
             rail_hops: 6,
             settle_hours: 24,
             never_stop: BTreeSet::new(),
+            mobile: BTreeMap::new(),
             march: super::march::MarchParams::default(),
         }
     }
@@ -169,6 +173,7 @@ impl ControlParams {
             rail_hops: c["rail_hops"].as_u64().map(|x| x as u32).unwrap_or(d.rail_hops),
             settle_hours: c["settle_hours"].as_i64().unwrap_or(d.settle_hours),
             never_stop: BTreeSet::new(),
+            mobile: BTreeMap::new(),
             march: super::march::MarchParams::from_plan(plan),
         }
     }
@@ -885,7 +890,17 @@ pub fn control_with(
                 // army; an Attack division stays in its own (attacking) army and follows its orders
                 // there (a group front's holder army took the attackers and stood them in its line)
                 let attacker = matches!(task, Some(Task::Attack(_)));
-                match if attacker { Some(army.to_string()) } else { holder(w, m, k) } {
+                // THE MAIN ATTACK IS ONE ARMY'S (owner, "Attack width"): an Attack division on the
+                // main axis's stretch goes into its group's mobile army there (out of battle; the
+                // guard passes the transfer inside the group), wherever its own army stands
+                let mobile = attacker
+                    .then(|| a.armour_axis.as_deref().filter(|x| *x == k.as_str()))
+                    .flatten()
+                    .and_then(|_| w.army_index.get(army).and_then(|i| w.armies[*i].group.as_ref()))
+                    .and_then(|g| p.mobile.get(g))
+                    .filter(|x| x.as_str() != army);
+                let present = present && mobile.is_none();
+                match if let Some(x) = mobile { Some(x.clone()) } else if attacker { Some(army.to_string()) } else { holder(w, m, k) } {
                     Some(h) if h != army && !d.in_combat && !present && !fits(&h) => {
                         // the holder is full: the division serves the segment under its own army
                         // (moved there when it stands elsewhere)
@@ -1012,12 +1027,15 @@ pub fn control_with(
             // division of its army in battle: it re-checks the army here, on this picture)
             let spare_defence = ops.get(id).is_some_and(|(o, c)| o == it && c.starts_with("defend:"))
                 && w.army_index.get(army).is_some_and(|i| !w.armies[*i].divs.iter().any(|x| w.divs[*x].in_combat));
-            if p.never_stop.contains(army) && !pocket_claim && !front_rejoin && !spare_defence {
+            // (an Attack division into its own group's mobile army on the main axis: the one
+            // reshaping inside a group whose plan stands)
+            let to_mobile = matches!(&it, Intent::Transfer { into } if w.army_index.get(army).and_then(|i| w.armies[*i].group.as_ref()).and_then(|g| p.mobile.get(g)) == Some(into));
+            if p.never_stop.contains(army) && !pocket_claim && !front_rejoin && !spare_defence && !to_mobile {
                 out.held.push((id.clone(), format!("{army} is in a group whose plan stands: no {} of its divisions", it.name())));
                 continue;
             }
             if let Intent::Transfer { into } = &it {
-                if p.never_stop.contains(into) {
+                if p.never_stop.contains(into) && !to_mobile {
                     out.held.push((id.clone(), format!("{into} is in a group whose plan stands: no transfer into it from {army}")));
                     continue;
                 }
@@ -1392,6 +1410,42 @@ mod tests {
                 assert!(!matches!(c.intents.get(id), Some(Intent::Transfer { .. }) | Some(Intent::Rail { .. })), "{id}: {:?}", c.intents.get(id));
             }
         }
+    }
+
+    /// The main attack is one army's: an Attack division on the main axis's stretch goes into its
+    /// group's mobile army (out of battle), an Attack division elsewhere stays in its own army.
+    #[test]
+    fn an_attacker_on_the_main_axis_goes_into_its_groups_mobile_army() {
+        let mut r = attacking();
+        let total = r.w.divs.len() as u32;
+        for a in r.w.armies.iter_mut() {
+            a.group = Some("G".into());
+            a.limit = total;
+        }
+        let mobile = r.w.armies[0].name.clone();
+        let axis = r.a.task.iter().find_map(|(id, t)| match t {
+            Task::Attack(k) if r.w.divs.iter().find(|d| &d.id == id).and_then(|d| d.army.as_ref()) != Some(&mobile) => Some(k.clone()),
+            _ => None,
+        });
+        r.a.armour_axis = axis.clone();
+        let p = ControlParams { mobile: [("G".to_string(), mobile.clone())].into_iter().collect(), ..ControlParams::default() };
+        let mut hops = Hops::new(&r.w);
+        let c = control(&r.w, &r.m, &r.a, &OpIntents::new(), &p, &mut Ledger::default(), &mut hops, 10);
+        let mut into = 0;
+        for (id, t) in &r.a.task {
+            let to_mobile = matches!(c.intents.get(id), Some(Intent::Transfer { into }) if *into == mobile);
+            match t {
+                Task::Attack(k) if Some(k) == axis.as_ref() => {
+                    let d = r.w.divs.iter().find(|d| &d.id == id).expect("div");
+                    if d.army.as_ref() != Some(&mobile) {
+                        assert!(to_mobile, "{id} on the axis: {:?}", c.intents.get(id));
+                        into += 1;
+                    }
+                }
+                _ => assert!(!to_mobile, "{id} off the axis stays: {:?}", c.intents.get(id)),
+            }
+        }
+        assert!(into > 0, "an axis attacker of another army");
     }
 
     #[test]
