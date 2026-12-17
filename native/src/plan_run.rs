@@ -19048,8 +19048,8 @@ fn cadence_turn(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str,
         CADENCE_FULL.with(|c| c.set(true));
         let out = tick(state, tools, plan, lease, now);
         CADENCE_FULL.with(|c| c.set(false));
-        // the next full run comes on the game day after the one this run ended in (a full run
-        // that outlasts its day leaves the rest of the day it ended in to the slices)
+        // the next full run comes a game day after this one ended (a full run that outlasts its
+        // day still leaves a game day to the slices)
         let ended = TICK_HOUR.with(|c| c.get()).unwrap_or(now).max(now);
         state.sched.slice.last_full = Some(ended);
         state.sched.slice.row = json!({"kind": "full", "by": "tick_cadence", "hour": now, "cause": cause,
@@ -19143,7 +19143,8 @@ fn slice_turn(
     let candidates: Vec<(&'static str, &'static str)> = all.iter().map(|(n, k, _)| (*n, *k)).collect();
     let waits = lane_waits(state, now);
     for (name, key) in crate::tick_cadence::slice_order(&candidates, &waits) {
-        if state.sched.tick_turned.contains(key) {
+        // a lane turned in this game hour is not waiting (the slices stop when none waits)
+        if state.sched.tick_turned.contains(key) || waits.get(key).or(waits.get(name)).is_some_and(|w| *w == 0) {
             continue;
         }
         let cause = if state.sched.events_blocked {

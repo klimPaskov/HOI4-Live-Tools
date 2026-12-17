@@ -2749,7 +2749,7 @@ fn the_cadence_runs_one_full_tick_a_game_day_and_slices_between() {
     // the next game day begins with a full tick
     cadence_turn(&mut state, &game, &plan, "l", START + DAY).unwrap();
     assert_eq!(state.sched.slice.row["kind"], json!("full"));
-    assert_eq!(state.sched.slice.row["cause"], json!("a new game day"));
+    assert_eq!(state.sched.slice.row["cause"], json!("a game day since the last full run ended"));
     // a lane not reached under the slices is named with its cause
     let starved = lanes_without_turn(&state, START + 3 * DAY);
     assert!(starved.iter().all(|l| l.contains(" (")), "every lane without a turn has its cause: {starved:?}");
