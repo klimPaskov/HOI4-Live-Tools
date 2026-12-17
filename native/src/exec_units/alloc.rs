@@ -815,58 +815,57 @@ pub fn allocate(
     fronts.sort_by(|a, b| b.0.total_cmp(&a.0));
     // ONE POOL BY THE VALUE OF BEATING EACH ENEMY (the recorded western hours: the first front in
     // the order took what its shape could use and the next took the rest, first come first
-    // served): the pool goes out a step at a time to the front where the next divisions add the
-    // most value per division (sizes up to what is left weighed, as an attack can need a larger
-    // force before it pays); a front whose next divisions add nothing gets none
-    let budget: Vec<usize> = {
-        let chunk = (attackable / 32).max(1);
-        let mut b = vec![0usize; fronts.len()];
-        let mut val = |k: usize, n: usize, hops: &mut Hops| -> f64 {
-            let segs = &by_tag[&fronts[k].1];
-            let sts = stretches_of(segs, &quota);
-            let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
-            choose_shape(&sts, &own, &pool_f[..n.min(pool_f.len())], ap.attack_cap, hops, gr, sp, at_war(segs)).0.value
-        };
-        let mut cur: Vec<f64> = (0..fronts.len()).map(|k| val(k, 0, &mut hops)).collect();
-        // per front: (value per division of its best next size, that size), recomputed when it grows
-        let mut gain: Vec<Option<(f64, usize)>> = vec![None; fronts.len()];
-        loop {
-            let left_b = attackable.saturating_sub(b.iter().sum());
-            if left_b == 0 {
-                break;
-            }
-            for k in 0..fronts.len() {
-                if gain[k].is_some_and(|g| g.1 <= left_b) {
-                    continue;
-                }
-                let mut best: Option<(f64, usize)> = None;
-                let mut size = chunk;
-                loop {
-                    let sz = size.min(left_b);
-                    let d = (val(k, b[k] + sz, &mut hops) - cur[k]) / sz as f64;
-                    if best.is_none_or(|x| d > x.0) {
-                        best = Some((d, sz));
+    // served; a greedy split by value per division then fed fronts already winning, as a frontal
+    // attack on the main enemy pays only past the depth it needs): each front's best shape is
+    // valued at every share of the pool on a grid of 32 steps, and the shares that give the
+    // largest total value are taken (ties to fewer divisions: what adds nothing stays uncommitted)
+    let (budget, whole): (Vec<usize>, Vec<f64>) = {
+        let unit = attackable.div_ceil(32).max(1);
+        let steps = attackable.div_ceil(unit);
+        let size = |j: usize| (j * unit).min(attackable);
+        let curve: Vec<Vec<f64>> = (0..fronts.len())
+            .map(|k| {
+                let segs = &by_tag[&fronts[k].1];
+                let sts = stretches_of(segs, &quota);
+                let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+                (0..=steps).map(|j| choose_shape(&sts, &own, &pool_f[..size(j).min(pool_f.len())], ap.attack_cap, &mut hops, gr, sp, at_war(segs)).0.value.max(0.0)).collect()
+            })
+            .collect();
+        // best[j]: the largest total of the fronts so far with j steps; pick[k][j] the steps front k takes
+        let mut best = vec![0.0f64; steps + 1];
+        let mut pick: Vec<Vec<usize>> = Vec::new();
+        for c in &curve {
+            let mut nb = vec![f64::NEG_INFINITY; steps + 1];
+            let mut np = vec![0usize; steps + 1];
+            for j in 0..=steps {
+                for i in 0..=j {
+                    let v = best[j - i] + c[i];
+                    if v > nb[j] + 1e-9 {
+                        nb[j] = v;
+                        np[j] = i;
                     }
-                    if sz < size || sz == left_b {
-                        break;
-                    }
-                    size *= 2;
                 }
-                gain[k] = best;
             }
-            let Some(k) = (0..fronts.len()).filter(|k| gain[*k].is_some_and(|g| g.0 > 1e-9)).max_by(|a, c| gain[*a].unwrap().0.total_cmp(&gain[*c].unwrap().0)) else { break };
-            b[k] += chunk.min(left_b);
-            cur[k] = val(k, b[k], &mut hops);
-            gain[k] = None;
+            best = nb;
+            pick.push(np);
         }
-        b
+        let top = best.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut j = (0..=steps).find(|j| best[*j] >= top - 1e-9).unwrap_or(0);
+        let mut b = vec![0usize; fronts.len()];
+        for k in (0..fronts.len()).rev() {
+            let i = pick[k][j];
+            b[k] = i;
+            j -= i;
+        }
+        let mut left = attackable;
+        (b.iter().map(|i| { let n = size(*i).min(left); left -= n; n }).collect(), curve.iter().map(|c| c[steps]).collect())
     };
     out.pool_shares = fronts.iter().zip(&budget).map(|((_, t), n)| (t.clone(), *n)).collect();
     let mut opened: Vec<usize> = Vec::new();
     let mut pool_off = 0;
     // the stretch the strongest attackers went to (the armour axis), by their mean figure
     let mut strongest: Option<(f64, usize)> = None;
-    for ((_, tag), share) in fronts.iter().zip(&budget) {
+    for (((_, tag), share), with_all) in fronts.iter().zip(&budget).zip(&whole) {
         let segs = &by_tag[tag];
         let sts = stretches_of(segs, &quota);
         let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
@@ -924,7 +923,8 @@ pub fn allocate(
             "candidates": cands.iter().map(|c| json!({"shape": c.shape.name(), "value": r2(c.value), "progress": r2(c.progress), "losses": r2(c.losses),
                 "stretches": c.attack.iter().zip(&c.att).map(|((i, n), f)| json!([key(*i), sts[*i].holders.len(), n, sts[*i].fits, sts[*i].foes.len(),
                     r2(stretch_rate(&sts[*i], f, (!at_war(segs)).then_some(sp.planning_ready), gr, sp).2)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-            "allowed": sp.allowed.iter().map(|s| s.name()).collect::<Vec<_>>(), "free": attackable, "wait": wait_row, "why": why}));
+            "allowed": sp.allowed.iter().map(|s| s.name()).collect::<Vec<_>>(), "free": attackable, "wait": wait_row, "why": why,
+            "pool_share": share, "value_with_whole_pool": r2(*with_all)}));
         // an attack no stretch of which reaches the confidence is a fault row (the threshold or
         // the odds need a look); the shape still attacks, the numbers chose it
         if let Some((i, n, p)) = best_p.filter(|b| b.2 < fp.attack_confidence) {
@@ -933,6 +933,11 @@ pub fn allocate(
                 "best_p": p, "attackers": n, "confidence": fp.attack_confidence, "shape": best.shape.name(),
                 "why": "no attacked stretch reaches the attack confidence: the best-valued shape attacks anyway"}));
         }
+    }
+    // what no front's attack adds value with stays uncommitted (the reserve), stated in its row
+    if let Some(r) = out.reserve.as_mut() {
+        r["unused"] = json!(attackable);
+        r["unused_why"] = json!("the pool shares that give the largest total value leave these: no front's best shape gains by them");
     }
     // hysteresis on quotas: holds keep the previous quota only when the front did not change
     // materially (a hold must answer a new threat); attack quotas keep theirs within the band
@@ -1312,13 +1317,36 @@ struct Stretch {
     fits: usize,
 }
 
+/// One attack as the shapes price it: the attackers (the best engage first, the rest are depth),
+/// the foes there, the ground (planning included), a foe division's value against ours, what
+/// the stretch is worth and the divisions its width engages at once.
+pub struct Fight<'a> {
+    pub attackers: &'a [Fighter],
+    pub foes: &'a [Fighter],
+    pub ground: Ground,
+    pub side: f64,
+    pub value: f64,
+    pub fits: usize,
+}
+
+/// The value currency of every attack decision, per day: (progress toward the enemy's surrender
+/// in value units, divisions' worth lost, attack p). Over a horizon of h days an attack is worth
+/// h x (progress - losses); a stop, a hold or a wait is priced in the same currency.
+pub fn fight_rate(f: &Fight, gr: &GroundRules, sp: &ShapeParams) -> (f64, f64, f64) {
+    if f.attackers.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let o = odds::closed_form(f.attackers, f.foes, &f.ground, &GroundRules { foe_value: f.side, ..gr.clone() });
+    let progress = f.value * o.p * (o.ratio.min(4.0) / 4.0) / sp.days_per_stretch;
+    // casualties are taken in the width that fights (the depth relieves it, it does not add a
+    // second line of losses): the engaged divisions lose at the losing odds
+    let loss = f.attackers.len().min(f.fits.max(1)) as f64 * (1.0 - o.p) * sp.loss_rate * sp.division_value;
+    (progress, loss, o.p)
+}
+
 /// Per day: (progress toward the enemy's surrender, divisions' worth lost, attack p) of the
 /// stretch's holders plus `extra` attacking, at `planning` when given.
 fn stretch_rate(st: &Stretch, extra: &[Fighter], planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> (f64, f64, f64) {
-    let n = st.holders.len() + extra.len();
-    if n == 0 {
-        return (0.0, 0.0, 0.0);
-    }
     let mut g = st.ground;
     if let Some(p) = planning {
         g.planning = g.planning.max(p);
@@ -1326,12 +1354,7 @@ fn stretch_rate(st: &Stretch, extra: &[Fighter], planning: Option<f64>, gr: &Gro
     // the divisions that attack are the real ones: their template's attack, strength, org and
     // supply (armour where it is placed counts as armour)
     let att: Vec<Fighter> = st.holders.iter().chain(extra.iter()).copied().collect();
-    let o = odds::closed_form(&att, &st.foes, &g, &GroundRules { foe_value: st.side, ..gr.clone() });
-    let progress = st.value * o.p * (o.ratio.min(4.0) / 4.0) / sp.days_per_stretch;
-    // casualties are taken in the width that fights (the depth relieves it, it does not add a
-    // second line of losses): the engaged divisions lose at the losing odds
-    let loss = n.min(st.fits.max(1)) as f64 * (1.0 - o.p) * sp.loss_rate * sp.division_value;
-    (progress, loss, o.p)
+    fight_rate(&Fight { attackers: &att, foes: &st.foes, ground: g, side: st.side, value: st.value, fits: st.fits }, gr, sp)
 }
 
 fn stretch_net(st: &Stretch, extra: &[Fighter], planning: Option<f64>, gr: &GroundRules, sp: &ShapeParams) -> f64 {
