@@ -17,7 +17,7 @@
 //! read); this is named in the row's assumptions. Pure: no game read, no order.
 use crate::exec_air::{Base, Wing};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the decision knows of one input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,8 +171,16 @@ pub fn expected_air_share(region: i64, own: &OwnAir, enemy: &EnemyIntel, observe
     let st = |s: Status, v: Value, why: &str| json!({"status": s.name(), "value": v, "why": why});
     let enemy_planes = match (enemy.planes, theirs) {
         (Some(p), _) => st(Status::Read, json!(p), "the intelligence ledger's air view"),
-        (None, Some(t)) => st(Status::Estimated, json!(t), "no reader of the ledger's air view: their divisions as the ledger shows them times our own fighters per division"),
-        (None, None) => st(Status::Absent, Value::Null, "no reader of the ledger's air view and no army estimate to scale from"),
+        (None, Some(t)) => st(
+            Status::Estimated,
+            json!(t),
+            "no reader of the ledger's air view: their divisions as the ledger shows them times our own fighters per division",
+        ),
+        (None, None) => st(
+            Status::Absent,
+            Value::Null,
+            "no reader of the ledger's air view and no army estimate to scale from",
+        ),
     };
     let row = json!({
         "kind": "air_estimate", "region": region, "enemy": enemy.tag,
@@ -190,7 +198,13 @@ pub fn expected_air_share(region: i64, own: &OwnAir, enemy: &EnemyIntel, observe
         },
         "assumptions": ["planes count alike on both sides (model and readiness of the enemy are not read)", "only fighters make the share"],
     });
-    AirEstimate { region, estimate, band: lo_hi, source, row }
+    AirEstimate {
+        region,
+        estimate,
+        band: lo_hi,
+        source,
+        row,
+    }
 }
 
 /// Once the region window shows a share, how far the estimate taken before contact was from it:
@@ -201,10 +215,69 @@ pub fn compare_row(prior: &AirEstimate, observed: f64) -> Value {
            "error": observed - prior.estimate, "within_band": observed >= prior.band.0 - 1e-9 && observed <= prior.band.1 + 1e-9})
 }
 
+/// The extra reads of one tool in the picture, whatever their arguments.
+fn extras<'a>(pic: &'a crate::exec_core::Picture, tool: &str) -> impl Iterator<Item = &'a Value> {
+    let prefix = format!("{tool} ");
+    pic.extra.iter().filter(move |(k, _)| k.starts_with(&prefix)).map(|(_, v)| v.as_ref())
+}
+
+/// The ledger's view of one country in a hoi4_intel_ledger body (`countries[]`: tag,
+/// army_estimate {has_intel, divisions_low, divisions_high}, intel {air}).
+pub fn intel_of(ledger: Option<&Value>, tag: &str) -> EnemyIntel {
+    let row = ledger
+        .and_then(|l| l["countries"].as_array())
+        .and_then(|c| c.iter().find(|r| r["tag"].as_str() == Some(tag)));
+    let est = row.map(|r| &r["army_estimate"]).filter(|e| e["has_intel"] == json!(true));
+    EnemyIntel {
+        tag: tag.to_string(),
+        planes: None,
+        air_intel: row.and_then(|r| r["intel"]["air"].as_f64()),
+        divisions: est.and_then(|e| Some((e["divisions_low"].as_f64()?, e["divisions_high"].as_f64()?))),
+    }
+}
+
+/// THE ONE CALL: the expected share over the region of every state held by another country, from
+/// the picture a lane already has (`air`: hoi4_air; extras hoi4_states, hoi4_air_regions,
+/// hoi4_intel_ledger), keyed by state. `planned`: wings the plan names for an operation;
+/// `own_divisions`: our army's size. A state with no region read gets none (its air stays unread).
+pub fn by_state(pic: &crate::exec_core::Picture, planned: &BTreeSet<String>, own_divisions: Option<f64>) -> BTreeMap<i64, AirEstimate> {
+    let Some(air) = pic.get("air") else {
+        return BTreeMap::new();
+    };
+    let player = pic
+        .get("clock")
+        .and_then(|c| c["player"].as_str().or(c["tag"].as_str()))
+        .unwrap_or("")
+        .to_string();
+    let wings = crate::exec_air::wings_of(air);
+    let bases = crate::exec_air::bases_of(air, &BTreeSet::new());
+    let geo: BTreeMap<i64, crate::exec_air::Geo> = extras(pic, "hoi4_states").flat_map(crate::exec_air::geo_of).collect();
+    let shown: BTreeMap<i64, f64> = extras(pic, "hoi4_air_regions").flat_map(crate::exec_air::superiority_of).collect();
+    let ledger = extras(pic, "hoi4_intel_ledger").next();
+    let own = OwnAir {
+        wings: &wings,
+        bases: &bases,
+        planned,
+        divisions: own_divisions,
+    };
+    let mut per: BTreeMap<(i64, String), AirEstimate> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for (state, g) in &geo {
+        let holder = if g.controller.is_empty() { &g.owner } else { &g.controller };
+        let Some(region) = g.region.filter(|_| !holder.is_empty() && *holder != player) else {
+            continue;
+        };
+        let e = per
+            .entry((region, holder.clone()))
+            .or_insert_with(|| expected_air_share(region, &own, &intel_of(ledger, holder), shown.get(&region).map(|p| p / 100.0)));
+        out.insert(*state, e.clone());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn wing(name: &str, planes: i64, base: i64, range: f64) -> Wing {
         Wing {
@@ -224,7 +297,11 @@ mod tests {
     }
 
     fn base(state: i64, free: i64, reach: &[(i64, f64)]) -> Base {
-        Base { state, free, full_km: reach.iter().copied().collect::<BTreeMap<_, _>>() }
+        Base {
+            state,
+            free,
+            full_km: reach.iter().copied().collect::<BTreeMap<_, _>>(),
+        }
     }
 
     /// Before contact the share is estimated from our fighters in reach against the enemy's
@@ -235,10 +312,23 @@ mod tests {
         let wings = [wing("JG 1", 100, 1, 1000.0), wing("JG 2", 100, 2, 1000.0), wing("JG 3", 100, 3, 300.0)];
         let bases = [base(1, 0, &[(7, 600.0)]), base(2, 50, &[(7, 900.0)]), base(3, 0, &[])];
         let planned = BTreeSet::new();
-        let own = OwnAir { wings: &wings, bases: &bases, planned: &planned, divisions: Some(100.0) };
+        let own = OwnAir {
+            wings: &wings,
+            bases: &bases,
+            planned: &planned,
+            divisions: Some(100.0),
+        };
         // 300 fighters for 100 divisions: 3 per division; the enemy shows 40 divisions -> 120 planes
-        let good = EnemyIntel { tag: "POL".into(), planes: None, air_intel: Some(0.8), divisions: Some((40.0, 40.0)) };
-        let poor = EnemyIntel { air_intel: Some(0.1), ..good.clone() };
+        let good = EnemyIntel {
+            tag: "POL".into(),
+            planes: None,
+            air_intel: Some(0.8),
+            divisions: Some((40.0, 40.0)),
+        };
+        let poor = EnemyIntel {
+            air_intel: Some(0.1),
+            ..good.clone()
+        };
         let g = expected_air_share(7, &own, &good, None);
         let p = expected_air_share(7, &own, &poor, None);
         // in reach: JG 1 and JG 2 (200); JG 3 (range 300) reaches no base's full range: none rebase
@@ -254,10 +344,21 @@ mod tests {
         // a wing the plan names counts; one that can rebase into free room counts up to the room
         let planned: BTreeSet<String> = ["JG 3".to_string()].into();
         let own2 = OwnAir { planned: &planned, ..own };
-        assert_eq!(expected_air_share(7, &own2, &good, None).row["inputs"]["own_fighters_planned"]["value"], json!(100.0));
+        assert_eq!(
+            expected_air_share(7, &own2, &good, None).row["inputs"]["own_fighters_planned"]["value"],
+            json!(100.0)
+        );
         let wings3 = [wing("JG 1", 100, 1, 1000.0), wing("JG 4", 100, 3, 1000.0)];
-        let own3 = OwnAir { wings: &wings3, bases: &bases, planned: &BTreeSet::new(), divisions: Some(100.0) };
-        assert_eq!(expected_air_share(7, &own3, &good, None).row["inputs"]["own_fighters_rebase"]["value"], json!(50.0));
+        let own3 = OwnAir {
+            wings: &wings3,
+            bases: &bases,
+            planned: &BTreeSet::new(),
+            divisions: Some(100.0),
+        };
+        assert_eq!(
+            expected_air_share(7, &own3, &good, None).row["inputs"]["own_fighters_rebase"]["value"],
+            json!(50.0)
+        );
     }
 
     /// Nothing read of the enemy: parity with the whole range as its band (never the worst
@@ -267,12 +368,24 @@ mod tests {
         let wings = [wing("JG 1", 100, 1, 1000.0)];
         let bases = [base(1, 0, &[(7, 600.0)])];
         let planned = BTreeSet::new();
-        let own = OwnAir { wings: &wings, bases: &bases, planned: &planned, divisions: None };
-        let none = EnemyIntel { tag: "FRA".into(), ..Default::default() };
+        let own = OwnAir {
+            wings: &wings,
+            bases: &bases,
+            planned: &planned,
+            divisions: None,
+        };
+        let none = EnemyIntel {
+            tag: "FRA".into(),
+            ..Default::default()
+        };
         let e = expected_air_share(7, &own, &none, None);
         assert_eq!((e.source, e.estimate, e.band), (Source::Parity, 0.5, (0.0, 1.0)));
         assert_eq!(e.row["inputs"]["enemy_planes"]["status"], json!("absent"));
-        let ledger = EnemyIntel { planes: Some(100.0), air_intel: Some(1.0), ..none };
+        let ledger = EnemyIntel {
+            planes: Some(100.0),
+            air_intel: Some(1.0),
+            ..none
+        };
         let l = expected_air_share(7, &own, &ledger, None);
         assert_eq!((l.source, l.estimate, l.band), (Source::Ledger, 0.5, (0.5, 0.5)));
         let o = expected_air_share(7, &own, &ledger, Some(0.8));
@@ -280,5 +393,51 @@ mod tests {
         let c = compare_row(&l, 0.8);
         assert_eq!(c["within_band"], json!(false));
         assert!((c["error"].as_f64().unwrap() - 0.3).abs() < 1e-9);
+    }
+
+    /// The ledger row gives the army and the air intelligence; a country without intel gives none.
+    #[test]
+    fn the_ledger_gives_the_enemy_army_and_air_intelligence() {
+        let l = json!({"countries": [{"tag": "POL", "army_estimate": {"has_intel": true, "divisions_low": 30, "divisions_high": 40}, "intel": {"air": 0.25}},
+                                     {"tag": "FRA", "army_estimate": {"has_intel": false}, "intel": {"air": null}}]});
+        let p = intel_of(Some(&l), "POL");
+        assert_eq!((p.divisions, p.air_intel, p.planes), (Some((30.0, 40.0)), Some(0.25), None));
+        let f = intel_of(Some(&l), "FRA");
+        assert_eq!((f.divisions, f.air_intel), (None, None));
+    }
+
+    /// The one call over a picture: every state held by another country gets its region's
+    /// estimate against its holder; our own states and a picture without the air read get none.
+    #[test]
+    fn the_picture_gives_each_enemy_state_its_regions_estimate() {
+        use crate::exec_core::{extra_key, Picture, Section};
+        use std::sync::Arc;
+        let mut pic = Picture::default();
+        assert!(
+            by_state(&pic, &BTreeSet::new(), Some(10.0)).is_empty(),
+            "no air read: the air stays unread"
+        );
+        let air = json!({"wings": [{"wing": "JG 1", "aircraft_type": "fighter_equipment_1", "aircraft": 100, "air_base": {"base_id": 1, "state_id": 1}, "air_range_km": 1000.0, "missions": []}],
+                         "air_bases": [{"state_id": 1, "free": 0, "reach_full_km": [{"region_id": 7, "range_for_full_km": 500.0}]}]});
+        let sec = |b: Value| Section {
+            counter: 1,
+            body: Arc::new(b),
+            hour: 0,
+            error: None,
+        };
+        pic.sections.insert("air".into(), sec(air));
+        pic.sections.insert("clock".into(), sec(json!({"player": "GER"})));
+        let states = json!({"states": [{"state_id": 1, "x": 0.0, "z": 0.0, "region": 7, "owner": "GER", "controller": "GER"},
+                                       {"state_id": 2, "x": 1.0, "z": 0.0, "region": 7, "owner": "POL", "controller": "POL"}]});
+        pic.extra.insert(extra_key("hoi4_states", &json!({})), Arc::new(states));
+        pic.extra.insert(extra_key("hoi4_intel_ledger", &json!({})), Arc::new(json!({"countries": [{"tag": "POL", "army_estimate": {"has_intel": true, "divisions_low": 10, "divisions_high": 10}, "intel": {"air": 0.5}}]})));
+        let e = by_state(&pic, &BTreeSet::new(), Some(10.0));
+        assert_eq!(e.keys().copied().collect::<Vec<_>>(), vec![2]);
+        // 100 fighters for 10 divisions; the enemy shows 10 divisions -> 100 planes: parity
+        assert!(
+            (e[&2].estimate - 0.5).abs() < 1e-9 && e[&2].source == Source::ArmyPrior,
+            "{:?}",
+            e[&2].row
+        );
     }
 }
