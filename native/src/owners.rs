@@ -872,6 +872,13 @@ pub fn construction_default(plan: &Value, now: i64, civs_dropped: bool) -> (Vec<
     factory_default(plan, now, civs_dropped, pays_after, &job)
 }
 
+/// Whether a construction row's `building` waits behind the default judgment's first building
+/// (`default_first`): a civilian factory row while the judgment puts military factories first
+/// (a civilian factory no longer pays back before the plan's targets). Pure.
+pub fn pays_back_too_late(default_first: Option<&Value>, building: &str) -> bool {
+    building == "industrial_complex" && default_first.is_some_and(|b| b == "arms_factory")
+}
+
 /// Civilian or military factories (see [`construction_default`]).
 fn factory_default(
     plan: &Value,

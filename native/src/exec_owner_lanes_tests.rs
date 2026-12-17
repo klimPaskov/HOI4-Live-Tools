@@ -1701,3 +1701,42 @@ fn a_needed_line_that_covers_its_draws_soonest_gives_factories_to_the_longest_wa
     let d = lane.decide(&pic(h0 + 2, 3, &over), &mem, &plan, &[], &[]);
     assert!(!d.records.iter().any(|r| r["fault"] == "stock_past_horizon"), "one a day: {:?}", d.records);
 }
+
+/// chain36 (1936.07 -> 1939.08): the construction plan's 44 arms_factory items from 1937.6 never
+/// reached the core lane (it read only the construction rows): 43 civilian orders, 0 arms
+/// factories. A due item with its state goes first, once; one not due, or a railway (a path, no
+/// state), waits; then the rows.
+#[test]
+fn due_construction_plan_items_reach_the_core_lane_before_its_rows() {
+    let plan = json!({"executor": {"core": true},
+        "construction": [{"building": "industrial_complex", "count": 1, "fallback_any_own_state": true, "states": [55, 42]}],
+        "construction_plan": [
+            {"building": "rail_way", "id": "cp_rail", "order": 1, "path": [1, 2], "priority": "top", "when": "1936.9.1"},
+            {"building": "arms_factory", "id": "cp_arms_42", "order": 11, "state": 42, "when": "1937.6.1"},
+            {"building": "arms_factory", "id": "cp_arms_55", "order": 12, "state": 55, "when": "1938.6.1"}]});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h = crate::plan_predicate::date_hour("1937.7.1").unwrap();
+    let pic = |hour: GameHour| {
+        let mut p = pic_of(hour, &["free_civilian_factories"], &[("hoi4_economy", json!({"player": "ZZA", "civilian_factories_idle": 11}))]);
+        let row = |id: i64, free: i64| json!({"state_id": id, "owner": "ZZA", "controller": "ZZA", "buildings": {"infrastructure": 5}, "slots": {"free": free}});
+        p.extra.insert(crate::exec_core::extra_key("hoi4_states", &room_args("ZZA")), std::sync::Arc::new(json!({"states": [row(42, 8), row(55, 3)]})));
+        p
+    };
+    let mut lane = ConstructionLane::default();
+    let d = lane.decide(&pic(h), &mem, &plan, &[], &[]);
+    let sent: Vec<Value> = d.orders.iter().map(|o| o.args.clone()).collect();
+    assert_eq!(sent, vec![json!({"building": "arms_factory", "state_id": 42, "count": 1})], "{:?}", d.records);
+    let r = d.records.iter().find(|r| r["kind"] == "choose").unwrap();
+    assert!(r["why"].as_str().unwrap().starts_with("the construction plan's item cp_arms_42"), "{r}");
+    // a day later the item is not queued again; the row's civilian factory follows
+    let d = lane.decide(&pic(h + DAY), &mem, &plan, &[], &[]);
+    let sent: Vec<Value> = d.orders.iter().map(|o| o.args["building"].clone()).collect();
+    assert_eq!(sent, vec![json!("industrial_complex")], "{:?}", d.records);
+    // a when the core cannot judge is UNKNOWN: the item waits and is named
+    let (jobs, waits) = construction_plan_jobs(&plan, &Default::default(), |_| None);
+    assert!(jobs.is_empty() && waits.iter().any(|w| w.contains("cp_arms_42") && w.contains("UNKNOWN")), "{waits:?}");
+    // chain36 DR:17146: the judgment said military factories and a civilian row was built: the
+    // civilian row waits behind the military factories the judgment names
+    assert!(owners::pays_back_too_late(Some(&json!("arms_factory")), "industrial_complex"));
+    assert!(!owners::pays_back_too_late(Some(&json!("industrial_complex")), "industrial_complex"));
+}
