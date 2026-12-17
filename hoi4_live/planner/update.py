@@ -181,6 +181,8 @@ class Updater:
         self.health = read_json(os.path.join(self.dir, "health.json")) or {}
         self.now = None         # the game state as read now (the worker's StateBuilder.snapshot): the stale guard
         self.reask = []         # triggers whose model answer came back stale: the worker asks the model again
+        self.inflight_urgent = False   # the update in flight carries an urgent trigger (triggers.URGENT)
+        self.overtake = []      # urgent model-lane triggers that arrived while a routine update was in flight
         import threading
         self._count_lock = threading.Lock()
 
@@ -327,6 +329,8 @@ class Updater:
         frees the model lane at once and its triggers go to a fresh packet instead of after the whole chain."""
         from . import warfacts as wf
         from .triggers import SCHEDULE
+        if self.overtaken():
+            return True
         try:
             plan, _sha = self.store.read()
             cur = self._now(snap)
@@ -335,6 +339,12 @@ class Updater:
             return bool(wf.premises(snap, cur, patch, max_days))
         except Exception:  # noqa: BLE001 - a failed check never stops an answer; the guard at apply still runs
             return False
+
+    def overtaken(self):
+        """An urgent question (war, capitulation, a failing operation, an idle army) arrived while this routine update
+        was in flight: its remaining planning-tool runs stop and its triggers are asked again after the urgent one, so
+        the model lane is free for it (the urgent update does not wait out a routine answer's gate)."""
+        return bool(self.overtake) and not self.inflight_urgent
 
     def _offers_now(self, snap):
         """The offers the worker read for this game day (offers.read), else None."""
@@ -629,8 +639,13 @@ class Updater:
         rule = wf.rules(plan)["stale_answer_days"]
         max_days = rule if isinstance(rule, (int, float)) else SCHEDULE["war" if snap.get("wars") else "peace"]
         why = wf.premises(snap, cur, patch, max_days)
+        if self.overtaken():
+            why = [{"premise": "overtaken", "by": list(self.overtake)[:6],
+                    "why": "an urgent question (%s) came while this routine answer was checked; it is asked again after "
+                           "it, on the fresh state" % ", ".join(self.overtake[:3])}] + why
         if not why:
             return False
+        self._ack_unanswered(entry, record, patch, snap, why)
         record["result"] = "stale: %s" % "; ".join(w["why"] for w in why)[:400]
         record["stale"] = dict(at=at, packet_date=snap.get("date"), now_date=cur.get("date"), max_days=max_days,
                                premises=why)
@@ -641,6 +656,21 @@ class Updater:
         self.reask += [dict(t, why="%s (asked again: %s)" % (t.get("why"), why[0]["premise"]))
                        for t in triggers if t["id"] not in known]
         return True
+
+    def _ack_unanswered(self, entry, record, patch, snap, why):
+        """A stale or overtaken answer's directives that no ack covers get a refused row with the reason, in acks.jsonl,
+        so the next question's feedback names why (CAMP39 7a4fc8a7: 12 directives, none with a row)."""
+        from . import strategic as sg
+        dirs = [d for d in (patch.get("directives") or []) if isinstance(d, dict)]
+        have = {a.get("id") for a in record.get("directives") or []}
+        reason = "; ".join(w["why"] for w in why)[:300]
+        rows = [{"id": str(d.get("id") or "d%d" % i), "kind": d.get("kind"), "status": "refused",
+                 "why": "stale: " + reason + " (the answer was not applied; ask again on the fresh state)",
+                 "alternative": None}
+                for i, d in enumerate(dirs) if str(d.get("id") or "d%d" % i) not in have]
+        if rows:
+            record["directives"] = (record.get("directives") or []) + rows
+            sg.record_acks(self.run_dir, rows, entry.get("update"), snap.get("day"))
 
     def _model(self, entry, folder, got, escalated, snap, triggers, menus, done, dear):
         """Apply the model's answer op by op on the plan in force now, one repair round for the refused ops, a
@@ -748,6 +778,10 @@ class Updater:
             from .triggers import ranked
             triggers = ranked(list(triggers) + carried)
             self.deferred = []
+        from .triggers import URGENT as _URGENT
+        self.inflight_urgent = any(t.get("kind") in _URGENT for t in triggers)
+        if model and not self.inflight_urgent:
+            self.overtake = []
         plan, sha = self._approved()
         escalated = any(t["class"] == "strategy" for t in triggers)
         menus = mn.build(plan, snap, h, triggers, self.facts, self.ledger)
