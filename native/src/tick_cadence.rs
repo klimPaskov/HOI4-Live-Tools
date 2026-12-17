@@ -147,6 +147,8 @@ pub struct Cadence {
     /// the cadence's full runs and slices (see [`turn_kind`])
     pub full_runs: u64,
     pub slices: u64,
+    /// full runs that only answered an event (they leave the day's full run due)
+    pub event_turns: u64,
     /// wall milliseconds the runs took (the tick's wall per game day is this over the day)
     pub wall_ms: u64,
     /// the steps the yields carried
@@ -228,6 +230,13 @@ impl Cadence {
                         self.again = true;
                         rows.push(r.turn.clone());
                     }
+                    // an event's answer (a full run that ended before its lanes): its row,
+                    // the next turn at once, the day's full run still due
+                    Some("event") => {
+                        self.event_turns += 1;
+                        self.again = true;
+                        rows.push(r.turn.clone());
+                    }
                     Some("slice") => {
                         self.slices += 1;
                         self.again |= r.turn["lane"].is_string();
@@ -292,7 +301,7 @@ impl Cadence {
         json!({"runs_started": self.started, "runs_finished": self.finished, "runs_failed": self.failed,
             "runs_acted": self.acted, "yielded_to_core_order": self.yielded,
             "hours_a_run_outlasted": self.outlasted_hours, "run_wall_ms": self.wall_ms, "left_to_plan_run_call": self.aside_player,
-            "longest_run_gap_h": self.run_gap_max, "full_runs": self.full_runs, "slices": self.slices,
+            "longest_run_gap_h": self.run_gap_max, "full_runs": self.full_runs, "slices": self.slices, "event_turns": self.event_turns,
             "tick_reads": crate::plan_run::tick_read_counts(),
             "run_cost": crate::plan_run::tick_cost(),
             "carried": self.carried.len(), "carried_last": self.carried.iter().rev().take(8).collect::<Vec<_>>(),

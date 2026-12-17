@@ -1717,6 +1717,9 @@ struct SliceMem {
     events: Vec<String>,
     held: BTreeMap<&'static str, (GameHour, String)>,
     row: Value,
+    /// the running full run reached its lanes' turns (`lanes_turns`): a full run that ended
+    /// before them (an event's answer) did not use up the game day's full run
+    lanes_ran: bool,
 }
 
 /// The lanes' last turns (see [`lanes`]).
@@ -5820,6 +5823,7 @@ fn lanes_turns(
     now: GameHour,
 ) -> Result<Tick> {
     state.sched.begin_tick(now);
+    state.sched.slice.lanes_ran = true;
     let at_war = state.war_active;
     state.sched.war_watch.roll(now, at_war);
     trace_lanes(now, "tick");
@@ -19043,7 +19047,9 @@ fn cadence_turn(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str,
         "events_open": open.as_ref().map(|o| o.len()),
         "new_event": new_event.map_or(json!("UNKNOWN"), |n| json!(n))});
     if full {
+        let before = state.sched.slice.last_full;
         state.sched.slice.last_full = Some(now);
+        state.sched.slice.lanes_ran = false;
         let began = Wall::now();
         CADENCE_FULL.with(|c| c.set(true));
         let out = tick(state, tools, plan, lease, now);
@@ -19051,9 +19057,16 @@ fn cadence_turn(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str,
         // the next full run comes a game day after this one ended (a full run that outlasts its
         // day still leaves a game day to the slices)
         let ended = TICK_HOUR.with(|c| c.get()).unwrap_or(now).max(now);
-        state.sched.slice.last_full = Some(ended);
-        state.sched.slice.row = json!({"kind": "full", "by": "tick_cadence", "hour": now, "cause": cause,
-            "inputs": inputs, "wall_ms": began.elapsed().as_millis() as u64});
+        // AN EVENT'S ANSWER NEVER USES UP THE DAY'S FULL RUN: a full run that returned before its
+        // lanes' turns (it answered an event, or an event waits for the model) leaves the day's
+        // full run due as it was (SCHED1: each of 22 event answers would have moved the war's
+        // rounds, picks, dated and due rows a game day later)
+        let lanes_ran = std::mem::take(&mut state.sched.slice.lanes_ran);
+        state.sched.slice.last_full = if lanes_ran { Some(ended) } else { before };
+        let kind = if lanes_ran { "full" } else { "event" };
+        state.sched.slice.row = json!({"kind": kind, "by": "tick_cadence", "hour": now, "cause": cause,
+            "inputs": inputs, "wall_ms": began.elapsed().as_millis() as u64, "lanes_ran": lanes_ran,
+            "day_full_run_from": state.sched.slice.last_full});
         return out;
     }
     let kept = state.sched.slice.plan.clone().unwrap_or_else(|| plan.clone());
