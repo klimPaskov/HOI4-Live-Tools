@@ -615,3 +615,24 @@ pub fn file_templates(files: &[File], tag: &str) -> Vec<FileTemplate> {
     }
     out
 }
+
+/// Divisions per template name in a tag's history/units files (`division { division_template = X }`
+/// blocks at any depth): the start order of battle any player can read in the install's files.
+pub fn oob_counts(files: &[File], tag: &str) -> BTreeMap<String, u64> {
+    fn walk(nodes: &[Node], out: &mut BTreeMap<String, u64>) {
+        for n in nodes {
+            if n.key == "division" && n.is_block() {
+                if let Some(t) = first_str(n.block(), "division_template") {
+                    *out.entry(t.to_string()).or_default() += 1;
+                }
+            } else if n.is_block() && n.key != "division_template" {
+                walk(n.block(), out);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for f in history_files(files, "history/units", &format!("{tag}_")) {
+        walk(&f.nodes(), &mut out);
+    }
+    out
+}

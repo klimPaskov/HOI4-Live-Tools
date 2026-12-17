@@ -67,6 +67,8 @@ pub struct UnitsMemory {
     /// predicted): the side value's evidence ([`side_book`])
     pub battle_book: BTreeMap<i64, (String, f64, Option<bool>)>,
     pub side_ended: BTreeMap<String, Vec<(bool, f64)>>,
+    /// the side estimate's sim answers per country (foe_side.rs)
+    pub foe: super::foe_side::FoeBook,
     /// the recovery pass's open faults and detector clocks ([`super::recover`])
     pub recovery: super::recover::Recovery,
     /// where each division stands this hour and the state it marches to (from the world read):
@@ -542,6 +544,8 @@ impl UnitsLane {
         }
         // the exact statistics of fielded templates (mobile divisions are classed by them)
         out.extend(super::mobile::extra_reads(&self.book, pic));
+        // both sides' divisions for the side value (FAIR: files and our own battles)
+        out.extend(super::foe_side::extra_reads(&self.mem.foe, pic, self.mem.foe.player.as_deref()));
         // the game's own invasion readiness while a wave is drawn and not launched
         if self.mem.sea.values().any(|s| s.drawn && !s.launched) {
             out.push(("hoi4_invasion_gates".into(), json!({})));
@@ -766,7 +770,9 @@ impl UnitsLane {
         self.mem.ledger.absorb(outcomes);
         rep.records.extend(std::mem::take(&mut self.mem.ledger.retry_rows));
         super::mobile::absorb(&mut self.book, pic, plan);
+        super::foe_side::absorb(&mut self.mem.foe, pic);
         let mut w = World::from_picture(pic, &self.book, plan);
+        self.mem.foe.player.clone_from(&w.player);
         w.add_kept_graph(&self.mem.graph_rows);
         self.mem.div_at = w.divs.iter().map(|d| (d.id.clone(), (d.state, d.heading.and_then(|p| w.state_of_prov(p))))).collect();
         // the reserve's place (the last allocation's) decides whether the enemy's worst case counts
@@ -838,7 +844,21 @@ impl UnitsLane {
         // own prediction when it began): a war going worse than predicted lowers our odds, better
         // raises them; the neutral prior until a battle ends
         self.mem.side_ended.retain(|t, _| w.enemies.contains(t));
-        w.side = self.mem.side_ended.iter().map(|(t, b)| (t.clone(), super::odds::side_value_by_battles(&super::odds::side_prior(), b, super::odds::SIDE_PRIOR_WEIGHT))).collect();
+        // the prior from both sides' divisions (foe_side.rs), neutral for a foe nobody answered
+        let foes: BTreeSet<String> = w.enemies.iter().chain(w.borders.iter().map(|b| &b.tag)).filter(|t| Some(*t) != w.player.as_ref()).cloned().collect();
+        w.side = super::foe_side::values(&self.mem.foe, w.player.as_deref(), &foes, &self.mem.side_ended);
+        w.own_line = {
+            let mut n: BTreeMap<&str, usize> = BTreeMap::new();
+            for t in w.divs.iter().filter_map(|d| d.template.as_deref()).filter(|t| self.book.real.get(*t).is_some_and(|(_, v)| v.is_object())) {
+                *n.entry(t).or_default() += 1;
+            }
+            n.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(t, _)| t.to_string())
+        };
+        w.foe_facts = foes.iter().filter_map(|t| Some((t.clone(), super::foe_side::mix(&self.mem.foe.answers.get(t)?.1)?))).collect();
+        if self.mem.foe.row_hour.is_none_or(|h| hour - h >= DAY) && !w.side.is_empty() {
+            self.mem.foe.row_hour = Some(hour);
+            rep.records.extend(super::foe_side::rows(&self.mem.foe, &w.side));
+        }
         let mut m = FrontModel::build(&w, &self.book, &fp, &self.rules);
         side_book(&mut self.mem, &w, &m);
         // guard intents: the segments facing those countries are held at their war need now
