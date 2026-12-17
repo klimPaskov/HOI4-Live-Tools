@@ -882,11 +882,10 @@ pub fn control_with(
                 });
                 let fits = |h: &str| room.get(h).copied().unwrap_or(0) > 0;
                 // AN ATTACKER IS NEVER MADE A HOLDER: a Hold division joins the stretch's holder
-                // army; an Attack division stays in its own (attacking) army and goes to the
-                // stretch itself (a group front's holder army took the attackers and stood them in
-                // its line)
+                // army; an Attack division stays in its own (attacking) army and follows its orders
+                // there (a group front's holder army took the attackers and stood them in its line)
                 let attacker = matches!(task, Some(Task::Attack(_)));
-                match if attacker { None } else { holder(w, m, k) } {
+                match if attacker { Some(army.to_string()) } else { holder(w, m, k) } {
                     Some(h) if h != army && !d.in_combat && !present && !fits(&h) => {
                         // the holder is full: the division serves the segment under its own army
                         // (moved there when it stands elsewhere)

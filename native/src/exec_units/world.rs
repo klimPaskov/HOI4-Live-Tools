@@ -251,6 +251,8 @@ pub struct TemplateBook {
     /// per template the statistics its held equipment gives (the divisions section's
     /// `template_stats`, from hoi4_supply, every hour): the always-present source of roles
     pub held: HashMap<String, Value>,
+    /// the role each template's statistics give (held or sim), before a plan row's `fast` decides
+    pub stat_role: HashMap<String, Role>,
 }
 
 impl TemplateBook {
