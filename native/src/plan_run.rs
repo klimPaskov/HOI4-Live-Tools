@@ -19200,7 +19200,8 @@ fn wake_turn(state: &mut State, facts: crate::tick_cadence::WakeFacts, now: Game
         let (lanes, raised) = crate::tick_cadence::wakes(b, &facts);
         let alerts = raised.into_iter().filter_map(|a| plan_manage::alert_lane(&a).map(|l| (l, format!("alert {a} raised"))));
         for (lane, why) in lanes.into_iter().chain(alerts) {
-            out.push(json!([lane, why]));
+            let ended = plan_manage::wake_nudge(state, lane);
+            out.push(json!([lane, why, {"timers_ended": ended}]));
             state.sched.slice.woken.insert(lane.to_string(), (now, why));
         }
     }

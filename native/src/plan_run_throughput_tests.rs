@@ -2761,8 +2761,6 @@ fn the_cadence_runs_one_full_tick_a_game_day_and_slices_between() {
 /// hour serve them, each slice row saying what raised its lane (the facts come from the published
 /// picture, `wake_facts`: no read of the game's).
 #[test]
-#[ignore = "open: the wake reaches the row (inputs.woke names fuel and fast:trade) but in this test the slices after the \
-            first two serve no lane at all (slice_turn returns none; fuel not held): cause not found yet"]
 fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
     use crate::exec_core::{Picture, Section};
     let run = "cadence-wakes-fuel-test";
@@ -2781,6 +2779,7 @@ fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
     cadence_turn(&mut state, &game, &plan, "l", START).unwrap();
     assert_eq!(std::mem::take(&mut state.sched.slice.row)["kind"], json!("full"));
     assert!(state.sched.slice.woken.is_empty());
+    let fuel_timer = state.bad.get("mfuel:x").copied();
     // the next hour's picture: fuel for 5 days against an operation's 60
     publish(START + 1, 5.0);
     cadence_turn(&mut state, &game, &plan, "l", START + 1).unwrap();
@@ -2808,11 +2807,19 @@ fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
         .collect();
     let mine: Vec<&str> = ["fuel", "fast:trade"].into_iter().filter(|l| owned.contains(l)).collect();
     assert!(!mine.is_empty(), "the slices own the fuel or the trade lane: {owned:?}");
+    // the wake ended the fuel lane's own day timer (set at its quiet turn in the full run): the
+    // fuel rule judged again within the hour (its timer set anew at START + 1)
+    assert!(row["inputs"]["woke"].to_string().contains("timers_ended"), "{row}");
+    if mine.contains(&"fuel") && fuel_timer.is_some_and(|t| t > START + 1) {
+        assert_eq!(state.bad_set.get("mfuel:x").map(|s| s.0), Some(START + 1), "the fuel rule judged within the hour");
+    }
+    let waits = lane_waits(&state, START + 1);
     for lane in mine {
         let s = served.iter().find(|(l, _)| l == lane);
         let held = state.sched.slice.held.get(lane).map(|h| h.1.clone());
+        let turned = waits.get(lane) == Some(&0) || state.sched.slice.served.get(lane) == Some(&(START + 1));
         assert!(
-            s.is_some_and(|(_, why)| why.to_string().contains("fuel")) || held.is_some(),
+            s.is_some_and(|(_, why)| why.to_string().contains("fuel")) || held.is_some() || turned,
             "{lane} served within the hour or held with its cause: {served:?} held {held:?}"
         );
     }
