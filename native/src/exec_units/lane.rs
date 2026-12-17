@@ -99,6 +99,9 @@ pub struct UnitsMemory {
     pub sides_day: Option<GameHour>,
     /// each standing defence event (kind, state) and the hour it was first seen
     pub defend_seen: BTreeMap<(String, super::world::StateId), GameHour>,
+    /// divisions a defence named that control could not order (in no army, in a standing group
+    /// plan), with the hour: the next answer goes around them (defend::DefendParams::failed)
+    pub defend_held: BTreeMap<String, GameHour>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -1056,7 +1059,12 @@ impl UnitsLane {
         }
         // a done operation is kept 30 days for the record, then dropped
         self.mem.ops.retain(|o| o.phase != Phase::Done || hour - o.phase_since < 30 * DAY);
+        let (march, march_rows) = ops::border_march(&mut self.mem.ops, &w, &m, hour);
+        rep.records.extend(march_rows);
         let mut out = ops::outputs(&self.mem.ops, &w, &m);
+        for (d, x) in march {
+            out.intents.entry(d).or_insert(x);
+        }
         self.mem.pocket_claimed = out.intents.iter().filter(|(_, (it, _))| matches!(it, control::Intent::Close { .. } | control::Intent::Wall { .. })).map(|(d, _)| d.clone()).collect();
         // THE DISCONNECTED STRETCH (before the group forms): each running land operation's border
         // stretch with no land link through our territory to the rest is held by one army outside
@@ -1242,7 +1250,14 @@ impl UnitsLane {
             let next_at = declare_rows(plan).filter(|(_, at)| *at >= hour).map(|(_, at)| at).min();
             let mut due: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
             due.extend(declare_rows(plan).filter(|(_, at)| Some(*at) == next_at).map(|(t, _)| t));
-            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines, &due);
+            // AN ORDER NOT APPLIED IS ANSWERED BY ANOTHER ROUTE: the divisions whose defence
+            // order the game answered without effect in the last game day, or that control could
+            // not order, are not named again; others go
+            let mut dp = super::defend::DefendParams::from_plan(plan);
+            self.mem.defend_held.retain(|_, h| hour - *h < DAY);
+            dp.failed = self.mem.ledger.failed_since("defend:", hour - DAY);
+            dp.failed.extend(self.mem.defend_held.keys().cloned());
+            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &dp, &mut self.mem.defend_seen, hour, &lines, &due);
             self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
             fold_now.extend(ans.fold_now.iter().copied());
             arb.offer(ans.intents, "defence", &a, hour);
@@ -1474,6 +1489,21 @@ impl UnitsLane {
         let mut hops = Hops::new(&w);
         let c = control::control_with(&w, &m, &a, &intents, &out.armies_want, &cp, &mut self.mem.ledger, &mut hops, hour);
         let t_control = t0.elapsed().as_secs_f64() * 1e3;
+        // a defence or a march to a border that control could not order is said (once a game
+        // day) and the next defence answer goes around it
+        for (d, why) in &c.held {
+            let Some((_, cause)) = intents.get(d) else { continue };
+            if !(cause.starts_with("defend:") || cause.ends_with(":march")) {
+                continue;
+            }
+            if cause.starts_with("defend:") && !why.contains("damped") {
+                self.mem.defend_held.insert(d.clone(), hour);
+            }
+            if self.mem.stretch_rows.insert(format!("held|{d}|{cause}|{}", hour.div_euclid(DAY))) {
+                rep.records.push(json!({"kind": "fault", "fault": "defence_order_held", "code": "defence_order_held", "hour": hour, "division": d,
+                    "cause": cause, "chosen": "answer_around", "reason": why}));
+            }
+        }
         rep.orders = c.orders.clone();
         rep.orders.append(&mut cap_orders);
         // (the holder's sizing is the war path's before the war; at war a transfer is not)

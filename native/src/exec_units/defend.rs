@@ -28,11 +28,15 @@ pub struct DefendParams {
     pub min_org: f64,
     /// states of one fallback line manned at most (a fallback line the group plan keeps its army from)
     pub fallback_max: usize,
+    /// divisions whose defence order came back without effect (refused, judged undelivered) or
+    /// that control could not order, in the last game day: the answer goes around them (the
+    /// lane fills it from the ledger, control::Ledger::failed_since)
+    pub failed: BTreeSet<String>,
 }
 
 impl Default for DefendParams {
     fn default() -> Self {
-        DefendParams { guard_max: 2, retake_max: 4, min_org: 0.5, fallback_max: 3 }
+        DefendParams { guard_max: 2, retake_max: 4, min_org: 0.5, fallback_max: 3, failed: BTreeSet::new() }
     }
 }
 
@@ -46,6 +50,7 @@ impl DefendParams {
             retake_max: v["retake_max"].as_u64().map_or(d.retake_max, |x| x as usize),
             min_org: v["min_org"].as_f64().unwrap_or(d.min_org),
             fallback_max: v["fallback_max"].as_u64().map_or(d.fallback_max, |x| x as usize),
+            failed: BTreeSet::new(),
         }
     }
 }
@@ -159,6 +164,12 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         let st = front_states.entry(g.as_str()).or_insert_with(|| super::alloc::front_states(w, g)).clone();
         front_of.insert(i, st);
     }
+    // AN ATTACK THAT IS NOT FIGHTING SPARES DIVISIONS (a campaign: two own states next to an
+    // enemy at war fell without a battle while 153 divisions stood in the fronts of attacks that
+    // waited in Prepare): with no operation running, a front division whose army has no division
+    // in battle answers a state at war off its own front, after every other division
+    let army_fighting = |i: usize| w.divs[i].army.as_deref().and_then(|a| w.army_index.get(a)).is_some_and(|ai| w.armies[*ai].divs.iter().any(|x| w.divs[*x].in_combat));
+    let spare_front = |i: usize| !op_running && !army_fighting(i);
     let mut pool: Vec<(u8, usize)> = Vec::new();
     for (i, d) in w.divs.iter().enumerate() {
         if d.in_combat || d.org < p.min_org || d.state.is_none() {
@@ -207,25 +218,33 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         // named to man a state at war three times; no order ever reached them and the state fell):
         // a division outside every army is not a candidate (the layout folds it into one)
         let no_army = pool.iter().filter(|(_, i)| !used.contains(i) && w.divs[*i].army.is_none()).count();
+        let failed = pool.iter().filter(|(_, i)| !used.contains(i) && p.failed.contains(&w.divs[*i].id)).count();
+        let at_war = w.adj.get(&s).into_iter().flatten().filter_map(|n| w.states.get(n)).any(|x| x.controller.as_deref().is_some_and(|c| w.enemies.contains(c)))
+            || m.by_state.get(&s).into_iter().flatten().any(|i| m.segments[*i].relation == Relation::War);
         let mut cands: Vec<(u8, u32, usize)> = pool
             .iter()
             .filter(|(_, i)| !used.contains(i))
             .filter(|(_, i)| w.divs[*i].army.is_some())
+            .filter(|(_, i)| !p.failed.contains(&w.divs[*i].id))
             .filter(|(_, i)| !cut.contains(i))
-            .filter(|(_, i)| front_of.get(i).is_none_or(|st| st.contains(&s)))
-            .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[*i].id.as_str())) { 0 } else { *t }, *i))
+            .filter_map(|(t, i)| match front_of.get(i) {
+                None => Some((*t, *i)),
+                Some(st) if st.contains(&s) => Some((*t, *i)),
+                // off its own front: only a state at war, only from an attack not fighting, last
+                Some(_) if at_war && kind != "fallback" && spare_front(*i) => Some((4, *i)),
+                Some(_) => None,
+            })
+            .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[i].id.as_str())) { 0 } else { t }, i))
             // a war front's hold with an operation running goes only to its own state; a hold
-            // event takes only the state's holders
-            .filter(|(t, _)| *t < u8::MAX && (kind != "hold" || *t == 0))
+            // event takes the state's holders first and, where they cannot go, the nearest others
+            .filter(|(t, _)| *t < u8::MAX)
             .filter_map(|(t, i)| Some((t, *dist.get(&w.divs[i].state?)?, i)))
-            // a retake attacks from next to the state
-            .filter(|(_, h, _)| kind != "lost" || *h <= 1)
             // a fallback line behind a front is never manned from that front's holds
             .filter(|(t, _, _)| kind != "fallback" || *t < 3)
             .collect();
         // the front divisions near the state that stay on their own front (the loser of the
         // arbitration is named in the row)
-        let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
+        let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s)) && !(at_war && spare_front(*i))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
         cands.truncate(want);
         // A SHORT ANSWER WITH DIVISIONS OF NO ARMY NEAR IS A FAULT THE SAME HOUR, and those
@@ -265,16 +284,34 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             continue;
         }
         let ids: Vec<String> = cands.iter().map(|c| w.divs[c.2].id.clone()).collect();
+        // A LOST STATE IS RETAKEN WITH THE FORCE IT NEEDS (a campaign: a lost state's retake
+        // waited a week for a division next to it): divisions further away march to the own
+        // state beside it nearest to them and attack from there
+        let stage = |from: Option<StateId>| -> Option<u32> {
+            let near = Hops::new(w).from(from?).clone();
+            w.adj.get(&s).into_iter().flatten().filter(|n| w.is_own(**n)).filter_map(|n| Some((*near.get(n)?, *n))).min().and_then(|(_, n)| w.state_provs.get(&n)?.first().copied())
+        };
+        let mut staged = 0usize;
         for c in &cands {
             used.insert(c.2);
             let d = &w.divs[c.2];
-            let it = if kind == "lost" { Intent::Close { to: prov } } else { Intent::Wall { at: prov } };
+            let it = match kind {
+                "lost" if c.1 > 1 => match stage(d.state) {
+                    Some(at) => {
+                        staged += 1;
+                        Intent::Wall { at }
+                    }
+                    None => Intent::Close { to: prov },
+                },
+                "lost" => Intent::Close { to: prov },
+                _ => Intent::Wall { at: prov },
+            };
             out.intents.insert(d.id.clone(), (it, format!("defend:{}:{s}", match kind { "lost" => "retake", "fallback" => "fallback", _ => "guard" })));
         }
         out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": if kind == "lost" { "retake" } else { "man" },
             "divisions": ids, "want": want, "reaction_hours": hour - first, "province_id": prov,
-            "held": held, "kept_front": kept_front,
-            "source": cands.iter().map(|c| match a.task.get(&w.divs[c.2].id) { Some(Task::Front(..)) => "front", Some(Task::Op(..)) => "operation", Some(Task::Hold(_)) => "hold", Some(Task::Attack(_)) => "attack", Some(Task::Reserve(_)) => "reserve", None => "none" }).collect::<Vec<_>>(),
+            "held": held, "kept_front": kept_front, "went_around": failed, "staged": staged, "at_war": at_war,
+            "source": cands.iter().map(|c| match a.task.get(&w.divs[c.2].id) { _ if c.0 == 4 => "spare_attack", Some(Task::Front(..)) => "front", Some(Task::Op(..)) => "operation", Some(Task::Hold(_)) => "hold", Some(Task::Attack(_)) => "attack", Some(Task::Reserve(_)) => "reserve", None => "none" }).collect::<Vec<_>>(),
             "reason": "the state's own holders first, then the nearest of the least needed divisions (free or reserve, then peaceful screens, then war holds with no operation running) go the same hour"}));
     }
     out

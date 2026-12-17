@@ -332,6 +332,22 @@ pub struct AttackDay {
 }
 
 impl Ledger {
+    /// The divisions whose order of a cause starting with `prefix`, sent since `since`, the game
+    /// answered with no effect (refused, diverged or judged undelivered by a later read): the
+    /// caller answers them by another route, never with the same order again. A gate of the core
+    /// (its own rule) or a post that never ran is no answer of the game and is not counted.
+    pub fn failed_since(&self, prefix: &str, since: GameHour) -> BTreeSet<String> {
+        self.sent
+            .iter()
+            .filter(|(_, s)| s.hour >= since && s.cause.starts_with(prefix))
+            .filter(|(_, s)| match &s.state {
+                SentState::Refused(c) => c != NEVER_RAN && !CORE_RULES.contains(&c.as_str()) && !crate::exec_rules::never_reached_game(c),
+                _ => false,
+            })
+            .filter_map(|(k, _)| k.strip_prefix("division:").and_then(|r| r.split('|').next()).map(str::to_string))
+            .collect()
+    }
+
     /// May an order for `key` with `cause` go now?
     pub fn may_send(&self, key: &str, cause: &str, hour: GameHour, settle: GameHour) -> bool {
         match self.sent.get(key) {
@@ -938,7 +954,12 @@ pub fn control_with(
             let pocket_claim = matches!(it, Intent::Close { .. } | Intent::Wall { .. }) && ops.get(id).is_some_and(|(o, _)| o == it);
             // ... nor the rejoin of a front division to its own group front's order
             let front_rejoin = matches!((&it, a.task.get(id)), (Intent::Rejoin { order }, Some(Task::Front(_, o))) if order == o);
-            if p.never_stop.contains(army) && !pocket_claim && !front_rejoin {
+            // ... nor the defence of a state at war drawn from an attack that is not fighting
+            // (defend::answer_with offers such a division only with no operation running and no
+            // division of its army in battle: it re-checks the army here, on this picture)
+            let spare_defence = ops.get(id).is_some_and(|(o, c)| o == it && c.starts_with("defend:"))
+                && w.army_index.get(army).is_some_and(|i| !w.armies[*i].divs.iter().any(|x| w.divs[*x].in_combat));
+            if p.never_stop.contains(army) && !pocket_claim && !front_rejoin && !spare_defence {
                 out.held.push((id.clone(), format!("{army} is in a group whose plan stands: no {} of its divisions", it.name())));
                 continue;
             }
@@ -949,6 +970,11 @@ pub fn control_with(
                 }
             }
             groups.entry((army.clone(), it.clone())).or_default().push(id.clone());
+        } else {
+            // A DIVISION OF NO ARMY CANNOT BE ORDERED (a campaign: four holders of a state at war
+            // stood in no army; their moves were dropped here without a row for a week and the
+            // state fell): said, so the defence answers with others and the layout folds them
+            out.held.push((id.clone(), format!("in no army: no {} can be ordered until the layout folds it into one", it.name())));
         }
     }
     for ((army, it), mut divs) in groups {

@@ -1725,6 +1725,120 @@ fn axes_facing(w: &World, m: &FrontModel, tag: &str, taken: &BTreeSet<String>, a
         .collect()
 }
 
+/// NO WAR WITHOUT AN ARMY AT ITS BORDER (a campaign: an operation due against a neighbour
+/// waited 85 days in Prepare because the armies it named did not exist and none stood on that
+/// border; the war was declared on its latest date against an empty border, the operation
+/// released at once, and the neighbour took two own states without a battle): an operation that
+/// owns its armies (due, before its war or at war) and has fewer divisions on its enemies'
+/// borders than those borders need at war marches the nearest armies that can be spared there,
+/// by march order, and takes them as its axis when none of the armies it names exists.
+/// Spared: an army no other owning operation names, in no group whose plan stands, with no
+/// division in battle and none on a border at war. The row carries the inputs (need, standing,
+/// the armies chosen with their hops and divisions, the armies passed over and why); an unread
+/// border (no segment, no province) is named UNKNOWN and nothing marches on it.
+pub fn border_march(ops: &mut [Operation], w: &World, m: &FrontModel, hour: GameHour) -> (OpIntents, Vec<Value>) {
+    let mut intents = OpIntents::new();
+    let mut rows = Vec::new();
+    let mut hops = super::alloc::Hops::new(w);
+    let named: BTreeMap<String, String> = ops.iter().filter(|o| o.owns()).flat_map(|o| o.armies().into_iter().map(|a| (a, o.id.clone()))).collect();
+    let mut used: BTreeSet<String> = BTreeSet::new();
+    let war_states: BTreeSet<StateId> = m.segments.iter().filter(|g| g.relation == Relation::War).map(|g| g.own_state).collect();
+    for op in ops.iter_mut().filter(|o| o.due && o.owns() && o.kind == Kind::Land && o.phase <= Phase::Breakthrough) {
+        let segs: Vec<usize> = (0..m.segments.len()).filter(|i| op.enemies.contains(&m.segments[*i].tag)).collect();
+        if segs.is_empty() {
+            continue;
+        }
+        let border: BTreeSet<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+        let need: usize = segs.iter().map(|i| m.segments[*i].need.max(m.segments[*i].need_if_war)).sum();
+        let standing = w.divs.iter().filter(|d| d.state.is_some_and(|s| border.contains(&s))).count();
+        if standing >= need {
+            continue;
+        }
+        let provs: Vec<u32> = border.iter().filter_map(|s| w.state_provs.get(s)?.first().copied()).collect();
+        if provs.is_empty() {
+            if op.log.iter().rev().find(|(_, l)| l.starts_with("march:")).is_none_or(|(h, _)| hour - *h >= DAY) {
+                op.log.push((hour, "march: UNKNOWN border provinces".into()));
+                rows.push(json!({"kind": "operation_march", "operation": op.id, "hour": hour, "chosen": "unknown", "border": border, "need": need,
+                    "standing": standing, "unknown": ["border_provinces"], "reason": "no province of its border states is read: nothing marches on an unread border"}));
+            }
+            continue;
+        }
+        let mine = op.armies();
+        let mut cands: Vec<(u32, String, usize)> = Vec::new();
+        let mut passed: Vec<Value> = Vec::new();
+        for a in w.armies.iter().filter(|a| !a.divs.is_empty()) {
+            let why = if used.contains(&a.name) {
+                Some("taken by another march this hour")
+            } else if named.get(&a.name).is_some_and(|o| *o != op.id) {
+                Some("named by another operation")
+            } else if a.group.as_ref().and_then(|g| w.groups.iter().find(|x| &x.name == g)).is_some_and(|g| !g.orders.is_empty()) && !mine.contains(&a.name) {
+                Some("its group's plan stands")
+            } else if a.divs.iter().any(|i| w.divs[*i].in_combat) {
+                Some("in battle")
+            } else if a.divs.iter().any(|i| w.divs[*i].state.is_some_and(|s| war_states.contains(&s) && !border.contains(&s))) {
+                Some("holds a border at war")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                passed.push(json!([a.name, why]));
+                continue;
+            }
+            let at = a.main_state.or_else(|| a.states.keys().next().copied());
+            let h = at.and_then(|x| border.iter().filter_map(|b| hops.from(*b).get(&x).copied()).min());
+            match h {
+                Some(h) => cands.push((h, a.name.clone(), a.divs.len())),
+                None => passed.push(json!([a.name, "UNKNOWN: no path read to the border"])),
+            }
+        }
+        cands.sort();
+        let mut chosen: Vec<(u32, String, usize)> = Vec::new();
+        let mut have = standing;
+        for c in cands {
+            if have >= need {
+                break;
+            }
+            have += c.2;
+            chosen.push(c);
+        }
+        if chosen.is_empty() {
+            if op.log.iter().rev().find(|(_, l)| l.starts_with("march:")).is_none_or(|(h, _)| hour - *h >= DAY) {
+                op.log.push((hour, "march: none spared".into()));
+                rows.push(json!({"kind": "operation_march", "operation": op.id, "hour": hour, "chosen": "short", "border": border, "need": need,
+                    "standing": standing, "passed": passed, "reason": "no army can be spared for its border: it stays short (a fault for the strategist)"}));
+            }
+            continue;
+        }
+        let mut k = 0usize;
+        for (_, army, _) in &chosen {
+            used.insert(army.clone());
+            let Some(ai) = w.army_index.get(army) else { continue };
+            for i in &w.armies[*ai].divs {
+                let d = &w.divs[*i];
+                if d.in_combat || d.state.is_some_and(|s| border.contains(&s)) {
+                    continue;
+                }
+                intents.insert(d.id.clone(), (Intent::Man { at: provs[k % provs.len()] }, format!("{}:march", op.id)));
+                k += 1;
+            }
+        }
+        // none of the armies it names exists: the armies marching are its axis
+        if !op.armies().iter().any(|a| w.army_index.contains_key(a)) {
+            let objectives: Vec<StateId> = op.axes.iter().flat_map(|a| a.objectives.iter().copied()).collect();
+            let group = w.army_index.get(&chosen[0].1).and_then(|i| w.armies[*i].group.clone());
+            op.axes = vec![Axis { group, armies: chosen.iter().map(|c| c.1.clone()).collect(), from_states: border.iter().copied().collect(), objectives }];
+        }
+        if op.log.iter().rev().find(|(_, l)| l.starts_with("march:")).is_none_or(|(h, _)| hour - *h >= DAY) {
+            op.log.push((hour, "march: armies to its border".into()));
+            rows.push(json!({"kind": "operation_march", "operation": op.id, "hour": hour, "chosen": "march", "border": border, "need": need, "standing": standing,
+                "armies": chosen.iter().map(|c| json!({"army": c.1, "hops": c.0, "divisions": c.2})).collect::<Vec<_>>(), "divisions": k, "passed": passed,
+                "enemy_at_war": op.enemies.iter().any(|e| w.enemies.contains(e)),
+                "reason": "fewer divisions on its enemies' borders than they need at war: the nearest armies that can be spared march there before its war (or at once at war)"}));
+        }
+    }
+    (intents, rows)
+}
+
 /// A computed operation for a war that exists and that no operation fights yet: the enemy whose
 /// border segments promise the most (value x attack odds), every army standing on that border an
 /// axis of it. A war that exists is fought from its first day: the prepare wait is one day (the
