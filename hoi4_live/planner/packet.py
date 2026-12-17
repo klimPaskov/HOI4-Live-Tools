@@ -225,7 +225,7 @@ def summarize(v, items=24):
 
 
 # what the model needs to answer a timed-out trigger whatever the trim: what happened, the war and the state now
-TRIM_KEEP = ("date", "escalated", "triggers", "request", "war", "state", "military")
+TRIM_KEEP = ("date", "escalated", "triggers", "request", "war", "state", "military", "fronts")
 
 
 def trim(packet, level):
@@ -356,6 +356,104 @@ def military_view(snap, run_dir=None, rows=8):
         except (OSError, ValueError):
             pass
     return out
+
+
+UNKNOWN = "UNKNOWN"
+FRONT_ROWS = ("allocation", "stretch_attack", "stretch_sized", "operation_phase", "operation_assessment", "air_day")
+
+
+def _unknown(why):
+    return "%s (%s)" % (UNKNOWN, why)
+
+
+def fronts_view(snap, run_dir=None, rows=14):
+    """The fronts block (DECISIONS part 2/3): per front and stretch, our standing and the runtime's own need, the enemy
+    next to it, the attack odds, the operation and its phase, from the decision rows the runtime already writes
+    (RUN/decision_record.jsonl: lane:units allocation, stretch_attack, stretch_sized, operation_phase,
+    operation_assessment, lane:air air_day). The need is the runtime's number (the allocation row's `need`, the same
+    hold_need the allocation funds), never a second model. A value no row carries is named UNKNOWN with the missing
+    reader, never left out and never invented. None when no war is on or no allocation row has been written."""
+    if not run_dir or not (snap.get("wars") or snap.get("at_war")):
+        return None
+    latest, per_key = {}, {"stretch_attack": {}, "stretch_sized": {}, "operation_phase": {}, "operation_assessment": {}}
+    try:
+        with open(record_path(run_dir), "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 1500000))
+            tail = f.read().decode("utf-8", "replace").splitlines()[1 if size > 1500000 else 0:]
+    except OSError:
+        return None
+    for line in reversed(tail):
+        if not any(k in line for k in FRONT_ROWS):
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        kind = r.get("kind")
+        if kind not in FRONT_ROWS:
+            continue
+        if kind in per_key:
+            key = r.get("operation") if kind.startswith("operation") else tuple(sorted(r.get("states") or [])) or r.get("army")
+            per_key[kind].setdefault(key, r)
+        elif kind not in latest and (kind != "allocation" or r.get("stretches")):
+            latest[kind] = r
+    alloc = latest.get("allocation")
+    if not alloc:
+        return None
+    day_hour = alloc.get("hour")
+    stretches = [s for s in alloc.get("stretches") or [] if isinstance(s, dict)]
+    stretches.sort(key=lambda s: -(s.get("need") or 0))
+
+    def num(v, why):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else _unknown(why)
+
+    out_rows = []
+    for s in stretches[:rows]:
+        key = str(s.get("key"))
+        state, _, tag = key.partition(":")
+        try:
+            sid = int(state)
+        except ValueError:
+            sid = None
+        atk = next((r for r in per_key["stretch_attack"].values() if sid is not None and sid in (r.get("states") or [])), None)
+        sized = next((r for r in per_key["stretch_sized"].values() if sid is not None and sid in (r.get("states") or [])), None)
+        op = (atk or sized or {}).get("operation")
+        ph = per_key["operation_phase"].get(op) if op else None
+        asm = per_key["operation_assessment"].get(op) if op else None
+        row = {
+            "key": key, "enemy": tag or _unknown("no tag in key"),
+            "own_standing": num(s.get("front"), "allocation row: no covered count"),
+            "own_hold_quota": num(s.get("hold"), "allocation row: no hold quota"),
+            "own_attack_quota": num(s.get("attack"), "allocation row: no attack quota"),
+            "need": num(s.get("need"), "allocation row: no hold_need"),
+            "enemy_expected": num(s.get("enemy"), "allocation row: enemy not read"),
+            "enemy_seen": num(s.get("enemy_seen"), "allocation row: enemy_seen not read"),
+            "enemy_attack": num(s.get("enemy_attack"), "allocation row: enemy_attack not read"),
+            "odds": num((atk or {}).get("attack_p"), "no stretch_attack row for this stretch"),
+            "odds_verdict": (atk or {}).get("chosen") or _unknown("no stretch_attack row for this stretch"),
+            "supply": _unknown("no supply field in any decision row (stretch supply is read in the executor only)"),
+            "air_share": _unknown("air_day rows are per air region, not per stretch"),
+            "operation": op or _unknown("no stretch_attack/stretch_sized row names the operation"),
+            "phase": (ph or {}).get("chosen") or (_unknown("no operation_phase row for " + op) if op else _unknown("no operation")),
+        }
+        if asm:
+            row["operation_verdict"] = asm.get("chosen")
+        if isinstance(row["need"], (int, float)) and isinstance(row["own_standing"], (int, float)):
+            row["short"] = max(0, row["need"] - row["own_standing"])
+        out_rows.append(row)
+    block = {"read_hour": day_hour, "basis": "decision_record.jsonl allocation/stretch_attack/stretch_sized/operation_phase rows "
+             "(need = the allocation's own hold_need)", "stretches": out_rows}
+    if len(stretches) > rows:
+        block["unshown"] = len(stretches) - rows
+    air = latest.get("air_day")
+    sup = (air or {}).get("superiority") if isinstance(air, dict) else None
+    block["air"] = {"hold_share": sup.get("hold_share"), "regions_fought": sup.get("fought_regions")} if isinstance(sup, dict) \
+        else _unknown("no air_day row")
+    if alloc.get("attack_ratio") is not None:
+        block["attack_ratio"] = alloc["attack_ratio"]
+    return block
 
 
 def analytics_signals(run_dir, date=None, rows=10):

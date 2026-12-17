@@ -313,11 +313,28 @@ class Updater:
         return True
 
     # ------------------------------------------------------------------ the model's answer, per operation
-    def _judge(self, plan, sha, patch, snap, triggers, menus, done):
+    def _judge(self, plan, sha, patch, snap, triggers, menus, done, stop=None):
         offers = self._offers_now(snap)
         return gt.run_each(plan, patch, snap, triggers, menus, self.costs or _flat(), self.ledger, self.tools,
-                           incumbent_key=sha, done=done, offers=offers,
+                           incumbent_key=sha, done=done, offers=offers, stop=stop,
                            game_judged=("focus.",) if offers and offers.get("focus") is not None else ())
+
+    def _expired(self, snap, patch):
+        """True when the answer built on `snap` no longer fits the state read now (warfacts.premises, the same test the
+        stale-answer guard applies at apply). Asked between the slow steps of a model answer's way in (each planning-tool
+        run is about a minute of wall time with the game running on; CAMP39 c5cd11ea 1618/1823: answers that needed
+        lint took 170-500 s, 50-138 game days, and 7 of 8 were stale at the end and dropped), so a doomed answer
+        frees the model lane at once and its triggers go to a fresh packet instead of after the whole chain."""
+        from . import warfacts as wf
+        from .triggers import SCHEDULE
+        try:
+            plan, _sha = self.store.read()
+            cur = self._now(snap)
+            rule = wf.rules(plan)["stale_answer_days"]
+            max_days = rule if isinstance(rule, (int, float)) else SCHEDULE["war" if snap.get("wars") else "peace"]
+            return bool(wf.premises(snap, cur, patch, max_days))
+        except Exception:  # noqa: BLE001 - a failed check never stops an answer; the guard at apply still runs
+            return False
 
     def _offers_now(self, snap):
         """The offers the worker read for this game day (offers.read), else None."""
@@ -607,9 +624,16 @@ class Updater:
             record["result"] = "no change" if not record.get("directives") else "directives only"
             return
         plan, sha = self.store.read()
-        candidate, results, report = self._judge(plan, sha, patch, snap, triggers, menus, done)
+        candidate, results, report = self._judge(plan, sha, patch, snap, triggers, menus, done,
+                                                 stop=lambda: self._expired(snap, patch))
         record["gates"] = {k: report[k] for k in ("ok", "partial", "steps")}
         record["op_results"] = results
+        if report.get("expired") or (any(not r["ok"] for r in results) and self._expired(snap, patch)):
+            # stale before the repair round: no second model call and no second lint on an answer that cannot land
+            entry["latency"]["stopped_stale"] = True
+            if self._stale(entry, record, snap, patch, triggers, "gate"):
+                entry["latency"]["model_apply_s"] = round(self.clock() - t0, 2)
+                return
         accepted = pt.accepted(patch, results)
         refused = [r for r in results if not r["ok"]]
         if refused:
@@ -636,7 +660,8 @@ class Updater:
                 if isinstance(fix, dict) and fix.get("ops"):
                     fix = dict(fix, escalated=bool(fix.get("escalated") or patch.get("escalated")),
                                reason=fix.get("reason") or patch.get("reason"))
-                    candidate2, results2, report2 = self._judge(candidate, None, fix, snap, triggers, menus, done)
+                    candidate2, results2, report2 = self._judge(candidate, None, fix, snap, triggers, menus, done,
+                                                                stop=lambda: self._expired(snap, fix))
                     rep.update(ops=len(fix["ops"]), op_results=results2)
                     if any(r["ok"] for r in results2):
                         candidate = candidate2
@@ -729,6 +754,9 @@ class Updater:
         if war:
             packet["war"] = war
             write_json(os.path.join(self.dir, "war.json"), war)    # the strategist's stage packet reads it
+        fr = pk.fronts_view(snap, self.run_dir)
+        if fr:
+            packet["fronts"] = fr
         packet["strategic"] = sg.view(self.run_dir, plan)
         write_json(os.path.join(folder, "packet.full.json"), packet)
         self._full_packet = packet
