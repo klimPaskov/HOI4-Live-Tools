@@ -2826,3 +2826,26 @@ fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
         );
     }
 }
+
+/// ONE MOUSE ORDER PER SLICE (bed 44c6e68b: slices whose first lane sent several mouse orders
+/// stood 2.6-7.7 s, 18-53 game hours at the recorded pace): within a slice's lane turn the
+/// first mouse order goes; every order after it is deferred (owed to the lane's next slice, never
+/// a refusal) and a read through a panel is cut; outside a slice nothing changes.
+#[test]
+fn a_slice_sends_at_most_one_mouse_order() {
+    let mouse = Game::new(false);
+    let m = Metered { inner: &mouse };
+    let mut state = State::default();
+    SLICE_INPUT_FROM.with(|c| c.set(Some(input_calls())));
+    assert!(!slice_input_spent());
+    let (ok, _) = state.act(&m, "l", "hoi4_production_set", json!({"line": 1}), "a").unwrap();
+    assert!(ok, "the slice's first mouse order goes");
+    assert!(slice_input_spent());
+    let sent = mouse.count("hoi4_production_set");
+    let (ok, why) = state.act(&m, "l", "hoi4_production_set", json!({"line": 2}), "b").unwrap();
+    assert!(!ok && why.contains("one mouse order is spent"), "{why}");
+    assert!(state.sched.deferred, "deferred: the lane is owed the rest");
+    assert_eq!(mouse.count("hoi4_production_set"), sent, "the second order was not sent");
+    SLICE_INPUT_FROM.with(|c| c.set(None));
+    assert!(!slice_input_spent(), "outside a slice nothing is held");
+}

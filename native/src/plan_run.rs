@@ -873,6 +873,17 @@ thread_local! {
     /// The core's published picture the cadence's turns read their wake facts from (None: no
     /// core, the facts are UNKNOWN; see [`wake_turn`]).
     static CADENCE_PICTURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// A cadence slice's lane turn runs (the input calls counted when it began): ONE MOUSE ORDER
+    /// PER SLICE. Once one input call went out, the lane's further orders are deferred and its
+    /// panel reads cut; it is owed the rest and turns again in a later slice (bed 44c6e68b: slices
+    /// whose first lane took several mouse orders stood 2.6-7.7 s, 18-53 game hours, and left no
+    /// wall for the lanes by command).
+    static SLICE_INPUT_FROM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the running slice's one mouse order is spent (see `SLICE_INPUT_FROM`).
+fn slice_input_spent() -> bool {
+    SLICE_INPUT_FROM.with(|c| c.get()).is_some_and(|from| input_calls() > from)
 }
 
 /// One row a game day under the hosted core: the tick lanes the ownership table switched off,
@@ -1083,6 +1094,9 @@ impl Tools for TickReads<'_> {
         {
             if TICK_CUT.with(|c| c.get()) {
                 return Err(Error::new("tick_budget", "the tick's budget is spent"));
+            }
+            if args.get("lease_token").is_some() && slice_input_spent() {
+                return Err(Error::new("tick_budget", "the slice's one mouse order is spent: the panel read goes in the lane's next slice"));
             }
             // the hosted core's daily tick: its budget is its work, yielding between its own
             // orders (never mid-order: orders are not cut here) to a core input order waiting
@@ -1733,6 +1747,8 @@ struct SliceMem {
     /// lane key -> the hour a slice last served it: a fast lane's turn is kept by its name only
     /// when it acted, so a quiet one looked never turned and took every slice of the hour
     served: BTreeMap<&'static str, GameHour>,
+    /// input calls of the last slice's lane turn (at most one is sent; its row's `lane_inputs`)
+    inputs: u64,
 }
 
 /// The lanes' last turns (see [`lanes`]).
@@ -4298,6 +4314,14 @@ impl State {
             return Ok((
                 false,
                 "deferred: the tick reached its budget; the order goes in the next tick".into(),
+            ));
+        }
+        if slice_input_spent() && !budget_exempt(name) && !TICK_EXEMPT.with(|c| c.get()) {
+            self.sched.deferred = true;
+            self.last_ok = Some(false);
+            return Ok((
+                false,
+                "deferred: the slice's one mouse order is spent; the order goes in the lane's next slice".into(),
             ));
         }
         if let Some(why) = self.fence_defers(tools, name).or_else(|| {
@@ -19290,7 +19314,7 @@ fn slice_tick(state: &mut State, tools: &dyn Tools, plan: &Value, lease: &str, n
         .map(|(k, v)| json!([k, v.1]))
         .collect();
     state.sched.slice.row = json!({"kind": "slice", "by": "tick_cadence", "hour": now, "lane": lane,
-        "lane_wait_h": wait, "lane_why": state.sched.slice.why.take(), "held": held, "by_command": by_command, "cut": TICK_CUT.with(|c| c.get()),
+        "lane_wait_h": wait, "lane_why": state.sched.slice.why.take(), "lane_inputs": std::mem::take(&mut state.sched.slice.inputs), "held": held, "by_command": by_command, "cut": TICK_CUT.with(|c| c.get()),
         "hour_wall_ms": hour_ms.round(), "wall_ms": began.elapsed().as_millis() as u64, "speed": speed});
     if lines.is_empty() {
         return Ok(Tick::Nothing);
@@ -19361,7 +19385,11 @@ fn slice_turn(
         let before = all_notes(state);
         let at = Wall::now();
         let opened = open_turn(state, key, now);
+        let inputs_at = input_calls();
+        SLICE_INPUT_FROM.with(|c| c.set(Some(inputs_at)));
         let stepped = step(state, tools, plan, lease, now);
+        SLICE_INPUT_FROM.with(|c| c.set(None));
+        state.sched.slice.inputs = input_calls() - inputs_at;
         let result = match stepped {
             Ok(r) => r,
             Err(e) if e.code == "tick_budget" => None,
