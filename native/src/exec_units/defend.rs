@@ -28,11 +28,15 @@ pub struct DefendParams {
     pub min_org: f64,
     /// states of one fallback line manned at most (a fallback line the group plan keeps its army from)
     pub fallback_max: usize,
+    /// divisions whose defence order came back without effect (refused, judged undelivered) or
+    /// that control could not order, in the last game day: the answer goes around them (the
+    /// lane fills it from the ledger, control::Ledger::failed_since)
+    pub failed: BTreeSet<String>,
 }
 
 impl Default for DefendParams {
     fn default() -> Self {
-        DefendParams { guard_max: 2, retake_max: 4, min_org: 0.5, fallback_max: 3 }
+        DefendParams { guard_max: 2, retake_max: 4, min_org: 0.5, fallback_max: 3, failed: BTreeSet::new() }
     }
 }
 
@@ -46,6 +50,7 @@ impl DefendParams {
             retake_max: v["retake_max"].as_u64().map_or(d.retake_max, |x| x as usize),
             min_org: v["min_org"].as_f64().unwrap_or(d.min_org),
             fallback_max: v["fallback_max"].as_u64().map_or(d.fallback_max, |x| x as usize),
+            failed: BTreeSet::new(),
         }
     }
 }
@@ -159,6 +164,24 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         let st = front_states.entry(g.as_str()).or_insert_with(|| super::alloc::front_states(w, g)).clone();
         front_of.insert(i, st);
     }
+    // AN ATTACK THAT IS NOT FIGHTING SPARES DIVISIONS (a campaign: two own states next to an
+    // enemy at war fell without a battle while 153 divisions stood in the fronts of attacks that
+    // waited in Prepare): with no operation running, a front division whose army has no division
+    // in battle answers a state at war off its own front, after every other division
+    let army_fighting = |i: usize| w.divs[i].army.as_deref().and_then(|a| w.army_index.get(a)).is_some_and(|ai| w.armies[*ai].divs.iter().any(|x| w.divs[*x].in_combat));
+    let spare_front = |i: usize| !op_running && !army_fighting(i);
+    // what a state holds over what its borders need: only that is spared from an attack
+    let mut surplus: BTreeMap<StateId, usize> = BTreeMap::new();
+    for d in &w.divs {
+        if let Some(st) = d.state {
+            *surplus.entry(st).or_default() += 1;
+        }
+    }
+    for (st, n) in surplus.iter_mut() {
+        let need: usize = m.by_state.get(st).into_iter().flatten().map(|i| m.segments[*i].need).sum();
+        *n = n.saturating_sub(need);
+    }
+    let mut attack_of: BTreeSet<usize> = BTreeSet::new();
     let mut pool: Vec<(u8, usize)> = Vec::new();
     for (i, d) in w.divs.iter().enumerate() {
         if d.in_combat || d.org < p.min_org || d.state.is_none() {
@@ -176,6 +199,11 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             Some(Task::Hold(s)) if peace(s) => 2,
             Some(Task::Hold(_)) if !op_running => 3,
             Some(Task::Hold(_)) => u8::MAX,
+            // an attack's division not fighting: spared like a front's, last (below)
+            Some(Task::Attack(_)) if spare_front(i) => {
+                attack_of.insert(i);
+                5
+            }
             _ => continue,
         };
         pool.push((tier, i));
@@ -207,26 +235,48 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         // named to man a state at war three times; no order ever reached them and the state fell):
         // a division outside every army is not a candidate (the layout folds it into one)
         let no_army = pool.iter().filter(|(_, i)| !used.contains(i) && w.divs[*i].army.is_none()).count();
+        let failed = pool.iter().filter(|(_, i)| !used.contains(i) && p.failed.contains(&w.divs[*i].id)).count();
+        let at_war = w.adj.get(&s).into_iter().flatten().filter_map(|n| w.states.get(n)).any(|x| x.controller.as_deref().is_some_and(|c| w.enemies.contains(c)))
+            || m.by_state.get(&s).into_iter().flatten().any(|i| m.segments[*i].relation == Relation::War);
         let mut cands: Vec<(u8, u32, usize)> = pool
             .iter()
             .filter(|(_, i)| !used.contains(i))
             .filter(|(_, i)| w.divs[*i].army.is_some())
+            .filter(|(_, i)| !p.failed.contains(&w.divs[*i].id))
             .filter(|(_, i)| !cut.contains(i))
-            .filter(|(_, i)| front_of.get(i).is_none_or(|st| st.contains(&s)))
-            .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[*i].id.as_str())) { 0 } else { *t }, *i))
+            .filter_map(|(t, i)| match front_of.get(i) {
+                None if attack_of.contains(i) => (at_war && kind != "fallback").then_some((4, *i)),
+                None => Some((*t, *i)),
+                Some(st) if st.contains(&s) => Some((*t, *i)),
+                // off its own front: only a state at war, only from an attack not fighting, last
+                Some(_) if at_war && kind != "fallback" && spare_front(*i) => Some((4, *i)),
+                Some(_) => None,
+            })
+            .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[i].id.as_str())) { 0 } else { t }, i))
             // a war front's hold with an operation running goes only to its own state; a hold
-            // event takes only the state's holders
-            .filter(|(t, _)| *t < u8::MAX && (kind != "hold" || *t == 0))
+            // event takes the state's holders first and, where they cannot go, the nearest others
+            .filter(|(t, _)| *t < u8::MAX)
             .filter_map(|(t, i)| Some((t, *dist.get(&w.divs[i].state?)?, i)))
-            // a retake attacks from next to the state
-            .filter(|(_, h, _)| kind != "lost" || *h <= 1)
             // a fallback line behind a front is never manned from that front's holds
             .filter(|(t, _, _)| kind != "fallback" || *t < 3)
             .collect();
         // the front divisions near the state that stay on their own front (the loser of the
         // arbitration is named in the row)
-        let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
+        let kept_front = pool.iter().filter(|(_, i)| !used.contains(i) && front_of.get(i).is_some_and(|st| !st.contains(&s)) && !(at_war && spare_front(*i))).filter(|(_, i)| w.divs[*i].state.and_then(|x| dist.get(&x)).is_some_and(|h| *h <= 1)).count();
         cands.sort_by(|x, y| (x.0, x.1, &w.divs[x.2].id).cmp(&(y.0, y.1, &w.divs[y.2].id)));
+        // an attack spares only what its state holds over its borders' need
+        cands.retain(|c| {
+            if c.0 != 4 {
+                return true;
+            }
+            match w.divs[c.2].state.and_then(|st| surplus.get_mut(&st)) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    true
+                }
+                _ => false,
+            }
+        });
         cands.truncate(want);
         // A SHORT ANSWER WITH DIVISIONS OF NO ARMY NEAR IS A FAULT THE SAME HOUR, and those
         // divisions are folded into an army at once (the lane's layout step, past its daily
@@ -265,16 +315,34 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
             continue;
         }
         let ids: Vec<String> = cands.iter().map(|c| w.divs[c.2].id.clone()).collect();
+        // A LOST STATE IS RETAKEN WITH THE FORCE IT NEEDS (a campaign: a lost state's retake
+        // waited a week for a division next to it): divisions further away march to the own
+        // state beside it nearest to them and attack from there
+        let stage = |from: Option<StateId>| -> Option<u32> {
+            let near = Hops::new(w).from(from?).clone();
+            w.adj.get(&s).into_iter().flatten().filter(|n| w.is_own(**n)).filter_map(|n| Some((*near.get(n)?, *n))).min().and_then(|(_, n)| w.state_provs.get(&n)?.first().copied())
+        };
+        let mut staged = 0usize;
         for c in &cands {
             used.insert(c.2);
             let d = &w.divs[c.2];
-            let it = if kind == "lost" { Intent::Close { to: prov } } else { Intent::Wall { at: prov } };
+            let it = match kind {
+                "lost" if c.1 > 1 => match stage(d.state) {
+                    Some(at) => {
+                        staged += 1;
+                        Intent::Wall { at }
+                    }
+                    None => Intent::Close { to: prov },
+                },
+                "lost" => Intent::Close { to: prov },
+                _ => Intent::Wall { at: prov },
+            };
             out.intents.insert(d.id.clone(), (it, format!("defend:{}:{s}", match kind { "lost" => "retake", "fallback" => "fallback", _ => "guard" })));
         }
         out.records.push(json!({"kind": "defence_answer", "hour": hour, "event": kind, "state": s, "chosen": if kind == "lost" { "retake" } else { "man" },
             "divisions": ids, "want": want, "reaction_hours": hour - first, "province_id": prov,
-            "held": held, "kept_front": kept_front,
-            "source": cands.iter().map(|c| match a.task.get(&w.divs[c.2].id) { Some(Task::Front(..)) => "front", Some(Task::Op(..)) => "operation", Some(Task::Hold(_)) => "hold", Some(Task::Attack(_)) => "attack", Some(Task::Reserve(_)) => "reserve", None => "none" }).collect::<Vec<_>>(),
+            "held": held, "kept_front": kept_front, "went_around": failed, "staged": staged, "at_war": at_war,
+            "source": cands.iter().map(|c| match a.task.get(&w.divs[c.2].id) { _ if c.0 == 4 => "spare_attack", Some(Task::Front(..)) => "front", Some(Task::Op(..)) => "operation", Some(Task::Hold(_)) => "hold", Some(Task::Attack(_)) => "attack", Some(Task::Reserve(_)) => "reserve", None => "none" }).collect::<Vec<_>>(),
             "reason": "the state's own holders first, then the nearest of the least needed divisions (free or reserve, then peaceful screens, then war holds with no operation running) go the same hour"}));
     }
     out
@@ -375,7 +443,9 @@ mod tests {
             let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
             let ap = AllocParams { front: front_tasks(&w, &BTreeMap::new()), ..AllocParams::default() };
             let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 5);
-            let ans = answer(&w, &m, &a, &BTreeMap::new(), false, &DefendParams::default(), &mut BTreeMap::new(), 5);
+            // (with an operation running: an attack not fighting spares its surplus otherwise,
+            // an_attack_not_fighting_spares_divisions_for_a_state_at_war)
+            let ans = answer(&w, &m, &a, &BTreeMap::new(), true, &DefendParams::default(), &mut BTreeMap::new(), 5);
             let went = ans.intents.values().any(|(_, c)| c == "defend:guard:2");
             assert_eq!(went, states.contains(&2), "front states {states:?}: {:?}", ans.records);
         }
@@ -536,4 +606,103 @@ mod tests {
         let d = w.divs.iter().find(|d| &d.id == manned[0].0).unwrap();
         assert_ne!(d.state, Some(1), "never a division of the front: {:?}", ans.records);
     }
+
+    /// The recorded hours of the lost campaign (enemy renamed): at war on the first hour, an own
+    /// border state empty, its holders four divisions of no army next to it, three ordered
+    /// divisions of an army two states away.
+    fn empty_border(no_army: usize, ordered: usize) -> (World, FrontModel, Allocation) {
+        let mut w = synth::two_borders(&[(1, 0), (2, no_army), (3, ordered)], &[(11, "QX", Some(3.0))], &[(1, 11), (1, 2), (2, 3)]);
+        for (s, p) in [(1, 100), (2, 200), (3, 300), (11, 1100)] {
+            w.state_provs.insert(s, vec![p]);
+        }
+        for d in w.divs.iter_mut().filter(|d| d.state == Some(2)) {
+            d.army = None;
+        }
+        let keep: Vec<usize> = w.armies[0].divs.iter().copied().filter(|i| w.divs[*i].state != Some(2)).collect();
+        w.armies[0].divs = keep;
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 60798836);
+        (w, m, a)
+    }
+
+    #[test]
+    fn replay_0704_holders_of_no_army_are_answered_by_divisions_that_can_be_ordered() {
+        let (w, m, a) = empty_border(4, 3);
+        let mut seen = BTreeMap::new();
+        let ans = answer(&w, &m, &a, &BTreeMap::new(), false, &DefendParams::default(), &mut seen, 60798836);
+        let named: Vec<&String> = ans.intents.keys().collect();
+        assert!(!named.is_empty(), "the empty state at war is manned: {:?}", ans.records);
+        assert!(named.iter().all(|d| d.starts_with("d3-")), "only divisions of an army are named: {named:?}");
+        assert!(ans.intents.values().all(|(i, c)| matches!(i, Intent::Wall { at: 100 }) && c == "defend:guard:1"));
+    }
+
+    #[test]
+    fn an_order_not_applied_is_answered_by_other_divisions_never_repeated() {
+        let (w, m, a) = empty_border(0, 4);
+        let mut seen = BTreeMap::new();
+        let first = answer(&w, &m, &a, &BTreeMap::new(), false, &DefendParams::default(), &mut seen, 60798836);
+        let sent: BTreeSet<String> = first.intents.keys().take(1).cloned().collect();
+        assert!(!sent.is_empty(), "{:?}", first.records);
+        // the game answered those orders without effect (the lane reads it from the ledger)
+        let p = DefendParams { failed: sent.clone(), ..DefendParams::default() };
+        let next = answer(&w, &m, &a, &BTreeMap::new(), false, &p, &mut seen, 60798841);
+        assert!(next.intents.keys().all(|d| !sent.contains(d)), "never the same divisions again: {:?}", next.intents);
+        assert!(!next.intents.is_empty(), "another route the next hour: {:?}", next.records);
+        assert!(next.records.iter().any(|r| r["kind"] == "defence_answer" && r["went_around"].as_u64().unwrap_or(0) > 0), "{:?}", next.records);
+    }
+
+    #[test]
+    fn an_attack_not_fighting_spares_divisions_for_a_state_at_war() {
+        use crate::exec_units::alloc::front_tasks;
+        use crate::exec_units::world::{Group, PlanOrder};
+        // an attack's front of 8 on state 4 (facing QY), an own state 1 at war with QX empty
+        let build = |fighting: bool| {
+            let mut w = synth::two_borders(&[(1, 0), (4, 8)], &[(11, "QX", Some(2.0)), (14, "QY", Some(2.0))], &[(1, 11), (4, 14), (1, 4)]);
+            for (s, p) in [(1, 100), (4, 400), (11, 1100), (14, 1400)] {
+                w.state_provs.insert(s, vec![p]);
+            }
+            let ids: Vec<String> = (0..8).map(|k| format!("d4-{k}")).collect();
+            w.groups.push(Group { name: "G".into(), orders: vec![PlanOrder { id: 10, kind: "front".into(), states: vec![4], division_ids: ids, ..Default::default() }], ..Default::default() });
+            w.armies[0].group = Some("G".into());
+            if fighting {
+                w.divs[0].in_combat = true;
+            }
+            w
+        };
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        for (fighting, running) in [(false, false), (true, false), (false, true)] {
+            let w = build(fighting);
+            let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+            let ap = AllocParams { front: front_tasks(&w, &BTreeMap::new()), ..AllocParams::default() };
+            let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 60798836);
+            let mut seen = BTreeMap::new();
+            let ans = answer(&w, &m, &a, &BTreeMap::new(), running, &DefendParams::default(), &mut seen, 60798836);
+            let spared = ans.records.iter().any(|r| r["chosen"] == "man" && r["source"].as_array().is_some_and(|v| v.iter().any(|x| x == "spare_attack")));
+            assert_eq!(spared, !fighting && !running, "fighting {fighting} running {running}: {:?}", ans.records);
+        }
+    }
+
+    #[test]
+    fn a_lost_state_is_retaken_from_further_away_by_way_of_the_state_beside_it() {
+        // state 3 lost to QX; the only divisions stand two states away (5 - 1 - 3)
+        let mut w = synth::two_borders(&[(1, 0), (3, 0), (5, 4)], &[(11, "QX", Some(1.0))], &[(3, 11), (1, 3), (1, 5)]);
+        for (s, p) in [(1, 100), (3, 300), (5, 500), (11, 1100)] {
+            w.state_provs.insert(s, vec![p]);
+        }
+        w.states.get_mut(&3).unwrap().controller = Some("QX".into());
+        w.states.get_mut(&3).unwrap().enemy_divs = Some(1.0);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &BTreeMap::new(), None, 60798883);
+        let mut seen = BTreeMap::new();
+        let ans = answer(&w, &m, &a, &BTreeMap::new(), false, &DefendParams::default(), &mut seen, 60798883);
+        let retake: Vec<_> = ans.intents.values().filter(|(_, c)| c == "defend:retake:3").collect();
+        assert!(!retake.is_empty(), "never deferred for want of a division next to it: {:?}", ans.records);
+        assert!(retake.iter().all(|(i, _)| matches!(i, Intent::Wall { at: 100 })), "they march to the own state beside it: {retake:?}");
+    }
 }
+

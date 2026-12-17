@@ -3439,3 +3439,87 @@ fn the_first_layout_and_group_keep_the_cover_apart_from_the_attack() {
     eprintln!("[cover] t0 {t0}; joins {joins}; mixed {mixed:?}");
     assert!(mixed.is_empty(), "the cover mixed with the attack: {mixed:?}");
 }
+
+/// The stretch bed with the exclave's divisions where the recorded war beds had them at the first
+/// split (59 beds; 1939.08.15-17): `grouped` false: in no army (the read's unassigned rows: 11 on
+/// state 5, 2 on 763); true: in armies of a group (the 11 on state 5, the 2 on 763). Later reads show the
+/// divisions in "Army 23" (state 5) and "Army 24" (state 763), outside any group, as the game
+/// answers the holder's formation; a read a game day after the first shows that answer.
+fn exclave_layout(bed: &Value, grouped: bool) -> Value {
+    let mut bed = stretch_bed(bed);
+    let reads = bed["reads"].as_array_mut().unwrap();
+    let mut formed = reads[0].clone();
+    formed["hour"] = json!(reads[0]["hour"].as_i64().unwrap() + 24);
+    reads.insert(1, formed);
+    for (i, r) in reads.iter_mut().enumerate() {
+        let armies = r["armies"]["armies"].as_array_mut().unwrap();
+        if i == 0 && !grouped {
+            let ids = |n: &str| armies.iter().find(|a| a["army"] == n).map(|a| a["divisions"].clone()).unwrap();
+            let loose = json!([{"state_id": 5, "division_ids": ids("Army 1")}, {"state_id": 763, "division_ids": ids("Army 21")}]);
+            armies.retain(|a| a["army"] != "Army 1" && a["army"] != "Army 21");
+            r["armies"]["unassigned_by_state"] = loose;
+            continue;
+        }
+        for a in armies.iter_mut() {
+            if i == 0 {
+                if a["army"] == "Army 1" || a["army"] == "Army 11" || a["army"] == "Army 21" {
+                    a["army_group"] = json!("Army Group 1");
+                }
+            } else if a["army"] == "Army 1" {
+                a["army"] = json!("Army 23");
+            } else if a["army"] == "Army 21" {
+                a["army"] = json!("Army 24");
+            }
+        }
+    }
+    bed
+}
+
+/// EVERY STRETCH HAS A HOLDER FROM THE FIRST READ ON (the recorded beds 253fe3db-1827, -1912 and
+/// -1923: at the first split the exclave's divisions stood in no army or in a group's army, the
+/// split named no holder, nothing was sized; a holder came at hour 107 or 184 of the lead, or
+/// never, and the runs with fewer than four divisions there at the war hour lost 5 to 23
+/// provinces): on the first read of the lead the holder is formed of the divisions standing
+/// there (an army created where they stand in no army; a detach of a group army's divisions
+/// there), the hour's fault row names that it is being formed; the read that shows the army
+/// formed makes it the holder (kept), sized and fronted over the whole stretch before the war,
+/// never grouped; its divisions are not taken for another task.
+#[test]
+fn a_stretch_gets_its_holder_at_the_first_split_wherever_its_divisions_stand() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for grouped in [false, true] {
+        let bed = exclave_layout(&f["beds"][0], grouped);
+        let lead0 = bed["reads"][0]["hour"].as_i64().unwrap();
+        let war_hour = bed["reads"][2]["hour"].as_i64().unwrap();
+        let (_, _, all, records) = run_war_bed(&bed);
+        let first = records.iter().find(|r| r["kind"] == "stretch_split").expect("split");
+        eprintln!("[cover grouped={grouped}] lead0 {lead0} rows {:?}", records.iter().filter(|r| r["hour"].as_i64() == Some(lead0) && (r["kind"].as_str().is_some_and(|k| k.starts_with("stretch") || k.starts_with("operation") || k == "fault"))).map(|r| r.to_string().chars().take(300).collect::<String>()).collect::<Vec<_>>());
+        assert_eq!(first["hour"].as_i64(), Some(lead0), "{first}");
+        let forming: Vec<&Value> = records.iter().filter(|r| r["kind"] == "stretch_holder_forming").collect();
+        let fault = records.iter().find(|r| r["fault"] == "stretch_without_holder").expect("a fault names the missing holder");
+        assert_eq!(fault["hour"].as_i64(), Some(lead0));
+        assert!(fault["missing"].as_str().unwrap().contains("being formed"), "{fault}");
+        let sent0: Vec<&super::core_draft::Order> = all.iter().filter(|(h, o)| *h == lead0 && (o.tool == "hoi4_army_create" || (o.tool == "hoi4_army_detach" && o.args["into"].is_null()))).map(|(_, o)| o).collect();
+        eprintln!("[cover grouped={grouped}] forming {:?} sent {:?}", forming.iter().map(|r| (r["hour"].clone(), r["tool"].clone(), r["divisions"].clone())).collect::<Vec<_>>(), sent0.iter().map(|o| (&o.tool, &o.args)).collect::<Vec<_>>());
+        if grouped {
+            assert!(sent0.iter().any(|o| o.tool == "hoi4_army_detach" && o.args["army"] == "Army 1" && o.args["divisions"].as_array().unwrap().len() == 10), "the group army's divisions there detached, the donor keeps one");
+        } else {
+            let states: BTreeSet<u64> = sent0.iter().filter(|o| o.tool == "hoi4_army_create").filter_map(|o| o.args["state_id"].as_u64()).collect();
+            assert_eq!(states, [5, 763].into(), "an army created where the divisions of no army stand");
+        }
+        // the read a game day later shows the army formed: it holds, kept, sized and fronted before the war
+        let held = records.iter().find(|r| r["kind"] == "stretch_split" && r["army"] == "Army 23").expect("the formed army holds");
+        assert_eq!(held["hour"].as_i64(), Some(lead0 + 24), "{held}");
+        let sized = records.iter().find(|r| r["kind"] == "stretch_sized" && r["army"] == "Army 23").expect("sized");
+        eprintln!("[cover grouped={grouped}] holder {} at {} sized {sized}", held["army"], held["hour"]);
+        assert!(sized["hour"].as_i64().unwrap() < war_hour);
+        assert!(sized["arrives_hour"].as_i64().is_none_or(|a| a <= war_hour), "{sized}");
+        assert!(all.iter().any(|(h, o)| *h < war_hour && o.tool == "hoi4_army_front" && o.args["army"] == "Army 23" && o.args["own_states"] == json!([5, 763])));
+        assert!(all.iter().all(|(_, o)| o.tool != "hoi4_army_group_create" || !o.args["armies"].as_array().unwrap().iter().any(|a| a == "Army 23")), "never grouped");
+        // nothing moves the holder's divisions away for another task (the fixture's division ids
+        // repeat across armies: the move names its army)
+        let moved_out = all.iter().filter(|(_, o)| o.tool == "hoi4_army_move" && o.args["army"] == "Army 23");
+        let moved_out: Vec<(i64, &str, &Value)> = moved_out.map(|(h, o)| (*h, o.cause.as_str(), &o.args)).collect();
+        assert!(moved_out.is_empty(), "{moved_out:?}");
+    }
+}

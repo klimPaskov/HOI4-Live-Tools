@@ -2179,11 +2179,19 @@ fn facing_pick(w: &World, p: &GroupPlan, roots: &[&super::world::PlanOrder], out
 
 /// Why a group's execute waits for its operation, or None when it may go (see simple_war).
 /// `begun`: the group's attack under this operation has executed before (a re-plan's successor).
+///
+/// AN ATTACK THAT HAS BEGUN IS NOT HELD BECAUSE ITS OPERATION IS (BACK) IN PREPARE (a campaign:
+/// 153 divisions under three groups stood five weeks; a group whose attack had executed drew a
+/// re-plan successor while its operation sat in Prepare under a planner hold, and the successor
+/// was held every day after): only a first attack waits for the operation and the attack line.
 pub fn execute_held(r: &WarRead, begun: bool) -> Option<String> {
     let clears = r.clears_line();
     match (r.prepare, r.computed, clears) {
         (_, _, Some(true)) => None,
-        (false, true, Some(false)) if begun => None,
+        // an attack under way is not held again, whatever its operation's phase: the operation
+        // back in Prepare (a re-plan, a directive) does not stop it; a bleeding attack is stopped
+        // by the axis halt rule, not here
+        (_, _, _) if begun => None,
         (true, _, Some(false)) => Some(format!("the operation waits in Prepare and the border's odds {:.2} are under its attack line {:.2}: the front and offensive stand, the execute waits for the operation", r.odds.map_or(0.0, |o| o.0.p), r.attack_line)),
         (true, _, None) => Some("the operation waits in Prepare and no odds are read on the group's border: the execute waits for the operation".to_string()),
         (false, true, Some(false)) => Some(format!("a computed operation's attack at odds {:.2}, under its attack line {:.2}: no execute where the odds do not carry it", r.odds.map_or(0.0, |o| o.0.p), r.attack_line)),
@@ -2649,7 +2657,38 @@ mod war_gate_tests {
         plans.read.insert(q.group.clone(), read(false, true, Some(0.62)));
         let (orders, recs) = simple_war(&plans, &w, &mut ledger, 4700 + 2 * DAY);
         assert!(!orders.iter().any(|o| o.args["execute"] == json!(true)), "an attack not yet begun stays held: {recs:?}");
-        assert!(execute_held(&read(true, true, Some(0.41)), true).is_some(), "the operation's Prepare hold stays");
+        assert!(execute_held(&read(true, true, Some(0.41)), false).is_some(), "a first attack in Prepare under the line waits");
+        assert!(execute_held(&read(true, true, Some(0.41)), true).is_none(), "an attack under way is not held by the phase");
+    }
+
+    /// Campaign CAMP39 (record decision_record execute_held 06.01-07.14, 44 days on one group):
+    /// the group's arrow executed, a re-plan drew its successor while the operation stood (back)
+    /// in Prepare under a planner hold, and the successor was held every day. The arrow redrawn
+    /// while the attack is under way executes, whatever the operation's phase and odds.
+    #[test]
+    fn an_arrow_redrawn_under_way_executes_while_its_operation_is_in_prepare() {
+        let (p, mut w) = france_front();
+        let mut plans = GroupPlans::of(std::slice::from_ref(&p));
+        plans.read.insert(p.group.clone(), read(true, false, Some(0.35)));
+        let mut ledger = Ledger::default();
+        ledger.sent.insert("group:Army Group 3|front".into(), Sent { hour: 0, cause: "op_france:group_front".into(), state: SentState::Applied, order_id: "f".into() });
+        w.groups[0].orders[0].executing = true;
+        w.groups[0].orders[0].children[0].executing = true;
+        let _ = simple_war(&plans, &w, &mut ledger, 4700);
+        w.groups[0].orders[0].executing = false;
+        w.groups[0].orders[0].children[0] = PlanOrder { id: 33, kind: "offensive".into(), divisions: 18, executing: false, states: vec![16], ..Default::default() };
+        for day in 1..4 {
+            let (orders, recs) = simple_war(&plans, &w, &mut ledger, 4700 + day * DAY);
+            assert!(orders.iter().any(|o| o.args["execute"] == json!(true)), "day {day}: the redrawn arrow executes: {recs:?}");
+            assert!(!recs.iter().any(|r| r["kind"] == "execute_held"), "day {day}: no hold: {recs:?}");
+        }
+        // a group whose attack never began still waits for its operation under the line
+        let mut q = p.clone();
+        q.op = "op_other".into();
+        let mut plans = GroupPlans::of(std::slice::from_ref(&q));
+        plans.read.insert(q.group.clone(), read(true, false, Some(0.35)));
+        let (orders, _) = simple_war(&plans, &w, &mut ledger, 4700 + 5 * DAY);
+        assert!(!orders.iter().any(|o| o.args["execute"] == json!(true)), "no first attack far under the line");
     }
 }
 

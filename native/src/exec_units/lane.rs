@@ -104,6 +104,9 @@ pub struct UnitsMemory {
     pub sides_day: Option<GameHour>,
     /// each standing defence event (kind, state) and the hour it was first seen
     pub defend_seen: BTreeMap<(String, super::world::StateId), GameHour>,
+    /// divisions a defence named that control could not order (in no army, in a standing group
+    /// plan), with the hour: the next answer goes around them (defend::DefendParams::failed)
+    pub defend_held: BTreeMap<String, GameHour>,
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
@@ -144,6 +147,8 @@ pub struct UnitsMemory {
     /// each stretch's holding army, kept once chosen (until the stretch is reconnected or lost,
     /// or the army is gone), and the own states with a port (the graph's and the states read's)
     pub stretch_holders: super::stretch::Kept,
+    /// the holders being formed (their divisions ordered into an army of their own)
+    pub stretch_forming: super::stretch::Forming,
     /// the plain war path's silenced rules: rule -> (orders it wanted, the hour of its last row)
     pub silenced: BTreeMap<String, (u64, Option<GameHour>)>,
     /// at war: rule -> (orders sent, of them the war path's, its last cause) since `attribution_day`
@@ -424,6 +429,15 @@ pub(crate) fn group_tasks(w: &World, m: &FrontModel, gp: &[super::lines::GroupPl
 }
 
 /// The cause of a stretch holder's front order (its operation and the states it covers).
+/// The ledger object of a holder's formation order (the donor army, or the state created on).
+fn key_object(from: &Option<String>, step: &super::stretch::Formation) -> String {
+    match (from, step) {
+        (Some(a), _) => format!("army:{a}"),
+        (None, super::stretch::Formation::Create { state, .. }) => format!("state:{state}"),
+        _ => String::new(),
+    }
+}
+
 fn stretch_front_cause(st: &super::stretch::Stretch, front: &[u32]) -> String {
     format!("{}:stretch:{:?}", st.op, front)
 }
@@ -1041,13 +1055,27 @@ impl UnitsLane {
             if let Some(row) = op.note_execute(go, hour) {
                 rep.records.push(row);
             }
-            if op.phase == Phase::Prepare && self.mem.directives.waits(&op.id) {
-                go = Some(false);
+            // every wait below names its rule, why and what ends it (directives::Steer::speak_wait)
+            let raw_go = go;
+            let mut wait: Option<(String, String, String)> = None;
+            if op.phase == Phase::Prepare && op.due && !op.execute_latched {
+                match raw_go {
+                    Some(false) => wait = Some(("execute_on".into(), format!("the plan's execute condition {} does not hold", op.go), format!("{} holds", op.go))),
+                    None => wait = Some(("execute_on UNKNOWN".into(), format!("the plan's execute condition {} could not be decided: UNKNOWN counts against the start", op.go), format!("{} is read and holds", op.go))),
+                    Some(true) => {}
+                }
+            }
+            if op.phase == Phase::Prepare {
+                if let Some((rule, ends)) = self.mem.directives.wait_of(&op.id) {
+                    go = Some(false);
+                    wait = Some((rule.clone(), format!("held in Prepare by {rule}"), ends));
+                }
             }
             if op.phase == Phase::Prepare && go == Some(true) {
                 if let Err(why) = theatre::ground_ready(op, &m, &tp) {
                     op.log.push((hour, format!("waits: {why}")));
                     go = Some(false);
+                    wait = Some(("ground".into(), why, "the ground read clears (theatre::ground_ready)".into()));
                 }
             }
             if op.kind == Kind::Sea && op.phase == Phase::Prepare && go == Some(true) {
@@ -1055,8 +1083,10 @@ impl UnitsLane {
                 let ready = self.mem.sea.get(&op.id).is_some_and(|s| s.ready(&w, inv, &tp));
                 if !ready {
                     go = Some(false);
+                    wait = Some(("sea".into(), "its wave is not drawn or the invasion gates are closed".into(), "the wave is drawn and the gates open".into()));
                 }
             }
+            rep.records.extend(self.mem.directives.speak_wait(op, wait, raw_go, hour));
             op.params.apply_pockets(&plan["units"]["pockets"]);
             ops::step(op, &w, &m, go, &pockets, hour);
             if stats.is_some() {
@@ -1067,7 +1097,12 @@ impl UnitsLane {
         }
         // a done operation is kept 30 days for the record, then dropped
         self.mem.ops.retain(|o| o.phase != Phase::Done || hour - o.phase_since < 30 * DAY);
+        let (march, march_rows) = ops::border_march(&mut self.mem.ops, &w, &m, hour);
+        rep.records.extend(march_rows);
         let mut out = ops::outputs(&self.mem.ops, &w, &m);
+        for (d, x) in march {
+            out.intents.entry(d).or_insert(x);
+        }
         self.mem.pocket_claimed = out.intents.iter().filter(|(_, (it, _))| matches!(it, control::Intent::Close { .. } | control::Intent::Wall { .. })).map(|(d, _)| d.clone()).collect();
         // THE DISCONNECTED STRETCH (before the group forms): each running land operation's border
         // stretch with no land link through our territory to the rest is held by one army outside
@@ -1078,11 +1113,72 @@ impl UnitsLane {
         let mut apart: Vec<(String, BTreeSet<super::world::StateId>)> = Vec::new();
         let running: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).map(|o| o.id.clone()).collect();
         self.mem.stretch_holders.retain(|(o, _, _)| running.contains(o));
+        self.mem.stretch_forming.retain(|(o, _, _, _)| running.contains(o));
+        // the holders' formation orders (they go with the sizing's)
+        let mut form_orders: Vec<Order> = Vec::new();
+        let plan_stands: BTreeSet<String> = self.group_facts(pic).planned;
+        let hostile_now = super::lines::hostile_border(&m);
         for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
             match super::stretch::split(&w, &m, &self.mem.graph, &self.mem.own_read, &op.id, &op.enemies, &self.mem.stretch_holders) {
-                Ok(v) => {
+                Ok(mut v) => {
+                    // EVERY STRETCH HAS A HOLDER FROM THE FIRST READ ON ([`super::stretch::formation`]):
+                    // one without forms it now from what stands there or nearest; still none is a
+                    // fault of the same hour naming what is missing
+                    let held_elsewhere: BTreeSet<String> = self.mem.stretch_holders.iter().filter(|(o, _, _)| o != &op.id).map(|(_, _, a)| a.clone()).collect();
+                    for st in v.iter_mut().filter(|s| s.army.is_none()) {
+                        let free = |a: &super::world::Army| !out.task_armies.contains(&a.name) && !held_elsewhere.contains(&a.name) && a.states.keys().all(|s| !hostile_now.contains(s));
+                        let may_detach = |a: &super::world::Army| a.group.as_ref().is_none_or(|g| !plan_stands.contains(g));
+                        let missing = match super::stretch::formation(&w, st, &self.mem.stretch_forming, may_detach, free) {
+                            Err(why) => why,
+                            Ok(f) => {
+                                let mut sent: Vec<String> = Vec::new();
+                                for step in f {
+                                    let (tool, args, key, divs, from) = match &step {
+                                        super::stretch::Formation::Formed(a) | super::stretch::Formation::Free { army: a, .. } => {
+                                            st.kept = matches!(step, super::stretch::Formation::Formed(_));
+                                            st.why = format!("{}; its holder: {a} ({})", st.why, if st.kept { "formed for it" } else { "outside any group with no task, nearest by march" });
+                                            st.army = Some(a.clone());
+                                            break;
+                                        }
+                                        super::stretch::Formation::Create { state, divisions } => {
+                                            ("hoi4_army_create", json!({"state_id": state}), format!("state:{state}|stretch_holder"), divisions.clone(), None)
+                                        }
+                                        super::stretch::Formation::Detach { from, divisions } | super::stretch::Formation::Gather { from, divisions, .. } => {
+                                            ("hoi4_army_detach", json!({"army": from, "divisions": divisions}), format!("army:{from}|stretch_holder"), divisions.clone(), Some(from.clone()))
+                                        }
+                                    };
+                                    let cause = format!("{}:stretch_holder:{:?}:{}", op.id, st.states, divs.join(","));
+                                    // (re-sent only on a changed cause or a game day without the army read)
+                                    if self.mem.ledger.may_send(&key, &cause, hour, DAY) {
+                                        let id = format!("u:{hour}:{:016x}", control::fxhash(&key));
+                                        self.mem.ledger.sent.insert(key, control::Sent { hour, cause: cause.clone(), state: control::SentState::Pending, order_id: id.clone() });
+                                        if let super::stretch::Formation::Create { state, .. } = &step {
+                                            self.mem.creates.push((hour, *state));
+                                        }
+                                        if let Some(f) = &from {
+                                            out.busy.insert(f.clone());
+                                        }
+                                        rep.records.push(json!({"kind": "stretch_holder_forming", "operation": op.id, "hour": hour, "states": st.states, "tool": tool, "args": args,
+                                            "divisions": divs.len(), "need": st.need, "step": format!("{step:?}").split([' ', '{', '(']).next().unwrap_or(""),
+                                            "reason": "the stretch has no holder: an army of its own is formed of the divisions standing there, else the nearest outside any group"}));
+                                        form_orders.push(Order { id, lane: control::LANE, tool: tool.into(), args, objects: vec![key_object(&from, &step)], cause, value: 5.0, expect: None, undoes: vec![] });
+                                    }
+                                    self.mem.stretch_forming.retain(|(o, s, d, _)| !(o == &op.id && s == &st.states && d == &divs));
+                                    self.mem.stretch_forming.push((op.id.clone(), st.states.clone(), divs, hour));
+                                    sent.push(tool.to_string());
+                                }
+                                format!("its holder is being formed ({})", sent.join(", "))
+                            }
+                        };
+                        if st.army.is_none() && self.mem.stretch_rows.insert(format!("{}|no_holder|{:?}|{hour}", op.id, st.states)) {
+                            rep.records.push(json!({"kind": "fault", "fault": "stretch_without_holder", "code": "stretch_without_holder", "operation": op.id, "hour": hour,
+                                "states": st.states, "need": st.need, "missing": missing,
+                                "reason": "a stretch split off the main border has no holding army this hour: nothing is sized or sent to it until one stands"}));
+                        }
+                    }
                     // the holders kept are this read's (a stretch reconnected or lost drops its own)
                     self.mem.stretch_holders.retain(|(o, _, _)| o != &op.id);
+                    self.mem.stretch_forming.retain(|(o, s, _, _)| o != &op.id || v.iter().any(|x| x.army.is_none() && x.states == *s));
                     for st in &v {
                         if let Some(a) = &st.army {
                             self.mem.stretch_holders.push((op.id.clone(), st.states.clone(), a.clone()));
@@ -1265,7 +1361,14 @@ impl UnitsLane {
             let next_at = declare_rows(plan).filter(|(_, at)| *at >= hour).map(|(_, at)| at).min();
             let mut due: BTreeSet<String> = self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land).flat_map(|o| o.enemies.iter().cloned()).collect();
             due.extend(declare_rows(plan).filter(|(_, at)| Some(*at) == next_at).map(|(t, _)| t));
-            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &super::defend::DefendParams::from_plan(plan), &mut self.mem.defend_seen, hour, &lines, &due);
+            // AN ORDER NOT APPLIED IS ANSWERED BY ANOTHER ROUTE: the divisions whose defence
+            // order the game answered without effect in the last game day, or that control could
+            // not order, are not named again; others go
+            let mut dp = super::defend::DefendParams::from_plan(plan);
+            self.mem.defend_held.retain(|_, h| hour - *h < DAY);
+            dp.failed = self.mem.ledger.failed_since("defend:", hour - DAY);
+            dp.failed.extend(self.mem.defend_held.keys().cloned());
+            let ans = super::defend::answer_with(&w, &m, &a, &out.claims, running, &dp, &mut self.mem.defend_seen, hour, &lines, &due);
             self.mem.pocket_claimed.extend(ans.intents.keys().cloned());
             fold_now.extend(ans.fold_now.iter().copied());
             arb.offer(ans.intents, "defence", &a, hour);
@@ -1282,7 +1385,23 @@ impl UnitsLane {
                 rep.records.push(r);
             }
         }
-        let intents: OpIntents = arb.intents;
+        let mut intents: OpIntents = arb.intents;
+        // A STRETCH KEEPS WHAT STANDS ON IT: no task of the allocation, the defence or an
+        // operation takes a division of its holder or one standing on its states away (59 war
+        // beds: the allocation kept a cut-off border's divisions in 149 of 29,038 rows; the
+        // stretch is held by its holder's own front, fed by the sizing's transfers)
+        let kept_there: BTreeSet<String> = w
+            .divs
+            .iter()
+            .filter(|d| d.army.as_ref().is_some_and(|a| holders.contains(a)) || d.state.is_some_and(|s| apart.iter().any(|(_, st)| st.contains(&s))))
+            .map(|d| d.id.clone())
+            .collect();
+        let before = intents.len();
+        intents.retain(|d, _| !kept_there.contains(d));
+        if intents.len() < before && self.mem.stretch_rows.insert(format!("kept_there|{}|{}", before - intents.len(), hour.div_euclid(DAY))) {
+            rep.records.push(json!({"kind": "stretch_kept", "hour": hour, "dropped": before - intents.len(), "standing": kept_there.len(),
+                "reason": "divisions of a stretch's holder or standing on a stretch are not taken for another task"}));
+        }
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
         rep.records.extend(super::ops::adopt_groups(&mut self.mem.ops, &w, hour));
@@ -1454,7 +1573,15 @@ impl UnitsLane {
             let Some(sz) = super::stretch::size(&w, st, &self.mem.ports, may_give) else { continue };
             let key = format!("{}|sized|{:?}|{}|{}|{:?}", st.op, st.states, sz.taken, sz.short, sz.front_states);
             if self.mem.stretch_rows.insert(key) {
-                rep.records.push(super::stretch::sized_row(&sz, &st.op, &st.states, hour));
+                // IN TIME: what is sent arrives by its march; the row says whether before the
+                // planned war on the stretch's enemy (the plan's dated declaration)
+                let mut row = super::stretch::sized_row(&sz, &st.op, &st.states, hour);
+                let war_at = declare_rows(plan).filter(|(t, at)| st.enemies.contains(t) && *at >= hour).map(|(_, at)| at).min();
+                let arrives = super::stretch::arrives(&sz, hour);
+                row["arrives_hour"] = json!(arrives);
+                row["war_hour"] = json!(war_at);
+                row["in_time"] = json!(arrives.zip(war_at).map(|(a, w)| a <= w));
+                rep.records.push(row);
             }
             for (from, divs, _) in &sz.transfers {
                 let key = format!("army:{from}|stretch_size|{}", sz.army);
@@ -1497,6 +1624,21 @@ impl UnitsLane {
         let mut hops = Hops::new(&w);
         let c = control::control_with(&w, &m, &a, &intents, &out.armies_want, &cp, &mut self.mem.ledger, &mut hops, hour);
         let t_control = t0.elapsed().as_secs_f64() * 1e3;
+        // a defence or a march to a border that control could not order is said (once a game
+        // day) and the next defence answer goes around it
+        for (d, why) in &c.held {
+            let Some((_, cause)) = intents.get(d) else { continue };
+            if !(cause.starts_with("defend:") || cause.ends_with(":march")) {
+                continue;
+            }
+            if cause.starts_with("defend:") && !why.contains("damped") {
+                self.mem.defend_held.insert(d.clone(), hour);
+            }
+            if self.mem.stretch_rows.insert(format!("held|{d}|{cause}|{}", hour.div_euclid(DAY))) {
+                rep.records.push(json!({"kind": "fault", "fault": "defence_order_held", "code": "defence_order_held", "hour": hour, "division": d,
+                    "cause": cause, "chosen": "answer_around", "reason": why}));
+            }
+        }
         rep.orders = c.orders.clone();
         rep.orders.append(&mut cap_orders);
         // (the holder's sizing is the war path's before the war; at war a transfer is not)
@@ -1506,6 +1648,10 @@ impl UnitsLane {
             rep.war_path.extend(size_orders.iter().map(|o| o.id.clone()));
         }
         rep.orders.extend(size_orders);
+        // a holder's formation goes at war too (it strips nothing: the divisions stand there, or
+        // come from an army with no task off any hostile border)
+        rep.war_path.extend(form_orders.iter().map(|o| o.id.clone()));
+        rep.orders.extend(form_orders);
         // command structure once a game day
         let army_set: BTreeSet<String> = w.armies.iter().filter(|a| !a.divs.is_empty()).map(|a| a.name.clone()).collect();
         // never on a world that structure orders still in flight will change (merges of armies
