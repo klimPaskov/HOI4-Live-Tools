@@ -17,10 +17,12 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from . import horizon as hz
@@ -102,15 +104,102 @@ STORE_META = ("version", "parent", "updated", "update_summary", "proposer", "tri
 class ToolGates:
     """validate_plan --strict and lint_plan through the planning tools, with the incumbent's counts cached."""
 
-    def __init__(self, tools_dir, game_dir=None, mods=(), runner=None, timeout=120):
+    def __init__(self, tools_dir, game_dir=None, mods=(), runner=None, timeout=120, resident=None):
         self.tools, self.game, self.mods, self.timeout = tools_dir, game_dir, list(mods), timeout
         self.runner = runner or self._run
         self._cache = {}
+        # the tools run in worker processes that stay up (scripts/plan_tools_server.py), so the game files are
+        # parsed once per process and not once per plan (a lint of a recorded campaign plan took 20-30 s of which
+        # 10 s was reading the game). Off with an injected runner (tests) or HOI4_LIVE_RESIDENT_TOOLS=0.
+        if resident is None:
+            resident = runner is None and os.environ.get("HOI4_LIVE_RESIDENT_TOOLS", "1") != "0"
+        self._resident = {} if resident else None
+        self._resident_lock = threading.Lock()
+        self.runs = {"resident": 0, "process": 0}
 
     def _run(self, argv):
+        tool = self._tool_of(argv)
+        if tool and self._resident is not None:
+            try:
+                return self._run_resident(tool, argv)
+            except subprocess.TimeoutExpired:
+                raise
+            except (OSError, ValueError, KeyError, RuntimeError):
+                pass  # the worker is gone or answered badly: this run goes the command-line way
+        self.runs["process"] += 1
         p = subprocess.run(argv, capture_output=True, text=True, timeout=self.timeout, encoding="utf-8",
                            errors="replace")
         return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+    def _tool_of(self, argv):
+        """"lint" or "validate" for [python, -I, <tools>/hoi4facts/lint_plan.py | validate_plan.py, ...]."""
+        if len(argv) < 3 or not os.path.abspath(argv[2]).startswith(os.path.abspath(self.tools) + os.sep):
+            return None
+        name = os.path.basename(argv[2])
+        return {"lint_plan.py": "lint", "validate_plan.py": "validate"}.get(name)
+
+    def _worker(self, tool):
+        w = self._resident.get(tool)
+        if w is None or w.poll() is not None:
+            server = os.path.join(self.tools, "plan_tools_server.py")
+            if not os.path.isfile(server):
+                raise OSError("no plan_tools_server.py")
+            w = subprocess.Popen([sys.executable, "-I", server], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", bufsize=1)
+            w.lock, w.queue, w.seq = threading.Lock(), queue.Queue(), 0
+
+            def pump():
+                for line in w.stdout:
+                    w.queue.put(line)
+                w.queue.put(None)
+            threading.Thread(target=pump, daemon=True).start()
+            first = w.queue.get(timeout=60)
+            if not first or not json.loads(first).get("ready"):
+                w.kill()
+                raise RuntimeError("plan_tools_server did not start")
+            self._resident[tool] = w
+        return w
+
+    def _run_resident(self, tool, argv):
+        with self._resident_lock:
+            w = self._worker(tool)
+        with w.lock:  # one request at a time per worker; lint and validate are two workers, so they overlap
+            w.seq += 1
+            try:
+                w.stdin.write(json.dumps({"id": w.seq, "tool": tool, "argv": argv[3:]}) + "\n")
+                w.stdin.flush()
+                line = w.queue.get(timeout=self.timeout)
+            except queue.Empty:
+                w.kill()  # a run past its time is ended like the command line's (the next one starts a new worker)
+                raise subprocess.TimeoutExpired(argv, self.timeout)
+            except OSError:
+                w.kill()
+                raise
+            if not line:
+                raise RuntimeError("plan_tools_server ended")
+            reply = json.loads(line)
+            if reply.get("id") != w.seq:
+                w.kill()
+                raise RuntimeError("plan_tools_server answered another request")
+        self.runs["resident"] += 1
+        return reply["rc"], reply["out"]
+
+    def close(self):
+        for w in (self._resident or {}).values():
+            try:
+                w.stdin.close()
+                w.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                w.kill()
+        if self._resident:
+            self._resident.clear()
+
+    def warm(self, plan):
+        """Count the plan in force on a thread, so the workers have read the game files before the first update
+        asks (the count is cached for the first update's incumbent)."""
+        t = threading.Thread(target=lambda: self.counts(plan), daemon=True)
+        t.start()
+        return t
 
     def _args(self):
         out = ["--game", self.game] if self.game else []
