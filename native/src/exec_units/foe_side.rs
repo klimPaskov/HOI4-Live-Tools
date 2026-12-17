@@ -118,7 +118,9 @@ pub fn rows(book: &FoeBook, values: &BTreeMap<String, SideValue>) -> Vec<Value> 
 mod tests {
     use super::*;
 
-    fn tpl(name: &str, n: f64, soft: f64, hard: f64, def: f64, bt: f64, org: f64, hardness: f64, armor: f64, piercing: f64) -> Value {
+    /// x: soft, hard, defence, breakthrough, organisation, hardness, armour, piercing
+    fn tpl(name: &str, n: f64, x: [f64; 8]) -> Value {
+        let [soft, hard, def, bt, org, hardness, armor, piercing] = x;
         json!({"template": name, "divisions": n, "basis": "files", "stats": {"soft_attack": soft, "hard_attack": hard,
             "defense": def, "breakthrough": bt, "organisation": org, "hardness": hardness, "armor": armor, "piercing": piercing}})
     }
@@ -135,9 +137,9 @@ mod tests {
     /// the same number of AAA's infantry; an unknown foe CCC gets the neutral value 1.
     #[test]
     fn armour_against_infantry_without_piercing_gets_clearly_better_odds_before_any_battle() {
-        let inf = tpl("Line", 10.0, 30.0, 4.0, 60.0, 8.0, 30.0, 0.0, 0.0, 4.0);
-        let tank = tpl("Armour", 1.0, 40.0, 30.0, 30.0, 70.0, 25.0, 0.7, 40.0, 45.0);
-        let b = book(&[("AAA", vec![inf.clone(), tank.clone()]), ("BBB", vec![tpl("Foot", 1.0, 28.0, 3.0, 55.0, 7.0, 30.0, 0.0, 0.0, 3.0)])]);
+        let inf = tpl("Line", 10.0, [30.0, 4.0, 60.0, 8.0, 30.0, 0.0, 0.0, 4.0]);
+        let tank = tpl("Armour", 1.0, [40.0, 30.0, 30.0, 70.0, 25.0, 0.7, 40.0, 45.0]);
+        let b = book(&[("AAA", vec![inf.clone(), tank.clone()]), ("BBB", vec![tpl("Foot", 1.0, [28.0, 3.0, 55.0, 7.0, 30.0, 0.0, 0.0, 3.0])])]);
         let foes: BTreeSet<String> = ["BBB".to_string(), "CCC".to_string()].into();
         let v = values(&b, Some("AAA"), &foes, &BTreeMap::new());
         assert_eq!(v["CCC"].value, 1.0);
@@ -164,7 +166,7 @@ mod tests {
 
     #[test]
     fn this_wars_battles_still_move_the_template_prior() {
-        let inf = tpl("Line", 10.0, 30.0, 4.0, 60.0, 8.0, 30.0, 0.0, 0.0, 4.0);
+        let inf = tpl("Line", 10.0, [30.0, 4.0, 60.0, 8.0, 30.0, 0.0, 0.0, 4.0]);
         let b = book(&[("AAA", vec![inf.clone()]), ("BBB", vec![inf])]);
         let foes: BTreeSet<String> = ["BBB".to_string()].into();
         let prior = values(&b, Some("AAA"), &foes, &BTreeMap::new())["BBB"].value;
