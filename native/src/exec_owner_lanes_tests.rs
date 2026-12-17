@@ -1701,3 +1701,103 @@ fn a_needed_line_that_covers_its_draws_soonest_gives_factories_to_the_longest_wa
     let d = lane.decide(&pic(h0 + 2, 3, &over), &mem, &plan, &[], &[]);
     assert!(!d.records.iter().any(|r| r["fault"] == "stock_past_horizon"), "one a day: {:?}", d.records);
 }
+
+/// chain36 (1936.07 -> 1939.08): the construction plan's 44 arms_factory items from 1937.6 never
+/// reached the core lane (it read only the construction rows): 43 civilian orders, 0 arms
+/// factories. A due item with its state goes first, once; one not due, or a railway (a path, no
+/// state), waits; then the rows.
+#[test]
+fn due_construction_plan_items_reach_the_core_lane_before_its_rows() {
+    let plan = json!({"executor": {"core": true},
+        "construction": [{"building": "industrial_complex", "count": 1, "fallback_any_own_state": true, "states": [55, 42]}],
+        "construction_plan": [
+            {"building": "rail_way", "id": "cp_rail", "order": 1, "path": [1, 2], "priority": "top", "when": "1936.9.1"},
+            {"building": "arms_factory", "id": "cp_arms_42", "order": 11, "state": 42, "when": "1937.6.1"},
+            {"building": "arms_factory", "id": "cp_arms_55", "order": 12, "state": 55, "when": "1938.6.1"}]});
+    let mem: std::collections::BTreeMap<String, Value> = Default::default();
+    let h = crate::plan_predicate::date_hour("1937.7.1").unwrap();
+    let pic = |hour: GameHour| {
+        let mut p = pic_of(hour, &["free_civilian_factories"], &[("hoi4_economy", json!({"player": "ZZA", "civilian_factories_idle": 20}))]);
+        let row = |id: i64, free: i64| json!({"state_id": id, "owner": "ZZA", "controller": "ZZA", "buildings": {"infrastructure": 5, "arms_factory": 1}, "slots": {"free": free, "queued": 0},
+            "factories_start": {"civilian": 2, "military": 1}});
+        p.extra.insert(crate::exec_core::extra_key("hoi4_states", &room_args("ZZA")), std::sync::Arc::new(json!({"states": [row(42, 8), row(55, 3)]})));
+        p
+    };
+    let mut lane = ConstructionLane::default();
+    let d = lane.decide(&pic(h), &mem, &plan, &[], &[]);
+    let sent: Vec<(String, Value)> = d.orders.iter().map(|o| (o.tool.clone(), o.args.clone())).collect();
+    assert_eq!(sent, vec![
+        ("hoi4_railway_build".to_string(), json!({"from_nearest_node": true, "from_province": 1, "to_province": 2})),
+        ("hoi4_construction_add".to_string(), json!({"building": "arms_factory", "state_id": 42, "count": 1}))], "{:?}", d.records);
+    let r = d.records.iter().find(|r| r["kind"] == "choose" && r["chose"]["order"] == "hoi4_construction_add").unwrap();
+    assert!(r["why"].as_str().unwrap().starts_with("the construction plan's item cp_arms_42"), "{r}");
+    // a day later the item is not queued again; the row's civilian factory follows
+    let d = lane.decide(&pic(h + DAY), &mem, &plan, &[], &[]);
+    let sent: Vec<Value> = d.orders.iter().map(|o| o.args["building"].clone()).collect();
+    assert_eq!(sent.first(), Some(&json!("industrial_complex")), "{:?}", d.records);
+    assert!(d.orders.iter().all(|o| o.tool != "hoi4_railway_build" && o.args["building"] != "arms_factory"), "{:?}", d.orders);
+    // the railway (a path, no state) has its writer: the core lays it from the path's two ends
+    let (jobs, _) = construction_plan_jobs(&plan, &Default::default(), None, |_| Some(true));
+    let rail = jobs.iter().find(|j| j["item"] == "cp_rail").unwrap_or_else(|| panic!("{jobs:?}"));
+    assert_eq!(rail["args"], json!({"from_nearest_node": true, "from_province": 1, "to_province": 2}));
+    // a when the core cannot judge is UNKNOWN: the item waits and is named
+    let (jobs, waits) = construction_plan_jobs(&plan, &Default::default(), None, |_| None);
+    assert!(jobs.is_empty() && waits.iter().any(|w| w.contains("cp_arms_42") && w.contains("UNKNOWN")), "{waits:?}");
+    // chain36 DR:17146: the judgment said military factories and a civilian row was built: the
+    // civilian row waits behind the military factories the judgment names
+    assert!(owners::pays_back_too_late(Some(&json!("arms_factory")), "industrial_complex"));
+    // after a restart (nothing remembered) the read decides: state 42 started with 2 military
+    // factories and reads 3 built: cp_arms_42 is done and not sent again
+    let row = json!({"states": [{"state_id": 42, "buildings": {"arms_factory": 3}, "slots": {"queued": 0, "free": 5}, "factories_start": {"military": 2}}]});
+    let (jobs, _) = construction_plan_jobs(&plan, &Default::default(), Some(&row), |_| Some(true));
+    assert!(jobs.iter().all(|j| j["item"] != "cp_arms_42"), "{jobs:?}");
+    let row = json!({"states": [{"state_id": 42, "buildings": {"arms_factory": 2}, "slots": {"queued": 0, "free": 5}, "factories_start": {"military": 2}}]});
+    let (jobs, _) = construction_plan_jobs(&plan, &Default::default(), Some(&row), |_| Some(true));
+    assert!(jobs.iter().any(|j| j["item"] == "cp_arms_42"), "{jobs:?}");
+    // a read without the start factories is UNKNOWN: the item waits
+    let row = json!({"states": [{"state_id": 42, "buildings": {"arms_factory": 2}, "slots": {"free": 5}}]});
+    let (jobs, waits) = construction_plan_jobs(&plan, &Default::default(), Some(&row), |_| Some(true));
+    assert!(jobs.iter().all(|j| j["item"] != "cp_arms_42") && waits.iter().any(|w| w.contains("UNKNOWN")), "{waits:?}");
+    assert!(!owners::pays_back_too_late(Some(&json!("industrial_complex")), "industrial_complex"));
+}
+
+/// chain36 (1936.07 -> 1939.08): one pooled count against the route's land goal ("85 fielded meet
+/// the 74-division goal", DR:17683): 0 of the 10 planned Panzer-Division (M) trained while rifles
+/// piled up (139402 against a need of 82520). Each template the force design names is counted
+/// alone against its own goal, cumulative by ready date.
+#[test]
+fn each_designed_template_trains_against_its_own_goal() {
+    let plan = json!({"executor": {"core": true},
+        "_targets": [{"id": "t_land", "kind": "force.land", "expect": "1939.9.1", "need": {"attack_divisions": {"est": 74}}}],
+        "force_design": {"land": [
+            {"template": "Panzer-Division (M)", "count": 10, "ready": "1939.9.1"},
+            {"template": "Infanterie-Division", "count": 72, "ready": "1939.9.1"},
+            {"template": "Infanterie-Division", "count": 36, "ready": "1939.9.1"},
+            {"template": "Infanterie-Division", "count": 20, "ready": "1940.5.10"}]}});
+    assert_eq!(template_goals(&plan, "Infanterie-Division"),
+        vec![(108, crate::plan_predicate::date_hour("1939.9.1").unwrap()), (128, crate::plan_predicate::date_hour("1940.5.10").unwrap())]);
+    let h = crate::plan_predicate::date_hour("1939.3.1").unwrap();
+    let lane = TrainingLane {
+        details: Some((h, json!({"templates": [
+            {"template": "Panzer-Division (M)", "divisions_using_template": 0, "totals": {"training_days": 90.0, "manpower": 12000.0,
+                "equipment_need": {"medium_tank_chassis": 250.0}}},
+            {"template": "Infanterie-Division", "divisions_using_template": 85, "totals": {"training_days": 90.0, "manpower": 10000.0,
+                "equipment_need": {"infantry_equipment": 1000.0}}}]}))),
+        templates: Some((h, json!({"templates": [{"template": "Panzer-Division (M)", "queued_lines": 0}, {"template": "Infanterie-Division", "queued_lines": 0}]}))),
+        ..Default::default()
+    };
+    let mut p = Picture { hour: h, ..Default::default() };
+    p.sections.insert("stockpile".into(), crate::exec_core::Section { counter: 1, hour: h, error: None, body: std::sync::Arc::new(json!({"equipment": [
+        {"archetype": "medium_tank_chassis", "stockpile": 2600.0, "fielded_short": 0.0, "produced_per_day": 2.0, "factories": 1.0},
+        {"archetype": "infantry_equipment", "stockpile": 139402.0, "fielded_short": 0.0, "produced_per_day": 49.0, "factories": 19.0}]}))});
+    p.sections.insert("country".into(), crate::exec_core::Section { counter: 1, hour: h, error: None, body: std::sync::Arc::new(json!({"manpower": 900000.0}))});
+    let tank = lane.need(&p, &plan, "Panzer-Division (M)", None).unwrap();
+    assert_eq!(tank.short, Some(10), "{}", tank.why);
+    assert!(tank.lines > 0 && tank.why.contains("force design"), "{tank:?}");
+    let inf = lane.need(&p, &plan, "Infanterie-Division", None).unwrap();
+    assert_eq!(inf.short, Some(23), "{}", inf.why);
+    // the factories' demand: each designed template's next goal at its own need
+    let g = lane.goal_demand(&plan, h);
+    assert_eq!(g["short"], 33, "{g}");
+    assert_eq!(g["need"]["medium_tank_chassis"], 2500.0, "{g}");
+}

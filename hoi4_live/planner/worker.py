@@ -227,6 +227,10 @@ class PlannerWorker:
             need = [t for t in fired if t["kind"] in tg.MODEL_LANE]
             known = {t["id"] for t in self.model_queue}
             self.model_queue += [t for t in need if t["id"] not in known]
+            self.model_queue = tg.ranked(self.model_queue)      # urgent first, whatever order they arrived in
+            if need and not self.updater.inflight_urgent:
+                # a routine update is in flight: its gate stops (update.overtaken) and the lane is free for these
+                self.updater.overtake = sorted({t["kind"] for t in need})
             urgent = [t for t in fired if t["kind"] in tg.URGENT]
             if urgent and not self.fast_busy():
                 self.triggers.fired(urgent, snap["day"])

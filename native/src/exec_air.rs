@@ -131,6 +131,12 @@ pub struct AxisRegion {
     pub fight: usize,
     /// our and the enemy's air power over it, as the region read shows them (None: not shown)
     pub power: Option<(f64, f64)>,
+    /// the close air support planes the game lets into the battles we attack in it within the last
+    /// game day (hoi4_battles `attacker.cas_planes_max`: NMilitary.LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH
+    /// x the enemy's engaged width), summed; None: no such battle read
+    pub cas_cap: Option<i64>,
+    /// the main effort of the ground attack ([`mark_main`])
+    pub main: bool,
 }
 
 impl AxisRegion {
@@ -164,6 +170,10 @@ pub struct Operation {
     pub enemies: Vec<String>,
     pub border: Vec<i64>,
     pub deadline: Option<GameHour>,
+    /// the enemy states the operation's main attack drives into, best first (the units lane's
+    /// `main_axis`: the attacking armies' stretch it weights most); empty: not published, the air
+    /// lane takes the region where the most of our divisions attack
+    pub main_axis: Vec<i64>,
 }
 
 /// The operations in the units lane's row.
@@ -181,6 +191,7 @@ pub fn operations(mem: &dyn Memory) -> Vec<Operation> {
             enemies: strs(&o["enemies"]),
             border: ints(&o["border"]),
             deadline: o["deadline"].as_i64(),
+            main_axis: ints(&o["main_axis"]),
         })
         .collect()
 }
@@ -294,6 +305,53 @@ pub fn attacks_of(battles: &Value) -> BTreeMap<i64, usize> {
     out
 }
 
+/// The close air support planes the game lets into the battles we attack, per state (hoi4_battles
+/// `list[]`: state, `our_side`, `attacker.cas_planes_max`); a battle without the field adds nothing.
+pub fn cas_caps_of(battles: &Value) -> BTreeMap<i64, i64> {
+    let mut out: BTreeMap<i64, i64> = BTreeMap::new();
+    for b in battles["list"].as_array().into_iter().flatten().filter(|b| b["our_side"] == json!("attacker")) {
+        if let (Some(st), Some(cap)) = (b["state"].as_i64(), b["attacker"]["cas_planes_max"].as_f64()) {
+            *out.entry(st).or_default() += cap.max(0.0).round() as i64;
+        }
+    }
+    out
+}
+
+/// Each axis region's close support cap: the caps of the states in it (by the state's read region,
+/// -state when not read); a region with no attack battle read keeps None.
+pub fn cap_regions(axis: &mut [AxisRegion], caps: &BTreeMap<i64, i64>, geo: &BTreeMap<i64, Geo>) {
+    for (st, cap) in caps {
+        let region = geo.get(st).and_then(|g| g.region).unwrap_or(-st);
+        if let Some(a) = axis.iter_mut().find(|a| a.region == region) {
+            *a.cas_cap.get_or_insert(0) += cap;
+        }
+    }
+}
+
+/// THE MAIN EFFORT OF THE GROUND ATTACK (marks one axis region, returns how it was found): the
+/// region of the first state of the first operation's `main_axis` that lies on the axis; else, at
+/// war, the region where the most of our divisions attack (the nearer the first operation's
+/// objective on a tie: the axis order); else the first operation's contact nearest its objective
+/// (the axis's first region). Close support goes there first, up to what its battles take.
+pub fn mark_main(axis: &mut [AxisRegion], ops: &[Operation], geo: &BTreeMap<i64, Geo>) -> &'static str {
+    for a in axis.iter_mut() {
+        a.main = false;
+    }
+    let region_of = |st: &i64| geo.get(st).and_then(|g| g.region).unwrap_or(-st);
+    let named = ops.iter().flat_map(|o| o.main_axis.iter()).find_map(|st| axis.iter().position(|a| a.region == region_of(st)));
+    let (i, how) = match named {
+        Some(i) => (Some(i), "operation main_axis"),
+        None => match axis.iter().enumerate().filter(|(_, a)| a.fight > 0).max_by(|(i, a), (j, b)| a.fight.cmp(&b.fight).then(j.cmp(i))) {
+            Some((i, _)) => (Some(i), "the most of our divisions attacking"),
+            None => (if axis.is_empty() { None } else { Some(0) }, "the first operation's contact nearest its objective"),
+        },
+    };
+    if let Some(i) = i {
+        axis[i].main = true;
+    }
+    how
+}
+
 /// THE VALUE OF A REGION IS WHERE OUR ATTACKS FIGHT: each axis region takes the divisions we
 /// attack with in it (per state, `attacks`, by the state's read region, -state when not read); a
 /// region our attacks fight in that no operation's border reaches (a beachhead, a second front)
@@ -313,7 +371,7 @@ pub fn weigh(axis: &mut Vec<AxisRegion>, attacks: &BTreeMap<i64, usize>, geo: &B
     for (region, (n, st, _)) in by_region {
         match axis.iter_mut().find(|a| a.region == region) {
             Some(a) => a.fight = n,
-            None => axis.push(AxisRegion { region, target: st, contact: 0, our_pct: sup.get(&region).copied(), fight: n, power: None }),
+            None => axis.push(AxisRegion { region, target: st, contact: 0, our_pct: sup.get(&region).copied(), fight: n, ..Default::default() }),
         }
     }
 }
@@ -397,7 +455,7 @@ pub fn axis(wars: &Value, ops: &[Operation], geo: &BTreeMap<i64, Geo>, sup: &BTr
             if let Some(r) = out.iter_mut().find(|r| r.region == region) {
                 r.contact += 1;
             } else {
-                out.push(AxisRegion { region, target: *s, contact: 1, our_pct: sup.get(&region).copied(), fight: 0, power: None });
+                out.push(AxisRegion { region, target: *s, contact: 1, our_pct: sup.get(&region).copied(), ..Default::default() });
             }
         }
     }
@@ -421,6 +479,8 @@ pub struct Want {
 pub struct Planned {
     pub wants: Vec<Want>,
     pub faults: Vec<Value>,
+    /// decision rows with their inputs (the close support row, `cas_on_attack`)
+    pub records: Vec<Value>,
 }
 
 /// The planner's inputs beyond the picture's wings and bases.
@@ -769,16 +829,31 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
     let fought_any = s.axis.iter().any(|a| a.fight > 0);
     let idle_support = |i: usize| s.axis[i].lost() || (fought_any && s.axis[i].fight == 0);
     let spare = spare_fighters(s, wings, &free);
-    // planes per axis region and role already flying there (kept: no churn)
+    // CLOSE SUPPORT FOLLOWS THE MAIN EFFORT, UP TO WHAT ITS BATTLES TAKE: the main region first
+    // while close support can work there (we do not lose the air over it), each region up to the
+    // planes the game lets into the battles we attack there (`cas_cap`; unread: no limit known)
+    let main = s.axis.iter().position(|a| a.main).filter(|i| !idle_support(*i));
+    let flying = |w: &Wing, role: &str| !w.standing_by && !w.training() && w.missions.iter().any(|m| m == role);
     let mut load: BTreeMap<(&str, usize), i64> = BTreeMap::new();
+    // a region takes close support while the planes over it are below what its battles take
+    let cas_room = |load: &BTreeMap<(&str, usize), i64>, i: usize| s.axis[i].cas_cap.is_none_or(|c| load.get(&("cas", i)).copied().unwrap_or(0) < c);
+    // the close support over the main region counts first (the strongest kept), then the rest
+    let mut ordered: Vec<&Wing> = wings.iter().filter(|w| free(w)).collect();
+    ordered.sort_by_key(|w| (w.role != Some("cas") || on_axis(w.region) != main, std::cmp::Reverse(w.planes)));
+    // planes per axis region and role already flying there (kept: no churn)
     let mut todo: Vec<&Wing> = Vec::new();
-    for w in wings.iter().filter(|w| free(w)) {
+    for w in ordered {
         let Some(role) = w.role else { continue };
-        let flying = !w.standing_by && !w.training() && w.missions.iter().any(|m| m == role);
+        let flying = flying(w, role);
         match (flying, on_axis(w.region)) {
             // close support over a region the enemy holds is decided again (moved or held); a
-            // spare fighter over a region we hold goes to a fought region the enemy holds
-            (true, Some(i)) if !(role == "cas" && idle_support(i)) && !spare.contains(&w.name) => {
+            // spare fighter over a region we hold goes to a fought region the enemy holds; close
+            // support past what its region's battles take, or off the main region while the main
+            // region takes more, is decided again
+            (true, Some(i))
+                if !(role == "cas" && (idle_support(i) || !cas_room(&load, i) || main.is_some_and(|m| m != i && cas_room(&load, m))))
+                    && !spare.contains(&w.name) =>
+            {
                 *load.entry((role, i)).or_default() += w.planes.max(1);
             }
             _ => todo.push(w),
@@ -819,6 +894,9 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
                         continue;
                     }
                     order = held;
+                    // the main region, then the most attacked; a region its battles' cap fills
+                    // comes after those with room (all full: the main region, the surplus)
+                    order.sort_by_key(|i| (!cas_room(&load, *i), Some(*i) != main, std::cmp::Reverse(s.axis[*i].fight), *i));
                 }
             }
             _ => {}
@@ -831,6 +909,10 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
         if let Some(i) = reachable.first().copied() {
             let a = &s.axis[i];
             *load.entry((role, i)).or_default() += w.planes.max(1);
+            // already flying it there (decided again and kept): no order
+            if flying(w, role) && w.region == Some(a.region) {
+                continue;
+            }
             missions.entry((role, a.target)).or_insert_with(|| (Some(a.region), Vec::new())).1.push(w.name.clone());
             continue;
         }
@@ -880,7 +962,36 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
         out.wants.push(Want { tool: HOLD, mission: None, state: None, region: None, wings: vec![name],
             why: "close support withdrawn: the enemy holds the air over every axis region".into() });
     }
+    let cas_total: i64 = wings.iter().filter(|w| !w.attached && w.role == Some("cas")).map(|w| w.planes.max(1)).sum();
+    if cas_total > 0 {
+        out.records.push(cas_row(s, &load, cas_total));
+    }
     out
+}
+
+/// The close support decision row with its inputs: per axis region the divisions we attack with,
+/// the planes its battles take, our share of the air (unread named), whether it is the main
+/// effort, and the close support planes over it after this decision.
+fn cas_row(s: &Situation, load: &BTreeMap<(&str, usize), i64>, total: i64) -> Value {
+    let planes = |i: usize| load.get(&("cas", i)).copied().unwrap_or(0);
+    let main = s.axis.iter().position(|a| a.main);
+    let unread: Vec<String> = s
+        .axis
+        .iter()
+        .filter(|a| a.fight > 0 || a.main)
+        .flat_map(|a| {
+            [a.cas_cap.is_none().then(|| format!("cas_cap {}", a.region)), a.our_pct.is_none().then(|| format!("our_pct {}", a.region))]
+        })
+        .flatten()
+        .collect();
+    json!({"kind": "cas_on_attack", "by": "lane:air", "phase": format!("{:?}", s.phase),
+        "main_region": main.map(|i| s.axis[i].region),
+        "cas_planes": total, "over_main": main.map_or(0, planes),
+        "over_attacks": (0..s.axis.len()).filter(|i| s.axis[*i].fight > 0).map(planes).sum::<i64>(),
+        "regions": s.axis.iter().enumerate().map(|(i, a)| json!({"region": a.region, "main": a.main, "fight": a.fight,
+            "cas_cap": a.cas_cap, "our_pct": a.our_pct, "lost": a.lost(), "cas": planes(i)})).collect::<Vec<_>>(),
+        "unread": unread,
+        "rule": "close support over the main effort while we do not lose the air there, up to the planes its battles take; then the next most attacked region with room; in range or rebased to a base with room"})
 }
 
 /// THE FIGHTERS FOLLOW THE AIR OVER OUR ATTACKS (pure): while the enemy holds the air over a
@@ -1044,6 +1155,10 @@ pub struct AirLane {
     learned: BTreeMap<i64, i64>,
     /// per state, the last hour our attacks fought in it and the divisions they engaged
     fought: BTreeMap<i64, (GameHour, usize)>,
+    /// per state: the close support planes the battles we attacked in it last took, when read
+    cas_caps: BTreeMap<i64, (GameHour, i64)>,
+    /// the hour of the last close support row
+    cas_row_at: Option<GameHour>,
     /// the target states of the plan's landings not read yet, and while a landing wants air the
     /// air bases whose state is not read (a base in a state we control is usable: its place is
     /// the range estimate)
@@ -1304,13 +1419,20 @@ impl Lane for AirLane {
             for (st, n) in attacks_of(b) {
                 self.fought.insert(st, (hour, n));
             }
+            for (st, c) in cas_caps_of(b) {
+                self.cas_caps.insert(st, (hour, c));
+            }
         }
         self.fought.retain(|_, (at, _)| hour - *at < DAY);
+        self.cas_caps.retain(|_, (at, _)| hour - *at < DAY);
         let mut axis = if phase == Phase::Peace { Vec::new() } else { axis(wars, &ops, &self.geo, &self.sup) };
         if phase == Phase::War {
             let attacks: BTreeMap<i64, usize> = self.fought.iter().map(|(st, (_, n))| (*st, *n)).collect();
             weigh(&mut axis, &attacks, &self.geo, &self.sup);
+            let caps: BTreeMap<i64, i64> = self.cas_caps.iter().map(|(st, (_, c))| (*st, *c)).collect();
+            cap_regions(&mut axis, &caps, &self.geo);
         }
+        let main_how = mark_main(&mut axis, &ops, &self.geo);
         for a in axis.iter_mut() {
             a.power = self.power.get(&a.region).copied();
         }
@@ -1384,6 +1506,16 @@ impl Lane for AirLane {
             hold_share: hold,
         };
         let planned = plan_wings(&s, &wings, &bases);
+        // the close support row once a game day, and whenever it moves wings
+        let cas_moved = planned.wants.iter().any(|w| w.mission == Some("cas"));
+        if cas_moved || self.cas_row_at.is_none_or(|t| hour - t >= DAY) {
+            for mut r in planned.records {
+                self.cas_row_at = Some(hour);
+                r["main_from"] = json!(main_how);
+                r["hour"] = json!(hour);
+                d.records.push(r);
+            }
+        }
         for w in planned.wants {
             let key = format!("air:{}:{}:{}:{}", w.tool, w.mission.unwrap_or(""), w.state.or(w.region.map(|r| -r)).unwrap_or(0), w.wings.join(","));
             let id = crate::exec_core::request_id(&key);

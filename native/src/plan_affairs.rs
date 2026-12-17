@@ -3183,6 +3183,8 @@ struct FireCheck {
     /// what was not ready, said whole
     why: String,
     row: Value,
+    /// wait_stretch: the arrival this wait holds to (the caller keeps the first one as the promise)
+    wait_until: Option<GameHour>,
 }
 
 /// MAY IT FIRE (campaign game 6: the Low Countries declaration was moved to today and went out
@@ -3206,6 +3208,7 @@ fn fire_check(
     widen: Option<&str>,
     now: GameHour,
     grace_days: f64,
+    promise: Option<GameHour>,
 ) -> FireCheck {
     let mut tags: Vec<String> = Vec::new();
     for t in std::iter::once(target.to_string()).chain(side.iter().cloned()) {
@@ -3308,6 +3311,7 @@ fn fire_check(
     // that the war goes as planned and the shortage is a fault. An unread need never holds it.
     let mut stretch_wait: Vec<String> = Vec::new();
     let mut stretch_short: Vec<String> = Vec::new();
+    let mut wait_until: Option<GameHour> = None;
     for c in cov.and_then(|c| c["stretches"].as_array()).into_iter().flatten() {
         let (Some(need), Some(standing)) = (c["need"].as_u64(), c["standing"].as_u64()) else { continue };
         let short = need.saturating_sub(standing);
@@ -3317,9 +3321,17 @@ fn fire_check(
         let arriving = c["arriving"].as_u64().unwrap_or(0);
         let at = c["arrives_hour"].as_i64();
         let line = format!("stretch {}: {short} short of {need} ({standing} standing, holder {}, {arriving} on the way{})", c["states"], c["holder"],
-            at.map_or(String::new(), |a| format!(" by {}", super::hour_ymd(a))));
-        let on_way = arriving > 0 && at.is_some_and(|a| a > now);
+            at.map_or(String::new(), |a| format!(" by {}", super::hour_ymd(a))))
+            + &[("idle", "not moving there"), ("no_land_route", "without a land route")].iter().filter_map(|(k, t)| c[*k].as_u64().filter(|n| *n > 0).map(|n| format!(", {n} {t}"))).collect::<String>()
+            + if c["holder_grouped"] == true { ", holder in a group's front" } else { "" };
+        // THE FIRST PROMISE MISSED ENDS THE WAIT (a war bed waited 39 days past its planned
+        // day on "24 on the way" whose arrival moved one day later every check while nothing
+        // moved, and lost 14 provinces of the stretch it waited for; its sister bed declared on
+        // the day and lost none): `arriving` counts only divisions whose march toward it is read
+        // back, and the arrival may never pass the one promised at the first wait
+        let on_way = arriving > 0 && at.is_some_and(|a| a > now && promise.is_none_or(|p| a <= p));
         if on_way && latest.is_some_and(|l| now < l && at.is_some_and(|a| a <= l)) {
+            wait_until = wait_until.max(at);
             stretch_wait.push(line);
         } else {
             stretch_short.push(line);
@@ -3364,7 +3376,12 @@ fn fire_check(
         row["fault"] = json!("declared_joiner_border_short");
         row["joiner_short"] = json!(joiner_short);
     }
-    FireCheck { branch, fire, late, why, row }
+    // the wait's inputs: the arrival promised at the first wait, this check's, and whether broken
+    if promise.is_some() || wait_until.is_some() {
+        row["stretch_promise"] = json!({"promised": promise.or(wait_until).map(super::hour_ymd), "arrival_now": wait_until.map(super::hour_ymd),
+            "missed": promise.is_some() && branch != "wait_stretch" && !early});
+    }
+    FireCheck { branch, fire, late, why, row, wait_until: if branch == "wait_stretch" { wait_until } else { None } }
 }
 
 /// One decision-record row of the declaration check (kind `declare_check`).
@@ -3729,7 +3746,12 @@ fn declare_check(
     // operation runs before each further check of it is a late wake (default 0); it never
     // sends the declaration (only the row's latest date does)
     let grace = run.plan["war"]["border_wait_days"].as_f64().unwrap_or(0.0).max(0.0);
-    let check = fire_check(item, &label, target, &side, &state.affairs.unit_borders, widen.as_deref(), now, grace);
+    // the first arrival a cut-off stretch's wait promised (kept: a missed one never waits again)
+    let promise_key = format!("stretch_promise:{label}");
+    let check = fire_check(item, &label, target, &side, &state.affairs.unit_borders, widen.as_deref(), now, grace, state.done.get(&promise_key).copied());
+    if let Some(at) = check.wait_until {
+        state.done.entry(promise_key).or_insert(at);
+    }
     declare_row(state, now, check.row.clone());
     if let Some(fault) = check.row.get("fault").cloned() {
         declare_row(state, now, json!({"kind": "fault", "fault": fault, "code": fault, "target": target, "item": label,
@@ -8238,7 +8260,7 @@ mod tests {
         let mut unit = BTreeMap::new();
         unit.insert("DEN".to_string(), unit_border(3, 3, None));
         let item = json!({"target": "NOR", "expect": "1940.02.09"});
-        let c = fire_check(&item, "dip_declare_nor", "NOR", &[], &unit, None, at, 0.0);
+        let c = fire_check(&item, "dip_declare_nor", "NOR", &[], &unit, None, at, 0.0, None);
         assert_eq!((c.branch, c.fire), ("fire", true), "{}", c.row);
     }
 
@@ -8258,7 +8280,7 @@ mod tests {
             c["stretches"] = json!([stretch]);
             let mut unit = BTreeMap::new();
             unit.insert("QRS".to_string(), c);
-            fire_check(item, "dip_declare_qrs", "QRS", &[], &unit, None, now, 0.0)
+            fire_check(item, "dip_declare_qrs", "QRS", &[], &unit, None, now, 0.0, None)
         };
         let marching = |need: Value, standing: u64, arrives: GameHour| json!({"states": [1, 2], "holder": "Army 9", "need": need, "standing": standing, "arriving": 8, "arrives_hour": arrives});
         // short, cover on the way before the latest date: waits, and says why
@@ -8279,6 +8301,43 @@ mod tests {
             let c = check(s, &item, at);
             assert!(c.fire && c.row["fault"].is_null(), "{}", c.row);
         }
+    }
+
+    /// THE FIRST PROMISE MISSED ENDS THE WAIT (the recorded war bed: planned 1939.9.1, latest
+    /// 1939.10.13; every check from 9.1 said "22 short of 24 (2 standing, holder Army 2, 24 on
+    /// the way by 1939.9.6)", then by 9.8, 9.9, 9.14 ... 10.13 while nothing moved; war on 10.13
+    /// and 14 provinces lost; its sister bed declared on 9.1 and lost none). Replayed: the first
+    /// wait holds to its arrival (the caller keeps it); the next check whose arrival slips past it
+    /// fires on that check with the stretch named; a cover with nobody read marching (the
+    /// recorded "24" standing in a group's front) never waits; while the promise holds it waits.
+    #[test]
+    fn a_slipping_stretch_arrival_ends_the_wait_at_the_first_missed_promise() {
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let item = json!({"target": "QRS", "expect": "1939.09.01", "latest": "1939.10.13"});
+        let check = |arriving: u64, arrives: &str, now: GameHour, promise: Option<GameHour>| {
+            let mut c = unit_border(9, 9, Some(true));
+            c["stretches"] = json!([{"states": [5, 763], "holder": "Army 2", "need": 24, "standing": 2, "arriving": arriving,
+                "idle": 24 - arriving, "holder_grouped": arriving == 0, "arrives_hour": d(arrives)}]);
+            let mut unit = BTreeMap::new();
+            unit.insert("QRS".to_string(), c);
+            fire_check(&item, "dip_declare_qrs", "QRS", &[], &unit, None, now, 0.0, promise)
+        };
+        // the first check on the day: 24 read marching, arrival 9.6: waits and promises 9.6
+        let c = check(24, "1939.09.06", d("1939.09.01"), None);
+        assert_eq!((c.branch, c.wait_until), ("wait_stretch", Some(d("1939.09.06"))), "{}", c.row);
+        let promise = c.wait_until;
+        // the next check: the arrival slipped to 9.8: the promise is missed, the war goes
+        let c = check(24, "1939.09.08", d("1939.09.02"), promise);
+        assert_eq!((c.branch, c.fire, c.row["fault"].as_str()), ("fire", true, Some("declared_stretch_short")), "{}", c.row);
+        assert_eq!(c.row["stretch_promise"]["missed"], true, "{}", c.row);
+        assert!(c.row["stretch_short"][0].as_str().unwrap().contains("[5,763]"), "the uncovered stretch is named: {}", c.row);
+        // the arrival kept (or earlier): still waits
+        let c = check(24, "1939.09.05", d("1939.09.02"), promise);
+        assert_eq!(c.branch, "wait_stretch", "{}", c.row);
+        // the recorded cover: nobody read marching (the holder in a group's front): no wait at all
+        let c = check(0, "1939.09.06", d("1939.09.01"), None);
+        assert_eq!((c.branch, c.fire), ("fire", true), "{}", c.row);
+        assert!(c.row["stretch_short"][0].as_str().unwrap().contains("24 not moving there"), "{}", c.row);
     }
 
     /// The owner's word (13 Dec): force numbers are goals, never gates; declarations go on their

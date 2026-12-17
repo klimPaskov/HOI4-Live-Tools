@@ -443,3 +443,33 @@ fn a_dock_episode_defers_every_input_order_without_a_failure_and_ends_with_a_pro
     assert_eq!(state.failed_run.len(), 1);
     assert!(state.cover.is_none());
 }
+
+/// AN EVENT'S ANSWER NEVER USES UP THE DAY'S FULL RUN (SCHED1, 17 Dec 2026: a full run woken by a
+/// new event returned after the answer, before its lanes' turns, yet counted as the day's full
+/// run, so each answer moved the war's rounds, picks, dated and due rows a game day later): the
+/// answer's turn is an `event` row, the day's full run stays due from the last full run that
+/// reached its lanes.
+#[test]
+fn an_event_answer_never_uses_up_the_days_full_run() {
+    let tools = Stack::new(json!([germany_55()]), vec![]);
+    let plan = film_plan();
+    let mut state = State::default();
+    state.sched.slice.last_full = Some(START - 3);
+    state.sched.slice.plan = Some(plan.clone());
+    cadence_turn(&mut state, &tools, &plan, "l", START).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("event"), "{row}");
+    assert_eq!(row["cause"], json!("an event the last full run did not see is open"));
+    assert_eq!(row["lanes_ran"], json!(false));
+    assert!(tools.open_ids().is_empty(), "the event was answered");
+    assert_eq!(state.sched.slice.last_full, Some(START - 3), "the day's full run stays due as it was");
+    // the next turn of the day is a slice; the day's full run comes a game day after the last
+    // full run that reached its lanes, not a game day after the answer
+    cadence_turn(&mut state, &tools, &plan, "l", START + 1).unwrap();
+    assert_eq!(std::mem::take(&mut state.sched.slice.row)["kind"], json!("slice"));
+    cadence_turn(&mut state, &tools, &plan, "l", START - 3 + DAY).unwrap();
+    let row = std::mem::take(&mut state.sched.slice.row);
+    assert_eq!(row["kind"], json!("full"), "{row}");
+    assert_eq!(row["lanes_ran"], json!(true));
+    assert!(state.sched.slice.last_full.is_some_and(|h| h >= START - 3 + DAY));
+}

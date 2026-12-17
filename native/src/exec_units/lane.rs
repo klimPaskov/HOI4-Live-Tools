@@ -112,6 +112,8 @@ pub struct UnitsMemory {
     pub states_day: Option<GameHour>,
     pub weather_day: Option<GameHour>,
     pub structure_day: Option<GameHour>,
+    /// each group's mobile army on the main axis (the last structure pass's `mobile_army` plan)
+    pub mobile_armies: BTreeSet<String>,
     /// the armies the last structure pass saw: a changed set (armies created, merged, lost) is
     /// structured again at once, not a day later
     pub structure_armies: BTreeSet<String>,
@@ -692,6 +694,18 @@ impl UnitsLane {
         let released = super::capitulation::released_groups(&self.mem.cap);
         f.planned.retain(|g| !released.contains(g));
         f
+    }
+
+    /// The mobile armies whose own attack is in (an offensive of their own holding divisions in
+    /// the read): only then does the guard stop the group ordering their divisions; before it,
+    /// the group's offensive stands (never nobody attacking).
+    fn attacking_armies(&self, w: &super::world::World) -> BTreeSet<String> {
+        self.mem
+            .mobile_armies
+            .iter()
+            .filter(|a| w.army_index.get(*a).is_some_and(|i| w.armies[*i].orders.iter().flat_map(|o| std::iter::once(o).chain(o.children.iter())).any(|o| o.kind == "offensive" && o.divisions > 0)))
+            .cloned()
+            .collect()
     }
 
     /// One game hour.
@@ -1595,8 +1609,10 @@ impl UnitsLane {
             }
         }
         // the operations running, for the core's speed writer: a war speed is held while one runs
+        let axis_key = self.mem.alloc.as_ref().and_then(|al| al.armour_axis.clone());
         let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective, "enemies": p.enemies, "border": p.border,
-            "ahead": p.ahead, "deadline": p.deadline, "armies": p.armies, "declare_at": p.execute_ahead.as_ref().and_then(|e| e.declare_at)})).collect();
+            "ahead": p.ahead, "deadline": p.deadline, "armies": p.armies, "declare_at": p.execute_ahead.as_ref().and_then(|e| e.declare_at),
+            "main_axis": super::mobile_army::op_main_axis(&m, axis_key.as_ref(), &p.enemies)})).collect();
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);
@@ -1608,7 +1624,8 @@ impl UnitsLane {
         // the armies of a group whose plan stands (its front read, or ours sent and not refused):
         // no rule of this lane moves or re-plans them; the group's own orders do (the emit guard
         // refuses whatever still names them)
-        let gfacts = self.group_facts(pic);
+        let mut gfacts = self.group_facts(pic);
+        gfacts.attacking = self.attacking_armies(&w);
         let planned_armies: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         cp.never_stop.extend(planned_armies.iter().cloned());
         cp.never_stop.extend(holders.iter().cloned());
@@ -1847,6 +1864,18 @@ impl UnitsLane {
                     _ => true,
                 });
             }
+            // THE ONE MOBILE ARMY OF A GROUP ON THE MAIN AXIS (owner, "Attack width"): which army
+            // of each group on the axis's stretch gathers the group's ready fast divisions; for now
+            // its decision row only (the Detach orders go once the emit guard lets the mobile
+            // army's own orders pass beside its group's holding plan)
+            let axis_state = self.mem.alloc.as_ref().and_then(|al| al.armour_axis.as_ref()).and_then(|k| m.by_key.get(k)).map(|i| m.segments[*i].own_state);
+            let (mobile, mrows) = super::mobile_army::plan(&w, axis_state);
+            self.mem.mobile_armies = mobile.iter().map(|p| p.army.clone()).collect();
+            rep.records.extend(mrows.into_iter().map(|mut r| {
+                r["hour"] = json!(hour);
+                r["orders"] = json!("none yet: the emit guard refuses an army order beside the group's standing plan");
+                r
+            }));
             if !border.is_empty() {
                 let stands = |n: &str| w.army_index.get(n).map(|i| w.armies[*i].states.keys().copied().collect::<BTreeSet<u32>>()).unwrap_or_default();
                 sp.orders.retain(|(o, why)| {
@@ -2171,7 +2200,8 @@ impl UnitsLane {
             "open": faults + gates + lost, "faults": faults, "gates": gates, "own_states_lost": lost})));
         // (an army of a group whose plan stands draws no line of its own: skipped like one reshaped)
         // (taken again after the group orders of this hour: a group front sent this hour stands)
-        let gfacts = self.group_facts(pic);
+        let mut gfacts = self.group_facts(pic);
+        gfacts.attacking = self.attacking_armies(&w);
         let planned_now: BTreeSet<String> = gfacts.group_of.iter().filter(|(_, g)| gfacts.planned.contains(*g)).map(|(a, _)| a.clone()).collect();
         let mut skip: BTreeSet<String> = reshaped.union(&planned_now).cloned().collect();
         // A STRETCH'S HOLDER ATTACKS WHEN ITS OWN ODDS SAY SO (live beds: a 24-division holder cut

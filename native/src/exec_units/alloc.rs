@@ -1115,6 +1115,31 @@ pub fn allocate(
         .map(|(_, i)| i)
         .or_else(|| opened.iter().copied().max_by(|a, b| m.segments[*a].value.total_cmp(&m.segments[*b].value)))
         .map(|i| m.segments[i].key.clone());
+    // THE MAIN AXIS AT WAR IS A PROPERTY OF THE WAR STRETCHES, NOT OF THE FREE REMAINDER (five
+    // wars: armour_axis null in every allocation row; at war every division stands on a group
+    // front or is claimed by an operation, the pool is empty and no stretch opens): with none
+    // from the pool, each stretch at war is scored by what its breakthrough wins (its value)
+    // times the odds of ALL our divisions standing on it against its foes; an odds the read
+    // cannot give (no division or foe read there) scores nothing. A row names the inputs.
+    if out.armour_axis.is_none() {
+        let war: Vec<usize> = (0..m.segments.len()).filter(|i| m.segments[*i].relation == Relation::War).collect();
+        let all: BTreeMap<String, (usize, usize)> = war.iter().map(|i| (m.segments[*i].key.clone(), (m.segments[*i].own.len().saturating_sub(cov(*i)), 0))).collect();
+        let scored: Vec<(usize, f64, f64)> = stretches_of(&war, &all)
+            .iter()
+            .filter(|st| !st.holders.is_empty())
+            .map(|st| {
+                let p = stretch_rate(st, &[], None, gr, sp).2;
+                (st.seg, st.value, if p.is_finite() { p } else { 0.0 })
+            })
+            .collect();
+        let best = scored.iter().filter(|x| x.1 * x.2 > 0.0).max_by(|a, b| (a.1 * a.2).total_cmp(&(b.1 * b.2)).then(b.0.cmp(&a.0)));
+        out.armour_axis = best.map(|x| m.segments[x.0].key.clone());
+        if !scored.is_empty() {
+            out.decisions.push(json!({"kind": "main_axis", "chosen": out.armour_axis, "source": "war stretches from all divisions standing on them (no stretch opened from the free pool)",
+                "scored": scored.iter().map(|(i, v, p)| json!({"stretch": m.segments[*i].key, "value": v, "odds": p, "standing": m.segments[*i].own.len()})).collect::<Vec<_>>(),
+                "reason": "the breakthrough's value times its odds with every division standing there"}));
+        }
+    }
     // ---- divisions onto quotas: keep tasks first, then nearest, infantry holds, armour attacks
     let mut room_hold: HashMap<String, usize> = quota.iter().map(|(k, q)| (k.clone(), q.0)).collect();
     let mut room_att: HashMap<String, usize> = quota.iter().map(|(k, q)| (k.clone(), q.1)).collect();
@@ -2492,6 +2517,27 @@ mod tests {
         let a = allocate(&w, &thin, &fp, &gr, &ap, &claims, None, 10);
         let f = a.faults.iter().find(|f| f["fault"] == "war_due_short").expect("war_due_short");
         assert!(f["borders"][0]["short"].as_u64().unwrap() > 0, "{f}");
+    }
+
+    /// THE MAIN AXIS AT WAR IS COMPUTED FROM ALL DIVISIONS (role audit, link B): armour_axis was
+    /// null in every allocation row of five wars (600/603/617/672/2302 rows; western bed DR:10037:
+    /// 157 divisions on fronts, 6 free) because at war every division stands on a group front or
+    /// is claimed by an operation and leaves the pool the axis is chosen from. The axis is a
+    /// property of the war stretches, scored by what the breakthrough wins times its odds, not of
+    /// the free remainder: with every division claimed it is still set, with a row naming the scores.
+    #[test]
+    fn the_main_axis_at_war_is_set_when_every_division_is_claimed() {
+        let w = synth::line(6, 120, 3.0);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let claims: BTreeMap<String, (String, String)> = w.divs.iter().map(|d| (d.id.clone(), ("op_x".to_string(), "group".to_string()))).collect();
+        let a = allocate(&w, &m, &fp, &gr, &AllocParams::default(), &claims, None, 10);
+        assert_eq!(a.free, 0, "the recorded case: nothing free");
+        assert!(a.armour_axis.is_some(), "the main axis is a property of the war stretches: {:?}", a.quota);
+        let row = a.decisions.iter().find(|d| d["kind"] == "main_axis").expect("a row with the inputs");
+        assert_eq!(row["chosen"], json!(a.armour_axis));
+        assert_eq!(row["scored"].as_array().map(Vec::len), Some(m.segments.len()));
     }
 
     #[test]
