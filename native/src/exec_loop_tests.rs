@@ -1711,3 +1711,88 @@ fn a_deferred_or_late_verdict_reaches_its_lane_once() {
     assert_eq!(rep.late_verdicts, 1);
     assert_eq!(got.iter().filter(|r| matches!(r, Result_::Diverged(c) if c == "action_diverged")).count(), 1, "{got:?}");
 }
+
+/// An army plan order of the war bed's episodes (R39H on 44c6e68b): one object, its effect in the args.
+fn plan_order(id: &str, object: &str, args: Value) -> Order {
+    let mut o = Order::new("units", id.to_string(), "hoi4_army_plan", args);
+    o.objects = vec![object.to_string()];
+    o.cause = id.to_string();
+    o
+}
+
+fn outbox_ids(core: &Core) -> Vec<String> {
+    core.outbox.iter().map(|(o, _)| o.id.clone()).collect()
+}
+
+/// THE GROUP'S EXECUTE OF THE POLAND BED: decided at 60791953 for Army Group 1, it was replaced in
+/// the outbox 10 times by the same group's distribute and arrow removals and reached the game at
+/// 984. Now a distribute or a removal is its own effect: the execute stays, keeps its place and
+/// posts within 6 hours; only a newer execute (the same switch) replaces it, in its place.
+#[test]
+fn poland_bed_group_execute_is_never_displaced_by_distribute_or_arrow_removal_and_posts_within_six_hours() {
+    let mut core = Core::new("run-delivery", None);
+    let g = "army_group:Army Group 1";
+    core.enqueue(vec![plan_order("u:60791953:c2ac", g, json!({"army": "Army Group 1", "execute": true}))], 60791953);
+    for (i, h) in (60791954..60791958).enumerate() {
+        let o = if i % 2 == 0 {
+            plan_order(&format!("u:{h}:6c32"), g, json!({"army": "Army Group 1", "distribute": true}))
+        } else {
+            plan_order(&format!("u:{h}:01ad"), g, json!({"army": "Army Group 1", "delete_order": 50}))
+        };
+        core.enqueue(vec![o], h);
+    }
+    let ids = outbox_ids(&core);
+    assert_eq!(ids[0], "u:60791953:c2ac", "the execute keeps its place: {ids:?}");
+    assert_eq!(ids.len(), 3, "an execute, the newest distribute, the newest removal of arrow 50: {ids:?}");
+    // a newer execute replaces it in its place, its own decision hour kept for the cut
+    core.enqueue(vec![plan_order("u:60791958:c2ad", g, json!({"army": "Army Group 1", "execute": true}))], 60791958);
+    assert_eq!(outbox_ids(&core)[0], "u:60791958:c2ad");
+    assert_eq!(core.superseded, 3, "two distributes, one removal and one execute replaced only by their own effect");
+    core.cut_outbox(60791959);
+    let posted: Vec<String> = core.take_outbox(60791959).into_iter().map(|o| o.id).collect();
+    assert!(posted.contains(&"u:60791958:c2ad".to_string()), "the group's execute posts at 959, within 6 hours: {posted:?}");
+}
+
+/// ARMY 2'S STOP OF THE POLAND BED: decided at 60791836, it landed at 887 after its rule had turned
+/// back to attack. Now the stop stands against later distributes (other effects) but a newer
+/// decision of the same switch (execute) replaces it in its place: the stop never posts after the
+/// reversal.
+#[test]
+fn poland_bed_army_stop_does_not_land_after_its_rule_reversed() {
+    let mut core = Core::new("run-delivery", None);
+    let a = "army:Army 2";
+    core.enqueue(vec![plan_order("u:60791836:stop", a, json!({"army": "Army 2", "execute": false}))], 60791836);
+    core.enqueue(vec![plan_order("u:60791850:dist", a, json!({"army": "Army 2", "distribute": true}))], 60791850);
+    assert_eq!(outbox_ids(&core), vec!["u:60791836:stop", "u:60791850:dist"], "a distribute does not displace the stop");
+    core.enqueue(vec![plan_order("u:60791855:go", a, json!({"army": "Army 2", "execute": true}))], 60791855);
+    assert!(!outbox_ids(&core).contains(&"u:60791836:stop".to_string()), "the reversal replaced the stop");
+    core.cut_outbox(60791860);
+    let posted: Vec<Order> = core.take_outbox(60791860);
+    assert!(posted.iter().all(|o| o.args["execute"] != json!(false)), "no stop posts after the reversal");
+    assert!(posted.iter().any(|o| o.id == "u:60791855:go"));
+}
+
+#[test]
+fn effect_key_tells_apart_the_effects_of_one_tool() {
+    let o = |tool: &str, args: Value| Order::new("units", "x".to_string(), tool, args);
+    assert_eq!(effect_key(&o("hoi4_army_plan", json!({"execute": true}))), effect_key(&o("hoi4_army_plan", json!({"execute": false}))));
+    assert_ne!(effect_key(&o("hoi4_army_plan", json!({"execute": true}))), effect_key(&o("hoi4_army_plan", json!({"distribute": true}))));
+    assert_ne!(effect_key(&o("hoi4_army_plan", json!({"delete_order": 1}))), effect_key(&o("hoi4_army_plan", json!({"delete_order": 2}))));
+    assert_ne!(effect_key(&o("hoi4_fleet_region", json!({"region": 1}))), effect_key(&o("hoi4_fleet_region", json!({"region": 2}))));
+    assert_eq!(effect_key(&o("hoi4_fleet_region", json!({"region": 1, "remove": true}))), effect_key(&o("hoi4_fleet_region", json!({"region": 1}))));
+    assert_ne!(effect_key(&o("hoi4_diplomacy_act", json!({"action": "guarantee"}))), effect_key(&o("hoi4_diplomacy_act", json!({"action": "declare_war"}))));
+}
+
+/// Where the sequence matters it stays: an execute replacing one queued before a front drawing goes
+/// behind the drawing (it executes what is drawn).
+#[test]
+fn an_execute_replaced_after_a_drawing_goes_behind_it() {
+    let mut core = Core::new("run-delivery", None);
+    let a = "army:Army 2";
+    core.enqueue(vec![plan_order("e1", a, json!({"army": "Army 2", "execute": true}))], 10);
+    let mut f = Order::new("units", "f1".to_string(), "hoi4_army_front", json!({"army": "Army 2"}));
+    f.objects = vec![a.into()];
+    core.enqueue(vec![f], 11);
+    core.enqueue(vec![plan_order("e2", a, json!({"army": "Army 2", "execute": true}))], 12);
+    assert_eq!(outbox_ids(&core), vec!["f1", "e2"]);
+}

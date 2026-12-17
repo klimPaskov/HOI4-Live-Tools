@@ -1138,6 +1138,53 @@ pub const POST_TOLERANCE_OTHER: (GameHour, &str) =
 pub const POST_TOLERANCE_GROUP_PLAN: (GameHour, &str) =
     (DAY, "a group's front and offensive are drawn over states, which change by the day, and its divisions follow them by themselves");
 
+/// THE EFFECT OF AN ORDER on its objects: two waiting orders on the same objects replace each
+/// other only when this key is equal. A tool with several effects is told apart by its arguments:
+/// the army plan's execute and stop are one switch, its mode, distribute, assign, clearing and
+/// each arrow's removal are each their own; a fleet's region (added or removed) is per region; a
+/// diplomatic act per action; any tool's `action`, `op` or `mode` argument separates its effects.
+pub fn effect_key(o: &Order) -> String {
+    let a = &o.args;
+    let txt = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    match o.tool.as_str() {
+        "hoi4_army_plan" => {
+            let mut parts = Vec::new();
+            if a.get("execute").is_some() {
+                parts.push("execute".to_string());
+            }
+            for k in ["mode", "distribute", "assign", "clear_orders"] {
+                if a.get(k).is_some() {
+                    parts.push(k.to_string());
+                }
+            }
+            if let Some(d) = a.get("delete_order") {
+                parts.push(format!("delete_order:{}", txt(d)));
+            }
+            format!("{}|{}", o.tool, parts.join("+"))
+        }
+        "hoi4_fleet_region" => format!("{}|region:{}", o.tool, txt(&a["region"])),
+        _ => {
+            let parts: Vec<String> = ["action", "op", "mode"].iter().filter_map(|k| a.get(*k).map(|v| format!("{k}:{}", txt(v)))).collect();
+            format!("{}|{}", o.tool, parts.join("+"))
+        }
+    }
+}
+
+fn draws_plan(o: &Order) -> bool {
+    matches!(o.tool.as_str(), "hoi4_army_front" | "hoi4_army_offensive")
+}
+
+fn removes_plan(o: &Order) -> bool {
+    o.tool == "hoi4_army_plan" && (o.args.get("delete_order").is_some() || o.args.get("clear_orders").is_some())
+}
+
+/// Whether `o` must post after `q` when both wait on the same objects: an execute or stop after a
+/// drawing (it executes what is drawn), a drawing after a removal (delete before redraw). Other
+/// effects (a distribute, an assignment) do not order each other.
+pub fn must_follow(o: &Order, q: &Order) -> bool {
+    (o.tool == "hoi4_army_plan" && o.args.get("execute").is_some() && draws_plan(q)) || (draws_plan(o) && removes_plan(q))
+}
+
 /// Whether an order is an army group's own plan order (its object is the group).
 pub fn is_group_plan(o: &Order) -> bool {
     o.objects.iter().any(|x| x.starts_with("army_group:"))
@@ -1404,6 +1451,8 @@ pub struct Core {
     /// of the same kind on the same objects replaces one; one older than its kind's tolerance is
     /// cut (its lane decides again); the rest go as the next batch when the poster is free
     outbox: Vec<(Order, GameHour)>,
+    /// the own decision hour of an outbox order that took a replaced one's place (its queue hour is the old one's)
+    decided_at: BTreeMap<String, GameHour>,
     /// per order kind (`post_tolerance`), the last game hour an order of it was decided
     decided_kinds: BTreeMap<&'static str, GameHour>,
     /// per share (lane and order kind, [`share_of`]), the game hour since which it has had orders
@@ -1556,6 +1605,7 @@ impl Core {
             pause_faults: Vec::new(),
             open_window: None,
             outbox: Vec::new(),
+            decided_at: BTreeMap::new(),
             decided_kinds: BTreeMap::new(),
             lane_wait: BTreeMap::new(),
             order_ms: 0.0,
@@ -2384,29 +2434,48 @@ impl Core {
         Ok(rep)
     }
 
-    /// Orders into the outbox. A newer decision replaces a waiting order with the same id, or of
-    /// the same tool on the same objects (that one ends Deferred "superseded": its lane is free of
-    /// it); each lane's wait starts with its first waiting order.
+    /// Orders into the outbox. A newer decision replaces a waiting order with the same id, or with
+    /// the same EFFECT on the same objects ([`effect_key`]: an execute and a stop replace each
+    /// other, a distribute, an arrow's removal or a drawing never replace an execute nor each
+    /// other). The replacement keeps the old one's place and wait in the queue unless an order that
+    /// must precede it on the same objects was queued after it ([`must_follow`]: draw before
+    /// execute, delete before redraw: then the sequence stays and it goes behind; a distribute
+    /// does not reorder it); its own decision hour is kept apart for
+    /// the staleness cut. The replaced one ends Deferred "superseded".
     fn enqueue(&mut self, orders: Vec<Order>, hour: GameHour) {
         for o in orders {
-            let same = self.outbox.iter().position(|(q, _)| q.id == o.id || (q.tool == o.tool && !o.objects.is_empty() && q.objects == o.objects));
+            let key = effect_key(&o);
+            let same = self.outbox.iter().position(|(q, _)| q.id == o.id || (!o.objects.is_empty() && q.objects == o.objects && effect_key(q) == key));
+            let mut place = None;
             if let Some(i) = same {
                 let (old, decided) = self.outbox.remove(i);
+                let behind = self.outbox[i..].iter().any(|(q, _)| must_follow(&o, q) && q.objects.iter().any(|x| o.objects.contains(x)));
+                if !behind {
+                    place = Some((i, decided));
+                }
                 if old.id != o.id {
                     self.superseded += 1;
-                    // a dropped order's row names its cause: the newer decision, how long it waited
-                    // and what stood before it (the outbox, the batch in hand)
+                    // a dropped order's row names its cause: the newer decision of its effect, how
+                    // long it waited and what stood before it (the outbox, the batch in hand)
                     self.judge_records.push(json!({"v": 1, "hour": hour, "by": "core:post", "kind": "superseded_in_outbox", "lane": old.lane,
-                        "id": old.id, "tool": old.tool, "by_id": o.id, "decided_hour": decided, "waited_hours": hour - decided,
-                        "share_wait_since": self.lane_wait.get(&share_of(&old)), "outbox": self.outbox.len(), "in_flight": self.in_flight.len(),
-                        "why": "a newer decision of its kind on the same objects replaced it before the poster was free; its share keeps its wait"}));
+                        "id": old.id, "tool": old.tool, "effect": key, "by_id": o.id, "decided_hour": decided, "waited_hours": hour - decided,
+                        "keeps_place": place.is_some(), "share_wait_since": self.lane_wait.get(&share_of(&old)), "outbox": self.outbox.len(),
+                        "in_flight": self.in_flight.len(),
+                        "why": "a newer decision of the same effect on the same objects replaced it before the poster was free; it keeps its place and its share its wait"}));
                     self.ledger.release(&old);
                     self.outcome(&old, hour, Result_::Deferred(format!("superseded by {}", o.id)));
                 }
+                self.decided_at.remove(&old.id);
             }
             self.lane_wait.entry(share_of(&o)).or_insert(hour);
             self.decided_kinds.insert(post_tolerance(&o.tool).0, hour);
-            self.outbox.push((o, hour));
+            match place {
+                Some((i, queued)) => {
+                    self.decided_at.insert(o.id.clone(), hour);
+                    self.outbox.insert(i, (o, queued));
+                }
+                None => self.outbox.push((o, hour)),
+            }
         }
     }
 
@@ -2417,8 +2486,11 @@ impl Core {
         let (mut fresh, mut stale) = (Vec::new(), Vec::new());
         for (o, decided) in std::mem::take(&mut self.outbox) {
             let (kind, tolerance, _) = order_tolerance(&o);
-            if now - decided > tolerance {
-                let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
+            // a replacement keeps its queue place; its staleness counts from its own decision
+            let own = self.decided_at.get(&o.id).copied().unwrap_or(decided);
+            if now - own > tolerance {
+                self.decided_at.remove(&o.id);
+                let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided: own, now, tolerance };
                 stale.push((o, st));
             } else {
                 fresh.push((o, decided));
@@ -2440,7 +2512,8 @@ impl Core {
         self.post_cap = post_cap(hour_ms, self.order_ms);
         let (batch, rest) = take_share(fresh, now, &mut self.lane_wait, self.post_cap);
         self.outbox = rest;
-        for (o, decided) in &batch {
+        for (o, queued) in &batch {
+            let decided = self.decided_at.remove(&o.id).unwrap_or(*queued);
             let kind = post_tolerance(&o.tool).0;
             *self.post_lag.entry(kind).or_default().entry(now - decided).or_insert(0) += 1;
             self.input_day.posted(o.lane, now - decided);
