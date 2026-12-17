@@ -136,7 +136,7 @@ pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, Stri
     // battle) is the one reshaping that passes beside the group's plan
     if tool == "hoi4_army_detach" {
         if let (Some(a), Some(into)) = (args["army"].as_str(), args["into"].as_str()) {
-            let same = f.group_of.get(a).is_some() && f.group_of.get(a) == f.group_of.get(into);
+            let same = f.group_of.contains_key(a) && f.group_of.get(a) == f.group_of.get(into);
             if same && (f.mobile.contains(a) || f.mobile.contains(into)) {
                 return None;
             }
