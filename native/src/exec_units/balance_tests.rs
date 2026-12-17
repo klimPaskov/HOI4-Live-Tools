@@ -36,10 +36,9 @@ fn picture(m: &Value, enemy_scale: f64) -> Picture {
 
 fn run(m: &Value, conserve: bool, enemy_scale: f64, prev: Option<&Allocation>) -> (World, FrontModel, Allocation) {
     let p = picture(m, enemy_scale);
-    let mut w = World::from_picture(&p, &TemplateBook::default(), &json!({}));
+    let w = World::from_picture(&p, &TemplateBook::default(), &json!({}));
     let fp = FrontParams { conserve, ..FrontParams::default() };
     let model = FrontModel::build(&w, &TemplateBook::default(), &fp, &GroundRules::vanilla());
-    w.add_state_links(&serde_json::from_str(include_str!("fixtures/state_land_adjacency.json")).unwrap());
     let focus: BTreeSet<String> = m["focus"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
     let at_war: BTreeSet<String> = model.segments.iter().filter(|s| s.relation == Relation::War).map(|s| s.tag.clone()).collect();
     let war_due: BTreeSet<String> = m["war_due_tags"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|t| !at_war.contains(t)).collect();
@@ -71,9 +70,12 @@ fn the_recorded_hours_hold_what_they_must_and_fund_the_main_effort() {
         let owned = w.divs.len();
         let (c0, _, n0, k0, x0, s0) = figures(&m0, &a0);
         let (c1, seen, n1, k1, x1, s1) = figures(&model, &a);
-        let row = format!("{name}: divs {owned} seen {seen:.0} | charged {c0:.0}->{c1:.0} need {n0}->{n1} attack {k0}->{k1} attackers {x0}->{x1} shape {s0}->{s1} armour {:?} reserve {}",
-            a.armour_axis, model.reserve_answer);
+        let row = format!("{name}: divs {owned} seen {seen:.0} | charged {c0:.0}->{c1:.0} need {n0}->{n1} attack {k0}->{k1} attackers {x0}->{x1} shape {s0}->{s1} armour {:?} reserve {} free {} front {} covered {:?}",
+            a.armour_axis, model.reserve_answer, a.free, a.front.len(), a.covered);
         eprintln!("[balance] {row}");
+        for s in model.segments.iter().filter(|s| s.relation != Relation::Peace || a.war_due_tags.contains(&s.tag)) {
+            eprintln!("[seg] {name} {} {:?} front {} seen {:?} charged {:?} worst {:?} need {} odds {} own {} quota {:?}", s.key, s.relation, s.frontage, s.enemy_seen, s.enemy, s.enemy_worst, s.need, s.need_by_odds, s.own.len(), a.quota.get(&s.key));
+        }
         table.push(row);
         // the enemy is counted once: per enemy, the charges sum to what is seen plus its free mass
         let mut per: BTreeMap<&str, (f64, f64, f64)> = BTreeMap::new();
@@ -86,8 +88,10 @@ fn the_recorded_hours_hold_what_they_must_and_fund_the_main_effort() {
         for (t, (c, s, u)) in &per {
             assert!(*c <= s + u + 1.0 + 1e-6, "{name}: {t} charged {c:.1} over seen {s:.1} + free mass {u:.1}");
         }
-        // the holds fit the army we have
-        assert!(n1 <= owned, "{name}: hold need {n1} over {owned} divisions");
+        // the holds of the borders nobody attacks fit the army we have (a border we attack is held
+        // by its attackers)
+        let quiet: usize = model.segments.iter().filter(|s| (s.relation != Relation::Peace || a.war_due_tags.contains(&s.tag)) && a.quota.get(&s.key).is_none_or(|q| q.1 == 0)).map(|s| s.need).sum();
+        assert!(quiet <= owned, "{name}: hold need {quiet} of the borders not attacked over {owned} divisions");
         // no border at war or due is left below its hold while divisions go to attacks
         if k1 > 0 {
             assert_eq!(a.hold_shortfall, 0, "{name}: an attack is funded while a hold is short");
@@ -122,11 +126,14 @@ fn a_truly_superior_enemy_still_makes_it_hold() {
     big["wars"] = serde_json::from_str(&wars).unwrap();
     let (_, model, a) = run(&big, true, 5.0, None);
     let (c, _, need, attack, _, shape) = figures(&model, &a);
-    eprintln!("[balance superior] charged {c:.0} need {need} attack {attack} shape {shape}");
+    eprintln!("[balance superior] charged {c:.0} need {need} attack {attack} shape {shape} {:?} {}", a.quota, serde_json::to_string(&a.decisions.iter().filter(|d| d["kind"] == "operation_shape").collect::<Vec<_>>()).unwrap());
     let (_, model1, a1) = run(m, true, 1.0, None);
-    let (_, _, need1, attack1, _, _) = figures(&model1, &a1);
+    let (_, _, need1, _, _, _) = figures(&model1, &a1);
+    // the extra attackers the shape funds beyond the stretches' own holders
+    let extra = |a: &Allocation| -> u64 { a.decisions.iter().filter(|d| d["kind"] == "operation_shape").flat_map(|d| d["attack"].as_array().cloned().unwrap_or_default()).filter_map(|x| x[2].as_u64()).sum() };
     assert!(need >= need1, "a stronger enemy never lowers the hold: {need} < {need1}");
-    assert!(attack <= attack1, "a stronger enemy never raises the attack: {attack} > {attack1}");
+    assert!(extra(&a) <= extra(&a1), "a stronger enemy never raises the attack: {} > {}", extra(&a), extra(&a1));
+    let _ = attack;
 }
 
 #[test]
