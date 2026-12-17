@@ -2139,7 +2139,7 @@ _read_. Mathematical answers from the loaded game's and mods' files (no input, n
 | `limit` | integer |  |
 | `mechanic` | string |  |
 | `mods` | array of string |  |
-| `op` | division \| battle \| check \| records \| search | yes |
+| `op` | division \| battle \| check \| records \| search \| side | yes |
 | `record` | boolean |  |
 | `rewards` | any |  |
 | `river` | none \| small \| large |  |

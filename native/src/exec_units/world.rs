@@ -320,6 +320,11 @@ pub struct World {
     /// per enemy: a foe division's value against one of ours (odds::side_value_by_battles over
     /// this war's ended battles against it); an enemy without one is valued at the neutral prior
     pub side: BTreeMap<String, super::odds::SideValue>,
+    /// per foe: its divisions-weighted mix as a player can know it (foe_side.rs); our divisions'
+    /// classes against it come from their held statistics (front.rs fighter_of)
+    pub foe_facts: BTreeMap<String, super::odds::SideFacts>,
+    /// our line template (the most fielded with held statistics): the class reference against a foe
+    pub own_line: Option<String>,
     /// where the reserve stands (the last allocation's reserve segment's own state)
     pub reserve_state: Option<StateId>,
     /// what the reserve is to march: its speed, kind, and whether strategic redeployment is offered

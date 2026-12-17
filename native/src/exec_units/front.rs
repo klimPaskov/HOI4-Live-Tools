@@ -296,19 +296,25 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
         } else {
             Coverage::Thin
         };
-        let att: Vec<Fighter> = s.own.iter().filter_map(|i| m.fighters.get(*i).copied()).collect();
+        let att: Vec<Fighter> = s.own.iter().map(|i| fighter_of(w, book, *i, false, Some(&s.tag))).collect();
         let g_att = Ground { terrain: s.terrain, river: s.river, forts: s.enemy_forts, planning: s.planning, air_share: s.air_share, weather: s.weather, frontage: s.frontage, entrenched: p.entrenched };
         s.attack = odds::closed_form(&att, &foes, &g_att, r);
-        s.defend = odds::defence(&foes, &s.own.iter().map(|i| fighter_of(w, book, *i, true)).collect::<Vec<_>>(), &g_def, r);
+        s.defend = odds::defence(&foes, &s.own.iter().map(|i| fighter_of(w, book, *i, true, Some(&s.tag))).collect::<Vec<_>>(), &g_def, r);
     }
     m.reserve_answer = answer;
 }
 
-fn fighter_of(w: &World, book: &TemplateBook, i: usize, defence: bool) -> Fighter {
+/// One of our divisions as the odds see it; against a named foe whose mix is known and with the
+/// held statistics of its template and of our line template, its class is its power against that
+/// foe over our line's (armour, piercing and hardness of both sides; foe_side.rs), else the
+/// template's class.
+fn fighter_of(w: &World, book: &TemplateBook, i: usize, defence: bool, foe: Option<&str>) -> Fighter {
     let d = &w.divs[i];
     let f = book.facts(d.template.as_deref());
+    let stats = |t: Option<&str>| t.and_then(|t| book.real.get(t)).map(|(_, v)| v).filter(|v| v.is_object());
+    let vs = foe.and_then(|t| w.foe_facts.get(t)).and_then(|m| super::foe_side::class_vs(stats(d.template.as_deref()), stats(w.own_line.as_deref()), Some(m)));
     Fighter {
-        class: if defence { f.defence } else { f.attack },
+        class: vs.unwrap_or(if defence { f.defence } else { f.attack }),
         strength: d.strength,
         org: d.org,
         supply: d.supply,
@@ -327,7 +333,7 @@ fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
 
 impl FrontModel {
     pub fn build(w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) -> FrontModel {
-        let mut m = FrontModel { fighters: (0..w.divs.len()).map(|i| fighter_of(w, book, i, false)).collect(), ..Default::default() };
+        let mut m = FrontModel { fighters: (0..w.divs.len()).map(|i| fighter_of(w, book, i, false, None)).collect(), ..Default::default() };
         let by_state = w.own_divs_by_state();
         // own state -> neighbour tag -> their states, from the adjacency the reads gave
         let mut pairs: BTreeMap<(StateId, String), BTreeSet<StateId>> = BTreeMap::new();
@@ -475,8 +481,8 @@ impl FrontModel {
                 .unwrap_or(0.0);
             let planning = mean(own.iter().filter_map(|i| w.army_of(*i)).map(|a| a.planning)).unwrap_or(0.0);
             let plan_stands = own.iter().filter_map(|i| w.army_of(*i)).any(|a| !a.orders.is_empty() && !a.executing);
-            let att: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, false)).collect();
-            let def: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, true)).collect();
+            let att: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, false, Some(tag.as_str()))).collect();
+            let def: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, true, Some(tag.as_str()))).collect();
             let enemy_n = enemy.unwrap_or(0.0).round().max(0.0) as usize;
             let foe = Fighter {
                 class: p.enemy_class,

@@ -32,6 +32,7 @@ pub mod core_draft;
 pub mod defend;
 pub mod directives;
 pub mod emit_guard;
+pub mod foe_side;
 pub mod front;
 pub mod lane;
 pub mod layout;
