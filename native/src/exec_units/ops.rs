@@ -238,6 +238,62 @@ pub struct Operation {
     pub execute_latched: bool,
     /// one of its enemies is at war with us and not capitulated this hour ([`wake`])
     pub enemy_fighting: bool,
+    /// its failures while its enemy fought, oldest first: a re-plan reads what was tried
+    pub failures: Vec<Failure>,
+    /// axes (by [`axis_key`]) whose attack bleeds: stopped, the border held, renewed by a change
+    pub halted: BTreeMap<Vec<StateId>, AxisHalt>,
+    /// per axis (by [`axis_key`]) the attacking battles since the last daily check
+    pub tally: BTreeMap<Vec<StateId>, AxisTally>,
+    /// a late re-plan asks for its axes to be drawn again ([`step`] has the front model)
+    pub redraw: bool,
+}
+
+/// One failure of a running operation whose enemy fights: the history its re-plans read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub hour: GameHour,
+    /// "late" (behind its schedule), "bleeding" (losing more than it takes), or both
+    pub causes: Vec<&'static str>,
+    pub reasons: Vec<String>,
+    /// the method and the axes (their starting states) the failing attack used
+    pub method: &'static str,
+    pub axes: Vec<Vec<StateId>>,
+}
+
+/// What a bleeding axis stood on when its attack was stopped: it attacks again only when one of
+/// these changed and its odds clear the attack line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisHalt {
+    pub hour: GameHour,
+    pub why: String,
+    pub planning: f64,
+    pub supply: f64,
+    pub divs: usize,
+    pub strength: f64,
+}
+
+/// An axis' attacking battles since the last daily check (battle-hours won and lost as read).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AxisTally {
+    pub won: u32,
+    pub lost: u32,
+}
+
+/// A failure to answer at war: its causes ("late", "bleeding"), the reasons, the axes judged to
+/// bleed (by [`axis_key`], with why) and what they were judged on.
+pub struct FailCase {
+    pub causes: Vec<&'static str>,
+    pub reasons: Vec<String>,
+    pub bleed: Vec<(Vec<StateId>, String)>,
+    pub judged: Value,
+}
+
+/// An axis' starting states, sorted: the key of what was tried and what was halted.
+pub fn axis_key(a: &Axis) -> Vec<StateId> {
+    let mut k = a.from_states.clone();
+    k.sort_unstable();
+    k.dedup();
+    k
 }
 
 /// What an aborted attack stood on: a new operation on the same enemy needs a change of it.
@@ -286,6 +342,10 @@ impl Operation {
             waiting_noted: false,
             execute_latched: false,
             enemy_fighting: false,
+            failures: Vec::new(),
+            halted: BTreeMap::new(),
+            tally: BTreeMap::new(),
+            redraw: false,
         }
     }
 
@@ -416,7 +476,13 @@ impl Operation {
         let deadline = start + self.deadline_days.unwrap_or(p.deadline_days) * DAY;
         let a = super::assess::check(w, reads, start, deadline, p, &mut self.assess);
         self.records.push(json!({"kind": "operation_assessment", "operation": self.id, "hour": w.hour,
-            "chosen": format!("{:?}", a.verdict), "value": a.war_value, "reason": a.reasons, "assumptions": a.evidence}));
+            "chosen": format!("{:?}", a.verdict), "value": a.war_value, "reason": a.reasons, "assumptions": a.evidence,
+            "axes": self.tally.iter().map(|(k, t)| json!({"from": k, "won": t.won, "lost": t.lost})).collect::<Vec<_>>(),
+            "halted": self.halted.keys().collect::<Vec<_>>(), "failures": self.failures.len()}));
+        // the failing days are judged together: the tally runs on while the verdict fails
+        if a.verdict != super::assess::Verdict::Failing {
+            self.tally.clear();
+        }
         // A POCKET BEING CLOSED IS FINISHED BEFORE ANYTHING IS DROPPED (a live bed: two pockets
         // reached Close and were dropped by the next day's verdict): the verdict waits for the
         // Close phase's own end (closed, or its time bound)
@@ -424,21 +490,34 @@ impl Operation {
             self.records.push(json!({"kind": "operation_wait", "operation": self.id, "hour": w.hour, "chosen": "finish_pocket",
                 "reason": format!("the assessment fails ({}), but a pocket is being closed: it is finished first", a.reasons.join("; "))}));
         } else if a.abort() && self.enemies.iter().any(|e| w.enemies.contains(e) && !w.capitulated.contains(e)) {
-            // LATE IS A REASON TO CHANGE THE ATTACK, NOT TO STOP FIGHTING (a live campaign: the
-            // Polish operation aborted 15 days behind its schedule and the war stood three days
-            // without an offensive): while its enemy fights, the failing operation re-plans in the
-            // same decision (a new schedule from now, the broad method), its armies keep attacking
-            let was = self.method;
-            if self.method == "pockets" {
-                self.method = "broad";
+            // A BLEEDING ATTACK IS NOT A LATE ONE (a live campaign: the Polish operation aborted
+            // 15 days behind its schedule and the war stood without an offensive; a re-plan that
+            // answered every failure the same way would repeat a losing attack without end):
+            // while its enemy fights, each cause gets its own answer
+            let mut causes = Vec::new();
+            if a.late {
+                causes.push("late");
             }
-            self.records.push(json!({"kind": "operation_replan", "operation": self.id, "hour": w.hour, "chosen": "replan",
-                "rejected": [{"option": "abort", "why": "its enemy is at war: an abort leaves the war without an offensive"}],
-                "inputs": {"reasons": a.reasons, "failing_run": a.failing_run, "progress": a.progress, "need": a.need, "method_was": was, "method": self.method,
-                    "phase": format!("{:?}", self.phase)},
-                "reason": format!("failing ({}) with its enemy at war: re-planned from now, the next check in a day", a.reasons.join("; "))}));
-            self.attack_start = Some(w.hour);
-            self.assess = super::assess::AssessMemory { last_check: Some(w.hour), ..Default::default() };
+            if a.bleeding {
+                causes.push("bleeding");
+            }
+            // which stretches bleed and which win: each axis by its own attacking battles over
+            // the failing days; with none read, unknown counts against attacking on
+            let window = std::mem::take(&mut self.tally);
+            let any_read = window.values().any(|t| t.won + t.lost > 0);
+            let mut bleed = Vec::new();
+            if a.bleeding {
+                for key in self.axes.iter().map(axis_key) {
+                    let t = window.get(&key).cloned().unwrap_or_default();
+                    if !any_read {
+                        bleed.push((key, "no attacking battle of the operation read over the failing days: unknown counts against attacking on".to_string()));
+                    } else if t.lost >= t.won && t.lost > 0 {
+                        bleed.push((key, format!("lost {} of {} battle-hours over the failing days", t.lost, t.won + t.lost)));
+                    }
+                }
+            }
+            let judged = json!(window.iter().map(|(k, t)| json!({"from": k, "won": t.won, "lost": t.lost})).collect::<Vec<_>>());
+            self.fail_at_war(w, w.hour, FailCase { causes, reasons: a.reasons.clone(), bleed, judged }, Some(reads));
         } else if a.abort() {
             self.abort(w.hour, format!("failing at {} checks running: {}", a.failing_run, a.reasons.join("; ")));
             self.note_abort(w);
@@ -447,6 +526,207 @@ impl Operation {
             }
         }
         Some(a)
+    }
+
+    /// An axis' forces as they stand: (lowest planning of its armies, the divisions' mean supply,
+    /// divisions, mean strength), from the divisions read.
+    pub fn axis_forces(w: &World, axis: &Axis) -> (f64, f64, usize, f64) {
+        let mut planning = f64::INFINITY;
+        let (mut sup, mut st, mut n) = (0.0, 0.0, 0usize);
+        for a in &axis.armies {
+            let Some(&ai) = w.army_index.get(a) else { continue };
+            planning = planning.min(w.armies[ai].planning);
+            for d in w.armies[ai].divs.iter().map(|i| &w.divs[*i]) {
+                n += 1;
+                sup += d.supply;
+                st += d.strength;
+            }
+        }
+        let k = n.max(1) as f64;
+        (if planning.is_finite() { planning } else { 0.0 }, sup / k, n, st / k)
+    }
+
+    /// The axis' attack odds now: the best of its segments on the operation's enemies (None: none read).
+    pub fn axis_odds(&self, axis: &Axis, m: &FrontModel) -> Option<f64> {
+        axis.from_states
+            .iter()
+            .flat_map(|s| m.by_state.get(s).into_iter().flatten())
+            .filter(|i| self.enemies.contains(&m.segments[**i].tag))
+            .map(|i| m.segments[*i].attack.p)
+            .reduce(f64::max)
+    }
+
+    /// Counts this hour's attacking battles per axis (battle-hours won and lost, by the armies of
+    /// our divisions in them).
+    pub fn tally_battles(&mut self, w: &World) {
+        if !w.battles_read || !matches!(self.phase, Phase::Breakthrough | Phase::Exploit | Phase::Close | Phase::Reduce) {
+            return;
+        }
+        for b in w.battles.iter().filter(|b| b.we_attack) {
+            let Some(won) = b.we_win else { continue };
+            let army = b.ours.divisions.iter().find_map(|(id, _)| w.div_index.get(id).and_then(|i| w.divs[*i].army.clone()));
+            let Some(axis) = army.and_then(|a| self.axes.iter().find(|x| x.armies.contains(&a))) else { continue };
+            let t = self.tally.entry(axis_key(axis)).or_default();
+            if won {
+                t.won += 1;
+            } else {
+                t.lost += 1;
+            }
+        }
+    }
+
+    /// The methods and the axes this operation has already attacked with and failed.
+    pub fn tried(&self) -> (BTreeSet<&'static str>, BTreeSet<Vec<StateId>>) {
+        let m = self.failures.iter().map(|f| f.method).collect();
+        let a = self.failures.iter().flat_map(|f| f.axes.iter().cloned()).collect();
+        (m, a)
+    }
+
+    /// A failure while its enemy fights: never an abort (the war would stand without a plan) and
+    /// never the same attack again (it would bleed without a change). Late: another method or
+    /// axis and a new schedule, its armies attack on. Bleeding: the axes in `bleed` stop (their
+    /// border held, what they stood on kept), the others attack on; a stopped axis attacks again
+    /// only when something changed ([`Operation::renew_halts`]). The history is kept: the casualty
+    /// base is moved only past losses an axis halt now answers.
+    pub fn fail_at_war(&mut self, w: &World, hour: GameHour, case: FailCase, reads: Option<&[super::assess::EnemyRead]>) {
+        let FailCase { causes, reasons, bleed, judged } = case;
+        let late = causes.contains(&"late");
+        let bleeding = causes.contains(&"bleeding");
+        let fresh = bleed.iter().any(|(k, _)| !self.halted.contains_key(k) && self.axes.iter().any(|a| axis_key(a) == *k));
+        if !late && !fresh {
+            // every bleeding axis already stands halted (or every axis judged wins): nothing new to answer
+            self.assess.failing_run = 0;
+            self.bad_since = None;
+            self.log.push((hour, format!("bleeding, already answered: {}", reasons.join("; "))));
+            return;
+        }
+        let (tried_methods, tried_axes) = self.tried();
+        self.failures.push(Failure { hour, causes: causes.clone(), reasons: reasons.clone(), method: self.method, axes: self.axes.iter().map(axis_key).collect() });
+        let mut halted = Vec::new();
+        if bleeding {
+            for (key, why) in &bleed {
+                if self.halted.contains_key(key) {
+                    continue;
+                }
+                let Some(axis) = self.axes.iter().find(|a| axis_key(a) == *key) else { continue };
+                let (planning, supply, divs, strength) = Operation::axis_forces(w, axis);
+                self.halted.insert(key.clone(), AxisHalt { hour, why: why.clone(), planning, supply, divs, strength });
+                halted.push(json!({"from": key, "why": why, "planning": planning, "supply": supply, "divisions": divs, "strength": strength}));
+            }
+            // the losses are answered by the halts (they stay in the history): the exchange of
+            // what attacks on is judged from here
+            if let Some(reads) = reads {
+                for r in reads {
+                    self.assess.base.insert(r.tag.clone(), (r.cas_own.unwrap_or(0.0), r.cas_enemy.unwrap_or(0.0)));
+                }
+            }
+        }
+        let kept: Vec<Vec<StateId>> = self.axes.iter().map(axis_key).filter(|k| !self.halted.contains_key(k)).collect();
+        let mut method_was = None;
+        if late {
+            if self.method == "pockets" {
+                method_was = Some(self.method);
+                self.method = "broad";
+            } else {
+                self.redraw = true;
+            }
+            self.attack_start = Some(hour);
+            self.assess.start = Some(hour);
+            if self.phase == Phase::Breakthrough || self.phase == Phase::Exploit {
+                self.phase_since = hour;
+            }
+        }
+        self.assess.failing_run = 0;
+        self.bad_since = None;
+        let mut rejected = vec![json!({"option": "abort", "why": "its enemy is at war: an abort leaves the war without an offensive"})];
+        if bleeding {
+            rejected.push(json!({"option": "attack_on_unchanged", "why": "nothing changed: the same attack bleeds again"}));
+        }
+        let answer = match (late, bleeding) {
+            (true, true) => "late_and_bleeding: the bleeding axes stop until a change; the rest attack on by another method or axis on a new schedule",
+            (true, false) => "late: another method or axis on a new schedule; its armies attack on",
+            _ => "bleeding: the bleeding axes stop until a change (planning rebuilt, supply, more or better divisions, another axis); the rest attack on",
+        };
+        self.log.push((hour, format!("re-plan ({}): {}", causes.join("+"), reasons.join("; "))));
+        self.records.push(json!({"kind": "operation_replan", "operation": self.id, "hour": hour, "chosen": causes.join("+"),
+            "rejected": rejected,
+            "inputs": {"reasons": reasons, "judged": judged, "phase": format!("{:?}", self.phase), "failures_before": self.failures.len() - 1,
+                "tried_methods": tried_methods, "tried_axes": tried_axes, "method_was": method_was, "method": self.method, "redraw_axes": self.redraw},
+            "halted": halted, "halted_all": self.halted.keys().collect::<Vec<_>>(), "attacking": kept,
+            "reason": format!("{answer} ({})", reasons.join("; "))}));
+    }
+
+    /// A stopped axis attacks again when its odds clear the attack line and something it stood
+    /// on changed: planning rebuilt to its cap, better supply, more or stronger divisions; an
+    /// axis drawn anew is another axis. Odds not read are no renewal (named in the row).
+    pub fn renew_halts(&mut self, w: &World, m: &FrontModel, hour: GameHour) {
+        for (key, h) in self.halted.clone() {
+            let Some(axis) = self.axes.iter().find(|a| axis_key(a) == key).cloned() else {
+                self.halted.remove(&key);
+                self.records.push(json!({"kind": "axis_renewed", "operation": self.id, "hour": hour, "from": key, "chosen": "renew",
+                    "reason": "the halted axis is no longer one of the operation's: another axis attacks"}));
+                continue;
+            };
+            let (planning, supply, divs, strength) = Operation::axis_forces(w, &axis);
+            let mut changed = Vec::new();
+            if planning > h.planning && planning >= self.params.planning_cap {
+                changed.push(format!("planning rebuilt {:.2} -> {planning:.2}", h.planning));
+            }
+            if supply > h.supply && supply >= self.params.min_supply {
+                changed.push(format!("supply {:.2} -> {supply:.2}", h.supply));
+            }
+            if divs > h.divs {
+                changed.push(format!("divisions {} -> {divs}", h.divs));
+            }
+            if strength > h.strength {
+                changed.push(format!("strength {:.2} -> {strength:.2}", h.strength));
+            }
+            let odds = self.axis_odds(&axis, m);
+            if odds.is_some_and(|o| o >= self.params.attack_line) && !changed.is_empty() {
+                self.halted.remove(&key);
+                self.records.push(json!({"kind": "axis_renewed", "operation": self.id, "hour": hour, "from": key, "chosen": "renew",
+                    "inputs": {"odds": odds, "attack_line": self.params.attack_line, "planning": planning, "supply": supply, "divisions": divs, "strength": strength,
+                        "at_halt": {"hour": h.hour, "why": h.why, "planning": h.planning, "supply": h.supply, "divisions": h.divs, "strength": h.strength}},
+                    "reason": format!("changed since the halt ({}) and odds {:.2} clear the attack line {:.2}", changed.join(", "), odds.unwrap_or(0.0), self.params.attack_line)}));
+            }
+        }
+    }
+
+    /// A late re-plan's other axis: the armies on its enemies' borders drawn again, preferring
+    /// starting states not yet tried; with none untried, the axes stay and the record says so.
+    pub fn redraw_axes(&mut self, w: &World, m: &FrontModel, hour: GameHour) {
+        if !std::mem::take(&mut self.redraw) {
+            return;
+        }
+        let (_, tried) = self.tried();
+        let objectives: Vec<StateId> = self.axes.iter().flat_map(|a| a.objectives.iter().copied()).fold(Vec::new(), |mut v, s| {
+            if !v.contains(&s) {
+                v.push(s);
+            }
+            v
+        });
+        let mut axes: Vec<Axis> = Vec::new();
+        let mut taken: BTreeSet<String> = BTreeSet::new();
+        for tag in self.enemies.clone() {
+            for mut axis in axes_facing(w, m, &tag, &taken, false) {
+                taken.extend(axis.armies.iter().cloned());
+                if !objectives.is_empty() {
+                    axis.objectives = objectives.clone();
+                }
+                axes.push(axis);
+            }
+        }
+        let untried: Vec<Vec<StateId>> = axes.iter().map(axis_key).filter(|k| !tried.contains(k)).collect();
+        let was: Vec<Vec<StateId>> = self.axes.iter().map(axis_key).collect();
+        if untried.is_empty() {
+            self.records.push(json!({"kind": "operation_redrawn", "operation": self.id, "hour": hour, "chosen": "same_axes", "tried_axes": tried, "axes": was,
+                "reason": "no untried axis stands on its enemies' borders: the attack goes on on its axes with a new schedule"}));
+        } else {
+            self.axes = axes;
+            self.records.push(json!({"kind": "operation_redrawn", "operation": self.id, "hour": hour, "chosen": "new_axes", "untried": untried,
+                "axes": self.axes.iter().map(axis_key).collect::<Vec<_>>(), "rejected": [{"option": "same_axes", "axes": was, "why": "tried and failed late"}],
+                "reason": "late: the attack moves to axes not yet tried on its enemies' borders"}));
+        }
     }
 
     fn to(&mut self, phase: Phase, hour: GameHour, why: String) {
@@ -842,6 +1122,14 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
             op.abort(hour, "none of its armies exists any more and none stands on its enemies' borders".into());
         }
     }
+    // a running attack's daily inputs: its battles per axis, the halted axes' renewal, a late
+    // re-plan's other axis
+    op.tally_battles(w);
+    if op.owns() {
+        op.redraw_axes(w, m, hour);
+        op.renew_halts(w, m, hour);
+    }
+    let fighting = op.enemies.iter().any(|e| w.enemies.contains(e) && !w.capitulated.contains(e));
     let axis_segs: Vec<usize> = op
         .axes
         .iter()
@@ -983,13 +1271,31 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
             } else if !axis_segs.is_empty() && odds < p.abort_odds {
                 let since = *op.bad_since.get_or_insert(hour);
                 if hour - since >= p.abort_hours {
-                    op.abort(hour, format!("attack odds {odds:.2} below {:.2} for {} hours", p.abort_odds, hour - since));
+                    let why = format!("attack odds {odds:.2} below {:.2} for {} hours", p.abort_odds, hour - since);
+                    if fighting {
+                        // odds under the abort line bleed: the axes under it stop until a change
+                        let bleed: Vec<(Vec<StateId>, String)> = op
+                            .axes
+                            .iter()
+                            .filter(|a| op.axis_odds(a, m).is_none_or(|o| o < p.abort_odds))
+                            .map(|a| (axis_key(a), format!("odds {:.2} under the abort line {:.2}", op.axis_odds(a, m).unwrap_or(0.0), p.abort_odds)))
+                            .collect();
+                        let judged = json!({"odds": odds, "abort_line": p.abort_odds, "hours": hour - since});
+                        op.fail_at_war(w, hour, FailCase { causes: vec!["bleeding"], reasons: vec![why], bleed, judged }, None);
+                    } else {
+                        op.abort(hour, why);
+                    }
                 }
             } else {
                 op.bad_since = None;
             }
             if op.phase == Phase::Breakthrough && op.days(hour) >= p.breakthrough_max_days {
-                op.abort(hour, format!("no break in {} days", p.breakthrough_max_days));
+                let why = format!("no break in {} days", p.breakthrough_max_days);
+                if fighting {
+                    op.fail_at_war(w, hour, FailCase { causes: vec!["late"], reasons: vec![why], bleed: Vec::new(), judged: json!({"days": op.days(hour)}) }, None);
+                } else {
+                    op.abort(hour, why);
+                }
             }
         }
         Phase::Exploit => {
@@ -1010,7 +1316,11 @@ pub fn step(op: &mut Operation, w: &World, m: &FrontModel, go: Option<bool>, poc
                 op.tried_pockets.insert(pk.key.clone());
                 op.to(Phase::Close, hour, format!("pocket {} (value {:.1} per effort {:.1})", pk.key, pk.value, pk.effort));
             } else if op.days(hour) >= p.breakthrough_max_days && taken == 0 {
-                op.abort(hour, "exploitation took nothing".into());
+                if fighting {
+                    op.fail_at_war(w, hour, FailCase { causes: vec!["late"], reasons: vec!["exploitation took nothing".into()], bleed: Vec::new(), judged: json!({"days": op.days(hour), "taken": taken}) }, None);
+                } else {
+                    op.abort(hour, "exploitation took nothing".into());
+                }
             }
         }
         Phase::Close => {
@@ -1242,9 +1552,14 @@ pub fn adopt_groups(ops: &mut [Operation], w: &World, hour: GameHour) -> Vec<Val
     let mut rows = Vec::new();
     for g in &w.groups {
         let taken: BTreeSet<String> = ops.iter().filter(|o| o.live()).flat_map(|o| o.armies()).collect();
-        if g.armies.is_empty() || g.armies.iter().any(|a| taken.contains(a)) {
+        // A SPLIT GROUP KEEPS AN OWNER FOR ITS FREE ARMIES (one army of it taken by another
+        // operation left the rest of a group at war to nobody): the armies no live operation has
+        // are adopted; a group all of whose armies are taken is owned already
+        let free: Vec<String> = g.armies.iter().filter(|a| !taken.contains(*a)).cloned().collect();
+        if free.is_empty() {
             continue;
         }
+        let split: Vec<&String> = g.armies.iter().filter(|a| taken.contains(*a)).collect();
         let faced: BTreeSet<&str> = g
             .orders
             .iter()
@@ -1263,9 +1578,9 @@ pub fn adopt_groups(ops: &mut [Operation], w: &World, hour: GameHour) -> Vec<Val
         else {
             continue;
         };
-        op.axes.push(Axis { group: Some(g.name.clone()), armies: g.armies.clone(), from_states: vec![], objectives: vec![] });
-        rows.push(json!({"kind": "operation_adopts_group", "operation": op.id, "hour": hour, "group": g.name, "armies": g.armies,
-            "inputs": {"faces": faced, "operation_enemies": op.enemies, "phase": format!("{:?}", op.phase)},
+        op.axes.push(Axis { group: Some(g.name.clone()), armies: free.clone(), from_states: vec![], objectives: vec![] });
+        rows.push(json!({"kind": "operation_adopts_group", "operation": op.id, "hour": hour, "group": g.name, "armies": free,
+            "inputs": {"faces": faced, "operation_enemies": op.enemies, "phase": format!("{:?}", op.phase), "taken_by_others": split},
             "reason": format!("the group's front faces {faced:?} at war and no live operation had its armies: {} takes it as an axis", op.id)}));
     }
     rows
@@ -1880,7 +2195,19 @@ mod tests {
         step(&mut op, &w, &m, Some(true), &[], 0);
         assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
         assert!(op.records.iter().any(|r| r["kind"] == "prepare_not_viable"));
-        // an attack already started ends within the abort window
+        // its enemy at war: odds under the abort line bleed; the axes stop within the abort
+        // window, the operation keeps its armies (the border held) and its plan
+        let mut op = op_on(&w);
+        op.to(Phase::Breakthrough, 0, "started".into());
+        for h in 1..80 {
+            step(&mut op, &w, &m, Some(true), &[], h);
+        }
+        assert!(op.owns() && op.halted.contains_key(&vec![1]), "{:?}", op.log);
+        assert_eq!(op.failures.len(), 1, "one answer, not one an abort window: {:?}", op.log);
+        assert!(!theatre_wish(&op, &w, &m)["A0"].0);
+        // at peace with it, an attack already started ends within the abort window
+        let mut w = w;
+        w.enemies.clear();
         let mut op = op_on(&w);
         op.to(Phase::Breakthrough, 0, "started".into());
         let mut h = 1;
@@ -1891,6 +2218,10 @@ mod tests {
         assert_eq!(op.phase, Phase::Done, "{:?}", op.log);
         assert!(h <= 80, "ended at hour {h}");
         assert!(outputs(&[op], &w, &m).armies_want.is_empty());
+    }
+
+    fn theatre_wish(op: &Operation, w: &World, m: &FrontModel) -> BTreeMap<String, (bool, String)> {
+        super::super::theatre::axis_wishes(op, m, w, &Default::default())
     }
 
     #[test]
@@ -2076,7 +2407,9 @@ mod tests {
     #[test]
     fn every_phase_has_a_way_out() {
         // a stuck pocket is given up, then an exploitation that takes nothing aborts, then done
-        let w = synth::line(3, 72, 2.0);
+        // (at peace with its enemy; at war it re-plans: a_late_attack_changes_method_then_axis...)
+        let mut w = synth::line(3, 72, 2.0);
+        w.enemies.clear();
         let m = model(&w);
         let mut op = op_on(&w);
         op.phase = Phase::Close;
@@ -2811,6 +3144,103 @@ mod tests {
         assert_eq!(op.method, "broad", "{:?}", op.log);
         assert!(op.records.iter().any(|r| r["kind"] == "method_change"));
         assert!(op.records.iter().any(|r| r["kind"] == "pocket_choice" && r["rejected"].is_array()));
+    }
+
+    /// The review of the at-war re-plan: a bleeding attack is not a late one. Two axes; one wins
+    /// its battles, one loses them; the exchange fails (5 own per enemy casualty): the losing axis
+    /// stops (its border held), the winning one attacks on, the schedule stands, and the halted
+    /// axis attacks again only when something it stood on changed. A second bleeding day with
+    /// nothing new is no second answer and wipes nothing.
+    #[test]
+    fn a_bleeding_axis_stops_until_a_change_and_the_winning_one_attacks_on() {
+        use crate::exec_units::assess::{AssessParams, EnemyRead};
+        use crate::exec_units::world::{Battle, BattleSide};
+        let mut w = synth::line(2, 48, 2.0);
+        let m = model(&w);
+        let ax = |a: &str, s: StateId| Axis { group: None, armies: vec![a.into()], from_states: vec![s], objectives: vec![1000 + s] };
+        let mut op = Operation::new("op1", vec!["E".into()], vec![ax("A0", 1), ax("A1", 2)], 0);
+        op.params.attack_line = 0.0;
+        op.deadline_days = Some(60);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        assert_eq!(op.attack_start, Some(0), "{:?}", op.log);
+        let battle = |d: &str, win: bool| Battle { we_attack: true, we_win: Some(win), ours: BattleSide { divisions: vec![(d.into(), 1.0)], ..Default::default() }, ..Default::default() };
+        w.battles = vec![battle("d0", true), battle("d30", false)];
+        w.battles_read = true;
+        for i in 24..48 {
+            w.divs[i].strength = 0.6;
+        }
+        let r = |o: f64, e: f64| vec![EnemyRead { tag: "E".into(), capitulated: false, surrender: Some(0.5), cas_own: Some(o), cas_enemy: Some(e) }];
+        let p = AssessParams::default();
+        let day = |op: &mut Operation, w: &mut World, d: i64, o: f64, e: f64| {
+            for h in 0..24 {
+                w.hour = (d - 1) * DAY + h + 1;
+                op.tally_battles(w);
+            }
+            w.hour = d * DAY + 1;
+            op.assess(w, &r(o, e), &p)
+        };
+        day(&mut op, &mut w, 1, 0.0, 0.0);
+        day(&mut op, &mut w, 2, 5000.0, 1000.0);
+        let a = day(&mut op, &mut w, 3, 10000.0, 2000.0).unwrap();
+        assert!(a.bleeding && !a.late, "{}", a.evidence);
+        assert!(op.owns() && op.phase != Phase::Release, "{:?}", op.log);
+        assert_eq!(op.halted.keys().cloned().collect::<Vec<_>>(), vec![vec![2]], "only the losing axis stops: {:?}", op.records.last());
+        assert_eq!(op.attack_start, Some(0), "bleeding is not late: the schedule stands");
+        let row = op.records.iter().find(|x| x["kind"] == "operation_replan").unwrap();
+        assert_eq!(row["chosen"], "bleeding");
+        assert!(row["rejected"].as_array().unwrap().iter().any(|x| x["option"] == "attack_on_unchanged"), "{row}");
+        let wish = super::super::theatre::axis_wishes(&op, &m, &w, &Default::default());
+        assert!(!wish["A1"].0 && wish["A1"].1.contains("halted"), "{wish:?}");
+        assert!(wish["A0"].0, "the winning stretch attacks on: {wish:?}");
+        // the next days bleed again with nothing new: no second re-plan, nothing forgotten
+        day(&mut op, &mut w, 4, 15000.0, 2500.0);
+        day(&mut op, &mut w, 5, 20000.0, 3000.0);
+        assert_eq!(op.failures.len(), 1, "{:?}", op.log);
+        assert!(op.halted.contains_key(&vec![2]));
+        // the odds clear the line but nothing changed: it stands; stronger divisions: it attacks again
+        op.renew_halts(&w, &m, w.hour);
+        assert!(op.halted.contains_key(&vec![2]));
+        for i in 24..48 {
+            w.divs[i].strength = 0.9;
+        }
+        op.renew_halts(&w, &m, w.hour);
+        assert!(op.halted.is_empty());
+        assert!(op.records.iter().any(|x| x["kind"] == "axis_renewed" && x["reason"].as_str().unwrap().contains("strength")));
+    }
+
+    /// Late is a reason to change the attack: the recorded Poland (D:16583, 15.4 days behind its
+    /// schedule, the losses even): the first late failure changes the method, the next one the
+    /// axis; each time a new schedule, the casualty memory and the failure history kept.
+    #[test]
+    fn a_late_attack_changes_method_then_axis_and_keeps_its_memory() {
+        use crate::exec_units::assess::{AssessParams, EnemyRead};
+        let mut w = synth::line(2, 24, 2.0);
+        let m = model(&w);
+        let mut op = op_on(&w);
+        op.deadline_days = Some(20);
+        step(&mut op, &w, &m, Some(true), &[], 0);
+        let r = |o: f64, e: f64| vec![EnemyRead { tag: "E".into(), capitulated: false, surrender: Some(0.0), cas_own: Some(o), cas_enemy: Some(e) }];
+        let p = AssessParams::default();
+        for (d, o, e) in [(0, 0.0, 0.0), (15, 3000.0, 3000.0), (16, 3500.0, 3500.0)] {
+            w.hour = d * DAY + 1;
+            op.assess(&w, &r(o, e), &p);
+        }
+        assert_eq!(op.method, "broad", "{:?}", op.log);
+        assert_eq!(op.attack_start, Some(16 * DAY + 1));
+        assert!(op.halted.is_empty(), "late is not bleeding");
+        assert_eq!(op.assess.base.get("E"), Some(&(0.0, 0.0)), "the casualty memory is kept");
+        for (d, o, e) in [(27, 5000.0, 5000.0), (28, 5500.0, 5500.0)] {
+            w.hour = d * DAY + 1;
+            op.assess(&w, &r(o, e), &p);
+        }
+        assert_eq!(op.failures.len(), 2, "{:?}", op.log);
+        assert!(op.redraw);
+        let row = op.records.iter().rev().find(|x| x["kind"] == "operation_replan").unwrap();
+        assert_eq!(row["inputs"]["tried_methods"], json!(["pockets"]), "{row}");
+        step(&mut op, &w, &m, Some(true), &[], w.hour);
+        let red = op.records.iter().find(|x| x["kind"] == "operation_redrawn").unwrap();
+        assert_eq!(red["chosen"], "new_axes", "{red}");
+        assert!(op.owns());
     }
 
     #[test]

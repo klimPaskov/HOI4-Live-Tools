@@ -115,6 +115,11 @@ pub struct Assessment {
     pub failing_run: u32,
     pub reasons: Vec<String>,
     pub evidence: Value,
+    /// behind its schedule with no gain (a reason to change the attack's axis or method)
+    pub late: bool,
+    /// losing more than the line per enemy casualty, or the war value negative and falling,
+    /// with no gain (a reason to stop the attacks that bleed until something changes)
+    pub bleeding: bool,
 }
 
 impl Assessment {
@@ -232,16 +237,20 @@ pub fn check(
     let falling = matches!((value, mem.value_prev), (Some(v), Some(pv)) if v < pv);
     let no_gain = mem.last_gain.is_none_or(|g| now - g >= DAY);
     let mut reasons = Vec::new();
+    let (mut late, mut bleeding) = (false, false);
     if lag > 0.0 && lag > left && no_gain {
+        late = true;
         reasons.push(format!("behind the schedule by {:.1} days with {:.1} days left", lag / DAY as f64, left.max(0.0) / DAY as f64));
     }
     if let Some(x) = exchange.filter(|x| *x > p.casualty_ratio_max) {
         if no_gain {
+            bleeding = true;
             reasons.push(format!("losing {x:.2} own per enemy casualty, above {:.2}", p.casualty_ratio_max));
         }
     }
     if let Some(v) = value.filter(|v| *v < 0.0) {
         if falling && no_gain {
+            bleeding = true;
             reasons.push(format!("war value {v:+.2} and falling"));
         }
     }
@@ -262,8 +271,10 @@ pub fn check(
         war_value: value,
         failing_run: mem.failing_run,
         evidence: json!({"progress": progress, "need": need, "lag_days": lag / DAY as f64, "left_days": left / DAY as f64,
-            "exchange": exchange, "war_value": value, "components": comps, "last_gain": mem.last_gain}),
+            "exchange": exchange, "war_value": value, "components": comps, "last_gain": mem.last_gain, "late": late, "bleeding": bleeding}),
         reasons,
+        late,
+        bleeding,
     }
 }
 

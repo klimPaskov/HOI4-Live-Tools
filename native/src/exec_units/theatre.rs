@@ -85,6 +85,14 @@ pub fn axis_wishes(op: &Operation, m: &FrontModel, w: &World, p: &TheatreParams)
         let attacked: std::collections::BTreeSet<super::world::StateId> =
             m.segments.iter().filter(|g| op.enemies.contains(&g.tag)).map(|g| g.own_state).collect();
         let ground = axis_ground(op, k, m);
+        // a bleeding axis stands (its border held) until something it stood on changed
+        if let Some(h) = op.halted.get(&super::ops::axis_key(axis)) {
+            for a in &axis.armies {
+                out.insert(a.clone(), (false, format!("{}:axis{k}:halted: bleeding ({}); attacks again when its odds clear {:.2} with planning rebuilt, better supply, more or stronger divisions",
+                    op.id, h.why, op.params.attack_line)));
+            }
+            continue;
+        }
         for a in &axis.armies {
             let Some(&ai) = w.army_index.get(a) else { continue };
             let executing = w.armies[ai].executing;
