@@ -296,3 +296,57 @@ fn every_outnumbered_enemy_at_war_is_attacked_or_the_refusal_is_priced() {
     }
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// THE PREPARATION DEADLOCK (the recorded western hour 1940.05.30: the main enemy at war, 235
+/// divisions against 84 charged, its attack worth 0 at planning 0 and the wait credited only
+/// where a plan stood; no plan stood because no force was given to it). With the enemy's growth
+/// measured from the recorded hours themselves (its seen force 05.24 -> 05.30), the attack that
+/// pays once planned and massed is funded now as a preparation (its force, the hour it goes,
+/// the value of waiting against attacking at once), or dropped with a numeric reason; never
+/// left unpriced because no plan stands.
+#[test]
+fn an_attack_worth_it_once_planned_is_funded_as_a_preparation() {
+    let f = fixture();
+    FOE.with(|c| c.set(Some(1.0)));
+    let mo = f["moments"].as_object().unwrap();
+    let seen_by_tag = |m: &Value| -> BTreeMap<String, f64> {
+        let (_, model, _) = run(m, false, 1.0, None);
+        let mut t: BTreeMap<String, f64> = BTreeMap::new();
+        for s in &model.segments {
+            *t.entry(s.tag.clone()).or_default() += s.enemy_seen.unwrap_or(0.0);
+        }
+        t
+    };
+    let (before, after) = (seen_by_tag(&mo["camp:1940.05.24"]), seen_by_tag(&mo["camp:1940.05.30"]));
+    let m = &mo["camp:1940.05.30"];
+    let p = picture(m, 1.0);
+    let mut w = World::from_picture(&p, &TemplateBook::default(), &json!({}));
+    for (t, x) in &after {
+        let g = (x - before.get(t).copied().unwrap_or(*x)).max(0.0) / 6.0;
+        w.enemy_growth.insert(t.clone(), (Some(g), None));
+    }
+    let fp = FrontParams::default();
+    let model = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr());
+    let at_war: BTreeSet<String> = model.segments.iter().filter(|s| s.relation == Relation::War).map(|s| s.tag.clone()).collect();
+    let focus: BTreeSet<String> = m["focus"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+    let ap = AllocParams { focus, front: front_tasks(&w, &BTreeMap::new()), ..AllocParams::default() };
+    let a = allocate(&w, &model, &fp, &gr(), &ap, &BTreeMap::new(), None, 1);
+    let mut fails: Vec<String> = Vec::new();
+    for t in &at_war {
+        let row = a.decisions.iter().find(|d| d["kind"] == "operation_shape" && d["tag"] == t.as_str()).cloned().unwrap_or_default();
+        eprintln!("[prepare] {t} shape {} share {} wait {}", row["shape"], row["pool_share"], row["wait"]);
+        let why = row["wait"]["why"].as_str().unwrap_or("");
+        chk!(fails, !why.contains("no plan stands"), "{t}: the wait is still refused because no plan stands: {row}");
+        if row["shape"] == "hold" {
+            chk!(fails, why.starts_with("dropped") || why.contains("ready now") || why.starts_with("UNKNOWN"), "{t}: held without a priced preparation or a numeric drop: {row}");
+        }
+        if row["shape"] == "prepare" {
+            chk!(fails, row["go_hour"].is_number() && row["wait"]["prepare_force"].as_u64() > Some(0) && row["wait"]["attack_now_value"].is_number(),
+                "{t}: a preparation without its hour, force or the attack-now value: {row}");
+        }
+    }
+    // the main enemy, outnumbered about three to one, is either attacked now or prepared for
+    let fra = a.decisions.iter().find(|d| d["kind"] == "operation_shape" && d["tag"] == "FRA").cloned().unwrap_or_default();
+    chk!(fails, fra["shape"] != "hold" && fra["pool_share"].as_u64() > Some(0), "the main enemy is still held with no force: {fra}");
+    assert!(fails.is_empty(), "{fails:#?}");
+}

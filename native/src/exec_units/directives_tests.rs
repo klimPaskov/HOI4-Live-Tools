@@ -34,6 +34,7 @@ fn seg(tag: &str, own_state: u32, attack: f64, defend: f64) -> Segment {
         weather: 0.0,
         planning: 0.2,
         plan_stands: false,
+        offensive_moving: false,
         attack: o(attack),
         attack_mean: o(attack),
         defend: o(defend),
