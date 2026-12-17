@@ -3579,4 +3579,41 @@ mod tests {
         let beside = propose_for(&w, &m, &[running], DAY, &[], DISPLACE_RATIO).expect("a new war of far higher value starts beside the running one");
         assert_eq!((beside.id.as_str(), beside.displaces.as_deref()), ("computed:E", None));
     }
+
+    /// The recorded formation (enemy renamed): an operation due against a neighbour names armies
+    /// that do not exist and none stands on that border (state 1, empty); an army of six stands
+    /// two states back (5 - 2 - 1). From its first due hour (the record's 1940.04.11) it marches
+    /// there before any war, takes the army as its axis, and says so in one row a day.
+    #[test]
+    fn replay_0411_an_operation_due_marches_an_army_to_its_empty_border_before_the_war() {
+        let mut w = synth::two_borders(&[(1, 0), (2, 0), (5, 6)], &[(11, "NQ", Some(2.0))], &[(1, 11), (1, 2), (2, 5)]);
+        for (s, p) in [(1, 100), (2, 200), (5, 500), (11, 1100)] {
+            w.state_provs.insert(s, vec![p]);
+        }
+        w.armies[0].main_state = Some(5);
+        let m = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+        let axis = Axis { group: None, armies: vec!["Gone".into()], from_states: vec![1], objectives: vec![11] };
+        let mut op = Operation::new("op_q", vec!["NQ".into()], vec![axis], 60796800);
+        op.due = true;
+        assert!(op.owns());
+        let mut ops = vec![op];
+        let (intents, rows) = border_march(&mut ops, &w, &m, 60796800);
+        assert!(!intents.is_empty(), "{rows:?}");
+        assert!(intents.values().all(|(i, c)| matches!(i, Intent::Man { at: 100 }) && c == "op_q:march"), "{intents:?}");
+        assert_eq!(ops[0].armies(), BTreeSet::from(["A0".to_string()]), "the marching army is its axis");
+        assert!(rows.iter().any(|r| r["kind"] == "operation_march" && r["chosen"] == "march" && r["need"].as_u64().unwrap_or(0) > 0));
+        // the next hour it marches on, without a second row that day
+        let (again, rows2) = border_march(&mut ops, &w, &m, 60796801);
+        assert!(!again.is_empty() && rows2.is_empty());
+        // an army in battle is never taken
+        w.divs[0].in_combat = true;
+        let mut ops2 = vec![{
+            let mut o = Operation::new("op_q", vec!["NQ".into()], vec![Axis { group: None, armies: vec!["Gone".into()], from_states: vec![1], objectives: vec![11] }], 60796800);
+            o.due = true;
+            o
+        }];
+        let (none, rows3) = border_march(&mut ops2, &w, &m, 60796800);
+        assert!(none.is_empty() && rows3.iter().any(|r| r["chosen"] == "short"), "{rows3:?}");
+    }
 }
+

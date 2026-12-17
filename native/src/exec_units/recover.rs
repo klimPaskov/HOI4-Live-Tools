@@ -288,7 +288,24 @@ impl Recovery {
         for (key, action, outcome) in out {
             self.act(mem, &key, action, outcome, hour, records);
         }
-        // closed: not written again for a game day (every fault is written at least daily)
+        // closed: not written again for a game day (every fault is written at least daily) AND
+        // its condition cleared: an uncovered border state closes only when a division of ours
+        // stands in it (a campaign: the fault stopped being written because the state was lost,
+        // and the recovery closed on a state the enemy held); while it stands it stays open
+        let held = |key: &(Class, String)| -> bool {
+            match (key.0, key.1.strip_prefix("state:").and_then(|x| x.parse::<super::world::StateId>().ok())) {
+                (Class::BorderUncovered, Some(st)) if !mem.div_at.is_empty() => mem.div_at.values().any(|(now, _)| *now == Some(st)),
+                _ => true,
+            }
+        };
+        for (key, e) in self.open.iter_mut().filter(|(_, e)| hour - e.seen >= DAY) {
+            if !held(key) {
+                e.seen = hour;
+                records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault_code": e.fault, "object": key.1, "cause": e.cause,
+                    "action": "none", "since": e.since, "attempts": e.attempts, "outcome": "condition_standing",
+                    "reason": "the fault row stopped but no division of ours stands in the state: it stays open (a lost state is retaken by the defence)"}));
+            }
+        }
         let closed: Vec<(Class, String)> = self.open.iter().filter(|(_, e)| hour - e.seen >= DAY).map(|(k, _)| k.clone()).collect();
         for key in closed {
             let e = self.open.remove(&key).expect("listed");
@@ -539,6 +556,22 @@ mod tests {
         assert!(class_of(&json!({"kind": "fault", "fault": "recovery_overdue"})).is_none());
         assert!(class_of(&json!({"kind": "recovery"})).is_none());
         assert!(class_of(&json!({"kind": "operation_waiting", "chosen": "recovery_escalated"})).is_none());
+    }
+
+    /// The recorded close (state renamed): the uncovered-border fault stopped being written
+    /// because the state was lost; the recovery stays open until a division of ours stands in it.
+    #[test]
+    fn replay_0714_an_uncovered_border_closes_only_when_a_division_stands_in_it() {
+        let mut m = mem_with_alloc();
+        m.div_at.insert("d9".into(), (Some(7), None));
+        let f = json!({"kind": "fault", "fault": "border_state_empty", "state": 9, "hour": H});
+        hour(&mut m, vec![f], None, &json!({}), H);
+        let rows = hour(&mut m, vec![], None, &json!({}), H + DAY + 1);
+        assert!(kinds(&rows, "recovery").iter().any(|r| r["outcome"] == "condition_standing"), "{rows:?}");
+        assert!(!kinds(&rows, "recovery").iter().any(|r| r["outcome"].as_str().is_some_and(|o| o.starts_with("closed"))), "{rows:?}");
+        m.div_at.insert("d9".into(), (Some(9), None));
+        let rows = hour(&mut m, vec![], None, &json!({}), H + 2 * DAY + 2);
+        assert!(kinds(&rows, "recovery").iter().any(|r| r["outcome"].as_str().is_some_and(|o| o.starts_with("closed"))), "{rows:?}");
     }
 
     #[test]
