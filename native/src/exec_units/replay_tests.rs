@@ -3523,3 +3523,32 @@ fn a_stretch_gets_its_holder_at_the_first_split_wherever_its_divisions_stand() {
         assert!(moved_out.is_empty(), "{moved_out:?}");
     }
 }
+
+/// THE BORDER MARCH AND THE STRETCH'S HOLDER NEVER CLAIM THE SAME DIVISIONS, AND NOTHING MARCHES
+/// INTO A CUT-OFF STRETCH ACROSS LAND IT CANNOT CROSS: on the stretch bed (holder standing there)
+/// and on the recorded first-split layouts (holder formed), whatever the operation's border
+/// march sends, no move order names a province of the stretch for an army that does not stand
+/// there before the war (at war a lost state of it is the defence's to retake across the front),
+/// and no division of the holder is moved by another task.
+#[test]
+fn the_border_march_never_sends_an_army_into_a_cut_off_stretch_nor_takes_its_holder() {
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    let exclave: BTreeSet<u64> = [5, 763].into();
+    for (name, bed) in [("bed", stretch_bed(&f["beds"][0])), ("loose", exclave_layout(&f["beds"][0], false)), ("grouped", exclave_layout(&f["beds"][0], true))] {
+        // (before the war: at war a lost state of it is the defence's to retake, at war across the front)
+        let war_hour = bed["reads"][if name == "bed" { 1 } else { 2 }]["hour"].as_i64().unwrap();
+        let (_, _, all, records) = run_war_bed(&bed);
+        let marches = records.iter().filter(|r| r["kind"] == "operation_march" && r["chosen"] == "march").count();
+        let holders: BTreeSet<String> = records.iter().filter(|r| r["kind"] == "stretch_split").filter_map(|r| r["army"].as_str().map(String::from)).collect();
+        let into: Vec<(i64, &str, &Value)> = all
+            .iter()
+            .filter(|(h, o)| *h < war_hour && o.tool == "hoi4_army_move" && o.args["state_id"].as_u64().is_some_and(|s| exclave.contains(&s)))
+            .filter(|(_, o)| !holders.contains(o.args["army"].as_str().unwrap_or("")))
+            .map(|(h, o)| (*h, o.cause.as_str(), &o.args))
+            .collect();
+        let holder_moved: Vec<(i64, &Value)> = all.iter().filter(|(_, o)| o.tool == "hoi4_army_move" && holders.contains(o.args["army"].as_str().unwrap_or(""))).map(|(h, o)| (*h, &o.args)).collect();
+        eprintln!("[march {name}] marches {marches} holders {holders:?} into {} holder moved {}", into.len(), holder_moved.len());
+        assert!(into.is_empty(), "{name}: {into:?}");
+        assert!(holder_moved.is_empty(), "{name}: {holder_moved:?}");
+    }
+}

@@ -149,6 +149,8 @@ pub struct UnitsMemory {
     pub stretch_holders: super::stretch::Kept,
     /// the holders being formed (their divisions ordered into an army of their own)
     pub stretch_forming: super::stretch::Forming,
+    /// every stretch's cover as last read (the declaration check's input, `units:coverage:<TAG>`)
+    pub stretch_cover: Vec<Value>,
     /// the plain war path's silenced rules: rule -> (orders it wanted, the hour of its last row)
     pub silenced: BTreeMap<String, (u64, Option<GameHour>)>,
     /// at war: rule -> (orders sent, of them the war path's, its last cause) since `attribution_day`
@@ -1116,6 +1118,7 @@ impl UnitsLane {
         self.mem.stretch_forming.retain(|(o, _, _, _)| running.contains(o));
         // the holders' formation orders (they go with the sizing's)
         let mut form_orders: Vec<Order> = Vec::new();
+        let mut split_all: Vec<super::stretch::Stretch> = Vec::new();
         let plan_stands: BTreeSet<String> = self.group_facts(pic).planned;
         let hostile_now = super::lines::hostile_border(&m);
         for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
@@ -1186,6 +1189,7 @@ impl UnitsLane {
                     }
                     for st in v {
                         apart.push((op.id.clone(), st.states.clone()));
+                        split_all.push(st.clone());
                         let key = format!("{}|{:?}|{:?}", op.id, st.states, st.army);
                         if self.mem.stretch_rows.insert(key) {
                             let on = st.army.as_ref().and_then(|a| w.army_index.get(a)).map_or(0, |i| {
@@ -1398,6 +1402,18 @@ impl UnitsLane {
             .collect();
         let before = intents.len();
         intents.retain(|d, _| !kept_there.contains(d));
+        // and nothing marches INTO a stretch but by its holder's front and the sizing's transfers
+        // (an intent's march to a province of land cut off from the main border goes across
+        // land it cannot cross: the border march's round over its border's provinces named them)
+        let into_stretch = |it: &control::Intent| -> bool {
+            let p = match it {
+                control::Intent::Exploit { to } | control::Intent::Close { to } | control::Intent::Rail { to } | control::Intent::Withdraw { to } => *to,
+                control::Intent::Wall { at } | control::Intent::Guard { at } | control::Intent::Reserve { at } | control::Intent::Man { at } => *at,
+                _ => return false,
+            };
+            w.state_of_prov(p).is_some_and(|s| apart.iter().any(|(_, st)| st.contains(&s)))
+        };
+        intents.retain(|_, (it, _)| !into_stretch(it));
         if intents.len() < before && self.mem.stretch_rows.insert(format!("kept_there|{}|{}", before - intents.len(), hour.div_euclid(DAY))) {
             rep.records.push(json!({"kind": "stretch_kept", "hour": hour, "dropped": before - intents.len(), "standing": kept_there.len(),
                 "reason": "divisions of a stretch's holder or standing on a stretch are not taken for another task"}));
@@ -1504,9 +1520,12 @@ impl UnitsLane {
                     let waiting: usize = theirs.iter().filter(|p| p.ahead).flat_map(|p| p.armies.iter().filter(|a| !p.covers.contains(*a)))
                         .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.executing).map(|a| a.divs.len()).sum();
                     let missing = if prepared { 0 } else { short.max(waiting) };
+                    // the target's stretches split off the main border (as last sized: an hour old)
+                    let cut: Vec<Value> = self.mem.stretch_cover.iter().filter(|c| c["enemies"].as_array().is_some_and(|e| e.iter().any(|x| x == t)))
+                        .map(|c| { let mut c = c.clone(); c["arrives_hour"] = c["arrives_in_hours"].as_f64().map_or(Value::Null, |h| json!(hour + h.ceil() as i64)); c }).collect();
                     rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
                         "prepared": prepared, "groups": theirs.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), "segments": segments,
-                        "standing_short": standing_short, "operation": operation})));
+                        "standing_short": standing_short, "operation": operation, "stretches": cut})));
                     continue;
                 }
                 // divisions the allocation holds on each segment of this border, not there yet, that
@@ -1609,6 +1628,14 @@ impl UnitsLane {
             }
             sized.insert(sz.army.clone(), sz);
         }
+        // each stretch's cover for the next declaration check (its holder as sized this hour)
+        self.mem.stretch_cover = split_all
+            .iter()
+            .map(|st| {
+                let held = stretches.iter().find(|x| x.op == st.op && x.states == st.states).unwrap_or(st);
+                super::stretch::cover(&w, held, self.mem.states_day.is_some())
+            })
+            .collect();
         rep.writes.push(("units:group_plans".to_string(), gfacts.json()));
         self.mem.group_armies = now_grouped;
         for p in &gp {
