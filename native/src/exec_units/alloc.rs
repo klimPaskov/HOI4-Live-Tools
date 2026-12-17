@@ -2904,10 +2904,12 @@ mod tests {
         // the cover's own hold need unmet: the interior army stays in the cover group, said (UNKNOWN or short)
         let (w, sides, mut hold) = split_world(&[0, 1, 2, 3, 4, 5, 6], true);
         hold.insert("Cover".into(), 40);
-        let p = structure_sided(&w, &BTreeSet::new(), &BTreeSet::new(), &hold, &sides);
+        // (the field armies are task armies here, so the small one is not merged away first)
+        let tasked: BTreeSet<String> = ["Attack", "F4", "F5", "F6", "F7"].iter().map(|s| s.to_string()).collect();
+        let p = structure_sided(&w, &tasked, &BTreeSet::new(), &hold, &sides);
         assert!(p.kept.iter().any(|(g, why)| g == "AG1" && why.contains("hold need 40")), "{:?}", p.kept);
         hold.remove("Cover");
-        let p = structure_sided(&w, &BTreeSet::new(), &BTreeSet::new(), &hold, &sides);
+        let p = structure_sided(&w, &tasked, &BTreeSet::new(), &hold, &sides);
         assert!(p.kept.iter().any(|(g, why)| g == "AG1" && why.contains("UNKNOWN")), "{:?}", p.kept);
     }
 
