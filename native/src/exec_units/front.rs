@@ -52,6 +52,9 @@ impl Coverage {
 /// `units.front` override them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrontParams {
+    /// the enemy is conserved over its segments ([`conserve`]); false only in a replay that
+    /// shows what the unconserved charge would do (no plan key)
+    pub conserve: bool,
     /// defence odds a held segment must reach (above even: a hold that loses half the time is
     /// not a hold)
     pub hold_confidence: f64,
@@ -79,6 +82,7 @@ pub struct FrontParams {
 impl Default for FrontParams {
     fn default() -> Self {
         FrontParams {
+            conserve: true,
             hold_confidence: 0.6,
             per_province: 1.0,
             frontage_default: 2.0,
@@ -542,7 +546,9 @@ impl FrontModel {
                     .collect(),
             });
         }
-        conserve(&mut m, w, book, p, r);
+        if p.conserve {
+            conserve(&mut m, w, book, p, r);
+        }
         let mut fronts: BTreeMap<String, Front> = BTreeMap::new();
         for (i, s) in m.segments.iter().enumerate() {
             fronts
