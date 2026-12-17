@@ -273,7 +273,13 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
             })
             .map(|(_, s)| *s)
     };
-    let held: BTreeMap<String, Stats> = book.held.iter().filter_map(|(n, v)| Some((n.clone(), Stats::of(v)?))).collect();
+    // a template none of whose battalions had a variant read has no role fact: Unknown, named
+    let held: BTreeMap<String, Stats> = book
+        .held
+        .iter()
+        .filter(|(_, v)| v["variants_read"].as_bool() != Some(false) && !v["speed"].is_null())
+        .filter_map(|(n, v)| Some((n.clone(), Stats::of(v)?)))
+        .collect();
     let sim: BTreeMap<String, Stats> = book
         .real
         .iter()
@@ -591,7 +597,7 @@ mod tests {
         let n = |r: Role| w.divs.iter().filter(|d| d.role == r).count();
         assert_eq!(n(Role::Armour), 14, "every 9th of 120");
         assert_eq!(n(Role::Motorised), 8);
-        assert_eq!(n(Role::Security), 6);
+        assert_eq!(n(Role::Security), 7);
         assert_eq!(n(Role::Unknown), 0);
         assert!(!w.unread.contains_key("template_unclassified"));
         assert_eq!(w.divs.iter().filter(|d| d.fast).count(), 22);
@@ -632,6 +638,15 @@ mod tests {
         let w = World::from_picture(&pic, &book, &json!({}));
         assert_eq!(w.role(1), Role::Armour);
         assert!(w.divs[1].fast);
+        // a template whose held equipment gave no variant: no fact, Unknown and named, never line
+        let mut book = TemplateBook::default();
+        let mut body = (*pic.sections["divisions"].body).clone();
+        body["template_stats"]["Xq-77 Stoßverband"] = json!({"width": 22.0, "speed": null, "hardness": null, "variants_read": false});
+        pic.sections.get_mut("divisions").unwrap().body = std::sync::Arc::new(body);
+        absorb(&mut book, &pic, &json!({}));
+        let w = World::from_picture(&pic, &book, &json!({}));
+        assert_eq!(w.role(1), Role::Unknown);
+        assert!(w.unread["template_unclassified"].contains("Xq-77"), "{:?}", w.unread);
     }
 
     fn world(rows: &[(&str, bool, f64)]) -> World {
