@@ -2922,6 +2922,46 @@ mod front_tests {
         assert!(recs.iter().any(|r| r["fault"] == "group_front_no_way"));
     }
 
+    /// ATTACKS ARE ARMY-LEVEL (owner, 16 Dec, "Attack width"): each attacking army its own front
+    /// and arrow on the stretch the assessment says to attack; the army-group front only holds.
+    /// The recorded Polish bed, 1939.09.04: Army Group 1's root front 4 over states 67, 762, 86,
+    /// 66, 63 held 39 divisions on ONE group arrow at state 98 (own-army arrows: one army, 15
+    /// divisions); divisions in battle 19, 11 four days later. The western bed (1940.06.23): 183
+    /// divisions on group arrows, 22 on an own army's, 43 in battle. Here the group's plan may
+    /// draw and keep its front, never an offensive of its own: the attack goes by its armies
+    /// (lines::draw, the emit guard letting an attacking army's own front, offensive and execute
+    /// pass). FAILS on this tree: simple_war sends the group offensive.
+    #[test]
+    #[ignore = "army-level attack not written yet: design in c10/units/STATE-momentum.md (MOMENTUM3)"]
+    fn a_group_plan_only_holds_and_never_sends_an_offensive_of_its_own() {
+        let p = GroupPlan { op: "op_poland".into(), group: "Army Group 1".into(), enemies: vec!["POL".into()], armies: ["Army 3".to_string(), "Army 7".to_string()].into_iter().collect(),
+            border: [67, 762, 86, 66, 63, 74].into_iter().collect(), objective: Some(98), deadline: None, ahead: false, covers: Vec::new(), execute_ahead: None };
+        let mut w = World {
+            player: Some("GER".into()),
+            groups: vec![Group { name: p.group.clone(), armies: vec!["Army 3".into(), "Army 7".into()], orders: vec![
+                PlanOrder { id: 4, kind: "front".into(), divisions: 39, executing: true, states: vec![67, 762, 86, 66, 63], provinces: vec![3001, 3002, 3003, 3004, 3005], ..Default::default() },
+                PlanOrder { id: 3, kind: "front".into(), divisions: 4, executing: true, states: vec![74], provinces: vec![3583], ..Default::default() },
+            ], ..Default::default() }],
+            ..Default::default()
+        };
+        for (s, o) in [(67, "GER"), (762, "GER"), (86, "GER"), (66, "GER"), (63, "GER"), (74, "GER"), (72, "POL"), (85, "POL"), (87, "POL"), (97, "POL"), (98, "POL")] {
+            w.states.insert(s, super::super::world::StateInfo { id: s, owner: Some(o.into()), controller: Some(o.into()), ..Default::default() });
+        }
+        for (e, own) in [(72, 67), (85, 66), (87, 86), (97, 74)] {
+            w.touch.insert(e, [own].into_iter().collect());
+        }
+        let plans = GroupPlans::of(std::slice::from_ref(&p));
+        let mut ledger = Ledger::default();
+        ledger.sent.insert("group:Army Group 1|front".into(), Sent { hour: 0, cause: "op_poland:group_front".into(), state: SentState::Applied, order_id: "f".into() });
+        let mut all = Vec::new();
+        for h in [110, 111, 112, 110 + DAY] {
+            let (orders, _) = simple_war(&plans, &w, &mut ledger, h);
+            all.extend(orders);
+        }
+        let group_off: Vec<&Order> = all.iter().filter(|o| o.tool == "hoi4_army_offensive" && o.args["army"] == json!("Army Group 1")).collect();
+        assert!(group_off.is_empty(), "the group holds; its armies attack on their own fronts: {group_off:?}");
+    }
+
     /// a read whose odds come from a force ratio (p from the rules, as the front model's are)
     fn read(ratio: Option<f64>, planning: f64, supply: Option<f64>) -> WarRead {
         let rules = GroundRules::vanilla();
