@@ -666,6 +666,25 @@ pub(super) fn offer_player(
     wake(state, plan, now, 0, reason, message, evidence);
 }
 
+/// The skip timers a lane keeps on itself between its judgements (its own day or week timer):
+/// a change of the game that lane answers ends them, as an alert ends its route's kinds.
+fn lane_own_kinds(lane: &str) -> &'static [&'static str] {
+    match lane {
+        "fuel" => &["mfuel"],
+        "trade" | "fast:trade" => &["mtradej", "mtradesig"],
+        "import_budget" => &["mimpb"],
+        "resources" => &["mres"],
+        _ => &[],
+    }
+}
+
+/// A WAKE ENDS THE WOKEN LANE'S OWN TIMERS (`plan_run::wake_turn`): fuel short in the picture
+/// woke the fuel lane, and its own day timer (set at its last quiet turn) kept it from judging
+/// the shortage for up to a game day. Returns the timers ended.
+pub(super) fn wake_nudge(state: &mut State, lane: &str) -> usize {
+    nudge(state, lane_own_kinds(lane))
+}
+
 /// Clear the skip timers of these kinds so their step runs on the next tick.
 fn nudge(state: &mut State, kinds: &[&str]) -> usize {
     let before = state.bad.len();
