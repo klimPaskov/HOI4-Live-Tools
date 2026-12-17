@@ -94,15 +94,22 @@ pub fn unassigned_sided(w: &World, p: &LayoutParams, unsettled: usize, created_t
     let mut out = Vec::new();
     let mut joined: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut took: std::collections::BTreeMap<String, Side> = std::collections::BTreeMap::new();
+    let cap = |a: &super::world::Army| if a.limit > 0 { a.limit as usize } else { p.divisions_per_army };
     for (state, n) in states {
         let side = sides.get(&state).copied().unwrap_or(Side::Interior);
-        if w.armies.iter().any(|a| a.states.contains_key(&state) && !a.divs.is_empty()) {
+        // FOLDED ONLY INTO AN ARMY WITH ROOM (a war bed: the divisions of two Polish border states
+        // were assigned hourly to the army standing there, at its general's limit; the game refused
+        // army_full several hundred times, no second army formed on that border, no group could
+        // form there and the operation's planning stayed 0): an army standing in the state takes
+        // them only while it has room; a full one leaves them to a join or a new army
+        let room_here = w.armies.iter().find(|a| a.states.contains_key(&state) && !a.divs.is_empty() && cap(a) > a.divs.len() + joined.get(&a.name).copied().unwrap_or(0));
+        if let Some(a) = room_here {
+            *joined.entry(a.name.clone()).or_default() += n;
             out.push(Fold::Assign(state));
             continue;
         }
         let complete = standing + unsettled + creates >= wanted;
         if complete || created_today + creates >= p.creates_per_day {
-            let cap = |a: &super::world::Army| if a.limit > 0 { a.limit as usize } else { p.divisions_per_army };
             let best = w
                 .armies
                 .iter()
@@ -172,6 +179,24 @@ mod tests {
 
     fn creates(f: &[Fold]) -> usize {
         f.iter().filter(|x| matches!(x, Fold::Create(_))).count()
+    }
+
+    /// The refused bed (v1203war 677fb02a, decision_record cause unassigned:54 / unassigned:74,
+    /// 143 refusals army_full): divisions waiting in a state where only a full army stands are
+    /// never assigned to it; they join an army with room or a new army forms on their side.
+    #[test]
+    fn divisions_beside_a_full_army_never_fold_into_it() {
+        let p = LayoutParams::default();
+        // state 1: 3 waiting; the army A0 stands there at its limit of 24
+        let mut w = world(&[3], 1, 24);
+        w.armies[0].states.insert(1, 1);
+        let f = unassigned(&w, &p, 0, 0);
+        assert!(!f.iter().any(|x| matches!(x, Fold::Assign(_))), "{f:?}");
+        assert!(f.iter().any(|x| matches!(x, Fold::Create(1) | Fold::Join(1, _))), "{f:?}");
+        // with room the army standing there takes them
+        let mut w = world(&[3], 1, 10);
+        w.armies[0].states.insert(1, 1);
+        assert_eq!(unassigned(&w, &p, 0, 0), vec![Fold::Assign(1)]);
     }
 
     #[test]

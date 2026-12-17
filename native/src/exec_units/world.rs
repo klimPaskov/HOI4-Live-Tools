@@ -314,6 +314,12 @@ pub struct World {
     /// (exec_enemy); its attack probability is not read (uncalibrated: it did not rank outcomes on
     /// the replay)
     pub seg_threat: HashMap<String, (f64, f64, i64)>,
+    /// per enemy at war: what it adds a day (None: unknown) and its faction, from the enemy
+    /// reader's memory (`enemy_estimate {}` growth rows); an enemy without a row is unknown
+    pub enemy_growth: HashMap<String, (Option<f64>, Option<String>)>,
+    /// per enemy: a foe division's value against one of ours (odds::side_value_by_battles over
+    /// this war's ended battles against it); an enemy without one is valued at the neutral prior
+    pub side: BTreeMap<String, super::odds::SideValue>,
     /// where the reserve stands (the last allocation's reserve segment's own state)
     pub reserve_state: Option<StateId>,
     /// what the reserve is to march: its speed, kind, and whether strategic redeployment is offered
@@ -459,6 +465,11 @@ impl World {
             w.read_weather(wx);
         }
         for e in pic.extra_of("enemy_estimate") {
+            for r in e["growth"].as_array().into_iter().flatten() {
+                if let Some(t) = r["tag"].as_str() {
+                    w.enemy_growth.insert(t.to_string(), (r["per_day"].as_f64().map(|x| x.max(0.0)), r["faction"].as_str().map(str::to_string)));
+                }
+            }
             for r in e["segments"].as_array().into_iter().flatten() {
                 let (Some(k), Some(x)) = (r["key"].as_str(), r["expected"].as_f64()) else { continue };
                 let worst = r["worst"].as_f64().unwrap_or(x).max(x);

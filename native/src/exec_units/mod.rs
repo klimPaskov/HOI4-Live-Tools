@@ -51,6 +51,8 @@ mod bench_tests;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
+mod balance_tests;
+#[cfg(test)]
 mod core_tests;
 
 pub use core_draft::{GameHour, Order, Outcome, OutcomeResult, Picture, Section, DAY};

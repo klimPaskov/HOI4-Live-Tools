@@ -799,6 +799,8 @@ pub struct Obs {
     pub own_divs: BTreeMap<StateId, f64>,
     /// enemy tag of each own state an enemy attacked this hour
     pub attacked_by: BTreeMap<StateId, Tag>,
+    /// the force reader's mean total per enemy tag this hour (set once the forces are read)
+    pub total_by_tag: BTreeMap<Tag, f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -831,6 +833,24 @@ impl Memory {
     /// The oldest observation in the window [now - hours, now].
     pub fn oldest_within(&self, now: Hour, hours: Hour) -> Option<&Obs> {
         self.obs.iter().find(|o| o.hour >= now - hours)
+    }
+
+    /// What the enemy `tag` adds a day (divisions, net of its losses; never below 0): the force
+    /// reader's mean total over the last game day against the first game day the memory holds.
+    /// None while the memory spans less than two days or the tag is not read at both ends: a
+    /// wait cannot be weighed against an enemy whose growth is unknown.
+    pub fn growth(&self, tag: &str) -> Option<(f64, f64)> {
+        let (first, last) = (self.obs.front()?.hour, self.obs.back()?.hour);
+        if last - first < 2 * 24 {
+            return None;
+        }
+        let mean_in = |from: Hour, to: Hour| -> Option<f64> {
+            let xs: Vec<f64> = self.obs.iter().filter(|o| o.hour >= from && o.hour <= to).filter_map(|o| o.total_by_tag.get(tag).copied()).collect();
+            (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64)
+        };
+        let (a, b) = (mean_in(first, first + 24)?, mean_in(last - 24, last)?);
+        let days = (last - first - 24) as f64 / 24.0;
+        Some((((b - a) / days).max(0.0), days))
     }
 }
 
@@ -1397,6 +1417,18 @@ pub struct Estimate {
     pub intents: Vec<Intent>,
     pub unread: BTreeMap<String, String>,
     pub micros: BTreeMap<&'static str, u64>,
+    /// per enemy at war: what it adds a day (None: the memory is too short to say)
+    pub growth: Vec<Growth>,
+}
+
+/// What an enemy at war adds a day, read from the force reader's totals over the memory.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Growth {
+    pub tag: Tag,
+    pub per_day: Option<f64>,
+    /// the days the growth was measured over
+    pub days: Option<f64>,
+    pub faction: Option<String>,
 }
 
 impl Estimate {
@@ -1440,6 +1472,7 @@ impl Estimate {
             "forces": self.forces.iter().map(|f| json!({"tag": f.tag, "seen": r1(f.seen),
                 "remembered": r1(f.remembered), "ledger": f.ledger_total, "intel": f.intel_level,
                 "total": f.total.json(), "unseen": f.unseen.json()})).collect::<Vec<_>>(),
+            "growth": self.growth.iter().map(|g| json!({"tag": g.tag, "per_day": g.per_day.map(r1), "days": g.days.map(r1), "faction": g.faction})).collect::<Vec<_>>(),
             "unread": self.unread,
             "micros": self.micros,
         })
@@ -1487,6 +1520,19 @@ impl EnemyReader {
         let events = learn::events(self.memory.latest(), &obs, &view);
         self.memory.push(&view, obs, &p);
         let fs = forces(&view, &self.memory, &p, &self.learn);
+        if let Some(o) = self.memory.obs.back_mut() {
+            o.total_by_tag = fs.iter().map(|f| (f.tag.clone(), f.total.mean)).collect();
+        }
+        // what each enemy adds a day while we wait (mobilisation and reinforcement, net of its
+        // losses), and the faction it fights with: its allies' growth comes to the same war
+        let growth: Vec<Growth> = view
+            .enemies
+            .iter()
+            .map(|t| {
+                let g = self.memory.growth(t);
+                Growth { tag: t.clone(), per_day: g.map(|x| x.0), days: g.map(|x| x.1), faction: view.faction_of(t) }
+            })
+            .collect();
         let segs = segments(&view, &self.memory, &p, &fs);
         mic.insert("force", micros(t1));
         let t2 = std::time::Instant::now();
@@ -1535,6 +1581,7 @@ impl EnemyReader {
             intents,
             unread: view.unread.clone(),
             micros: mic,
+            growth,
         });
         self.last = Some(est.clone());
         est

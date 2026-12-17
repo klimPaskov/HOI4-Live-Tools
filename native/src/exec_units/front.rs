@@ -52,6 +52,9 @@ impl Coverage {
 /// `units.front` override them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrontParams {
+    /// the enemy is conserved over its segments ([`conserve`]); false only in a replay that
+    /// shows what the unconserved charge would do (no plan key)
+    pub conserve: bool,
     /// defence odds a held segment must reach (above even: a hold that loses half the time is
     /// not a hold)
     pub hold_confidence: f64,
@@ -79,6 +82,7 @@ pub struct FrontParams {
 impl Default for FrontParams {
     fn default() -> Self {
         FrontParams {
+            conserve: true,
             hold_confidence: 0.6,
             per_province: 1.0,
             frontage_default: 2.0,
@@ -129,6 +133,15 @@ pub struct Segment {
     pub own: Vec<usize>,
     pub own_value: f64,
     pub enemy: Option<f64>,
+    /// the enemy's best single concentration here (seen plus its whole free mass, the reader's
+    /// worst case) before the enemy was conserved over its segments; `enemy` is the conserved charge
+    pub enemy_worst: Option<f64>,
+    /// the enemy reader's mean here (seen plus its share of the reader's expected unseen force):
+    /// the enemy's free mass is conserved from the mean ([`conserve`]); the worst case only sizes
+    /// the reserve's answer to a concentration
+    pub enemy_expected: Option<f64>,
+    /// the ground on our side of the contact (what a defence has)
+    pub own_terrain: f64,
     /// the enemy divisions the reads show next to it (before the enemy reader's expectation)
     pub enemy_seen: Option<f64>,
     /// the enemy an attack here is sized against: what is seen plus this stretch's share of the
@@ -146,6 +159,9 @@ pub struct Segment {
     pub air_share: Option<f64>,
     pub weather: f64,
     pub planning: f64,
+    /// a plan stands on its divisions and the army does not move (an army of theirs has a front
+    /// or offensive line and is not executing): only then does their planning grow
+    pub plan_stands: bool,
     pub attack: Odds,
     /// the attack odds against what the segment is expected to meet (the seen enemy, or the
     /// enemy reader's mean when higher; never its concentrated worst case): what an attack
@@ -164,6 +180,9 @@ pub struct Segment {
     /// `need_by_odds` that adds up over segments (the enemy reader's reserve can stand at one
     /// segment at a time, so its share counts once where segments are summed)
     pub need_by_odds_seen: usize,
+    /// `need_by_odds` against the enemy's best single concentration (before the enemy was
+    /// conserved): what a stretch the reserve cannot reach holds by itself
+    pub need_by_odds_worst: usize,
     pub coverage: Coverage,
     /// victory points and ground across
     pub value: f64,
@@ -203,6 +222,86 @@ pub struct FrontModel {
     pub div_segment: HashMap<usize, usize>,
     /// a short fingerprint of what allocation depends on (see [`FrontModel::signature`])
     pub signature: u64,
+    /// every division's attack figure (by division index), for odds of a force not standing on
+    /// one stretch, and the attack pool's figures in the allocation's shapes
+    pub fighters: Vec<Fighter>,
+    /// the reserve that answers the enemy's best single concentration: the most divisions any
+    /// segment needs against that concentration beyond its conserved hold ([`conserve`])
+    pub reserve_answer: usize,
+}
+
+/// ONE ENEMY, NOT ONE PER SEGMENT (beds 677fb02a-1403 and 253fe3db-1912: every Polish segment was
+/// charged the enemy's whole unseen worst case, 430 charged against 43 seen, a hold need of 161 with
+/// 118 divisions owned, and no attack was ever funded). Per enemy, its free mass U is the reader's
+/// mean unseen force over its segments (sum of each mean's excess over what is seen; the worst
+/// case's largest excess when no mean was read: the reader repeats the same unseen pool on each
+/// segment); each segment is charged what is seen there plus U's share by frontage
+/// (what can come at it), so the charges of one enemy sum to seen + U. Its best single
+/// concentration (seen + U on one segment) is answered by the reserve: `reserve_answer` is the
+/// most any segment's need against it exceeds its conserved need. A truly superior enemy stays
+/// superior: what is seen is never spread. The enemy facing our offensive keeps its share there.
+fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) {
+    // per enemy: (free mass from the reader's mean, its worst single excess, frontage, any mean read)
+    let mut free: HashMap<String, (f64, f64, f64, bool)> = HashMap::new();
+    for s in &m.segments {
+        let (Some(worst), seen) = (s.enemy, s.enemy_seen.unwrap_or(0.0)) else { continue };
+        let e = free.entry(s.tag.clone()).or_default();
+        if let Some(x) = s.enemy_expected {
+            e.0 += (x - seen).max(0.0);
+            e.3 = true;
+        }
+        e.1 = e.1.max((worst - seen).max(0.0));
+        e.2 += s.frontage.max(1.0);
+    }
+    // FREE MASS FROM THE MEAN (bed253 1939.08.30: the worst excess, 60 unseen over 44 seen, was
+    // charged as Poland's free mass, about twice its real army): the reader's mean unseen force
+    // over the segments it can reach is what is charged; with no mean read the worst stands (an
+    // unread input counts against the action)
+    let free: HashMap<String, (f64, f64, f64)> = free.into_iter().map(|(t, (mean, hi, f, read))| (t, (if read { mean.min(hi) } else { hi }, hi, f))).collect();
+    let mut answer = 0;
+    for s in m.segments.iter_mut() {
+        let (Some(worst), Some(&(u, _, front))) = (s.enemy, free.get(&s.tag)) else { continue };
+        // this foe's side value (its war's ended battles; the neutral prior when none)
+        let r = &r.for_foe(&w.side, &s.tag);
+        let seen = s.enemy_seen.unwrap_or(0.0);
+        let charged = seen + u * s.frontage.max(1.0) / front.max(1.0);
+        if charged + 0.5 >= worst {
+            continue;
+        }
+        let g_def = Ground {
+            terrain: s.own_terrain,
+            river: s.river,
+            forts: s.own_forts,
+            planning: 0.0,
+            air_share: s.air_share.map(|x| 1.0 - x),
+            weather: s.weather,
+            frontage: s.frontage,
+            entrenched: true,
+        };
+        let foe = Fighter { class: p.enemy_class, ..Fighter::infantry() };
+        let foes = vec![foe; charged.round().max(0.0) as usize];
+        let by_odds = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, r, p.hold_confidence, 96);
+        let floor = if s.relation == Relation::Peace && s.enemy.is_none() { 0 } else { (p.per_province * s.frontage).ceil() as usize };
+        let need = floor.max(by_odds);
+        answer = answer.max(s.need.saturating_sub(need));
+        s.enemy = Some(charged);
+        s.need = need;
+        s.need_if_war = need.max((p.per_province * s.frontage).ceil() as usize);
+        s.need_by_odds = by_odds;
+        s.need_by_odds_seen = s.need_by_odds_seen.min(by_odds);
+        s.coverage = if need == 0 || s.own.len() >= need {
+            Coverage::Held
+        } else if s.own.is_empty() {
+            Coverage::Empty
+        } else {
+            Coverage::Thin
+        };
+        let att: Vec<Fighter> = s.own.iter().filter_map(|i| m.fighters.get(*i).copied()).collect();
+        let g_att = Ground { terrain: s.terrain, river: s.river, forts: s.enemy_forts, planning: s.planning, air_share: s.air_share, weather: s.weather, frontage: s.frontage, entrenched: p.entrenched };
+        s.attack = odds::closed_form(&att, &foes, &g_att, r);
+        s.defend = odds::defence(&foes, &s.own.iter().map(|i| fighter_of(w, book, *i, true)).collect::<Vec<_>>(), &g_def, r);
+    }
+    m.reserve_answer = answer;
 }
 
 fn fighter_of(w: &World, book: &TemplateBook, i: usize, defence: bool) -> Fighter {
@@ -228,7 +327,7 @@ fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
 
 impl FrontModel {
     pub fn build(w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) -> FrontModel {
-        let mut m = FrontModel::default();
+        let mut m = FrontModel { fighters: (0..w.divs.len()).map(|i| fighter_of(w, book, i, false)).collect(), ..Default::default() };
         let by_state = w.own_divs_by_state();
         // own state -> neighbour tag -> their states, from the adjacency the reads gave
         let mut pairs: BTreeMap<(StateId, String), BTreeSet<StateId>> = BTreeMap::new();
@@ -292,8 +391,12 @@ impl FrontModel {
                     }
                 }
             }
+            // with no province contact read, an enemy state's frontage is shared among the own
+            // segments it touches, as its force is (the recorded Polish hours: border lists pair
+            // every own border state with every enemy one, 8 enemy states counted whole on each of
+            // 7 segments made a 112-province floor out of a 16-state border)
             let frontage = if their_p.is_empty() {
-                p.frontage_default * theirs.len() as f64
+                p.frontage_default * theirs.iter().map(&share).sum::<f64>().max(1.0)
             } else {
                 their_p.len() as f64
             };
@@ -371,6 +474,7 @@ impl FrontModel {
                 .or_else(|| w.weather_attack.get(&o).copied())
                 .unwrap_or(0.0);
             let planning = mean(own.iter().filter_map(|i| w.army_of(*i)).map(|a| a.planning)).unwrap_or(0.0);
+            let plan_stands = own.iter().filter_map(|i| w.army_of(*i)).any(|a| !a.orders.is_empty() && !a.executing);
             let att: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, false)).collect();
             let def: Vec<Fighter> = own.iter().map(|i| fighter_of(w, book, *i, true)).collect();
             let enemy_n = enemy.unwrap_or(0.0).round().max(0.0) as usize;
@@ -399,6 +503,8 @@ impl FrontModel {
                 frontage,
                 entrenched: true,
             };
+            // this foe's side value (its war's ended battles; the neutral prior when none)
+            let r = &r.for_foe(&w.side, tag.as_str());
             let attack = odds::closed_form(&att, &foes, &g_att, r);
             let mean_n = enemy_mean.round().max(0.0) as usize;
             let attack_mean = if mean_n == enemy_n { attack } else { odds::closed_form(&att, &vec![foe; mean_n], &g_att, r) };
@@ -440,6 +546,9 @@ impl FrontModel {
                 own_value: att.iter().map(Fighter::value).sum(),
                 own,
                 enemy,
+                enemy_worst: enemy,
+                enemy_expected: (w.seg_threat.contains_key(&key_here) || expected_mean > 0.0).then_some(expected_mean.max(enemy_seen.unwrap_or(0.0))),
+                own_terrain,
                 enemy_seen,
                 enemy_attack,
                 terrain,
@@ -451,6 +560,7 @@ impl FrontModel {
                 air_share,
                 weather,
                 planning,
+                plan_stands,
                 attack,
                 attack_mean,
                 defend,
@@ -458,6 +568,7 @@ impl FrontModel {
                 need_if_war,
                 need_by_odds: by_odds,
                 need_by_odds_seen: by_odds_seen.min(by_odds),
+                need_by_odds_worst: by_odds,
                 coverage,
                 value: vp + theirs.len() as f64,
                 battles: theirs
@@ -466,6 +577,9 @@ impl FrontModel {
                     .flat_map(|s| battles_by_state.get(s).cloned().unwrap_or_default())
                     .collect(),
             });
+        }
+        if p.conserve {
+            conserve(&mut m, w, book, p, r);
         }
         let mut fronts: BTreeMap<String, Front> = BTreeMap::new();
         for (i, s) in m.segments.iter().enumerate() {
@@ -595,9 +709,13 @@ mod tests {
             let seen = s.enemy_seen.unwrap();
             let want = seen + (13.5 - seen).max(0.0).min(0.5 * seen.max(1.0));
             assert!((s.enemy_attack.unwrap() - want).abs() < 1e-9 && want < 13.5, "seen {seen} plus half of it: {} {:?}", s.key, s.enemy_attack);
-            assert!(s.enemy >= Some(27.0), "the hold keeps the expectation: {:?}", s.enemy);
-            assert!(s.attack_mean.p > s.attack.p, "{}", s.key);
+            // one enemy: the hold is charged what is seen plus its share of the reader's mean
+            // unseen force; the worst case stays the concentration the reserve answers
+            assert!(s.enemy_worst >= Some(27.0), "the worst case is kept: {:?}", s.enemy_worst);
+            assert!(s.enemy >= Some(seen) && s.enemy < Some(13.5), "the hold is charged from the mean: {:?}", s.enemy);
+            assert!(s.attack_mean.p >= s.attack.p, "{}", s.key);
         }
+        assert!(m.reserve_answer > 0, "the concentration is answered by the reserve");
     }
     #[test]
     fn every_border_is_a_segment_and_coverage_follows_the_need() {
@@ -654,14 +772,15 @@ mod tests {
         let m4 = model(&w4);
         let (s0, s4) = (&a.segments[a.by_key["1:E"]], &m4.segments[m4.by_key["1:E"]]);
         assert!(s4.need >= s0.need);
-        assert!(s4.enemy >= Some(40.0), "no reserve: the worst case");
+        assert!(s4.enemy_worst >= Some(40.0), "no reserve: the worst case is the concentration");
+        assert!(m4.reserve_answer > 0, "and the reserve answers it");
         // a reserve one state away arrives inside the horizon: the expectation is enough
         w4.reserve_state = Some(2);
         w4.adj.entry(2).or_default().insert(1);
         w4.adj.entry(1).or_default().insert(2);
         let m5 = model(&w4);
         let s5 = &m5.segments[m5.by_key["1:E"]];
-        assert!(s5.enemy < Some(40.0) && s5.enemy >= Some(10.0), "{:?}", s5.enemy);
+        assert!(s5.enemy_worst < Some(40.0) && s5.enemy_worst >= Some(10.0), "{:?}", s5.enemy_worst);
         let c = model(&w3);
         assert!(c.material_change(Some(&a)));
     }

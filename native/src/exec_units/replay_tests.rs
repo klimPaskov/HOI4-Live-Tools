@@ -62,7 +62,9 @@ fn after_the_declaration_the_allocation_sends_force_west() {
     assert!(fra.iter().all(|s| s.coverage == Coverage::Empty));
     let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &Default::default(), None, 1);
     for s in &fra {
-        assert!(a.quota[&s.key].0 >= s.need.min(1), "{} gets holders", s.key);
+        // an attacked stretch is held by its attackers (its holders join the attack quota)
+        let q = a.quota[&s.key];
+        assert!(q.0 + q.1 >= s.need.min(1), "{} gets holders or attackers: {q:?}", s.key);
     }
     // the hour as the lane runs it: the French segments are manned or the reason is named
     let mut lane = UnitsLane::default();

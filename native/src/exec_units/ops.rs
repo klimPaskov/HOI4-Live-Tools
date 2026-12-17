@@ -3059,7 +3059,8 @@ mod tests {
         let e_segs: BTreeSet<&str> = m.segments.iter().filter(|s| s.relation == Relation::War && s.tag == "E").map(|s| s.key.as_str()).collect();
         assert!(!e_segs.is_empty());
         let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &AllocParams::default(), &out.claims, None, w.hour);
-        let held = a.task.values().filter(|t| matches!(t, Task::Hold(s) if e_segs.contains(s.as_str()))).count();
+        // an attacked stretch is held by its attackers: holders and attackers both man the border
+        let held = a.task.values().filter(|t| matches!(t, Task::Hold(s) | Task::Attack(s) if e_segs.contains(s.as_str()))).count();
         assert!(held > 0, "E's border holds divisions: {:?}", a.quota);
         assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))));
     }
@@ -3089,7 +3090,8 @@ mod tests {
             let ap = AllocParams { focus, ..AllocParams::default() };
             let a = allocate(&w, &m, &FrontParams::default(), &GroundRules::vanilla(), &ap, &out.claims, None, w.hour);
             assert!(!a.task.values().any(|t| matches!(t, Task::Op(..))));
-            assert!(a.task.values().any(|t| matches!(t, Task::Hold(s) if e_segs.contains(s))), "E's border is held: {:?}", a.quota);
+            // an attacked stretch is held by its attackers: holders and attackers both man the border
+            assert!(a.task.values().any(|t| matches!(t, Task::Hold(s) | Task::Attack(s) if e_segs.contains(s))), "E's border is held: {:?}", a.quota);
             assert!(e_segs.iter().any(|k| a.quota.get(k).is_some_and(|q| q.1 > 0)), "E's border is attacked on the odds: {:?}", a.quota);
         }
         assert_eq!(known[0].log.iter().filter(|(_, l)| l.starts_with("free:")).count(), 1, "one row: {:?}", known[0].log);

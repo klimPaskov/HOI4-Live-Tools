@@ -165,22 +165,25 @@ pub fn split(w: &World, m: &FrontModel, graph: &Graph, own_read: &BTreeSet<State
         // segment where it asks most (a live bed: two segments each counted the whole reserve,
         // 81 enemy divisions "next to" a stretch facing about 11, need 92 for 24 holding, and
         // the holder never attacked)
-        let seen_need = |s: &&super::front::Segment| s.need_by_odds_seen.min(s.need_by_odds);
-        let lift = segs.iter().max_by_key(|s| (s.need_by_odds - seen_need(s), std::cmp::Reverse(s.key.clone())));
-        let need: usize = segs.iter().map(seen_need).sum::<usize>() + lift.map_or(0, |s| s.need_by_odds - seen_need(s));
+        // (a stretch apart from the main force is out of the reserve's reach: it holds the enemy's
+        // best single concentration itself, the worst case before the enemy was conserved)
+        let worst_need = |s: &&super::front::Segment| s.need_by_odds_worst.max(s.need_by_odds);
+        let seen_need = |s: &&super::front::Segment| s.need_by_odds_seen.min(worst_need(s));
+        let lift = segs.iter().max_by_key(|s| (worst_need(s) - seen_need(s), std::cmp::Reverse(s.key.clone())));
+        let need: usize = segs.iter().map(seen_need).sum::<usize>() + lift.map_or(0, |s| worst_need(s) - seen_need(s));
         let frontage_need: usize = segs.iter().map(|s| s.need_if_war).sum();
         let mut need_by_state: BTreeMap<StateId, usize> = BTreeMap::new();
         for g in &segs {
             *need_by_state.entry(g.own_state).or_default() += seen_need(g);
         }
         if let Some(l) = lift {
-            *need_by_state.entry(l.own_state).or_default() += l.need_by_odds - seen_need(l);
+            *need_by_state.entry(l.own_state).or_default() += worst_need(l) - seen_need(l);
         }
         // the enemy's divisions next to it as the model reads them (its share of each state
         // across), the expectation beyond the seen once
         let seen_of = |s: &&super::front::Segment| s.enemy_seen.unwrap_or(0.0);
         let enemy_divisions: f64 = segs.iter().map(seen_of).sum::<f64>()
-            + segs.iter().map(|s| (s.enemy.unwrap_or(0.0) - seen_of(s)).max(0.0)).fold(0.0, f64::max);
+            + segs.iter().map(|s| (s.enemy_worst.or(s.enemy).unwrap_or(0.0) - seen_of(s)).max(0.0)).fold(0.0, f64::max);
         // the holder kept from an earlier read (its army still there with divisions), else the
         // army standing on it with the most divisions there, outside any group
         let held = kept
@@ -353,7 +356,7 @@ mod tests {
         let s = &st[0];
         assert_eq!(s.states, [1, 2].into());
         let seg = |k: &str| &m.segments[m.by_key[k]];
-        let one = seg("1:E").need_by_odds;
+        let one = seg("1:E").need_by_odds_worst;
         let seen: usize = ["1:E", "2:E"].iter().map(|k| seg(k).need_by_odds_seen).sum();
         eprintln!("[reserve] one {one} seen {seen} need {} enemy {}", s.need, s.enemy_divisions);
         assert!(one > seg("1:E").need_by_odds_seen, "the worst case lifts a segment's need");
