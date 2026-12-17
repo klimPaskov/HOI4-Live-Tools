@@ -941,6 +941,11 @@
           "type": "integer",
           "minimum": 1,
           "x-owner": "text"
+        },
+        "approved_rows": {
+          "type": "object",
+          "x-owner": "planner",
+          "description": "the approved plan's dated rows as the run started, recorded by the rolling planner at its first update (adapt.approved_rows): no automatic rule or model patch moves or removes them (gates.invariants)"
         }
       },
       "additionalProperties": false,

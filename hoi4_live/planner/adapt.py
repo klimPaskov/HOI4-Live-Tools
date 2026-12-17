@@ -387,8 +387,10 @@ def shift(plan, snap, days, why, missed=(), basis=None):
                     r2[f] = _shift_cond(r2[f], start, rd)
                     continue
                 d = day_of(r2[f])
-                # a dated target moves when it is still ahead, or when it came due unmet (a met one stays)
-                if d is not None and (d >= today or (d >= start and r.get("id") in missed)):
+                # a dated target moves when it is still ahead; one that came due unmet keeps its date, so the
+                # lateness it measured lies before the answered shift and is counted once (CAMP39 c5cd11ea 1618: a
+                # missed `by` moved to today was missed again at the next update, 7 shifts, 348 days)
+                if d is not None and d >= today:
                     r2[f] = date_text(d + rd)
             if r2 != r and rd != days:
                 why_r = "held at its researched latest; %s" % why
@@ -419,7 +421,7 @@ def shift(plan, snap, days, why, missed=(), basis=None):
             ops.append({"op": "set", "key": key, "value": out})
     dl = plan.get("focus_deadlines")
     if isinstance(dl, dict):
-        moved = {k: (date_text(day_of(v) + days) if day_of(v) is not None and day_of(v) >= start
+        moved = {k: (date_text(day_of(v) + days) if day_of(v) is not None and day_of(v) >= today
                      and "focus_deadlines:%s" % k not in kept else v) for k, v in dl.items()}
         if moved != dl:
             ops.append({"op": "set", "key": "focus_deadlines", "value": moved})
