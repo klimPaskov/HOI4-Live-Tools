@@ -317,6 +317,125 @@ pub fn sized_row(s: &Sizing, op: &str, states: &BTreeSet<StateId>, hour: i64) ->
         "reason": s.why})
 }
 
+/// The holders being formed: (operation, the stretch's states, the divisions ordered to form its
+/// holder, the hour ordered). The army that holds them on a later read, outside any group, is the
+/// holder (its name is the game's, known only then).
+pub type Forming = Vec<(String, BTreeSet<StateId>, Vec<String>, i64)>;
+
+/// How a stretch with no holder gets one (after the kept holder and an army outside any group
+/// standing there, [`split`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Formation {
+    /// an army outside any group now holds divisions ordered to form this stretch's holder
+    Formed(String),
+    /// divisions of no army stand on a state of the stretch: an army is created of them there
+    Create { state: StateId, divisions: Vec<String> },
+    /// divisions of a group's army stand there: detached into an army of their own (the donor
+    /// keeps one, it stays an army)
+    Detach { from: String, divisions: Vec<String> },
+    /// an army outside any group with no task, nearest by march and no larger than the need,
+    /// holds it whole (its front over the stretch brings it)
+    Free { army: String, march_hours: f64 },
+    /// the nearest divisions of such an army larger than the need: detached into a new army
+    Gather { from: String, divisions: Vec<String>, march_hours: f64 },
+}
+
+/// March hours from a state to the nearest state of a stretch (the reserve's measure, else the
+/// straight march), 0 inside it.
+fn hours_to(w: &World, from: StateId, states: &BTreeSet<StateId>) -> Option<f64> {
+    if states.contains(&from) {
+        return Some(0.0);
+    }
+    states
+        .iter()
+        .filter_map(|b| w.reserve_hours(from, *b).or_else(|| super::march::straight_hours(w, &w.march, &w.mover, from, *b)))
+        .fold(None, |m: Option<f64>, h| Some(m.map_or(h, |m| m.min(h))))
+}
+
+/// EVERY STRETCH SPLIT OFF HAS A HOLDER FROM THE FIRST READ ON, WHEREVER ITS DIVISIONS STAND
+/// (59 recorded war beds: the holder came only from an army outside any group already standing
+/// there; at the first split the stretch's divisions stood in no army or in a group's army, no
+/// holder was chosen, nothing was sized or sent, and every run with fewer than four divisions
+/// there at the war hour lost 5 to 23 provinces of it). The ladder after [`split`]'s own two
+/// steps: the army formed by an earlier order of this ladder; the divisions standing there (of
+/// no army: created into one; of a group's army whose plan does not stand: detached into their
+/// own); else an army outside any group with no task (`free`) nearest by march: whole when no
+/// larger than the need, else its nearest divisions detached into a new army. `may_detach`: a
+/// group army may give (its group's plan does not stand). Err names what is missing.
+pub fn formation(w: &World, st: &Stretch, forming: &Forming, may_detach: impl Fn(&super::world::Army) -> bool, free: impl Fn(&super::world::Army) -> bool) -> Result<Vec<Formation>, String> {
+    // the army formed by an earlier order (the divisions it names, now outside any group)
+    let ordered: BTreeSet<&str> = forming.iter().filter(|(o, s, _, _)| *o == st.op && !s.is_disjoint(&st.states)).flat_map(|(_, _, d, _)| d.iter().map(String::as_str)).collect();
+    let formed = w
+        .armies
+        .iter()
+        .filter(|a| a.group.is_none())
+        .map(|a| (a.divs.iter().filter(|i| ordered.contains(w.divs[**i].id.as_str())).count(), a))
+        .filter(|(n, _)| *n > 0)
+        .max_by(|a, b| a.0.cmp(&b.0).then(b.1.name.cmp(&a.1.name)));
+    if let Some((_, a)) = formed {
+        return Ok(vec![Formation::Formed(a.name.clone())]);
+    }
+    let there = |i: &usize| w.divs[*i].state.is_some_and(|s| st.states.contains(&s)) && !w.divs[*i].in_combat;
+    let mut out = Vec::new();
+    // divisions of no army standing there
+    let mut loose: BTreeMap<StateId, Vec<String>> = BTreeMap::new();
+    for i in w.unassigned.iter().filter(|i| there(i) && w.divs[**i].army.is_none()) {
+        loose.entry(w.divs[*i].state.unwrap_or_default()).or_default().push(w.divs[*i].id.clone());
+    }
+    out.extend(loose.into_iter().map(|(state, divisions)| Formation::Create { state, divisions }));
+    // divisions of a group's army standing there
+    let mut held_by_plan: Vec<String> = Vec::new();
+    for a in w.armies.iter().filter(|a| a.group.is_some()) {
+        let mut ids: Vec<String> = a.divs.iter().filter(|i| there(i)).map(|i| w.divs[*i].id.clone()).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        if !may_detach(a) {
+            held_by_plan.push(format!("{} ({} of {}, its plan stands)", a.name, ids.len(), a.group.as_deref().unwrap_or("")));
+            continue;
+        }
+        ids.sort();
+        ids.truncate(a.divs.len().saturating_sub(1));
+        if !ids.is_empty() {
+            out.push(Formation::Detach { from: a.name.clone(), divisions: ids });
+        }
+    }
+    if !out.is_empty() {
+        return Ok(out);
+    }
+    // an army outside any group with no task, nearest by march
+    let need = st.need.max(1);
+    let near = w
+        .armies
+        .iter()
+        .filter(|a| a.group.is_none() && !a.divs.is_empty() && free(a))
+        .filter_map(|a| {
+            let mut ds: Vec<(f64, &str)> = a.divs.iter().filter(|i| !w.divs[**i].in_combat).filter_map(|i| Some((hours_to(w, w.divs[*i].state?, &st.states)?, w.divs[*i].id.as_str()))).collect();
+            ds.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(y.1)));
+            let h = ds.first()?.0;
+            Some((h, a, ds))
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.name.cmp(&y.1.name)));
+    match near {
+        Some((h, a, _)) if a.divs.len() <= need => Ok(vec![Formation::Free { army: a.name.clone(), march_hours: h }]),
+        Some((_, a, ds)) => {
+            let take: Vec<(f64, &str)> = ds.into_iter().take(need.min(a.limit as usize).min(a.divs.len() - 1)).collect();
+            let h = take.iter().map(|x| x.0).fold(0.0, f64::max);
+            Ok(vec![Formation::Gather { from: a.name.clone(), divisions: take.into_iter().map(|x| x.1.to_string()).collect(), march_hours: h }])
+        }
+        None => Err(format!(
+            "no division stands on it outside a group whose plan stands{}; no army outside any group without a task reaches it by march",
+            if held_by_plan.is_empty() { String::new() } else { format!(" (there: {})", held_by_plan.join(", ")) }
+        )),
+    }
+}
+
+/// The hour the slowest transfer of a sizing arrives (the order's hour plus its march), None
+/// when nothing is sent or no march time is known.
+pub fn arrives(s: &Sizing, hour: i64) -> Option<i64> {
+    s.transfers.iter().filter_map(|(_, _, h)| *h).fold(None, |m: Option<f64>, h| Some(m.map_or(h, |m| m.max(h)))).map(|h| hour + h.ceil() as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +482,118 @@ mod tests {
         // without the reader the need is the seen need (as before)
         let s0 = &split(&w, &base, &graph, &own, "op", &["E".to_string()], &Vec::new()).unwrap()[0];
         assert_eq!(s0.need, seen);
+    }
+
+    /// A world of renamed countries (player "XYZ", enemy "QRS"): own states 1..=7; the main
+    /// border 3-4-5 linked by land, and two pieces apart from it: {1, 2} and {7}; army "A0" (outside
+    /// any group) on the main border, 4 a state; every state's centre read (the straight march).
+    fn pieces() -> (World, FrontModel, Graph, BTreeSet<StateId>) {
+        let mut w = crate::exec_units::synth::two_borders(
+            &[(1, 0), (2, 0), (3, 4), (4, 4), (5, 4), (7, 0)],
+            &[(11, "QRS", Some(3.0)), (12, "QRS", Some(3.0)), (13, "QRS", Some(3.0)), (14, "QRS", Some(3.0)), (15, "QRS", Some(3.0)), (17, "QRS", Some(3.0))],
+            &[(1, 11), (2, 12), (3, 13), (4, 14), (5, 15), (7, 17)],
+        );
+        let old = w.player.clone();
+        w.player = Some("XYZ".into());
+        for st in w.states.values_mut() {
+            if st.controller == old {
+                st.controller = Some("XYZ".into());
+                st.owner = Some("XYZ".into());
+            }
+        }
+        for s in [1u32, 2, 3, 4, 5, 7] {
+            w.state_centre.insert(s, (f64::from(s) * 10.0, 0.0));
+        }
+        let m = FrontModel::build(&w, &TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+        let mut graph: Graph = Graph::new();
+        graph.insert(10, (1, vec![20]));
+        graph.insert(20, (2, vec![10]));
+        graph.insert(30, (3, vec![40]));
+        graph.insert(40, (4, vec![30, 50]));
+        graph.insert(50, (5, vec![40]));
+        graph.insert(70, (7, vec![]));
+        (w, m, graph, [1, 2, 3, 4, 5, 7].into())
+    }
+
+    fn add_div(w: &mut World, id: &str, army: Option<&str>, state: StateId) -> usize {
+        let i = w.divs.len();
+        w.divs.push(crate::exec_units::world::Div { id: id.into(), army: army.map(str::to_string), state: Some(state), province: Some(state * 100), read: true, ..Default::default() });
+        w.div_index.insert(id.into(), i);
+        if let Some(a) = army.and_then(|a| w.army_index.get(a).copied()) {
+            w.armies[a].divs.push(i);
+            *w.armies[a].states.entry(state).or_default() += 1;
+        } else {
+            w.unassigned.insert(i);
+        }
+        i
+    }
+
+    /// EVERY STRETCH HAS A HOLDER FROM THE FIRST READ ON, WHEREVER ITS DIVISIONS STAND (59 recorded
+    /// war beds: with no army outside a group standing there no holder was chosen, nothing was
+    /// sized, and the land was lost), for renamed countries and for two separate pieces apart
+    /// from the main border: divisions of no army there are created into an army there; divisions
+    /// of a group's army there are detached into their own (the donor keeps one), never from a
+    /// group whose plan stands; with none there, an army outside any group with no task nearest
+    /// by march holds whole when no larger than the need, else its nearest divisions are
+    /// gathered into a new one; the army formed is the holder on the next read; with nothing at
+    /// all the answer names what is missing.
+    #[test]
+    fn every_stretch_gets_a_holder_wherever_its_divisions_stand() {
+        let (w0, m, graph, own) = pieces();
+        let qrs = ["QRS".to_string()];
+        let st = split(&w0, &m, &graph, &own, "op", &qrs, &Vec::new()).unwrap();
+        assert_eq!(st.iter().map(|s| s.states.clone()).collect::<Vec<_>>(), vec![BTreeSet::from([1, 2]), BTreeSet::from([7])], "two pieces apart");
+        assert!(st.iter().all(|s| s.army.is_none() && s.need > 0), "{st:?}");
+        let any = |_: &crate::exec_units::world::Army| true;
+        // divisions of no army standing on each piece: an army is created of them where they stand
+        let mut w = w0.clone();
+        add_div(&mut w, "u1", None, 1);
+        add_div(&mut w, "u2", None, 2);
+        add_div(&mut w, "u7", None, 7);
+        let f: Vec<Vec<Formation>> = st.iter().map(|s| formation(&w, s, &Vec::new(), any, any).unwrap()).collect();
+        assert_eq!(f[0], vec![Formation::Create { state: 1, divisions: vec!["u1".into()] }, Formation::Create { state: 2, divisions: vec!["u2".into()] }]);
+        assert_eq!(f[1], vec![Formation::Create { state: 7, divisions: vec!["u7".into()] }]);
+        // the next read: the army created holds them, outside any group: it is the holder
+        let mut w2 = w0.clone();
+        w2.army_index.insert("Army 9".into(), w2.armies.len());
+        w2.armies.push(crate::exec_units::world::Army { name: "Army 9".into(), limit: 24, ..Default::default() });
+        add_div(&mut w2, "u1", Some("Army 9"), 1);
+        let forming: Forming = vec![("op".into(), [1, 2].into(), vec!["u1".into(), "u2".into()], 0)];
+        let again = split(&w2, &m, &graph, &own, "op", &qrs, &Vec::new()).unwrap();
+        assert_eq!(again[0].army.as_deref(), Some("Army 9"), "an army outside any group standing there is the holder ([split]'s own step)");
+        let mut w3 = w2.clone();
+        w3.divs[w3.div_index["u1"]].state = Some(3);
+        assert_eq!(formation(&w3, &st[0], &forming, any, any).unwrap(), vec![Formation::Formed("Army 9".into())], "the army formed for it, wherever it stands now");
+        // divisions of a group's army standing there: detached into their own, the donor keeps one
+        let mut wg = w0.clone();
+        wg.armies[0].group = Some("Group 1".into());
+        add_div(&mut wg, "g1", Some("A0"), 1);
+        add_div(&mut wg, "g2", Some("A0"), 2);
+        assert_eq!(formation(&wg, &st[0], &Vec::new(), any, any).unwrap(), vec![Formation::Detach { from: "A0".into(), divisions: vec!["g1".into(), "g2".into()] }]);
+        // never from a group whose plan stands: then an army outside any group with no task
+        let plan_stands = |a: &crate::exec_units::world::Army| a.group.is_none();
+        let err = formation(&wg, &st[0], &Vec::new(), plan_stands, any).unwrap_err();
+        assert!(err.contains("A0 (2 of Group 1, its plan stands)"), "{err}");
+        wg.army_index.insert("B".into(), wg.armies.len());
+        wg.armies.push(crate::exec_units::world::Army { name: "B".into(), limit: 24, ..Default::default() });
+        for k in 0..2 {
+            add_div(&mut wg, &format!("b{k}"), Some("B"), 3);
+        }
+        match formation(&wg, &st[0], &Vec::new(), plan_stands, any).unwrap().as_slice() {
+            [Formation::Free { army, march_hours }] => assert!(army == "B" && *march_hours > 0.0),
+            other => panic!("{other:?}"),
+        }
+        // larger than the need: its nearest divisions are gathered into a new army
+        let need = st[0].need;
+        for k in 2..need + 3 {
+            add_div(&mut wg, &format!("b{k}"), Some("B"), 3);
+        }
+        match formation(&wg, &st[0], &Vec::new(), plan_stands, any).unwrap().as_slice() {
+            [Formation::Gather { from, divisions, .. }] => assert!(from == "B" && divisions.len() == need, "{divisions:?} need {need}"),
+            other => panic!("{other:?}"),
+        }
+        // an army with a task is not free: what is missing is named
+        let no_task = |a: &crate::exec_units::world::Army| a.name != "B";
+        assert!(formation(&wg, &st[0], &Vec::new(), plan_stands, no_task).unwrap_err().contains("no army outside any group without a task reaches it"));
     }
 }
