@@ -58,11 +58,12 @@ class Strategic(unittest.TestCase):
         ops, acks = sg.translate(self.PLAN, dirs, self.SNAP)
         self.assertEqual(len(acks), len(dirs))
         st = [a["status"] for a in acks]
-        self.assertEqual(st, ["applied", "applied", "cannot_express", "cannot_express", "cannot_express", "refused"])
+        self.assertEqual(st, ["applied", "applied", "cannot_express", "applied", "refused", "refused"])
         self.assertIn({"op": "set", "key": "production_priority", "value": ["b", "a"], "directive": "production_shift_0"},
                       ops)
         self.assertEqual(acks[2]["alternative"], {"invasion_rows": [7]})
-        self.assertIn("lacks", acks[3])
+        self.assertIn("directives.rs", acks[3]["reader"])
+        self.assertIn("no runtime reader", acks[4]["why"])
 
     def test_gate_refusal_reaches_the_ack(self):
         ops, acks = sg.translate(self.PLAN, [{"kind": "production_shift", "families": ["b"], "why": "x"}], self.SNAP)

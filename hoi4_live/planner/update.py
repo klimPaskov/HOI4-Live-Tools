@@ -354,23 +354,35 @@ class Updater:
         dirs = patch.get("directives") or []
         if not isinstance(dirs, list) or not dirs:
             return
-        plan, sha = self.store.read()
-        schema_has = ("units.shapes",) if "shapes" in str((plan.get("units") or {}).keys()) else ()
-        ops, acks = sg.translate(plan, dirs, snap, schema_has)
-        if ops:
+        # the plan may change under the answer (the executor, the stage, another update): the answer is rebased on the
+        # newest plan and translated and judged again, and only what then conflicts is refused
+        for attempt in range(3):
+            plan, sha = self.store.read()
+            schema_has = ("units.shapes",) if "shapes" in str((plan.get("units") or {}).keys()) else ()
+            ops, acks = sg.translate(plan, dirs, snap, schema_has)
+            if not ops:
+                break
             why = "; ".join(str(d.get("why") or "")[:160] for d in dirs if isinstance(d, dict))
             dpatch = {"summary": "strategic directives: %s" % ", ".join(a["id"] for a in acks), "escalated": True,
                       "reason": why or "strategic directives", "ops": ops}
             candidate, results, report = self._judge(plan, sha, dpatch, snap, triggers, menus, done)
             acks = sg.finish(acks, results, ops)
             accepted = pt.accepted(dpatch, results)
-            if accepted.get("ops"):
-                drec = {"proposer": "strategic", "summary": dpatch["summary"], "ops": len(ops)}
-                if not self._store(entry, drec, "strategic", accepted, candidate, sha, report["partial"], snap):
-                    for a in acks:
-                        if a["status"] != "refused":
-                            a.update(status="refused", why="the plan changed under the update; asked again next time")
+            if not accepted.get("ops"):
+                break
+            drec = {"proposer": "strategic", "summary": dpatch["summary"], "ops": len(ops)}
+            if self._store(entry, drec, "strategic", accepted, candidate, sha, report["partial"], snap):
+                if attempt:
+                    record["rebased"] = attempt
+                break
+            if attempt == 2:
+                for a in acks:
+                    if a["status"] != "refused":
+                        a.update(status="refused", why="the plan changed under the update 3 times in a row; "
+                                 "the same directive is accepted again on the newest plan")
         record["directives"] = acks
+        from . import feed
+        feed.write_marks(self.run_dir, snap, entry.get("update"), [a["id"] for a in acks])
         sg.record_acks(self.run_dir, acks, entry.get("update"), snap.get("day"))
 
     on_directive = None   # callback(id, result, version): the directive desk reports what it changed
@@ -782,6 +794,11 @@ class Updater:
         if fr:
             packet["fronts"] = fr
         packet["strategic"] = sg.view(self.run_dir, plan)
+        from . import feed
+        fb = feed.view(self.run_dir, snap)
+        if fb:
+            packet["feedback"] = fb
+        packet["ages"] = feed.ages(packet, snap)
         late = self._lateness(plan, snap, plan_state)
         if late:
             packet["lateness"] = late     # the approved plan keeps its dates: lateness is a reading (adapt.lateness)

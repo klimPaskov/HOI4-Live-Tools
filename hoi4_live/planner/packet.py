@@ -3,6 +3,7 @@ and the prompt a planning model (or the user's agent) answers with a patch.
 """
 
 import json
+import re
 import os
 
 from . import horizon as hz
@@ -35,6 +36,10 @@ Rules:
   divisions at war standing next to no enemy and in no executing plan, "fronts" the own and enemy divisions per
   hostile neighbour, "operations" each plan operation's phase and due state; own_surrender near its limit loses
   the war;
+* "feedback" is what became of your directives, by cause (applied, refused and why, overruled with the runtime's
+  numbers, no reader), and what changed in the game since; "ages" is how old each part is: decide what still
+  matters when your answer lands days later, the runtime acts at once on breakthroughs, pockets, a border giving
+  way and idle divisions beside an enemy; "fronts" fields read UNKNOWN only where no row was read;
 * never list again what the state shows done; keep the ids of items you do not change;
 * never re-propose what the ledger shows failed or refused: its "why" holds the validator's error lines; answer
   them or choose another way;
@@ -225,7 +230,7 @@ def summarize(v, items=24):
 
 
 # what the model needs to answer a timed-out trigger whatever the trim: what happened, the war and the state now
-TRIM_KEEP = ("date", "escalated", "triggers", "request", "war", "state", "military", "fronts")
+TRIM_KEEP = ("date", "escalated", "triggers", "request", "war", "state", "military", "fronts", "feedback", "ages")
 
 
 def trim(packet, level):
@@ -359,11 +364,50 @@ def military_view(snap, run_dir=None, rows=8):
 
 
 UNKNOWN = "UNKNOWN"
-FRONT_ROWS = ("allocation", "stretch_attack", "stretch_sized", "operation_phase", "operation_assessment", "air_day")
+FRONT_ROWS = ("allocation", "stretch_attack", "stretch_sized", "operation_phase", "operation_assessment", "air_day",
+              "prepare_ready")
 
 
 def _unknown(why):
     return "%s (%s)" % (UNKNOWN, why)
+
+
+def _picture_fronts(run_dir, snap):
+    """{enemy tag: front row} from the runtime's daily picture (planner/strategy/picture.json: own divisions on the
+    border, attack and defend odds from the front model), else from the snapshot's fronts. Whole borders, not stretches."""
+    rows = []
+    try:
+        with open(os.path.join(run_dir, "planner", "strategy", "picture.json"), encoding="utf-8") as f:
+            pic = (json.load(f) or {}).get("picture")
+        rows = pic.get("fronts") if isinstance(pic, dict) else []
+    except (OSError, ValueError, AttributeError):
+        rows = []
+    if not rows and isinstance(snap.get("fronts"), list):
+        rows = [dict(r, own=r.get("own", r.get("own_divisions"))) for r in snap["fronts"] if isinstance(r, dict)]
+    return {r.get("enemy"): r for r in rows or [] if isinstance(r, dict) and r.get("enemy")}
+
+
+def _first(d, *names):
+    """The first of these fields present in the row (None when none is)."""
+    for n in names:
+        v = d.get(n)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return v
+    return None
+
+
+_SUPPLY = re.compile(r"supply\s+(-?\d+(?:\.\d+)?)")
+
+
+def _supply_from(ready):
+    """The supply the operation layer read when it judged readiness (the prepare_ready reason names it)."""
+    if not isinstance(ready, dict):
+        return None
+    v = ready.get("supply")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    m = _SUPPLY.search(str(ready.get("reason") or ""))
+    return float(m.group(1)) if m else None
 
 
 def fronts_view(snap, run_dir=None, rows=14):
@@ -375,7 +419,8 @@ def fronts_view(snap, run_dir=None, rows=14):
     reader, never left out and never invented. None when no war is on or no allocation row has been written."""
     if not run_dir or not (snap.get("wars") or snap.get("at_war")):
         return None
-    latest, per_key = {}, {"stretch_attack": {}, "stretch_sized": {}, "operation_phase": {}, "operation_assessment": {}}
+    latest, per_key = {}, {"stretch_attack": {}, "stretch_sized": {}, "operation_phase": {}, "operation_assessment": {},
+                        "prepare_ready": {}}
     try:
         with open(record_path(run_dir), "rb") as f:
             f.seek(0, 2)
@@ -395,7 +440,8 @@ def fronts_view(snap, run_dir=None, rows=14):
         if kind not in FRONT_ROWS:
             continue
         if kind in per_key:
-            key = r.get("operation") if kind.startswith("operation") else tuple(sorted(r.get("states") or [])) or r.get("army")
+            key = r.get("segment") if kind == "prepare_ready" else \
+                r.get("operation") if kind.startswith("operation") else tuple(sorted(r.get("states") or [])) or r.get("army")
             per_key[kind].setdefault(key, r)
         elif kind not in latest and (kind != "allocation" or r.get("stretches")):
             latest[kind] = r
@@ -409,6 +455,7 @@ def fronts_view(snap, run_dir=None, rows=14):
     def num(v, why):
         return v if isinstance(v, (int, float)) and not isinstance(v, bool) else _unknown(why)
 
+    by_tag = _picture_fronts(run_dir, snap)
     out_rows = []
     for s in stretches[:rows]:
         key = str(s.get("key"))
@@ -422,29 +469,67 @@ def fronts_view(snap, run_dir=None, rows=14):
         op = (atk or sized or {}).get("operation")
         ph = per_key["operation_phase"].get(op) if op else None
         asm = per_key["operation_assessment"].get(op) if op else None
+        ready = per_key["prepare_ready"].get(key)
+        ready_basis = "this stretch"
+        if not ready:
+            # the newest readiness read of any stretch against the same enemy (the operation's own read)
+            ready = next((r for k, r in per_key["prepare_ready"].items() if str(k).partition(":")[2] == tag), None)
+            ready_basis = "operation against %s (%s)" % (tag, (ready or {}).get("segment"))
+        tagf = by_tag.get(tag) or {}
+        if not op and ready and ready.get("operation"):
+            op = ready["operation"]
+            ph = per_key["operation_phase"].get(op)
+            asm = per_key["operation_assessment"].get(op)
+        covered = alloc.get("covered") if isinstance(alloc.get("covered"), dict) else {}
+        standing = s.get("front") if isinstance(s.get("front"), (int, float)) else covered.get(key)
+        standing_from = "allocation row of this stretch"
+        if not isinstance(standing, (int, float)) and isinstance(tagf.get("own"), (int, float)):
+            standing, standing_from = tagf["own"], "all divisions on the border with %s (the stretch's share not read)" % tag
+        # the enemy: what is seen next to the stretch and the runtime's total estimate are two numbers, never one
+        # (FORCE1 renames the allocation's force fields: read by name, the first present wins, absent ones tolerated)
+        seen = _first(s, "enemy_seen", "seen")
+        total = _first(s, "enemy_estimate", "enemy_total", "enemy_expected", "enemy")
+        odds, odds_from = (atk or {}).get("attack_p"), "stretch_attack row of this stretch"
+        if odds is None and ready and isinstance(ready.get("odds_now"), (int, float)):
+            odds, odds_from = ready["odds_now"], "prepare_ready row, " + ready_basis
+        if odds is None and isinstance(tagf.get("attack_odds"), (int, float)):
+            odds, odds_from = tagf["attack_odds"], "front model, whole border with %s" % tag
+        sup = _supply_from(ready)
         row = {
             "key": key, "enemy": tag or _unknown("no tag in key"),
-            "own_standing": num(s.get("front"), "allocation row: no covered count"),
+            "own_standing": num(standing, "allocation row: no covered count for this stretch"),
+            "own_standing_basis": standing_from if isinstance(standing, (int, float)) else None,
             "own_hold_quota": num(s.get("hold"), "allocation row: no hold quota"),
             "own_attack_quota": num(s.get("attack"), "allocation row: no attack quota"),
             "need": num(s.get("need"), "allocation row: no hold_need"),
-            "enemy_expected": num(s.get("enemy"), "allocation row: enemy not read"),
-            "enemy_seen": num(s.get("enemy_seen"), "allocation row: enemy_seen not read"),
+            "enemy_seen": num(seen, "allocation row: enemy_seen not read"),
+            "enemy_estimated_total": num(total, "allocation row: no total estimate"),
             "enemy_attack": num(s.get("enemy_attack"), "allocation row: enemy_attack not read"),
-            "odds": num((atk or {}).get("attack_p"), "no stretch_attack row for this stretch"),
-            "odds_verdict": (atk or {}).get("chosen") or _unknown("no stretch_attack row for this stretch"),
-            "supply": _unknown("no supply field in any decision row (stretch supply is read in the executor only)"),
-            "air_share": _unknown("air_day rows are per air region, not per stretch"),
-            "operation": op or _unknown("no stretch_attack/stretch_sized row names the operation"),
-            "phase": (ph or {}).get("chosen") or (_unknown("no operation_phase row for " + op) if op else _unknown("no operation")),
+            "odds": num(odds, "no stretch_attack or prepare_ready row for this stretch"),
+            "odds_source": odds_from if isinstance(odds, (int, float)) else None,
+            "odds_verdict": (atk or {}).get("chosen") or (ready or {}).get("chosen") or
+            _unknown("no stretch_attack or prepare_ready row for this stretch"),
+            "supply": num(sup, "no prepare_ready row against this enemy (its reason carries the supply)"),
+            "air": ("ready" if ready.get("air") is True else "not ready") if ready and isinstance(ready.get("air"), bool)
+            else _unknown("air is read per region (see fronts.air) and per operation (prepare_ready)"),
+            "operation": op or (ready or {}).get("operation") or _unknown("no row names the operation for this stretch"),
+            "phase": (ph or {}).get("chosen") or (_unknown("no operation_phase row for " + op) if op else
+                                                  _unknown("no operation")),
         }
+        for k in ("odds_source", "own_standing_basis"):
+            if row[k] is None:
+                del row[k]
+        if isinstance(sup, (int, float)):
+            row["supply_source"] = "prepare_ready row, " + ready_basis
         if asm:
             row["operation_verdict"] = asm.get("chosen")
         if isinstance(row["need"], (int, float)) and isinstance(row["own_standing"], (int, float)):
             row["short"] = max(0, row["need"] - row["own_standing"])
         out_rows.append(row)
     block = {"read_hour": day_hour, "basis": "decision_record.jsonl allocation/stretch_attack/stretch_sized/operation_phase rows "
-             "(need = the allocation's own hold_need)", "stretches": out_rows}
+             "(need = the allocation's own hold_need)",
+             "enemy_note": "enemy_seen is what our units see next to the stretch; enemy_estimated_total is the runtime's "
+             "estimate of all it can bring there. Neither alone is the enemy's strength.", "stretches": out_rows}
     if len(stretches) > rows:
         block["unshown"] = len(stretches) - rows
     air = latest.get("air_day")

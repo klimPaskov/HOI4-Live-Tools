@@ -120,7 +120,7 @@ class FrontsBlock(unittest.TestCase):
         a, b = fr["stretches"]
         self.assertEqual((a["key"], a["need"], a["own_standing"], a["short"]), ("6:FRA", 16, 3, 13))
         self.assertEqual((a["odds"], a["operation"], a["phase"]), (0.63, "op_france", "Prepare"))
-        self.assertTrue(a["supply"].startswith(pk.UNKNOWN) and a["air_share"].startswith(pk.UNKNOWN))
+        self.assertTrue(a["supply"].startswith(pk.UNKNOWN) and a["air"].startswith(pk.UNKNOWN))
         self.assertTrue(b["own_standing"].startswith(pk.UNKNOWN) and b["odds"].startswith(pk.UNKNOWN))
         self.assertNotIn("short", b)
         self.assertEqual(fr["air"]["hold_share"], 0.6)
