@@ -1076,6 +1076,10 @@ class Supervisor:
             if facts is not None:
                 tools = pg.ToolGates(tools_dir, pf.game_dir(run=self.run)) if tools_dir else None
                 self.planner.attach(facts, tools)
+                if tools is not None:  # the plan tools read the game files now, not at the first update
+                    start_plan = runs.read_json(os.path.join(self.run, "plan.json"))
+                    if isinstance(start_plan, dict):
+                        tools.warm(start_plan)
             # whether the planner has the game files' numbers, in status.json from now on (the sitrep's source)
             if facts is not None:
                 self.facts = {"facts": "full"}

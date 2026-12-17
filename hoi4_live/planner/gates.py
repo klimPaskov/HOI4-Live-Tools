@@ -191,6 +191,10 @@ class ToolGates:
                 w.wait(timeout=5)
             except Exception:  # noqa: BLE001
                 w.kill()
+            try:
+                w.stdout.close()
+            except Exception:  # noqa: BLE001
+                pass
         if self._resident:
             self._resident.clear()
 
