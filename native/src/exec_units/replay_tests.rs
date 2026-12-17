@@ -2087,7 +2087,9 @@ fn stretch_bed(bed: &Value) -> Value {
 /// sequence with a synthetic province graph: one row names the stretch split off and its holding
 /// army (the army standing there, outside any group); its need is what the enemy next to it can
 /// attack with (the odds against the enemy read across: 10 against about 8 divisions, not the
-/// frontage floor's 32), so the 11 standing there take at most a small top-up; that army takes its own
+/// old frontage floor's 32; since unread contacts share an enemy state's frontage the floor fell
+/// below that need, so the row's frontage_need, the larger of the two, now equals it: the need is
+/// judged against the enemy, never above twice it), so the 11 standing there take at most a small top-up; that army takes its own
 /// front over the whole stretch and is never grouped; the group's front leaves the stretch out;
 /// a holder changes only when the read no longer shows it; the guard replay stays at 0 refused
 /// and 0 passed. Without the graph nothing is split.
@@ -2103,7 +2105,7 @@ fn a_disconnected_stretch_is_held_apart_by_one_army_on_a_bed_of_reads() {
     assert_eq!(rows[0]["states"], json!([5, 763]));
     let need = rows[0]["need"].as_u64().unwrap();
     let enemy = rows[0]["enemy_divisions"].as_f64().unwrap();
-    assert!(enemy > 0.0 && (need as f64) < 2.0 * enemy && need < rows[0]["frontage_need"].as_u64().unwrap(), "the need follows the enemy, not the length: {}", rows[0]);
+    assert!(enemy > 0.0 && need > 0 && (need as f64) < 2.0 * enemy && need <= rows[0]["frontage_need"].as_u64().unwrap(), "the need follows the enemy, not the length: {}", rows[0]);
     let holder = rows[0]["army"].as_str().expect("an army holds it").to_string();
     // a holder changes only when the read no longer shows it with divisions
     let reads = bed["reads"].as_array().unwrap();
