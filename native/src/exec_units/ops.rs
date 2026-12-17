@@ -428,9 +428,9 @@ impl Operation {
             // Polish operation aborted 15 days behind its schedule and the war stood three days
             // without an offensive): while its enemy fights, the failing operation re-plans in the
             // same decision (a new schedule from now, the broad method), its armies keep attacking
-            let was = self.method.clone();
+            let was = self.method;
             if self.method == "pockets" {
-                self.method = "broad".into();
+                self.method = "broad";
             }
             self.records.push(json!({"kind": "operation_replan", "operation": self.id, "hour": w.hour, "chosen": "replan",
                 "rejected": [{"option": "abort", "why": "its enemy is at war: an abort leaves the war without an offensive"}],

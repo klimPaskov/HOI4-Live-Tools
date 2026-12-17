@@ -200,9 +200,14 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         // 26 divisions of the western cover sent to hold an exclave walked the whole war); an
         // unread map or no known path is not a cut (alloc::Hops::cut_off)
         let cut: HashSet<usize> = pool.iter().map(|(_, i)| *i).filter(|i| hops.cut_off(w.divs[*i].state, s)).collect();
+        // AN ANSWER IS ONLY WHAT CAN BE ORDERED (a live campaign: 21 divisions of no army were
+        // named to man a state at war three times; no order ever reached them and the state fell):
+        // a division outside every army is not a candidate (the layout folds it into one)
+        let no_army = pool.iter().filter(|(_, i)| !used.contains(i) && w.divs[*i].army.is_none()).count();
         let mut cands: Vec<(u8, u32, usize)> = pool
             .iter()
             .filter(|(_, i)| !used.contains(i))
+            .filter(|(_, i)| w.divs[*i].army.is_some())
             .filter(|(_, i)| !cut.contains(i))
             .filter(|(_, i)| front_of.get(i).is_none_or(|st| st.contains(&s)))
             .map(|(t, i)| (if holders.get(&s).is_some_and(|h| h.contains(w.divs[*i].id.as_str())) { 0 } else { *t }, *i))
@@ -223,7 +228,7 @@ pub fn answer_with(w: &World, m: &FrontModel, a: &Allocation, claims: &BTreeMap<
         // a state next to the enemy empty for a game day is a fault (the answer is not reaching it)
         if kind == "undefended" && hour - first >= DAY && !w.divs.iter().any(|d| d.state == Some(s)) {
             out.records.push(json!({"kind": "fault", "fault": "border_state_empty", "code": "border_state_empty", "hour": hour, "event": "undefended_day", "chosen": "fault",
-                "state": s, "since": first, "held": held, "candidates": cands.len(),
+                "state": s, "since": first, "held": held, "candidates": cands.len(), "without_army": no_army,
                 "reason": "an own state next to an enemy at war stood with no own division for a game day"}));
         }
         if cands.is_empty() && kind == "hold" {
@@ -383,6 +388,13 @@ mod tests {
         // an hour later the event stands: the reaction is counted from its first sight
         ans = answer(&w, &m, &a, &claims, false, &DefendParams::default(), &mut seen, 6);
         assert!(ans.records.iter().any(|r| r["reaction_hours"] == 1));
+        // the recorded West (D:69715: 21 divisions of no army named to man Hessen, no order
+        // reached them): divisions outside every army are never the answer
+        for d in w.divs.iter_mut() {
+            d.army = None;
+        }
+        let ans = answer(&w, &m, &a, &claims, false, &DefendParams::default(), &mut seen, 7);
+        assert!(ans.intents.is_empty(), "{:?}", ans.intents);
     }
 
     /// Cut from a lost campaign: the province graph is asked once per new state and kept by the
