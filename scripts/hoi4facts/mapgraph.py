@@ -687,28 +687,50 @@ def route(graph, src, dst, avoid_rivers=False, weights=None, land_only=True, all
             "rivers": len(crossings), "avoid_rivers": avoid_rivers}
 
 
+_PREPARED = {}
+
+
+def _prepared(graph, w):
+    """{province: [(neighbour, step cost, neighbour is land)]} over the passable edges, with route's step cost
+    (the cost of entering a province does not depend on the path, so it is worked out once per graph and weights
+    and not on every relaxation; the neighbours keep the order of graph["adj"])."""
+    key = (id(graph), repr(sorted((k, sorted(v.items()) if isinstance(v, dict) else v) for k, v in w.items())))
+    hit = _PREPARED.get(key)
+    if hit is not None and hit[0] is graph:
+        return hit[1]
+    provs, adj = graph["provinces"], graph["adj"]
+    out = {}
+    for u, nbrs in adj.items():
+        out[u] = [(v, step_cost(graph, u, v, e, w), provs[v]["type"] == "land") for v, e in nbrs.items()
+                  if not e.get("impassable") and v in provs]
+    if len(_PREPARED) > 4:
+        _PREPARED.clear()
+    _PREPARED[key] = (graph, out)
+    return out
+
+
 def costs_from(graph, sources, allowed=None, land_only=True, weights=None):
     """Cheapest cost from the nearest of `sources` to every reachable province, with route's step cost:
     ({province: cost}, {province: previous province}); a source costs 0 and has no previous."""
     w = _weights(graph, weights)
-    provs, adj = graph["provinces"], graph["adj"]
+    provs = graph["provinces"]
+    adj = _prepared(graph, w)
     dist = {s: 0.0 for s in sources if s in provs}
     prev = {}
     heap = [(0.0, s) for s in dist]
     heapq.heapify(heap)
+    inf = float("inf")
     while heap:
         d, u = heapq.heappop(heap)
-        if d > dist.get(u, float("inf")):
+        if d > dist.get(u, inf):
             continue
-        for v, e in adj.get(u, {}).items():
-            if e.get("impassable") or v not in provs:
-                continue
-            if land_only and provs[v]["type"] != "land":
+        for v, cost, land in adj.get(u, ()):
+            if land_only and not land:
                 continue
             if allowed is not None and not allowed(v):
                 continue
-            nd = d + step_cost(graph, u, v, e, w)
-            if nd < dist.get(v, float("inf")):
+            nd = d + cost
+            if nd < dist.get(v, inf):
                 dist[v] = nd
                 prev[v] = u
                 heapq.heappush(heap, (nd, v))

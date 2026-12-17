@@ -77,6 +77,16 @@ class PlanStore:
             self._write(new)
             return n + 1
 
+    def note(self, key, value, expect_sha):
+        """Record `value` under _meta[key] without a new version (a record about the plan, not a plan change: the
+        approved rows, adapt.approved_rows); only when the file still hashes to `expect_sha`."""
+        with self.lock:
+            current, sha = self.read()
+            if sha != expect_sha:
+                raise Conflict("the plan changed since the note was built (version %d)" % version_of(current))
+            current["_meta"] = dict(current.get("_meta") or {}, **{key: value})
+            self._write(current)
+
     def rollback(self, reason):
         """Re-install the parent of the plan in force as a new version; returns (version, parent) or None."""
         with self.lock:

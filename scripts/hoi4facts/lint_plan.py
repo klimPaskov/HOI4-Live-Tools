@@ -2295,7 +2295,18 @@ class Lint:
 
     def can_enter(self):
         open_tags, own = self.passable_tags(), self.world.owner_of_province
-        return (lambda p: own(p) is None or own(p) in open_tags) if open_tags is not None else None
+        if open_tags is None:
+            return None
+        memo = self.__dict__.setdefault("_can_enter", {})
+
+        def enter(p):
+            try:
+                return memo[p]
+            except KeyError:
+                o = own(p)
+                memo[p] = ok = o is None or o in open_tags
+                return ok
+        return enter
 
     def vp_options(self, ctl, enemy, vps, owners, pstate):
         """{province: option} for each VP province `enemy` owns at the start and `ctl` does not hold: the
@@ -2690,13 +2701,19 @@ class Lint:
         entries applied in date order). With `production_floors: true` a dated add entry is the floor of its
         equipment from its date: the latest reached one replaces the earlier size (plan_manage.rs
         production_floors), it is not a second line."""
-        start = derive.day(self.start)
+        memo = self.__dict__.setdefault("_active_lines", {})
+        if d in memo:
+            return dict(memo[d])
         floors = self.plan.get("production_floors") is True
-        rows = sorted(enumerate(self.list_of("production")),
-                      key=lambda ix: ((derive.day(ix[1].get("from")) or start), ix[0]))
+        rows = self.__dict__.get("_active_rows")
+        if rows is None:  # the plan does not change during a run: sort its lines by date once
+            start = derive.day(self.start)
+            rows = sorted(((derive.day(x.get("from")) or start, i, x) for i, x in enumerate(self.list_of("production"))),
+                          key=lambda r: (r[0], r[1]))
+            self._active_rows = rows
         out = {}
-        for _, x in rows:
-            if (derive.day(x.get("from")) or start) > d:
+        for fd, _, x in rows:
+            if fd > d:
                 continue
             k = x.get("equipment")
             if x.get("remove"):
@@ -2709,7 +2726,8 @@ class Lint:
                     out[k] = x["factories"]
                 else:
                     out[k] = out.get(k, 0) + x["factories"]
-        return out
+        memo[d] = out
+        return dict(out)
 
     def factory_pool(self, eq):
         """Which factories build an equipment: "dockyards" for naval equipment (ships, convoys), else
