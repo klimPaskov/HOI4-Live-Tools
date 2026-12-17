@@ -261,6 +261,8 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
     let mut answer = 0;
     for s in m.segments.iter_mut() {
         let (Some(worst), Some(&(u, _, front))) = (s.enemy, free.get(&s.tag)) else { continue };
+        // this foe's side value (its war's ended battles; the neutral prior when none)
+        let r = &r.for_foe(&w.side, &s.tag);
         let seen = s.enemy_seen.unwrap_or(0.0);
         let charged = seen + u * s.frontage.max(1.0) / front.max(1.0);
         if charged + 0.5 >= worst {
@@ -502,6 +504,8 @@ impl FrontModel {
                 frontage,
                 entrenched: true,
             };
+            // this foe's side value (its war's ended battles; the neutral prior when none)
+            let r = &r.for_foe(&w.side, tag.as_str());
             let attack = odds::closed_form(&att, &foes, &g_att, r);
             let mean_n = enemy_mean.round().max(0.0) as usize;
             let attack_mean = if mean_n == enemy_n { attack } else { odds::closed_form(&att, &vec![foe; mean_n], &g_att, r) };

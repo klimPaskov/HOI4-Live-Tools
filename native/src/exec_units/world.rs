@@ -317,6 +317,9 @@ pub struct World {
     /// per enemy at war: what it adds a day (None: unknown) and its faction, from the enemy
     /// reader's memory (`enemy_estimate {}` growth rows); an enemy without a row is unknown
     pub enemy_growth: HashMap<String, (Option<f64>, Option<String>)>,
+    /// per enemy: a foe division's value against one of ours (odds::side_value_by_battles over
+    /// this war's ended battles against it); an enemy without one is valued at the neutral prior
+    pub side: BTreeMap<String, super::odds::SideValue>,
     /// where the reserve stands (the last allocation's reserve segment's own state)
     pub reserve_state: Option<StateId>,
     /// what the reserve is to march: its speed, kind, and whether strategic redeployment is offered

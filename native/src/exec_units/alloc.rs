@@ -603,7 +603,7 @@ pub fn allocate(
         // capped by the full hold (at peace: the hold if war came); never zero while the
         // neighbour has divisions there
         let floor = usize::from(armed(s));
-        let full = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, gr, fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor);
+        let full = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, &gr.for_foe(&w.side, &s.tag), fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor);
         // A NEUTRAL IS SCREENED BY ITS THREAT (a live bed: 32 divisions asked against a neutral
         // that never moved while the operation ran short): no war planned with it, its share of
         // the full screen, zero when the plan says so
@@ -744,6 +744,7 @@ pub fn allocate(
                     foe,
                     grow: grow_of(s),
                     plan_stands: s.plan_stands,
+                    side: gr.for_foe(&w.side, &s.tag).foe_value,
                     ground: ground(s),
                     value: s.value,
                     fits: fits(s),
@@ -1243,6 +1244,8 @@ struct Stretch {
     grow: Option<f64>,
     /// a plan stands on the holders and their army does not move (planning grows)
     plan_stands: bool,
+    /// a foe division's value against one of ours here (its war's ended battles)
+    side: f64,
     ground: Ground,
     value: f64,
     /// the divisions that can fight here at once: the battle width of its contact provinces over
@@ -1264,7 +1267,7 @@ fn stretch_rate(st: &Stretch, extra: &[Fighter], planning: Option<f64>, gr: &Gro
     // the divisions that attack are the real ones: their template's attack, strength, org and
     // supply (armour where it is placed counts as armour)
     let att: Vec<Fighter> = st.holders.iter().chain(extra.iter()).copied().collect();
-    let o = odds::closed_form(&att, &st.foes, &g, gr);
+    let o = odds::closed_form(&att, &st.foes, &g, &GroundRules { foe_value: st.side, ..gr.clone() });
     let progress = st.value * o.p * (o.ratio.min(4.0) / 4.0) / sp.days_per_stretch;
     let loss = n as f64 * (1.0 - o.p) * sp.loss_rate * sp.division_value;
     (progress, loss, o.p)
@@ -2006,7 +2009,7 @@ mod tests {
     use super::*;
     use crate::exec_units::front::FrontModel;
     use crate::exec_units::synth;
-    use crate::exec_units::world::{Army, TemplateBook};
+    use crate::exec_units::world::{Army, PlanOrder, TemplateBook};
 
     /// A group whose front order (id 10) carries divisions directly and through its offensive (id 11).
     pub(crate) fn with_group_front(w: &mut World, root: &[&str], offensive: &[&str], states: &[u32]) {
@@ -2571,5 +2574,46 @@ mod tests {
         let groups = p.orders.iter().filter(|(o, _)| matches!(o, StructOrder::Group { .. })).count();
         assert_eq!(groups, 3);
         assert_eq!(p.needed_groups, 3);
+    }
+
+    /// WAITING AT WAR COSTS WHAT IS READ: with nothing read of the enemy's growth or no plan
+    /// standing, the wait is not credited and a weak enemy is attacked now; with a plan standing
+    /// and the growth read, the wait is weighed, and an enemy that grows faster makes it worth less
+    #[test]
+    fn waiting_at_war_is_weighed_against_what_the_enemy_gains_meanwhile() {
+        let w = synth::line(6, 120, 3.0);
+        let shape = |a: &Allocation| a.decisions.iter().find(|d| d["kind"] == "operation_shape").cloned().expect("a shape row");
+        let (m, a) = run(&w, None);
+        let r = shape(&a);
+        assert_eq!(r["wait"]["credited"], false, "{r}");
+        assert_ne!(r["shape"], "hold", "a weak enemy is attacked now when the wait cannot be weighed: {r}");
+        let tag = m.segments[0].tag.clone();
+        // no plan stands: the growth read does not make the wait pay
+        let mut g = w.clone();
+        g.enemy_growth.insert(tag.clone(), (Some(0.0), None));
+        let r = shape(&run(&g, None).1);
+        assert_eq!(r["wait"]["plan_stands"], false, "{r}");
+        assert_eq!(r["wait"]["credited"], false, "{r}");
+        // a plan stands on the line and the army stands still: the wait is weighed
+        for a in g.armies.iter_mut() {
+            a.orders = vec![PlanOrder { kind: "front".into(), ..Default::default() }];
+            a.executing = false;
+            a.planning = 0.0;
+        }
+        let still = shape(&run(&g, None).1);
+        assert_eq!(still["wait"]["plan_stands"], true, "{still}");
+        assert!(still["wait"]["wait_days"].as_f64().unwrap() > 0.0, "{still}");
+        let mut grows = g.clone();
+        grows.enemy_growth.insert(tag.clone(), (Some(3.0), None));
+        let fast = shape(&run(&grows, None).1);
+        assert!(fast["wait"]["foes_after_wait"].as_u64() > still["wait"]["foes_after_wait"].as_u64(), "{fast} vs {still}");
+        let hold = |r: &Value| r["candidates"].as_array().unwrap().iter().find(|c| c["shape"] == "hold").unwrap()["value"].as_f64().unwrap();
+        assert!(hold(&fast) <= hold(&still), "a faster-growing enemy makes waiting worth less: {} vs {}", hold(&fast), hold(&still));
+        // its faction's growth comes to the same war; one member unread is UNKNOWN for all
+        let mut ally = g.clone();
+        ally.enemy_growth.insert(tag.clone(), (Some(0.0), Some("axis".into())));
+        ally.enemy_growth.insert("ALLY".into(), (None, Some("axis".into())));
+        let r = shape(&run(&ally, None).1);
+        assert!(r["wait"]["enemy_growth_a_day"].is_null() && r["wait"]["credited"] == false, "{r}");
     }
 }

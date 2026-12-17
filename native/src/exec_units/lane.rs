@@ -62,6 +62,11 @@ pub fn offered(method: &str, caps: &Option<BTreeSet<String>>) -> Result<(), Vec<
 
 #[derive(Clone, Debug, Default)]
 pub struct UnitsMemory {
+    /// battles running (id -> (enemy, our win chance predicted the hour it was first seen, the
+    /// side winning at the last read)) and, per enemy at war, its ended battles as (won by us,
+    /// predicted): the side value's evidence ([`side_book`])
+    pub battle_book: BTreeMap<i64, (String, f64, Option<bool>)>,
+    pub side_ended: BTreeMap<String, Vec<(bool, f64)>>,
     /// the recovery pass's open faults and detector clocks ([`super::recover`])
     pub recovery: super::recover::Recovery,
     /// neighbours whose dated declaration came within its preparation and march lead: their
@@ -809,7 +814,13 @@ impl UnitsLane {
                 }
             }
         }
+        // a foe division's value per enemy from this war's ended battles against it (each at its
+        // own prediction when it began): a war going worse than predicted lowers our odds, better
+        // raises them; the neutral prior until a battle ends
+        self.mem.side_ended.retain(|t, _| w.enemies.contains(t));
+        w.side = self.mem.side_ended.iter().map(|(t, b)| (t.clone(), super::odds::side_value_by_battles(&super::odds::side_prior(), b, super::odds::SIDE_PRIOR_WEIGHT))).collect();
         let mut m = FrontModel::build(&w, &self.book, &fp, &self.rules);
+        side_book(&mut self.mem, &w, &m);
         // guard intents: the segments facing those countries are held at their war need now
         if !self.guards.is_empty() {
             for s in m.segments.iter_mut().filter(|s| self.guards.contains(&s.tag)) {
@@ -1194,7 +1205,10 @@ impl UnitsLane {
             rep.records.push(json!({"kind": "allocation", "hour": hour, "chosen": a.objective,
                 "value": a.hold_shortfall, "reason": "re-run: front changed materially, new divisions, claims changed or a day passed",
                 "moved": a.moved, "free": a.free, "front": a.front.len(), "covered": a.covered, "tasks": a.json()["tasks"], "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
-                "war_due": a.war_due, "war_due_tags": ap.war_due, "war_due_kept": a.war_due_kept.len(),
+"war_due": a.war_due, "war_due_tags": ap.war_due, "war_due_kept": a.war_due_kept.len(),
+                "side": w.enemies.iter().map(|t| { let s = w.side.get(t).copied().unwrap_or_else(super::odds::side_prior);
+                    (t.clone(), json!({"value": (s.value * 1000.0).round() / 1000.0, "battles": s.battles, "basis": if s.battles > 0 { "this war's ended battles against it at their own predictions, prior 1.0 at weight 1" } else { "neutral prior: no battle against it has ended" },
+                        "band": [(s.band.0 * 1000.0).round() / 1000.0, (s.band.1 * 1000.0).round() / 1000.0]})) }).collect::<serde_json::Map<String, Value>>(),
                 "assumptions": {"hold_confidence": fp.hold_confidence, "quota_hysteresis": ap.quota_hysteresis,
                 "threat_from_enemy_reader": !w.threat.is_empty(), "caps": caps.as_ref().map(|c| c.len())}}));
             for f in a.faults.iter().chain(&a.decisions) {
@@ -2086,10 +2100,65 @@ impl UnitsLane {
     }
 }
 
+/// The side value's evidence, once an hour after the front model is built: a battle first seen
+/// is booked with its enemy and our win chance as the segment's odds say then (we attack: the
+/// attack against the expected enemy; we defend: the hold); a booked battle gone from a battles
+/// read has ended, at the side winning when last read.
+fn side_book(mem: &mut UnitsMemory, w: &super::world::World, m: &FrontModel) {
+    if !w.battles_read {
+        return;
+    }
+    let now: BTreeSet<i64> = w.battles.iter().map(|b| b.id).collect();
+    let ended: Vec<i64> = mem.battle_book.keys().filter(|id| !now.contains(id)).copied().collect();
+    for id in ended {
+        if let Some((tag, p, Some(won))) = mem.battle_book.remove(&id) {
+            mem.side_ended.entry(tag).or_default().push((won, p));
+        }
+    }
+    for b in &w.battles {
+        if let Some(e) = mem.battle_book.get_mut(&b.id) {
+            e.2 = b.we_win.or(e.2);
+            continue;
+        }
+        let Some(st) = b.state else { continue };
+        let seg = if b.we_attack { m.segments.iter().find(|s| s.enemy_states.contains(&st)) } else { m.segments.iter().find(|s| s.own_state == st) };
+        let Some(s) = seg.filter(|s| w.enemies.contains(&s.tag)) else { continue };
+        let p = if b.we_attack { s.attack_mean.p } else { s.defend.p };
+        mem.battle_book.insert(b.id, (s.tag.clone(), p, b.we_win));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::exec_units::synth;
+
+    /// The side value both ways from this war's ended battles, each at the prediction made when
+    /// it began: lost attacks raise the foe's value (our odds fall), won ones lower it; a battle
+    /// still running moves nothing
+    #[test]
+    fn the_side_value_follows_this_wars_ended_battles_at_their_own_predictions() {
+        use crate::exec_units::odds::{side_prior, side_value_by_battles, GroundRules, SIDE_PRIOR_WEIGHT};
+        use crate::exec_units::world::Battle;
+        let mut w = synth::line(4, 48, 3.0);
+        let m = FrontModel::build(&w, &crate::exec_units::world::TemplateBook::default(), &FrontParams::default(), &GroundRules::vanilla());
+        let s = &m.segments[0];
+        let (tag, enemy_state) = (s.tag.clone(), s.enemy_states[0]);
+        assert!(w.enemies.contains(&tag));
+        let value = |mem: &UnitsMemory| mem.side_ended.get(&tag).map(|b| side_value_by_battles(&side_prior(), b, SIDE_PRIOR_WEIGHT).value);
+        for (won, above) in [(false, true), (true, false)] {
+            let mut mem = UnitsMemory::default();
+            w.battles_read = true;
+            w.battles = vec![Battle { id: 7, state: Some(enemy_state), we_attack: true, we_win: Some(won), ..Default::default() }];
+            side_book(&mut mem, &w, &m);
+            assert_eq!(mem.battle_book.get(&7).map(|b| b.1), Some(s.attack_mean.p), "booked at the prediction when it began");
+            assert!(value(&mem).is_none(), "a running battle moves nothing");
+            w.battles.clear();
+            side_book(&mut mem, &w, &m);
+            let v = value(&mem).expect("the ended battle counts");
+            assert_eq!(v > 1.0, above, "won {won}: value {v}");
+        }
+    }
 
     /// Cut from a campaign game (85 of 85 Prepare rows settled=false): one operation army had no
     /// group while the standing group plan held every structure order, so Prepare ran its full

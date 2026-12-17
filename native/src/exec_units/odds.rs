@@ -167,7 +167,22 @@ pub fn side_value_by_battles(prior: &SideValue, battles: &[(bool, f64)], prior_w
     SideValue { value, basis: prior.basis, band: (value * (-half).exp(), value * half.exp()), battles: prior.battles + n }
 }
 
+/// The neutral starting value of a foe division (nothing read: no side favoured). The template
+/// figure `side_value(ours, theirs)` is left uncalled here: the records hold template names, not
+/// statistics, so nobody could check it against the battles.
+pub fn side_prior() -> SideValue {
+    side_value(None, None)
+}
+
 impl GroundRules {
+    /// These rules with the foe `tag` valued as `side` says (the neutral prior when absent).
+    pub fn for_foe(&self, side: &std::collections::BTreeMap<String, SideValue>, tag: &str) -> GroundRules {
+        match side.get(tag) {
+            Some(s) => self.with_side(s),
+            None => self.clone(),
+        }
+    }
+
     /// These rules with the foe valued by `s`.
     pub fn with_side(&self, s: &SideValue) -> GroundRules {
         GroundRules { foe_value: s.value, ..self.clone() }
