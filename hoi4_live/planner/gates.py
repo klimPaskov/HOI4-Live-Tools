@@ -247,6 +247,10 @@ LINT_ROOTS = {"production": ("production", "production_priority", "production_fl
 MAX_TOOL_RUNS = 4
 
 
+class _Expired(Exception):
+    """The answer under judgement went stale between two planning-tool runs."""
+
+
 def _norm(line):
     return re.sub(r"\d+", "#", line)
 
@@ -348,11 +352,14 @@ def fought(before, after, snap):
 
 
 def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=None, incumbent_key=None, done=(),
-             allowed=None, offers=None, game_judged=()):
-    """(candidate, results, report): the patch applied op by op. results as patch.apply_each (each refused op with
+             allowed=None, offers=None, game_judged=(), stop=None):
+    """(candidate, results, report): the patch applied op by op. `stop` (optional) says the answer went stale while the
+    planning tools ran (update.Updater._expired): no further lint run is started (each is ~a minute of wall time while
+    the game runs on; CAMP39 c5cd11ea 1618/1823: 7 of 8 model answers that needed lint were stale when they landed). results as patch.apply_each (each refused op with
     its reason); report {"ok": any op went in, "partial", "steps", "advice"}: advice lists what the anchored gate
     still finds (a low queue, a short family) for the repair round; it refuses no op."""
     steps = []
+    report_expired = False
     t0 = time.time()
 
     def check(before, after, sub):
@@ -375,6 +382,8 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
         facts = []
 
         def judge(plan, sub):
+            if runs[0] and stop is not None and stop():
+                raise _Expired()
             runs[0] += 1
             exempt = (START_POOL_RULES if _adds_lines_from_now(sub, snap) else ()) + tuple(game_judged)
             after, war_lines = fought(before, tools.counts(plan), snap)
@@ -393,48 +402,54 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
         keep = {r["i"] for r in results if r["ok"]}
         worse, after = judge(candidate, pt.accepted(norm, results))
         refused = {}
+        expired = False
         if worse:
-            new = _judged(new_errors(before, after), game_judged) or worse
-            keys = {pt._root(norm["ops"][i]["key"]) for i in keep}
-            blamed = {}
-            for line in new:
-                for root in _error_roots(line, keys) & keys:
-                    blamed.setdefault(root, []).append(line)
-            suspects = {i for i in keep if pt._root(norm["ops"][i]["key"]) in blamed}
-            if suspects and suspects != keep:
-                trial_keep = keep - suspects
-                plan, rows, sub = rebuild(trial_keep)
-                w2, _ = judge(plan, sub)
-                if not w2:
-                    for i in suspects:
-                        refused[i] = blamed[pt._root(norm["ops"][i]["key"])]
-                    keep = trial_keep
-                    worse = []
-            if worse:
-                # by groups of ops on one top-level key, in order, each kept when the plan with it stays no worse
-                groups = []
+            try:
+                new = _judged(new_errors(before, after), game_judged) or worse
+                keys = {pt._root(norm["ops"][i]["key"]) for i in keep}
+                blamed = {}
+                for line in new:
+                    for root in _error_roots(line, keys) & keys:
+                        blamed.setdefault(root, []).append(line)
+                suspects = {i for i in keep if pt._root(norm["ops"][i]["key"]) in blamed}
+                if suspects and suspects != keep:
+                    trial_keep = keep - suspects
+                    plan, rows, sub = rebuild(trial_keep)
+                    w2, _ = judge(plan, sub)
+                    if not w2:
+                        for i in suspects:
+                            refused[i] = blamed[pt._root(norm["ops"][i]["key"])]
+                        keep = trial_keep
+                        worse = []
+                if worse:
+                    # by groups of ops on one top-level key, in order, each kept when the plan with it stays no worse
+                    groups = []
+                    for i in sorted(keep):
+                        root = pt._root(norm["ops"][i]["key"])
+                        if groups and groups[-1][0] == root:
+                            groups[-1][1].append(i)
+                        else:
+                            groups.append((root, [i]))
+                    kept = set()
+                    for root, idx in groups:
+                        if runs[0] >= MAX_TOOL_RUNS + 1:
+                            for i in idx:
+                                refused[i] = ["not checked: the planning tools' budget for this update is spent "
+                                              "(%d runs); send it again" % MAX_TOOL_RUNS]
+                            continue
+                        plan, rows, sub = rebuild(kept | set(idx))
+                        w3, a3 = judge(plan, sub)
+                        if w3:
+                            lines = _judged(new_errors(before, a3), game_judged) or w3
+                            for i in idx:
+                                refused[i] = lines[:4]
+                        else:
+                            kept |= set(idx)
+                    keep = kept
+            except _Expired:
+                expired = True
                 for i in sorted(keep):
-                    root = pt._root(norm["ops"][i]["key"])
-                    if groups and groups[-1][0] == root:
-                        groups[-1][1].append(i)
-                    else:
-                        groups.append((root, [i]))
-                kept = set()
-                for root, idx in groups:
-                    if runs[0] >= MAX_TOOL_RUNS + 1:
-                        for i in idx:
-                            refused[i] = ["not checked: the planning tools' budget for this update is spent "
-                                          "(%d runs); send it again" % MAX_TOOL_RUNS]
-                        continue
-                    plan, rows, sub = rebuild(kept | set(idx))
-                    w3, a3 = judge(plan, sub)
-                    if w3:
-                        lines = _judged(new_errors(before, a3), game_judged) or w3
-                        for i in idx:
-                            refused[i] = lines[:4]
-                    else:
-                        kept |= set(idx)
-                keep = kept
+                    refused.setdefault(i, ["not checked: the answer went stale while the planning tools ran; asked again on a fresh packet"])
         if refused:
             candidate, rows, _ = rebuild(keep)
             by_i = {r["i"]: r for r in results}
@@ -444,7 +459,9 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
             for r in rows:   # an op that leant on a refused one
                 if not r["ok"] and r["i"] not in refused:
                     by_i[r["i"]].update(ok=False, why=r["why"])
-        steps.append({"gate": "validate+lint", "ok": not refused, "runs": runs[0],
+        if expired:
+            report_expired = True
+        steps.append({"gate": "validate+lint", "ok": not refused, "runs": runs[0], **({"expired": True} if expired else {}),
                       "detail": sorted({ln for v in refused.values() for ln in v})[:8],
                       "seconds": round(time.time() - t1, 2)})
         if facts:
@@ -452,7 +469,7 @@ def run_each(incumbent, patch, snap, triggers, menus, costs, ledger=None, tools=
     advice = anchored(candidate, snap, triggers, menus, costs) if any(r["ok"] for r in results) else []
     steps.append({"gate": "anchored", "ok": not advice, "detail": advice[:8], "seconds": 0, "advisory": True})
     return candidate, results, {"ok": any(r["ok"] for r in results), "partial": tools is None, "steps": steps,
-                                "advice": advice}
+                                "advice": advice, "expired": report_expired}
 
 
 def not_offered(plan, sub, offers):
