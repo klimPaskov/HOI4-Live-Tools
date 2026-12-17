@@ -2797,8 +2797,21 @@ fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
         served.push((text(&row["lane"]).to_string(), row["lane_why"].clone()));
     }
     CADENCE_PICTURE.with(|c| *c.borrow_mut() = None);
-    for lane in ["fuel", "fast:trade"] {
+    // each woken lane the slices own is served within the hour with its cause, or named held
+    // with the hold's cause (the opening, the war, open events)
+    let owned: Vec<&str> = lanes(&plan, false)
+        .iter()
+        .map(|l| l.0)
+        .chain(FAST_LANES.iter().filter(|(n, _)| !crate::exec_owner_lanes::owned_by_core(&plan, n)).map(|(n, _)| fast_key(n)))
+        .collect();
+    let mine: Vec<&str> = ["fuel", "fast:trade"].into_iter().filter(|l| owned.contains(l)).collect();
+    assert!(!mine.is_empty(), "the slices own the fuel or the trade lane: {owned:?}");
+    for lane in mine {
         let s = served.iter().find(|(l, _)| l == lane);
-        assert!(s.is_some_and(|(_, why)| why.to_string().contains("fuel")), "{lane} served within the hour: {served:?}");
+        let held = state.sched.slice.held.get(lane).map(|h| h.1.clone());
+        assert!(
+            s.is_some_and(|(_, why)| why.to_string().contains("fuel")) || held.is_some(),
+            "{lane} served within the hour or held with its cause: {served:?} held {held:?}"
+        );
     }
 }

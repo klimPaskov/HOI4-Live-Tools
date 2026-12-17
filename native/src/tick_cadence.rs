@@ -395,10 +395,10 @@ impl Cadence {
                     Some("slice") => {
                         self.slices += 1;
                         self.again |= r.turn["lane"].is_string();
-                        // a slice row when it held a lane (the lane's cause) or served none
-                        if r.turn["held"].as_array().is_some_and(|h| !h.is_empty()) || r.turn["lane"].is_null() {
-                            rows.push(r.turn.clone());
-                        }
+                        // every slice writes its row (the bed of 25ab48e4 ran 26 slices and wrote
+                        // none: rows came only for a held lane or none served, so whether slices
+                        // ran, and what they served and why, was unreadable)
+                        rows.push(r.turn.clone());
                     }
                     _ => {}
                 }
@@ -792,7 +792,8 @@ mod tests {
     #[ignore = "step 3 not built: the full run is one blocking piece (see the doc)"]
     fn with_the_recorded_full_run_walls_every_lane_turns_within_a_day_and_one_input_order() {
         let order_hours = (3000.0 / (3500.0 / DAY as f64)).ceil() as GameHour;
-        for full_ms in [3900.0, 8500.0, 41_800.0] {
+        // SCHED1's record walls and the first bed of the cadence (25ab48e4: 2.2-9.3 s, one 40.4 s)
+        for full_ms in [2200.0, 3900.0, 8500.0, 9300.0, 40_400.0, 41_800.0] {
             let (after, rows, _) = campaign(false, full_ms, 30);
             let worst = after.values().copied().max().unwrap_or(0);
             assert!(worst <= DAY + order_hours + 1, "full run {full_ms} ms: worst wait {worst} h");
