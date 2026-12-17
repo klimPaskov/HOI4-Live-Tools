@@ -1273,11 +1273,20 @@ impl Lane for DockyardsLane {
 /// until the production section changes. The plan's production rows are prior needs
 /// ([`row_needs`]), after what the divisions lack now. With no factory idle, factories move to a
 /// lacking equipment only from an overstocked line and only when the move pays its efficiency loss
-/// ([`move_pays`]): the one line rule, so no line flips. The core owns the pool, rows or not; the
-/// tick's plan-line, stockpile, balance and train-line rules write no line.
+/// ([`move_pays`]): the one line rule, so no line flips. A raise is judged by what it added
+/// ([`raise_flat`]): a line whose output did not rise with its new factories is capped at its
+/// factories before the raise (a `line_output_flat` fault with the cause read), gives the rest
+/// back and the next need takes the factories, until its cause reads clear. The core owns the
+/// pool, rows or not; the tick's plan-line, stockpile, balance and train-line rules write no line.
 #[derive(Default)]
 pub struct FactoriesLane {
     economy: Option<(GameHour, Value)>,
+    /// the own resources read (hoi4_resources) and its hour: the cause of a flat line
+    resources: Option<(GameHour, Value)>,
+    /// archetype -> (factories, output a day, efficiency, hour) before factories were raised on it
+    raised: HashMap<String, (LineState, GameHour)>,
+    /// archetype -> its cap: (the state before the raise that added nothing, the cause read)
+    capped: HashMap<String, (LineState, FlatCause)>,
     held: HashMap<i64, u64>,
     /// archetype -> production signature its new line was refused at
     held_new: HashMap<String, u64>,
@@ -1303,6 +1312,85 @@ type MilLine = (i64, String, i64, f64);
 
 /// The own designs read a new production line names its design from.
 const DESIGNS: &str = "hoi4_designs";
+/// The own resources read: what a line that stops adding output lacks.
+const RESOURCES: &str = "hoi4_resources";
+
+/// An equipment's lines as one: (factories, output a day, efficiency as a fraction).
+pub type LineState = (f64, f64, f64);
+
+/// Why a raise added no output: the resources read short, the efficiency of the new factories,
+/// or nothing read explains it (UNKNOWN: it counts against raising the line again).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlatCause {
+    Resources(Vec<String>),
+    Efficiency,
+    Unknown(String),
+}
+
+impl FlatCause {
+    fn text(&self) -> String {
+        match self {
+            FlatCause::Resources(r) => format!("resource shortage: {}", r.join(", ")),
+            FlatCause::Efficiency => "the efficiency of the new factories".into(),
+            FlatCause::Unknown(w) => format!("UNKNOWN: {w}"),
+        }
+    }
+    /// Whether the cause has cleared: the named resources read no longer short, the efficiency
+    /// back at its level before the raise, or the output past its level before the raise.
+    fn cleared(&self, before: &LineState, now: &LineState, resources: Option<&Value>) -> bool {
+        match self {
+            FlatCause::Resources(names) => resources
+                .is_some_and(|r| names.iter().all(|n| r["resources"][n]["shortage"]["short"] == json!(false))),
+            FlatCause::Efficiency => now.2 >= before.2,
+            FlatCause::Unknown(_) => now.1 > before.1,
+        }
+    }
+}
+
+/// The resources a resources read names short (sorted).
+fn short_resources(resources: &Value) -> Vec<String> {
+    let mut out: Vec<String> = resources["resources"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, r)| r["shortage"]["short"] == json!(true))
+        .map(|(k, _)| k.clone())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A raise judged by what it added (pure): `before` the line's state when factories were raised,
+/// `now` after at least one daily tick. None while the output rose (or no factory was added);
+/// else why it did not: the resources read short first, then the efficiency (the output per
+/// factory and efficiency point held, so the lower efficiency of the new factories explains it),
+/// else UNKNOWN (no resources read, or nothing read explains it).
+pub fn raise_flat(before: &LineState, now: &LineState, resources: Option<&Value>) -> Option<FlatCause> {
+    if now.0 <= before.0 || now.1 > before.1 {
+        return None;
+    }
+    let per_eff = |s: &LineState| (s.0 > 0.0 && s.2 > 0.0).then(|| s.1 / (s.0 * s.2));
+    let short = resources.map(short_resources);
+    Some(match (short, per_eff(before), per_eff(now)) {
+        (Some(s), _, _) if !s.is_empty() => FlatCause::Resources(s),
+        (_, Some(b), Some(n)) if now.2 < before.2 && n >= b => FlatCause::Efficiency,
+        (None, _, _) => FlatCause::Unknown("the resources were not read".into()),
+        _ => FlatCause::Unknown("no resource reads short and the efficiency does not explain it".into()),
+    })
+}
+
+/// An equipment's lines as one (factories, output a day, efficiency): the stock row's factories
+/// and output, the lines' efficiency weighted by their factories. Pure.
+fn line_state(a: &str, rows: &[Value], lines: &[MilLine]) -> Option<LineState> {
+    let eff = |e: f64| if e > 1.0 { e / 100.0 } else { e };
+    let mine: Vec<&MilLine> = lines.iter().filter(|l| archetype_of(&l.1) == a).collect();
+    let have: i64 = mine.iter().map(|l| l.2).sum();
+    let row = rows.iter().find(|r| r["archetype"].as_str().is_some_and(|x| archetype_of(x) == a));
+    let factories = row.and_then(|r| r["factories"].as_f64()).unwrap_or(have as f64);
+    let made = row.and_then(|r| r["produced_per_day"].as_f64()).unwrap_or(0.0);
+    let e = if have > 0 { mine.iter().map(|l| l.2 as f64 * eff(l.3)).sum::<f64>() / have as f64 } else { 0.0 };
+    Some((factories, made, e))
+}
 
 impl FactoriesLane {
     /// The nearest existing own design of an equipment kind (its chassis or base type): one
@@ -1363,9 +1451,11 @@ impl FactoriesLane {
         lines: &[(i64, String, i64, f64)], rows: &[Value], sig: u64) {
         // the target: what nothing makes yet, else the shortage its line takes longest to cover
         // (the equipment that holds training and reinforcement back longest)
+        // the plan's production rows and the force goal (rank 2) are targets when nothing lacks now
+        let urgent = needs.iter().any(|n| n.rank <= 1);
         let Some(target) = needs
             .iter()
-            .filter(|n| n.rank <= 1)
+            .filter(|n| n.rank <= 1 || (!urgent && n.rank == 2))
             .min_by(|a, b| a.rank.cmp(&b.rank).then(need_cover_days(b, rows).total_cmp(&need_cover_days(a, rows))))
         else {
             return;
@@ -1402,6 +1492,13 @@ impl FactoriesLane {
             let need = needs.iter().find(|n| archetype_of(&n.archetype) == a);
             if need.is_none() && !drains && cover > horizon {
                 overstocked.push((a.to_string(), stock, cover));
+            }
+            if let Some(((f0, _, _), cause)) = self.capped.get(a) {
+                let k = l.2 - (*f0 as i64).max(1);
+                if k >= 1 && !self.held.contains_key(&l.0) {
+                    donors.push((f64::INFINITY, l, k, format!("{a}'s output did not rise with its last factories ({}): capped at {f0:.0}", cause.text())));
+                    continue;
+                }
             }
             let why = if self.held.contains_key(&l.0) {
                 Err("the game refused its line".to_string())
@@ -1541,6 +1638,9 @@ impl Lane for FactoriesLane {
             if self.designs.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY) {
                 v.push((DESIGNS.to_string(), json!({})));
             }
+            if self.resources.as_ref().is_none_or(|(at, _)| pic.hour - *at >= DAY) {
+                v.push((RESOURCES.to_string(), json!({})));
+            }
             v
         } else {
             Vec::new()
@@ -1566,6 +1666,9 @@ impl Lane for FactoriesLane {
         }
         if let Some(r) = pic.extra(DESIGNS, &json!({})) {
             self.designs = Some((pic.hour, r.clone()));
+        }
+        if let Some(r) = pic.extra(RESOURCES, &json!({})) {
+            self.resources = Some((pic.hour, r.clone()));
         }
         let sig = pic.sections.get("production").map_or(0, |s| s.counter);
         // a new line its route refused (no in-process route for it) waits for the lines to
@@ -1620,8 +1723,12 @@ impl Lane for FactoriesLane {
         let prior = row_needs(plan, pic.hour, &lines, &needs);
         needs.extend(prior);
         needs.sort_by_key(|n| n.rank);
+        self.judge_raises(&mut d, pic.hour, &rows, &lines);
+        // a capped line takes no more factories: the next need does
+        needs.retain(|n| !self.capped.contains_key(archetype_of(&n.archetype)));
         if idle <= 0 {
             self.move_step(&mut d, pic, plan, &needs, &lines, &rows, sig);
+            self.note_raises(&d, pic.hour, &rows, &lines);
             return d;
         }
         let mut left = idle;
@@ -1693,6 +1800,7 @@ impl Lane for FactoriesLane {
         // never a free factory: what no need takes goes to the running line that loses least
         if left > 0 {
             let mut rest: Vec<&(i64, String, i64, f64)> = lines.iter().filter(|l| !self.held.contains_key(&l.0)
+                && !self.capped.contains_key(archetype_of(&l.1))
                 && !d.orders.iter().any(|o| o.objects.contains(&format!("line:{}", l.0)))).collect();
             rest.sort_by(|a, b| b.3.total_cmp(&a.3).then(a.0.cmp(&b.0)));
             if let Some(best) = rest.first() {
@@ -1722,7 +1830,65 @@ impl Lane for FactoriesLane {
                       "order": d.orders.iter().map(|o| o.tool.clone()).collect::<Vec<_>>(), "value": idle},
             "why": format!("{idle} idle military factories: {}", chosen.join("; ")),
             "rejected": rejected}));
+        self.note_raises(&d, pic.hour, &rows, &lines);
         d
+    }
+}
+
+impl FactoriesLane {
+    /// The state of each equipment a decision's orders raise, kept until the raise is judged (the
+    /// first state before a run of raises stays: a raise is judged against what was there).
+    fn note_raises(&mut self, d: &Decision, hour: GameHour, rows: &[Value], lines: &[MilLine]) {
+        for o in &d.orders {
+            let Some(eq) = o.args["equipment"].as_str() else { continue };
+            let up = match o.tool.as_str() {
+                "hoi4_production_add" => true,
+                "hoi4_production_set" => {
+                    let before = lines.iter().find(|l| json!(l.0) == o.args["line"]).map_or(0, |l| l.2);
+                    o.args["factories"].as_i64().unwrap_or(0) > before
+                }
+                _ => false,
+            };
+            let a = archetype_of(eq).to_string();
+            if up && !self.raised.contains_key(&a) {
+                if let Some(st) = line_state(&a, rows, lines) {
+                    self.raised.insert(a, (st, hour));
+                }
+            }
+        }
+    }
+
+    /// Every raise a daily tick has passed since is judged by what it added: output risen, the
+    /// raise stands; output flat, the line is capped at its factories before the raise and a
+    /// `line_output_flat` fault names the cause read. A cap lifts when its cause reads clear.
+    fn judge_raises(&mut self, d: &mut Decision, hour: GameHour, rows: &[Value], lines: &[MilLine]) {
+        let resources = self.resources.as_ref().filter(|(at, _)| hour - *at < DAY).map(|(_, r)| r);
+        let due: Vec<String> = self.raised.iter().filter(|(_, (_, at))| hour - *at >= DAY).map(|(a, _)| a.clone()).collect();
+        for a in due {
+            let Some((before, _)) = self.raised.remove(&a) else { continue };
+            let Some(now) = line_state(&a, rows, lines) else { continue };
+            let Some(cause) = raise_flat(&before, &now, resources) else { continue };
+            d.records.push(json!({"kind": "fault", "fault": "line_output_flat", "by": "pool:factories",
+                "chose": {"id": a, "value": now.1},
+                "inputs": {"before": {"factories": before.0, "per_day": before.1, "efficiency": before.2},
+                           "now": {"factories": now.0, "per_day": now.1, "efficiency": now.2},
+                           "resources": resources.map_or(json!("UNKNOWN"), |r| json!(short_resources(r)))},
+                "why": format!("{a}: {:.0} -> {:.0} factories, output {:.2} -> {:.2} a day ({}): capped at {:.0}, the next need takes the factories",
+                    before.0, now.0, before.1, now.1, cause.text(), before.0)}));
+            self.capped.insert(a, (before, cause));
+        }
+        let lifted: Vec<String> = self
+            .capped
+            .iter()
+            .filter(|(a, (before, cause))| line_state(a, rows, lines).is_some_and(|now| cause.cleared(before, &now, resources)))
+            .map(|(a, _)| a.clone())
+            .collect();
+        for a in lifted {
+            if let Some((_, cause)) = self.capped.remove(&a) {
+                d.records.push(json!({"kind": "choose", "by": "pool:factories", "chose": {"id": a},
+                    "why": format!("{a}: the cap is lifted, its cause cleared ({})", cause.text())}));
+            }
+        }
     }
 }
 
@@ -1912,15 +2078,27 @@ fn archetype_of(equipment: &str) -> &str {
 /// already names is left to it. `remove` rows ask nothing (a line is never emptied by a row).
 pub fn row_needs(plan: &Value, now: GameHour, lines: &[(i64, String, i64, f64)], computed: &[FactoryNeed]) -> Vec<FactoryNeed> {
     let mut out: Vec<FactoryNeed> = Vec::new();
+    // the newest row due per equipment (its `from` latest, the later row on a tie): an older row
+    // the plan has since revised asks nothing
+    let mut newest: Vec<(&str, GameHour, &Value)> = Vec::new();
     for r in plan["production"].as_array().into_iter().flatten() {
-        let (Some(eq), Some(n)) = (r["equipment"].as_str(), r["factories"].as_i64()) else { continue };
-        if r["remove"] == json!(true) || n <= 0 {
-            continue;
-        }
-        if r["from"].as_str().and_then(crate::plan_predicate::date_hour).is_some_and(|f| f > now) {
+        let Some(eq) = r["equipment"].as_str() else { continue };
+        let from = r["from"].as_str().and_then(crate::plan_predicate::date_hour).unwrap_or(GameHour::MIN);
+        if from > now {
             continue;
         }
         let a = archetype_of(eq);
+        match newest.iter_mut().find(|x| x.0 == a) {
+            Some(x) if from >= x.1 => *x = (a, from, r),
+            Some(_) => {}
+            None => newest.push((a, from, r)),
+        }
+    }
+    for (a, _, r) in newest {
+        let Some(n) = r["factories"].as_i64() else { continue };
+        if r["remove"] == json!(true) || n <= 0 {
+            continue;
+        }
         if computed.iter().chain(out.iter()).any(|c| archetype_of(&c.archetype) == a) {
             continue;
         }
