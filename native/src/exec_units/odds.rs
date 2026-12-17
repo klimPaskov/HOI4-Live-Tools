@@ -762,7 +762,7 @@ mod probe_engine {
                 }
                 for ratio in [1.0f64, 1.5, 2.0, 3.0] {
                     let (w, h) = fight(a, (6.0 * ratio).round() as usize, d, 6, *am, *dm, 105.0);
-                    row += &format!(" | {ratio}:1 {}@{}", match w { Some(0) => "A", Some(1) => "D", _ => "-" }, h.map_or(0, |x| x));
+                    row += &format!(" | {ratio}:1 {}@{}", match w { Some(0) => "A", Some(1) => "D", _ => "-" }, h.unwrap_or(0));
                 }
                 println!("{row}");
             }
