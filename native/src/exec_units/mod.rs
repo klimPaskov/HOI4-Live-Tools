@@ -26,6 +26,7 @@
 pub mod alloc;
 pub mod assess;
 pub mod capitulation;
+pub mod chain_checks;
 pub mod control;
 pub mod core_lane;
 pub mod core_draft;
@@ -40,7 +41,10 @@ pub mod march;
 pub mod mobile;
 pub mod odds;
 pub mod ops;
+pub mod recorder;
 pub mod recover;
+pub mod replay;
+pub mod replay_cli;
 pub mod stretch;
 pub mod synth;
 pub mod theatre;
@@ -50,6 +54,8 @@ pub mod world;
 mod bench_tests;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod replay_chain_tests;
 #[cfg(test)]
 mod balance_tests;
 #[cfg(test)]
