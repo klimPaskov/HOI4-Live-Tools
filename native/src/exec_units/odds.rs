@@ -444,6 +444,42 @@ fn depth(att: &[Fighter], ae: f64, def: &[Fighter], de: f64) -> f64 {
     (total(att) / ae) / (total(def) / de)
 }
 
+/// The game's per-hour chance that a waiting reserve division joins a battle's vacant line slot
+/// (NMilitary.REINFORCE_CHANCE, before speed, initiative and signal raise it). None when the
+/// defines do not carry it: the caller counts reserves as UNKNOWN.
+pub fn reinforce_chance(d: &Defines) -> Option<f64> {
+    d.num("NMilitary.REINFORCE_CHANCE").filter(|c| *c > 0.0 && *c <= 1.0)
+}
+
+/// THE WIDTH AND RESERVE RULE, the same for both sides (design; not yet wired into `sided`):
+/// only the `line` divisions that fit the width fight; the `reserve` behind them adds no force at
+/// the first hour, only endurance: when line divisions break (after `hours_until_broken`, the
+/// measured rate) their slots are refilled by reserves at the game's reinforce chance per hour
+/// (`chance`, with every waiting reserve rolling), in waves of at most `line`. Returns the side's
+/// line-hours over `horizon_h` relative to its line alone (1 = the reserve adds nothing yet).
+/// Unread breaking rate: 1 (the reserve's endurance is UNKNOWN; the caller decides which side
+/// that counts against).
+pub fn endurance(line: usize, reserve: usize, hours_until_broken: Option<f64>, chance: f64, horizon_h: f64) -> f64 {
+    let Some(h) = hours_until_broken.filter(|h| *h > 0.0) else {
+        return 1.0;
+    };
+    if line == 0 || horizon_h <= 0.0 || chance <= 0.0 {
+        return 1.0;
+    }
+    let base = line as f64 * horizon_h.min(h);
+    let (mut t, mut left, mut added) = (h, reserve, 0.0);
+    while t < horizon_h && left > 0 {
+        let k = left.min(line);
+        // expected hours until a vacancy is filled with `left` reserves each rolling `chance`
+        let delay = 1.0 / (1.0 - (1.0 - chance.min(1.0)).powi(left as i32)).max(1e-9);
+        let start = t + delay;
+        added += k as f64 * ((start + h).min(horizon_h) - start).max(0.0);
+        left -= k;
+        t = start + h;
+    }
+    (base + added) / base
+}
+
 pub fn p_of_ratio(ratio: f64, k: f64) -> f64 {
     if ratio <= 0.0 {
         return 0.0;
@@ -611,6 +647,44 @@ pub fn sim_odds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The width and reserve rule for both sides: at the first hour a stretch's foes beyond its
+    /// width add nothing (20 foes on a stretch 10 wide read as 10); their reserve adds endurance
+    /// only once line divisions break, at the reinforce chance. Fails today: `sided` still
+    /// counts the defender's depth as force at once (depth term), so 10 against 20 reads worse
+    /// than 10 against 10 while the attacker is capped to its width. Ignored until `sided` takes
+    /// `endurance` for both sides and the out-of-sample Brier (6,546 recorded battles) is not worse.
+    #[test]
+    #[ignore]
+    fn foes_beyond_the_width_add_no_force_at_the_first_hour() {
+        let r = GroundRules::vanilla();
+        // a frontage whose width holds 10 divisions of width 20 (10 x 20 / 105)
+        let fr = 10.0 * 20.0 / (r.width_per_province + r.width_extra_direction);
+        let ten = closed_form(&vec![Fighter::infantry(); 10], &vec![Fighter::infantry(); 10], &g(fr), &r);
+        let twenty = closed_form(&vec![Fighter::infantry(); 10], &vec![Fighter::infantry(); 20], &g(fr), &r);
+        assert!((ten.p - twenty.p).abs() < 1e-9, "first hour: 10 vs 10 {ten:?}, 10 vs 20 {twenty:?}");
+    }
+
+    #[test]
+    fn a_reserve_adds_endurance_only_after_line_divisions_break() {
+        // before the first break the reserve adds nothing
+        assert_eq!(endurance(10, 10, Some(12.0), 0.02, 6.0), 1.0);
+        // unread breaking rate: no endurance claimed
+        assert_eq!(endurance(10, 10, None, 0.02, 96.0), 1.0);
+        // over days a reserve the size of the line doubles the line-hours; within a day the
+        // reinforce delay costs part of it; more reserve than one wave keeps adding
+        let one = endurance(10, 10, Some(12.0), 0.02, 96.0);
+        let two = endurance(10, 20, Some(12.0), 0.02, 96.0);
+        let day = endurance(10, 10, Some(12.0), 0.02, 24.0);
+        assert!((one - 2.0).abs() < 1e-9, "{one}");
+        assert!(two > one, "{two} {one}");
+        assert!(day > 1.0 && day < one, "{day}");
+        // a higher reinforce chance (signal, initiative) refills sooner
+        assert!(endurance(10, 10, Some(12.0), 0.09, 24.0) > day);
+        // the define is read from the game files' layout
+        let d = Defines::read([("common/defines/00_defines.lua", "NDefines = { NMilitary = { REINFORCE_CHANCE = 0.02, } }")]);
+        assert_eq!(reinforce_chance(&d), Some(0.02));
+    }
 
     fn g(frontage: f64) -> Ground {
         Ground {
