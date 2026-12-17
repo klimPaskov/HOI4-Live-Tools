@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use super::core_draft::{GameHour, DAY};
 use super::front::{FrontModel, FrontParams, Relation};
 use super::odds::{self, Fighter, Ground, GroundRules};
-use super::world::{ProvId, StateId, World};
+use super::world::{StateId, World};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Task {
@@ -719,40 +719,7 @@ pub fn allocate(
     let mut pool_f: Vec<Fighter> = free.iter().filter(|i| w.role(**i).attacks()).filter_map(|i| m.fighters.get(*i).copied()).collect();
     pool_f.sort_by(|a, b| b.value().total_cmp(&a.value()));
     let width = if pool_f.is_empty() { Fighter::infantry().width } else { pool_f.iter().map(|f| f.width.max(1.0)).sum::<f64>() / pool_f.len() as f64 };
-    // THE WIDTH A STRETCH'S ATTACK CAN CARRY (the role audit: attacks of 18 to 37 divisions into
-    // provinces whose width took fewer, the rest waiting, while other battles ran below half
-    // width): each enemy contact province is one battle as wide as its terrain (game files:
-    // combat_width) plus its further-direction width for each more own province attacking it
-    // (combat_support_width), over the pool's mean division width (the divisions' own rows); a
-    // province whose terrain width is unread counts the rules' plains figures
-    let fits = |s: &super::front::Segment| -> usize {
-        let own: BTreeSet<ProvId> = s.own_provinces.iter().copied().collect();
-        if s.enemy_provinces.is_empty() {
-            return (s.frontage.max(1.0) * (gr.width_per_province + gr.width_extra_direction) / width).floor() as usize;
-        }
-        let total: f64 = s
-            .enemy_provinces
-            .iter()
-            .map(|p| {
-                let pr = w.provs.get(p);
-                let dirs = pr.map_or(1, |pr| pr.neighbours.iter().filter(|(n, _)| own.contains(n)).count().max(1));
-                let base = pr.and_then(|x| x.width).unwrap_or(gr.width_per_province);
-                let extra = pr.and_then(|x| x.support_width).unwrap_or(gr.width_extra_direction);
-                base + extra * (dirs - 1) as f64
-            })
-            .sum();
-        (total / width).floor() as usize
-    };
-    // THE RESERVE THAT REPLACES WORN DIVISIONS: our attacking battles' measured hours until a
-    // division breaks (hoi4_battles) against the hours a stretch takes (days_per_stretch); each
-    // width's worth of line is replaced that many times less once. Unread: no relief beyond the
-    // width is funded (UNKNOWN counts against sending more)
-    let broken_h: Option<f64> = {
-        let h: Vec<f64> = w.battles.iter().filter(|b| b.we_attack).filter_map(|b| b.ours.hours_until_broken).filter(|h| *h > 0.0).collect();
-        (!h.is_empty()).then(|| h.iter().sum::<f64>() / h.len() as f64)
-    };
-    let relief = |line: usize| broken_h.map_or(0, |h| (line as f64 * (sp.days_per_stretch * DAY as f64 / h - 1.0).max(0.0)).ceil() as usize);
-    let carry = |s: &super::front::Segment| fits(s) + relief(fits(s));
+    let fits = |s: &super::front::Segment| (s.frontage.max(1.0) * (gr.width_per_province + gr.width_extra_direction) / width).floor() as usize;
     let at_war = |segs: &[usize]| segs.iter().any(|i| m.segments[*i].relation == Relation::War);
     // what each enemy at war adds a day with its faction (the enemy reader's memory), shared over
     // its stretches by their charge: a coalition's growth comes to its fronts as its force stands
@@ -798,7 +765,6 @@ pub fn allocate(
                     ground: ground(s),
                     value: s.value,
                     fits: fits(s),
-                    carry: carry(s),
                 }
             })
             .collect()
@@ -962,7 +928,7 @@ pub fn allocate(
         };
         out.decisions.push(json!({"kind": "operation_shape", "tag": tag, "shape": best.shape.name(), "value": r2(best.value),
             "progress": r2(best.progress), "losses": r2(best.losses), "pocket": r2(best.pocket),
-            "attack": best.attack.iter().map(|(i, n)| json!([key(*i), sts[*i].holders.len(), n, sts[*i].carry])).collect::<Vec<_>>(),
+            "attack": best.attack.iter().map(|(i, n)| json!([key(*i), sts[*i].holders.len(), n])).collect::<Vec<_>>(),
             "pocketed": best.pocketed.iter().map(|i| key(*i)).collect::<Vec<_>>(),
             "runner_up": runner.as_ref().map(|r| r.shape.name()), "runner_up_value": runner.as_ref().map(|r| r2(r.value)),
             "candidates": cands.iter().map(|c| json!({"shape": c.shape.name(), "value": r2(c.value), "progress": r2(c.progress), "losses": r2(c.losses),
@@ -1020,7 +986,7 @@ pub fn allocate(
             let need = hold_need(s).0;
             let front = out.covered.get(&s.key).copied().unwrap_or(0);
             let attackers = if q.1 > 0 || out.front_attack.contains_key(&s.key) { q.1 + front } else { (q.0 + front).saturating_sub(need) };
-            json!({"key": s.key, "hold": q.0, "attack": q.1, "attackers": attackers, "can_fight": fits(s), "can_carry": carry(s), "relief_from_hours_until_broken": broken_h.map(|h| (h * 10.0).round() / 10.0), "front": out.covered.get(&s.key), "need": need,
+            json!({"key": s.key, "hold": q.0, "attack": q.1, "attackers": attackers, "can_fight": fits(s), "front": out.covered.get(&s.key), "need": need,
                    "enemy_seen": s.enemy_seen, "enemy": s.enemy, "enemy_worst": s.enemy_worst, "enemy_expected": s.enemy_expected, "enemy_attack": s.enemy_attack})
         }).collect();
         // WAR READINESS, read from where the divisions stand, not from what a plan claims (once a
@@ -1403,9 +1369,6 @@ struct Stretch {
     /// the divisions that can fight here at once: the battle width of its contact provinces over
     /// a division's width (more only stack behind the line and travel)
     fits: usize,
-    /// the attackers it can carry: its width plus the relief that replaces worn divisions over
-    /// the time it takes; more only wait behind it (they hold, pin or rest elsewhere)
-    carry: usize,
 }
 
 /// One attack as the shapes price it: the attackers (the best engage first, the rest are depth),
@@ -1485,7 +1448,7 @@ fn fill(sts: &[Stretch], set: &[usize], pool: &[Fighter], min_each: usize, cap: 
     // the most, so the strongest (armour) go where they are worth most
     let mut ex: Vec<Vec<Fighter>> = vec![Vec::new(); set.len()];
     let mut next = 0;
-    let room = |i: usize| cap.min(sts[i].carry).saturating_sub(sts[i].holders.len());
+    let room = |i: usize| cap.saturating_sub(sts[i].holders.len());
     for (e, &i) in ex.iter_mut().zip(set) {
         let a = min_each.min(pool.len() - next).min(room(i));
         e.extend_from_slice(&pool[next..next + a]);
@@ -2841,37 +2804,6 @@ mod tests {
         for d in attackers {
             assert!(w.divs[w.div_index[d]].role.attacks(), "{d} is a security division given an attack");
         }
-    }
-
-    /// AN ATTACK TAKES WHAT ITS WIDTH CARRIES (the role audit: 18 to 37 divisions sent into
-    /// provinces whose width took fewer): with the terrain's width read from the game files, no
-    /// stretch is given more attackers (holders and extras) than its contact provinces' width
-    /// over a division's width, plus the relief its battles' breaking hours call for; narrower
-    /// terrain carries fewer, and the rest of the pool stays out of that attack
-    #[test]
-    fn an_attack_takes_no_more_than_its_width_and_relief_carry() {
-        let attackers = |w: &World| -> (usize, Value) {
-            let (_, a) = run(w, None);
-            let r = a.decisions.iter().find(|d| d["kind"] == "operation_shape").cloned().expect("a shape row");
-            for x in r["attack"].as_array().unwrap() {
-                let (h, n, c) = (x[1].as_u64().unwrap(), x[2].as_u64().unwrap(), x[3].as_u64().unwrap());
-                assert!(h + n <= c.max(h), "{x} over what its width carries: {r}");
-            }
-            (r["attack"].as_array().unwrap().iter().map(|x| x[2].as_u64().unwrap() as usize).sum(), r)
-        };
-        let mut wide = synth::line(6, 300, 2.0);
-        for p in wide.provs.values_mut() {
-            p.width = Some(70.0);
-            p.support_width = Some(35.0);
-        }
-        let mut narrow = wide.clone();
-        for p in narrow.provs.values_mut() {
-            p.width = Some(35.0);
-        }
-        let (n_wide, r_wide) = attackers(&wide);
-        let (n_narrow, r_narrow) = attackers(&narrow);
-        assert!(n_narrow <= n_wide, "narrower terrain carries fewer: {n_narrow} vs {n_wide}\n{r_narrow}\n{r_wide}");
-        assert!(n_wide < 300, "the pool is not all sent: {r_wide}");
     }
 
     /// WAITING AT WAR COSTS WHAT IS READ: with nothing read of the enemy's growth the wait is
