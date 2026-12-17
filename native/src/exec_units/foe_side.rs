@@ -155,7 +155,7 @@ mod tests {
         let foes_f = vec![odds::Fighter::infantry(); 10];
         let infantry = odds::closed_form(&vec![odds::Fighter::infantry(); 10], &foes_f, &g, &r);
         let armour = odds::closed_form(&vec![odds::Fighter { class, ..odds::Fighter::infantry() }; 10], &foes_f, &g, &r);
-        assert!(armour.p > infantry.p + 0.2, "armour {armour:?} infantry {infantry:?}");
+        assert!(armour.p > infantry.p + 0.15 && armour.ratio > 1.5 * infantry.ratio, "armour {armour:?} infantry {infantry:?}");
         // an unknown enemy neither raises nor lowers the odds by fiat
         let unknown = odds::GroundRules::vanilla().with_side(&v["CCC"]);
         assert_eq!(unknown.foe_value, odds::GroundRules::vanilla().foe_value);

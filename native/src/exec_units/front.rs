@@ -296,7 +296,11 @@ fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams,
         } else {
             Coverage::Thin
         };
-        let att: Vec<Fighter> = s.own.iter().map(|i| fighter_of(w, book, *i, false, Some(&s.tag))).collect();
+        let att: Vec<Fighter> = if w.foe_facts.contains_key(&s.tag) {
+            s.own.iter().map(|i| fighter_of(w, book, *i, false, Some(&s.tag))).collect()
+        } else {
+            s.own.iter().filter_map(|i| m.fighters.get(*i).copied()).collect()
+        };
         let g_att = Ground { terrain: s.terrain, river: s.river, forts: s.enemy_forts, planning: s.planning, air_share: s.air_share, weather: s.weather, frontage: s.frontage, entrenched: p.entrenched };
         s.attack = odds::closed_form(&att, &foes, &g_att, r);
         s.defend = odds::defence(&foes, &s.own.iter().map(|i| fighter_of(w, book, *i, true, Some(&s.tag))).collect::<Vec<_>>(), &g_def, r);
