@@ -836,7 +836,7 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
     let flying = |w: &Wing, role: &str| !w.standing_by && !w.training() && w.missions.iter().any(|m| m == role);
     let mut load: BTreeMap<(&str, usize), i64> = BTreeMap::new();
     // a region takes close support while the planes over it are below what its battles take
-    let room = |load: &BTreeMap<(&str, usize), i64>, i: usize| s.axis[i].cas_cap.is_none_or(|c| load.get(&("cas", i)).copied().unwrap_or(0) < c);
+    let cas_room = |load: &BTreeMap<(&str, usize), i64>, i: usize| s.axis[i].cas_cap.is_none_or(|c| load.get(&("cas", i)).copied().unwrap_or(0) < c);
     // the close support over the main region counts first (the strongest kept), then the rest
     let mut ordered: Vec<&Wing> = wings.iter().filter(|w| free(w)).collect();
     ordered.sort_by_key(|w| (w.role != Some("cas") || on_axis(w.region) != main, std::cmp::Reverse(w.planes)));
@@ -851,7 +851,7 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
             // support past what its region's battles take, or off the main region while the main
             // region takes more, is decided again
             (true, Some(i))
-                if !(role == "cas" && (idle_support(i) || !room(&load, i) || main.is_some_and(|m| m != i && room(&load, m))))
+                if !(role == "cas" && (idle_support(i) || !cas_room(&load, i) || main.is_some_and(|m| m != i && cas_room(&load, m))))
                     && !spare.contains(&w.name) =>
             {
                 *load.entry((role, i)).or_default() += w.planes.max(1);
@@ -896,7 +896,7 @@ pub fn plan_wings(s: &Situation, wings: &[Wing], bases: &[Base]) -> Planned {
                     order = held;
                     // the main region, then the most attacked; a region its battles' cap fills
                     // comes after those with room (all full: the main region, the surplus)
-                    order.sort_by_key(|i| (!room(&load, *i), Some(*i) != main, std::cmp::Reverse(s.axis[*i].fight), *i));
+                    order.sort_by_key(|i| (!cas_room(&load, *i), Some(*i) != main, std::cmp::Reverse(s.axis[*i].fight), *i));
                 }
             }
             _ => {}

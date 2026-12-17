@@ -858,9 +858,10 @@ fn replay_close_support_fills_the_main_attack_up_to_its_battles_then_the_next() 
     let s = Situation { phase: Phase::War, axis: &axis, geo: &geo, km_per_unit: None, pending: &pending, refused: &refused,
         base_refused: &base_refused, fuel_ok: true, rows: &[], hold_share: 0.6 };
     let p = plan_wings(&s, &wings, &[]);
-    // after: one wing to region 39 (its battles full), one more to region 22 (full with the one there)
+    // after: one wing to region 39 (74 planes, its battles take 54), two to region 22 (72 there + 77
+    // is still under its 162; + 76 fills it)
     assert_eq!(cas_over(&p, 39), 1, "{:?}", p.wants);
-    assert_eq!(cas_over(&p, 22), 1, "{:?}", p.wants);
+    assert_eq!(cas_over(&p, 22), 2, "{:?}", p.wants);
     assert_eq!(cas_over(&p, 38), 0, "the wings kept over the main effort take no order: {:?}", p.wants);
     let row = &p.records[0];
     assert_eq!(row["kind"], "cas_on_attack");
@@ -894,8 +895,9 @@ fn replay_close_support_before_the_war_waits_over_the_main_effort() {
     assert!(p.records[0]["unread"].as_array().unwrap().iter().any(|u| u == "cas_cap 38"), "{}", p.records[0]);
     // the units lane's main axis, when published, names the main effort
     let ops = vec![Operation { id: "computed:POL".into(), main_axis: vec![97], ..Default::default() }];
-    assert_eq!(mark_main(&mut axis, &ops, &geo), "operation main_axis");
-    let p = plan_wings(&Situation { axis: &axis, ..s }, &wings, &[]);
+    let mut named = axis.clone();
+    assert_eq!(mark_main(&mut named, &ops, &geo), "operation main_axis");
+    let p = plan_wings(&Situation { axis: &named, ..s }, &wings, &[]);
     assert_eq!(cas_over(&p, 39), 20, "{:?}", p.wants);
 }
 
