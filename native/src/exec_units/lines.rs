@@ -1074,6 +1074,30 @@ pub fn group_offensive(w: &World, p: &GroupPlan) -> Option<Vec<StateId>> {
     group_arrows(w, &p.group).into_iter().find(|o| arrow_live(w, p, o)).map(|o| o.states.clone())
 }
 
+/// THE OBJECTIVE ABOUT TO FALL (a Polish war bed: the group's state objective fell and its next
+/// offensive came days later, the group standing without an arrow meanwhile): a live arrow whose
+/// every target state not yet ours reads no enemy division in it and our divisions standing in it
+/// (an undefended state nobody has entered is not falling). A count not read (None) is UNKNOWN:
+/// not falling. Returns the inputs per target state when it falls.
+fn arrow_falling(w: &World, p: &GroupPlan, o: &super::world::PlanOrder) -> Option<Value> {
+    if !arrow_live(w, p, o) {
+        return None;
+    }
+    let us = w.player.as_deref();
+    let mut rows = Vec::new();
+    for s in o.states.iter().filter(|s| !w.is_own(**s)) {
+        let st = w.states.get(s)?;
+        let enemy = st.enemy_divs?;
+        let vp = st.vp_to_take(us);
+        let ours = w.divs.iter().filter(|d| d.state == Some(*s)).count();
+        if enemy > 0.0 || ours == 0 {
+            return None;
+        }
+        rows.push(json!({"state": s, "enemy_divisions": enemy, "vp_to_take": vp, "own_divisions_in": ours}));
+    }
+    (!rows.is_empty()).then(|| json!({"arrow": o.id, "divisions": o.divisions, "states": rows}))
+}
+
 /// What the group's arrows read and what `arrow_live` judged of each: the record of a decision
 /// that a group has no live offensive (its target states' owner, controller and ours).
 fn arrows_read(w: &World, p: &GroupPlan) -> Value {
@@ -1122,7 +1146,7 @@ fn arrow_clear(w: &World, ledger: &mut Ledger, p: &GroupPlan, hour: GameHour, al
     // with `all` only the empty arrows and those whose targets are ours or another country's go;
     // a manned live arrow is replaced by the re-plan only once its successor stands in the read
     let arrows: Vec<(i64, u32)> =
-        group_arrows(w, g).iter().filter(|a| a.divisions == 0 || (all && !arrow_live(w, p, a))).map(|a| (a.id, a.divisions)).collect();
+        group_arrows(w, g).iter().filter(|a| a.divisions == 0 || (all && (!arrow_live(w, p, a) || arrow_falling(w, p, a).is_some()))).map(|a| (a.id, a.divisions)).collect();
     let mut blocked = false;
     for (id, divisions) in &arrows {
         let key = format!("{gobj}|delete:{id}");
@@ -1620,7 +1644,31 @@ pub fn simple_war(plans: &GroupPlans, w: &World, ledger: &mut Ledger, hour: Game
         // (while a re-plan is under way it owns the group's offensive: the objective path and the
         // re-plan sending in turn made each other's cause new and both went every hour on a bed)
         let replanning = ledger.replan.contains_key(g);
-        let next = if off.is_none() && !replanning { next_objective(w, p, &line, ledger.objective_out.get(g), &others) } else { None };
+        // THE NEXT OBJECTIVE IS ORDERED BEFORE THE CURRENT FALLS: every live arrow's targets
+        // about to fall (`arrow_falling`) and a next objective beyond them: chosen and drawn now
+        // (the falling arrow is removed in the same pass, break before make)
+        let falling: Vec<Value> = if off.is_some() && !replanning {
+            let live: Vec<&super::world::PlanOrder> = group_arrows(w, g).into_iter().filter(|o| arrow_live(w, p, o)).collect();
+            let f: Vec<Value> = live.iter().filter_map(|o| arrow_falling(w, p, o)).collect();
+            if f.len() == live.len() { f } else { Vec::new() }
+        } else {
+            Vec::new()
+        };
+        let mut out_ahead = ledger.objective_out.get(g).cloned().unwrap_or_default();
+        for st in falling.iter().flat_map(|f| f["states"].as_array().cloned().unwrap_or_default()) {
+            if let Some(s) = st["state"].as_u64() {
+                out_ahead.insert(s as StateId, "falling".into());
+            }
+        }
+        let ahead = (!falling.is_empty()).then(|| next_objective(w, p, &line, Some(&out_ahead), &others)).flatten();
+        if let Some((obj, why)) = &ahead {
+            if ledger.group_objective.get(g) != Some(obj) {
+                records.push(json!({"kind": "objective_ahead", "operation": p.op, "group": g, "hour": hour, "next": obj, "why": why, "falling": falling,
+                    "reason": "the group's objective is about to fall (no enemy division in it, nothing left to take or our divisions in it): the next is ordered now"}));
+            }
+        }
+        let off = if ahead.is_some() { None } else { off };
+        let next = if ahead.is_some() { ahead } else if off.is_none() && !replanning { next_objective(w, p, &line, ledger.objective_out.get(g), &others) } else { None };
         if off.is_none() && !replanning {
             // A FRONT THE GAME FINDS NO WAY FROM GETS ANOTHER OBJECTIVE, THEN ANOTHER FRONT (campaign
             // game 5: Army Group 2's 25 divisions stood the whole war on a one-province front, its
@@ -2770,6 +2818,39 @@ mod front_tests {
         let (p, w, mut ledger) = stripped(true);
         let (orders, _) = simple_war(&GroupPlans::of(std::slice::from_ref(&p)), &w, &mut ledger, 4800);
         assert!(!orders.iter().any(|o| o.args["distribute"] == json!(true)), "fresh orders of another hand stand");
+    }
+
+    /// THE NEXT OBJECTIVE BEFORE THE CURRENT FALLS (a Polish war bed: the group's state objective
+    /// fell on day 5 of the war and the group's next offensive came 5 days later): the hour the
+    /// arrow's target reads no enemy division and our divisions stand in it, the next objective is
+    /// chosen, the falling arrow removed and the next drawn, with a row naming the inputs. A
+    /// defended target, or one whose count is not read, keeps its arrow.
+    #[test]
+    fn the_next_objective_is_ordered_before_the_current_one_falls() {
+        let (p, mut w, mut ledger) = stripped(false);
+        w.states.insert(11, super::super::world::StateInfo { id: 11, owner: Some("POL".into()), controller: Some("POL".into()), vp: 10.0, ..Default::default() });
+        let plans = GroupPlans::of(std::slice::from_ref(&p));
+        let offensive_at = |orders: &[Order], st: u64| orders.iter().any(|o| o.tool == "hoi4_army_offensive" && o.args["state_id"] == json!(st));
+        // still defended, then not read: the arrow stands, nothing ahead
+        for e in [Some(2.0), None] {
+            let (mut w2, mut l2) = (w.clone(), ledger.clone());
+            w2.states.get_mut(&10).unwrap().enemy_divs = e;
+            let (orders, recs) = simple_war(&plans, &w2, &mut l2, 4800);
+            assert!(!offensive_at(&orders, 11) && !recs.iter().any(|r| r["kind"] == "objective_ahead"), "{e:?}: {recs:?}");
+        }
+        // no enemy division left but nobody of ours in it: not falling yet
+        w.states.get_mut(&10).unwrap().enemy_divs = Some(0.0);
+        let (mut w2, mut l2) = (w.clone(), ledger.clone());
+        let (orders, recs) = simple_war(&plans, &w2, &mut l2, 4800);
+        assert!(!offensive_at(&orders, 11) && !recs.iter().any(|r| r["kind"] == "objective_ahead"), "nobody inside: {recs:?}");
+        // our divisions stand in it and no enemy division is left: the next is ordered now
+        w2.divs[0].state = Some(10);
+        w = w2;
+        let (orders, recs) = simple_war(&plans, &w, &mut ledger, 4800);
+        let row = recs.iter().find(|r| r["kind"] == "objective_ahead").expect("a row with the inputs");
+        assert_eq!((row["next"].clone(), row["falling"][0]["arrow"].clone(), row["falling"][0]["states"][0]["enemy_divisions"].clone()), (json!(11), json!(41), json!(0.0)));
+        assert!(orders.iter().any(|o| o.args == json!({"army": "Army Group 1", "delete_order": 41})), "the falling arrow goes: {orders:?}");
+        assert!(offensive_at(&orders, 11), "the next arrow in the same pass: {orders:?}");
     }
 
     /// A POCKET TASK ENDS, ITS DIVISIONS GO BACK THAT HOUR (a Polish war bed: 25 divisions held by
