@@ -735,6 +735,15 @@ pub fn allocate(
         let total: f64 = m.segments.iter().filter(|x| x.relation == Relation::War && members.contains(&x.tag.as_str())).map(charge).sum();
         Some(if total > 0.0 { per_day * charge(s) / total } else { 0.0 })
     };
+    let worst_extra = |s: &super::front::Segment| -> Option<usize> {
+        let of_tag = || m.segments.iter().filter(|x| x.tag == s.tag);
+        // the reader's worst case is read only where its estimate reached a segment of the enemy
+        of_tag().find(|x| x.enemy_expected.is_some())?;
+        let free = of_tag().map(|x| (x.enemy_worst.unwrap_or(0.0) - x.enemy_seen.unwrap_or(0.0)).max(0.0)).fold(0.0, f64::max);
+        let total: f64 = of_tag().map(charge).sum();
+        let mine = (free - of_tag().map(|x| (charge(x) - x.enemy_seen.unwrap_or(0.0)).max(0.0)).sum::<f64>()).max(0.0);
+        Some(if total > 0.0 { (mine * charge(s) / total).round() as usize } else { 0 })
+    };
     let stretches_of = |segs: &[usize], quota: &BTreeMap<String, (usize, usize)>| -> Vec<Stretch> {
         segs.iter()
             .map(|&i| {
@@ -750,6 +759,8 @@ pub fn allocate(
                     foe,
                     grow: grow_of(s),
                     plan_stands: s.plan_stands,
+                    moving: s.offensive_moving,
+                    worst_extra: worst_extra(s),
                     side: gr.for_foe(&w.side, &s.tag).foe_value,
                     ground: ground(s),
                     value: s.value,
@@ -924,10 +935,11 @@ pub fn allocate(
                 "stretches": c.attack.iter().zip(&c.att).map(|((i, n), f)| json!([key(*i), sts[*i].holders.len(), n, sts[*i].fits, sts[*i].foes.len(),
                     r2(stretch_rate(&sts[*i], f, (!at_war(segs)).then_some(sp.planning_ready), gr, sp).2)])).collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "allowed": sp.allowed.iter().map(|s| s.name()).collect::<Vec<_>>(), "free": attackable, "wait": wait_row, "why": why,
-            "pool_share": share, "value_with_whole_pool": r2(*with_all)}));
+            "pool_share": share, "value_with_whole_pool": r2(*with_all),
+            "go_hour": (best.shape == Shape::Prepare).then(|| wait_row.as_ref().and_then(|r| r["wait_days"].as_f64()).map(|d| hour + (d * DAY as f64).ceil() as GameHour)).flatten()}));
         // an attack no stretch of which reaches the confidence is a fault row (the threshold or
         // the odds need a look); the shape still attacks, the numbers chose it
-        if let Some((i, n, p)) = best_p.filter(|b| b.2 < fp.attack_confidence) {
+        if let Some((i, n, p)) = best_p.filter(|b| b.2 < fp.attack_confidence && best.shape != Shape::Prepare) {
             let s = &m.segments[sts[i].seg];
             out.faults.push(json!({"kind": "fault", "fault": "no_attack_funded", "code": "no_attack_funded", "stretch": s.key, "tag": s.tag,
                 "best_p": p, "attackers": n, "confidence": fp.attack_confidence, "shape": best.shape.name(),
@@ -1215,10 +1227,14 @@ pub enum Shape {
     Spearhead,
     Encirclement,
     Hold,
+    /// the force of a later attack assigned now while its planning grows (an attack worth
+    /// nothing at once and worth more once planned and massed): it attacks when the odds reach
+    /// the line (control's army check) or is dropped when its later value no longer pays
+    Prepare,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 4] = [Shape::Broad, Shape::Spearhead, Shape::Encirclement, Shape::Hold];
+    pub const ALL: [Shape; 5] = [Shape::Broad, Shape::Spearhead, Shape::Encirclement, Shape::Hold, Shape::Prepare];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -1226,6 +1242,7 @@ impl Shape {
             Shape::Spearhead => "spearhead",
             Shape::Encirclement => "encirclement",
             Shape::Hold => "hold",
+            Shape::Prepare => "prepare",
         }
     }
 
@@ -1273,6 +1290,12 @@ impl Default for ShapeParams {
 }
 
 impl ShapeParams {
+    /// whether the allocator may choose `s`: a preparation is a hold that funds the later
+    /// attack, so a plan that allows holding allows it unless it names its own list with it
+    pub fn may(&self, s: Shape) -> bool {
+        self.allowed.contains(&s) || s == Shape::Prepare && self.allowed.contains(&Shape::Hold)
+    }
+
     pub fn from_plan(plan: &Value) -> ShapeParams {
         let d = ShapeParams::default();
         let a = &plan["units"]["shapes"];
@@ -1308,6 +1331,11 @@ struct Stretch {
     grow: Option<f64>,
     /// a plan stands on the holders and their army does not move (planning grows)
     plan_stands: bool,
+    /// an offensive of the holders' armies is executing here (a preparation stops it)
+    moving: bool,
+    /// the enemy's free mass beyond its charge (the reader's worst case), this stretch's share
+    /// by charge: what a wait is priced against when the enemy's growth is unread
+    worst_extra: Option<usize>,
     /// a foe division's value against one of ours here (its war's ended battles)
     side: f64,
     ground: Ground,
@@ -1530,16 +1558,7 @@ fn attack_candidates(sts: &[Stretch], pool: &[Fighter], cap: usize, planning: Op
 /// credited (it counts against the wait, never for it).
 #[allow(clippy::too_many_arguments)]
 fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, hops: &mut Hops, gr: &GroundRules, sp: &ShapeParams, at_war: bool) -> (Candidate, Option<Candidate>, Vec<Candidate>, Option<Value>) {
-    let hold = |f: f64, c: Option<&Candidate>| Candidate {
-        shape: Shape::Hold,
-        attack: Vec::new(),
-        att: Vec::new(),
-        value: c.map_or(0.0, |c| c.value * f),
-        progress: c.map_or(0.0, |c| c.progress * f),
-        losses: c.map_or(0.0, |c| c.losses * f),
-        pocket: c.map_or(0.0, |c| c.pocket * f),
-        pocketed: Vec::new(),
-    };
+    let hold = || Candidate { shape: Shape::Hold, attack: Vec::new(), att: Vec::new(), value: 0.0, progress: 0.0, losses: 0.0, pocket: 0.0, pocketed: Vec::new() };
     let mut cands;
     let mut wait_row = None;
     if at_war {
@@ -1548,15 +1567,30 @@ fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, 
         let wait = ((sp.planning_ready - plan_now) / sp.planning_per_day).max(0.0);
         let plan_stands = sts.iter().any(|s| s.plan_stands);
         let grow: Option<f64> = sts.iter().map(|s| s.grow).sum();
-        let added = |s: &Stretch| (s.grow.unwrap_or(0.0) * wait).round().max(0.0) as usize;
+        // AN UNREAD GROWTH COUNTS AGAINST THE WAIT, IT DOES NOT FORBID IT (replayed war beds: every
+        // remaining hold was this UNKNOWN; the live beds read no growth in 421 of 497 shape rows):
+        // with any growth on the front unread, the wait is priced as if the enemy's whole free
+        // mass (its worst case beyond the charge) arrived meanwhile, each stretch its share
+        let added = |s: &Stretch| match grow {
+            Some(_) => (s.grow.unwrap_or(0.0) * wait).round().max(0.0) as usize,
+            None => s.worst_extra.unwrap_or(0),
+        };
+        let worst_read = sts.iter().all(|s| s.worst_extra.is_some());
+        // A PREPARATION IS FUNDED (the recorded western hour 1940.05.30: the attack on the main
+        // enemy was worth nothing at once, the wait was credited only when a plan stood, and no
+        // plan ever stood because no force was given to it: a deadlock). The later attack, at the
+        // planning ready and against the enemy the wait lets arrive, grow and dig in, is priced
+        // now; its force is assigned now (the plan is drawn on it and its planning grows), and it
+        // is weighed against attacking at once and against the offensive already moving (which
+        // stops: its planning starts again). It ends: control's army check starts it when the
+        // odds reach the line, or a later hour drops it with the numeric reason in this row.
+        let moving = sts.iter().any(|s| s.moving);
+        let attack_now = cands.iter().filter(|c| c.shape != Shape::Hold && sp.may(c.shape)).map(|c| c.value).fold(f64::NEG_INFINITY, f64::max);
+        let mut later_best: Option<f64> = None;
         let (later, why) = if wait <= 0.0 {
-            (None, "the planning is ready now: waiting gains nothing")
-        } else if wait >= sp.horizon_days {
-            (None, "the planning is not ready within the horizon")
-        } else if !plan_stands {
-            (None, "no plan stands on the front's divisions (or its army moves): the planning does not grow by waiting")
-        } else if grow.is_none() {
-            (None, "UNKNOWN: the enemy's growth is unread (the reader's memory is too short): the wait is not credited")
+            (None, "the planning is ready now: waiting gains nothing".to_string())
+        } else if grow.is_none() && !worst_read {
+            (None, "UNKNOWN: the enemy's growth is unread and so is its worst case (no estimate reached its segments): the wait is not credited".to_string())
         } else {
             let later_sts: Vec<Stretch> = sts
                 .iter()
@@ -1566,27 +1600,55 @@ fn choose_shape(sts: &[Stretch], own: &[StateId], pool: &[Fighter], cap: usize, 
                     Stretch { foes, holders: s.holders.clone(), foes_later: Vec::new(), ground: Ground { entrenched: true, ..s.ground }, ..*s }
                 })
                 .collect();
-            let best = attack_candidates(&later_sts, pool, cap, Some(sp.planning_ready), hops, own, gr, sp)
+            let all: Vec<Candidate> = attack_candidates(&later_sts, pool, cap, Some(sp.planning_ready), hops, own, gr, sp)
                 .into_iter()
-                .filter(|c| c.shape != Shape::Hold && sp.allowed.contains(&c.shape) && c.value > 0.0)
-                .max_by(|a, b| a.value.total_cmp(&b.value));
-            (best, "the best attack once the planning is ready, against the enemy the wait lets arrive, grow and dig in")
+                .filter(|c| c.shape != Shape::Hold && sp.may(c.shape))
+                .collect();
+            later_best = all.iter().map(|c| c.value).reduce(f64::max);
+            let best = all.into_iter().filter(|c| c.value > 0.0).max_by(|a, b| a.value.total_cmp(&b.value));
+            let why = match (&best, later_best) {
+                (Some(_), _) if grow.is_none() => "the best attack once the planning is ready, against the enemy's whole free mass arriving meanwhile (its growth UNKNOWN, counted against): its force is assigned now".to_string(),
+                (Some(_), _) => "the best attack once the planning is ready, against the enemy the wait lets arrive, grow and dig in: its force is assigned now".to_string(),
+                (None, Some(v)) => format!("dropped: the attack once planned is worth {v:.2} against the enemy after the wait (no gain)"),
+                (None, None) => "dropped: no attack shape is allowed on this front".to_string(),
+            };
+            (best, why)
         };
-        let f = (sp.horizon_days - wait).max(0.0) / sp.horizon_days;
+        // LIKE WITH LIKE: an attack now is worth its horizon's value over the horizon; a prepared
+        // one the same over the wait and its horizon, so per day elapsed it is worth h / (h + wait)
+        // of its value (the recorded war beds: the planning lead of 15 days against a 14-day
+        // horizon left every preparation worth 0: 143 of 198 replayed war decisions held)
+        let f = sp.horizon_days / (sp.horizon_days + wait);
         let r2 = |x: f64| (x * 100.0).round() / 100.0;
-        wait_row = Some(json!({"wait_days": r2(wait), "planning_now": r2(plan_now), "planning_ready": r2(sp.planning_ready), "planning_a_day": sp.planning_per_day,
-            "plan_stands": plan_stands, "enemy_growth_a_day": grow.map(r2), "foes_now": sts.iter().map(|s| s.foes.len()).sum::<usize>(),
-            "foes_after_wait": sts.iter().map(|s| s.foes_later.len() + added(s)).sum::<usize>(), "entrenched_after_wait": true,
-            "horizon_share": r2(f), "credited": later.is_some(), "later_value": later.as_ref().map(|c| r2(c.value)), "why": why}));
-        cands.push(hold(f, later.as_ref()));
+        let prepare = later.as_ref().map(|c| Candidate {
+            shape: Shape::Prepare,
+            attack: c.attack.clone(),
+            att: c.att.clone(),
+            value: c.value * f,
+            progress: c.progress * f,
+            losses: c.losses * f,
+            pocket: c.pocket * f,
+            pocketed: c.pocketed.clone(),
+        });
+        wait_row = Some(json!({"wait_days": r2(wait), "go_in_days": later.as_ref().map(|_| r2(wait)), "planning_now": r2(plan_now), "planning_ready": r2(sp.planning_ready),
+            "planning_a_day": sp.planning_per_day, "plan_stands": plan_stands, "offensive_moving": moving, "enemy_growth_a_day": grow.map(r2),
+            "growth_priced_at": if grow.is_some() { "read" } else if worst_read { "UNKNOWN: priced at the enemy's worst case beyond its charge" } else { "UNKNOWN: not priced, its worst case is unread too" },
+            "foes_now": sts.iter().map(|s| s.foes.len()).sum::<usize>(), "foes_after_wait": sts.iter().map(|s| s.foes_later.len() + added(s)).sum::<usize>(),
+            "entrenched_after_wait": true, "horizon_share": r2(f), "credited": later.is_some(), "later_value": later_best.map(r2),
+            "prepare_value": prepare.as_ref().map(|c| r2(c.value)), "attack_now_value": attack_now.is_finite().then(|| r2(attack_now)),
+            "prepare_force": prepare.as_ref().map(|c| c.attack.iter().map(|(_, n)| n).sum::<usize>()), "why": why}));
+        cands.push(hold());
+        if let Some(c) = prepare {
+            cands.push(c);
+        }
     } else {
         let ready = sts.iter().map(|s| s.ground.planning).fold(sp.planning_ready, f64::max);
         cands = attack_candidates(sts, pool, cap, Some(ready), hops, own, gr, sp);
-        cands.push(hold(0.0, None));
+        cands.push(hold());
     }
     // a tie goes to holding: an attack worth no more than standing still is not made
     cands.sort_by(|a, b| b.value.total_cmp(&a.value).then((a.shape != Shape::Hold).cmp(&(b.shape != Shape::Hold))));
-    let mut allowed: Vec<Candidate> = cands.iter().filter(|c| sp.allowed.contains(&c.shape)).cloned().collect();
+    let mut allowed: Vec<Candidate> = cands.iter().filter(|c| sp.may(c.shape)).cloned().collect();
     if allowed.is_empty() {
         // a forced shape this front cannot take (no pocket to close): holding
         allowed = cands.iter().filter(|c| c.shape == Shape::Hold).cloned().collect();
@@ -2680,24 +2742,25 @@ mod tests {
         assert_eq!(p.needed_groups, 3);
     }
 
-    /// WAITING AT WAR COSTS WHAT IS READ: with nothing read of the enemy's growth or no plan
-    /// standing, the wait is not credited and a weak enemy is attacked now; with a plan standing
-    /// and the growth read, the wait is weighed, and an enemy that grows faster makes it worth less
+    /// WAITING AT WAR COSTS WHAT IS READ: with nothing read of the enemy's growth the wait is
+    /// priced against the enemy's worst case and a weak enemy is attacked now; with the growth
+    /// read the wait is weighed, and an enemy that grows faster makes it worth less
     #[test]
     fn waiting_at_war_is_weighed_against_what_the_enemy_gains_meanwhile() {
         let w = synth::line(6, 120, 3.0);
         let shape = |a: &Allocation| a.decisions.iter().find(|d| d["kind"] == "operation_shape").cloned().expect("a shape row");
         let (m, a) = run(&w, None);
         let r = shape(&a);
-        assert_eq!(r["wait"]["credited"], false, "{r}");
-        assert_ne!(r["shape"], "hold", "a weak enemy is attacked now when the wait cannot be weighed: {r}");
+        assert!(r["wait"]["growth_priced_at"].as_str().is_some_and(|x| x.starts_with("UNKNOWN")), "{r}");
+        assert_ne!(r["shape"], "hold", "a weak enemy is attacked now when the wait counts the unread growth against it: {r}");
         let tag = m.segments[0].tag.clone();
-        // no plan stands: the growth read does not make the wait pay
+        // no plan stands: with the growth read the later attack is still priced (a preparation
+        // funds the force a plan needs; waiting for a plan that no force makes was a deadlock)
         let mut g = w.clone();
         g.enemy_growth.insert(tag.clone(), (Some(0.0), None));
         let r = shape(&run(&g, None).1);
         assert_eq!(r["wait"]["plan_stands"], false, "{r}");
-        assert_eq!(r["wait"]["credited"], false, "{r}");
+        assert!(r["wait"]["later_value"].is_number(), "{r}");
         // a plan stands on the line and the army stands still: the wait is weighed
         for a in g.armies.iter_mut() {
             a.orders = vec![PlanOrder { kind: "front".into(), ..Default::default() }];
@@ -2711,13 +2774,13 @@ mod tests {
         grows.enemy_growth.insert(tag.clone(), (Some(3.0), None));
         let fast = shape(&run(&grows, None).1);
         assert!(fast["wait"]["foes_after_wait"].as_u64() > still["wait"]["foes_after_wait"].as_u64(), "{fast} vs {still}");
-        let hold = |r: &Value| r["candidates"].as_array().unwrap().iter().find(|c| c["shape"] == "hold").unwrap()["value"].as_f64().unwrap();
-        assert!(hold(&fast) <= hold(&still), "a faster-growing enemy makes waiting worth less: {} vs {}", hold(&fast), hold(&still));
+        let later = |r: &Value| r["wait"]["later_value"].as_f64().unwrap_or(f64::NEG_INFINITY);
+        assert!(later(&fast) <= later(&still), "a faster-growing enemy makes waiting worth less: {} vs {}", later(&fast), later(&still));
         // its faction's growth comes to the same war; one member unread is UNKNOWN for all
         let mut ally = g.clone();
         ally.enemy_growth.insert(tag.clone(), (Some(0.0), Some("axis".into())));
         ally.enemy_growth.insert("ALLY".into(), (None, Some("axis".into())));
         let r = shape(&run(&ally, None).1);
-        assert!(r["wait"]["enemy_growth_a_day"].is_null() && r["wait"]["credited"] == false, "{r}");
+        assert!(r["wait"]["enemy_growth_a_day"].is_null() && r["wait"]["growth_priced_at"].as_str().is_some_and(|x| x.starts_with("UNKNOWN")), "{r}");
     }
 }

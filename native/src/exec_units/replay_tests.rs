@@ -3554,3 +3554,47 @@ fn the_border_march_never_sends_an_army_into_a_cut_off_stretch_nor_takes_its_hol
         assert!(holder_moved.is_empty(), "{name}: {holder_moved:?}");
     }
 }
+
+/// THE WAR'S DECISIONS ON BOTH RECORDED WAR BEDS, REPLAYED (explain; the shares the hold-share
+/// audit counted): per bed, every decision row that chose between holding and attacking (the
+/// allocation's shape per enemy at war, a stretch holder's attack, an army's execute check),
+/// the hold share and the reason of each hold kind that remains, and the cut-off border's need
+/// against what stands and what reaches it. Asserts only that the war was decided at all.
+#[test]
+fn explain_the_war_beds_hold_share_and_border_needs() {
+    use std::collections::BTreeMap;
+    let f: Value = serde_json::from_str(include_str!("fixtures/war_beds_1939.json")).unwrap();
+    for (i, bed) in f["beds"].as_array().unwrap().iter().enumerate() {
+        let (_, _, _, records) = run_war_bed(bed);
+        let mut by: BTreeMap<String, usize> = BTreeMap::new();
+        let mut why: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+        for r in &records {
+            let kind = r["kind"].as_str().unwrap_or("");
+            let choice = match kind {
+                "operation_shape" if !r["wait"].is_null() => r["shape"].as_str().map(|s| if s == "hold" { "hold" } else if s == "prepare" { "prepare" } else { "attack" }),
+                "stretch_attack" | "army_execute_check" => r["chosen"].as_str(),
+                _ => None,
+            };
+            let Some(c) = choice else { continue };
+            *by.entry(format!("{kind}:{c}")).or_default() += 1;
+            *by.entry(format!("all:{}", if c == "hold" || c == "stop" { "hold" } else { "go" })).or_default() += 1;
+            if c == "hold" || c == "stop" {
+                let w = r["wait"]["why"].as_str().or(r["reason"].as_str()).or(r["why"].as_str()).unwrap_or("").chars().take(90).collect::<String>();
+                *why.entry(kind.to_string()).or_default().entry(w).or_default() += 1;
+            }
+        }
+        let holds = by.get("all:hold").copied().unwrap_or(0);
+        let total = holds + by.get("all:go").copied().unwrap_or(0);
+        eprintln!("[holdshare] bed {i}: {holds} of {total} war decisions hold ({:.0} %) {by:?}", 100.0 * holds as f64 / total.max(1) as f64);
+        for (k, m) in &why {
+            for (w, n) in m {
+                eprintln!("[holdwhy] bed {i} {k} x{n}: {w}");
+            }
+        }
+        let cuts: Vec<&Value> = records.iter().filter(|r| r["kind"] == "cut_off_border").collect();
+        let span = |k: &str| (cuts.iter().filter_map(|r| r[k].as_u64()).min(), cuts.iter().filter_map(|r| r[k].as_u64()).max());
+        eprintln!("[cutoff] bed {i}: {} rows, need {:?} reach {:?} kept {:?} stretches {:?}", cuts.len(), span("need"), span("reach"), span("kept"),
+            cuts.iter().filter_map(|r| r["stretch"].as_str()).collect::<BTreeSet<_>>());
+        assert!(total > 0, "bed {i}: no war decision replayed");
+    }
+}
