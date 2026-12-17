@@ -149,6 +149,8 @@ pub struct UnitsMemory {
     pub stretch_holders: super::stretch::Kept,
     /// the holders being formed (their divisions ordered into an army of their own)
     pub stretch_forming: super::stretch::Forming,
+    /// every stretch's cover as last read (the declaration check's input, `units:coverage:<TAG>`)
+    pub stretch_cover: Vec<Value>,
     /// the plain war path's silenced rules: rule -> (orders it wanted, the hour of its last row)
     pub silenced: BTreeMap<String, (u64, Option<GameHour>)>,
     /// at war: rule -> (orders sent, of them the war path's, its last cause) since `attribution_day`
@@ -1116,6 +1118,7 @@ impl UnitsLane {
         self.mem.stretch_forming.retain(|(o, _, _, _)| running.contains(o));
         // the holders' formation orders (they go with the sizing's)
         let mut form_orders: Vec<Order> = Vec::new();
+        let mut split_all: Vec<super::stretch::Stretch> = Vec::new();
         let plan_stands: BTreeSet<String> = self.group_facts(pic).planned;
         let hostile_now = super::lines::hostile_border(&m);
         for op in self.mem.ops.iter().filter(|o| o.owns() && o.kind == Kind::Land) {
@@ -1186,6 +1189,7 @@ impl UnitsLane {
                     }
                     for st in v {
                         apart.push((op.id.clone(), st.states.clone()));
+                        split_all.push(st.clone());
                         let key = format!("{}|{:?}|{:?}", op.id, st.states, st.army);
                         if self.mem.stretch_rows.insert(key) {
                             let on = st.army.as_ref().and_then(|a| w.army_index.get(a)).map_or(0, |i| {
@@ -1396,11 +1400,43 @@ impl UnitsLane {
             .filter(|d| d.army.as_ref().is_some_and(|a| holders.contains(a)) || d.state.is_some_and(|s| apart.iter().any(|(_, st)| st.contains(&s))))
             .map(|d| d.id.clone())
             .collect();
-        let before = intents.len();
-        intents.retain(|d, _| !kept_there.contains(d));
-        if intents.len() < before && self.mem.stretch_rows.insert(format!("kept_there|{}|{}", before - intents.len(), hour.div_euclid(DAY))) {
-            rep.records.push(json!({"kind": "stretch_kept", "hour": hour, "dropped": before - intents.len(), "standing": kept_there.len(),
-                "reason": "divisions of a stretch's holder or standing on a stretch are not taken for another task"}));
+        // ... but inside its own stretch a division answers the defence: one standing there without
+        // the holder's front takes any defence order, the holder's own only a lost state's retake
+        // (nothing else can reach it). And nothing else marches INTO a stretch but by its
+        // holder's front and the sizing's transfers: the way there crosses land that is not ours.
+        // Every order dropped here is a row with its cause: none ends in silence.
+        let target_state = |it: &control::Intent| -> Option<super::world::StateId> {
+            let p = match it {
+                control::Intent::Exploit { to } | control::Intent::Close { to } | control::Intent::Rail { to } | control::Intent::Withdraw { to } => *to,
+                control::Intent::Wall { at } | control::Intent::Guard { at } | control::Intent::Reserve { at } | control::Intent::Man { at } => *at,
+                _ => return None,
+            };
+            w.state_of_prov(p)
+        };
+        let stretch_of = |s: super::world::StateId| apart.iter().position(|(_, st)| st.contains(&s));
+        let mut dropped: BTreeMap<(&'static str, String), BTreeSet<String>> = BTreeMap::new();
+        intents.retain(|d, (it, cause)| {
+            let target = target_state(it).and_then(stretch_of);
+            let div = w.divs.iter().find(|x| x.id == *d);
+            let here = div.and_then(|x| x.state).and_then(stretch_of);
+            let verdict = stretch_order(
+                kept_there.contains(d),
+                div.and_then(|x| x.army.as_ref()).is_some_and(|a| holders.contains(a)),
+                here,
+                target,
+                cause,
+            );
+            if let Some(why) = verdict {
+                dropped.entry((why, cause.clone())).or_default().insert(d.clone());
+            }
+            verdict.is_none()
+        });
+        for ((why, cause), divisions) in dropped {
+            if self.mem.stretch_rows.insert(format!("{why}|{cause}|{}", hour.div_euclid(DAY))) {
+                rep.records.push(json!({"kind": why, "hour": hour, "cause": cause, "dropped": divisions.len(), "divisions": divisions, "standing": kept_there.len(),
+                    "reason": if why == "stretch_kept" { "divisions of a stretch's holder or standing on a stretch are not taken for another task" }
+                        else { "the stretch has no land link to them: it is reached by its holder's front and the sizing's transfers only" }}));
+            }
         }
         // the active operations' group plans (one group front, one group offensive, executed);
         // their armies are never stood down on odds alone: a stop is the operation's, recorded
@@ -1504,9 +1540,12 @@ impl UnitsLane {
                     let waiting: usize = theirs.iter().filter(|p| p.ahead).flat_map(|p| p.armies.iter().filter(|a| !p.covers.contains(*a)))
                         .filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.executing).map(|a| a.divs.len()).sum();
                     let missing = if prepared { 0 } else { short.max(waiting) };
+                    // the target's stretches split off the main border (as last sized: an hour old)
+                    let cut: Vec<Value> = self.mem.stretch_cover.iter().filter(|c| c["enemies"].as_array().is_some_and(|e| e.iter().any(|x| x == t)))
+                        .map(|c| { let mut c = c.clone(); c["arrives_hour"] = c["arrives_in_hours"].as_f64().map_or(Value::Null, |h| json!(hour + h.ceil() as i64)); c }).collect();
                     rep.writes.push((format!("units:coverage:{t}"), json!({"hour": hour, "missing": missing, "held": missing == 0,
                         "prepared": prepared, "groups": theirs.iter().map(|p| p.group.as_str()).collect::<Vec<_>>(), "segments": segments,
-                        "standing_short": standing_short, "operation": operation})));
+                        "standing_short": standing_short, "operation": operation, "stretches": cut})));
                     continue;
                 }
                 // divisions the allocation holds on each segment of this border, not there yet, that
@@ -1609,6 +1648,14 @@ impl UnitsLane {
             }
             sized.insert(sz.army.clone(), sz);
         }
+        // each stretch's cover for the next declaration check (its holder as sized this hour)
+        self.mem.stretch_cover = split_all
+            .iter()
+            .map(|st| {
+                let held = stretches.iter().find(|x| x.op == st.op && x.states == st.states).unwrap_or(st);
+                super::stretch::cover(&w, held, self.mem.states_day.is_some())
+            })
+            .collect();
         rep.writes.push(("units:group_plans".to_string(), gfacts.json()));
         self.mem.group_armies = now_grouped;
         for p in &gp {
@@ -2299,6 +2346,19 @@ fn side_book(mem: &mut UnitsMemory, w: &super::world::World, m: &FrontModel) {
     }
 }
 
+/// What becomes of a division's order beside the stretches cut off from the main border: None =
+/// it goes; else the row's kind. `kept` the division stands on a stretch or belongs to a holder,
+/// `holder` it belongs to one, `here`/`target` the stretch it stands on / is ordered into.
+fn stretch_order(kept: bool, holder: bool, here: Option<usize>, target: Option<usize>, cause: &str) -> Option<&'static str> {
+    let inside = here.is_some() && here == target;
+    match (kept, target) {
+        (true, _) if inside && cause.starts_with("defend:") && (!holder || cause.starts_with("defend:retake:")) => None,
+        (true, _) => Some("stretch_kept"),
+        (false, Some(_)) => Some("stretch_unreachable"),
+        (false, None) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2307,6 +2367,22 @@ mod tests {
     /// The side value both ways from this war's ended battles, each at the prediction made when
     /// it began: lost attacks raise the foe's value (our odds fall), won ones lower it; a battle
     /// still running moves nothing
+    /// Inside its own cut-off stretch a division defends; nobody is taken out of it, nobody is
+    /// sent in across land that is not ours, and each dropped order names its row.
+    #[test]
+    fn a_stretch_is_defended_from_inside_and_every_dropped_order_has_a_row() {
+        use super::stretch_order;
+        let (here, other) = (Some(0), Some(1));
+        assert_eq!(stretch_order(true, false, here, here, "defend:guard:7"), None, "a division standing there answers");
+        assert_eq!(stretch_order(true, true, here, here, "defend:retake:7"), None, "the holder retakes a lost state of its own stretch");
+        assert_eq!(stretch_order(true, true, here, here, "defend:guard:7"), Some("stretch_kept"), "the holder's front mans the rest");
+        assert_eq!(stretch_order(true, false, here, None, "defend:guard:7"), Some("stretch_kept"));
+        assert_eq!(stretch_order(true, false, here, other, "defend:retake:7"), Some("stretch_kept"));
+        assert_eq!(stretch_order(true, false, here, here, "op:close:7"), Some("stretch_kept"));
+        assert_eq!(stretch_order(false, false, None, here, "defend:guard:7"), Some("stretch_unreachable"));
+        assert_eq!(stretch_order(false, false, None, None, "defend:guard:7"), None, "orders elsewhere are untouched");
+    }
+
     #[test]
     fn the_side_value_follows_this_wars_ended_battles_at_their_own_predictions() {
         use crate::exec_units::odds::{side_prior, side_value_by_battles, GroundRules, SIDE_PRIOR_WEIGHT};

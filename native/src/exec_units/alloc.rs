@@ -794,9 +794,9 @@ pub fn allocate(
             None => (0, false, 0.0),
         };
         let uncommitted = left.saturating_sub(used);
-        let answer_left = if superior { 0 } else { m.reserve_answer.saturating_sub(uncommitted) };
+        let answer_left = if superior { 0 } else { m.reserve_line.saturating_sub(uncommitted) };
         let keep = share_keep.max(answer_left).min(left);
-        let row = json!({"kind": "reserve", "answer": m.reserve_answer, "share_keep": share_keep, "free": left,
+        let row = json!({"kind": "reserve", "answer": m.reserve_line, "demand_in_depth": m.reserve_answer, "share_keep": share_keep, "free": left,
             "attack_uses": used, "uncommitted": uncommitted, "main_front": main, "attack_p_min": (p_min * 1000.0).round() / 1000.0,
             "confidence": fp.attack_confidence, "superior": superior, "withheld": keep,
             "why": if superior { "every attacked stretch of the main effort reaches the attack confidence: the attack pins the enemy's free mass, its attackers answer a concentration" }
