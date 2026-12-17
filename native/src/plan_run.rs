@@ -1730,6 +1730,9 @@ struct SliceMem {
     woken: BTreeMap<String, (GameHour, String)>,
     /// what raised the lane the last slice served (its row's `lane_why`)
     why: Option<String>,
+    /// lane key -> the hour a slice last served it: a fast lane's turn is kept by its name only
+    /// when it acted, so a quiet one looked never turned and took every slice of the hour
+    served: BTreeMap<&'static str, GameHour>,
 }
 
 /// The lanes' last turns (see [`lanes`]).
@@ -19318,7 +19321,11 @@ fn slice_turn(
         .chain(lanes(plan, war_first).into_iter().map(|(name, step)| (name, name, step)))
         .collect();
     let candidates: Vec<(&'static str, &'static str)> = all.iter().map(|(n, k, _)| (*n, *k)).collect();
-    let waits = lane_waits(state, now);
+    let mut waits = lane_waits(state, now);
+    for (key, at) in &state.sched.slice.served {
+        let w = waits.entry(key.to_string()).or_insert(GameHour::MAX);
+        *w = (*w).min(now.saturating_sub(*at));
+    }
     let urgency = slice_urgency(state, &candidates, &waits, now);
     for (name, key) in crate::tick_cadence::slice_order(&candidates, &waits, &urgency) {
         // a lane turned in this game hour is not waiting (the slices stop when none waits)
@@ -19376,6 +19383,7 @@ fn slice_turn(
         } else {
             add_day_turn(state, key, now);
         }
+        state.sched.slice.served.insert(key, now);
         // the lane answered what raised it
         state.sched.slice.why = urgency.get(key).and_then(|u| u.why());
         state.sched.slice.woken.remove(key);
