@@ -136,6 +136,10 @@ pub struct Segment {
     /// the enemy's best single concentration here (seen plus its whole free mass, the reader's
     /// worst case) before the enemy was conserved over its segments; `enemy` is the conserved charge
     pub enemy_worst: Option<f64>,
+    /// the enemy reader's mean here (seen plus its share of the reader's expected unseen force):
+    /// the enemy's free mass is conserved from the mean ([`conserve`]); the worst case only sizes
+    /// the reserve's answer to a concentration
+    pub enemy_expected: Option<f64>,
     /// the ground on our side of the contact (what a defence has)
     pub own_terrain: f64,
     /// the enemy divisions the reads show next to it (before the enemy reader's expectation)
@@ -222,24 +226,35 @@ pub struct FrontModel {
 
 /// ONE ENEMY, NOT ONE PER SEGMENT (beds 677fb02a-1403 and 253fe3db-1912: every Polish segment was
 /// charged the enemy's whole unseen worst case, 430 charged against 43 seen, a hold need of 161 with
-/// 118 divisions owned, and no attack was ever funded). Per enemy, its free mass U is the largest
-/// excess of a segment's worst case over what is seen there (the reader repeats the same unseen
-/// pool on each segment); each segment is charged what is seen there plus U's share by frontage
+/// 118 divisions owned, and no attack was ever funded). Per enemy, its free mass U is the reader's
+/// mean unseen force over its segments (sum of each mean's excess over what is seen; the worst
+/// case's largest excess when no mean was read: the reader repeats the same unseen pool on each
+/// segment); each segment is charged what is seen there plus U's share by frontage
 /// (what can come at it), so the charges of one enemy sum to seen + U. Its best single
 /// concentration (seen + U on one segment) is answered by the reserve: `reserve_answer` is the
 /// most any segment's need against it exceeds its conserved need. A truly superior enemy stays
 /// superior: what is seen is never spread. The enemy facing our offensive keeps its share there.
 fn conserve(m: &mut FrontModel, w: &World, book: &TemplateBook, p: &FrontParams, r: &GroundRules) {
-    let mut free: HashMap<String, (f64, f64)> = HashMap::new();
+    // per enemy: (free mass from the reader's mean, its worst single excess, frontage, any mean read)
+    let mut free: HashMap<String, (f64, f64, f64, bool)> = HashMap::new();
     for s in &m.segments {
         let (Some(worst), seen) = (s.enemy, s.enemy_seen.unwrap_or(0.0)) else { continue };
         let e = free.entry(s.tag.clone()).or_default();
-        e.0 = e.0.max((worst - seen).max(0.0));
-        e.1 += s.frontage.max(1.0);
+        if let Some(x) = s.enemy_expected {
+            e.0 += (x - seen).max(0.0);
+            e.3 = true;
+        }
+        e.1 = e.1.max((worst - seen).max(0.0));
+        e.2 += s.frontage.max(1.0);
     }
+    // FREE MASS FROM THE MEAN (bed253 1939.08.30: the worst excess, 60 unseen over 44 seen, was
+    // charged as Poland's free mass, about twice its real army): the reader's mean unseen force
+    // over the segments it can reach is what is charged; with no mean read the worst stands (an
+    // unread input counts against the action)
+    let free: HashMap<String, (f64, f64, f64)> = free.into_iter().map(|(t, (mean, hi, f, read))| (t, (if read { mean.min(hi) } else { hi }, hi, f))).collect();
     let mut answer = 0;
     for s in m.segments.iter_mut() {
-        let (Some(worst), Some(&(u, front))) = (s.enemy, free.get(&s.tag)) else { continue };
+        let (Some(worst), Some(&(u, _, front))) = (s.enemy, free.get(&s.tag)) else { continue };
         let seen = s.enemy_seen.unwrap_or(0.0);
         let charged = seen + u * s.frontage.max(1.0) / front.max(1.0);
         if charged + 0.5 >= worst {
@@ -369,8 +384,12 @@ impl FrontModel {
                     }
                 }
             }
+            // with no province contact read, an enemy state's frontage is shared among the own
+            // segments it touches, as its force is (the recorded Polish hours: border lists pair
+            // every own border state with every enemy one, 8 enemy states counted whole on each of
+            // 7 segments made a 112-province floor out of a 16-state border)
             let frontage = if their_p.is_empty() {
-                p.frontage_default * theirs.len() as f64
+                p.frontage_default * theirs.iter().map(&share).sum::<f64>().max(1.0)
             } else {
                 their_p.len() as f64
             };
@@ -518,6 +537,7 @@ impl FrontModel {
                 own,
                 enemy,
                 enemy_worst: enemy,
+                enemy_expected: (w.seg_threat.contains_key(&key_here) || expected_mean > 0.0).then_some(expected_mean.max(enemy_seen.unwrap_or(0.0))),
                 own_terrain,
                 enemy_seen,
                 enemy_attack,

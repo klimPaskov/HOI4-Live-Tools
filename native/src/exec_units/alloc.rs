@@ -124,6 +124,14 @@ pub struct Allocation {
     pub free: usize,
     /// per segment key: front-task divisions standing on it, counted toward its hold
     pub covered: BTreeMap<String, usize>,
+    /// per segment key the operation attacks: the group front's divisions standing there that
+    /// attack with it (the group front's offensive is part of the main effort: bed 253fe3db held
+    /// 98 to 111 divisions on a group front and the allocation funded no attack although the bed
+    /// attacked from the first day of the war)
+    pub front_attack: BTreeMap<String, usize>,
+    /// the reserve decision with its inputs: the answer to the enemy's best concentration, what
+    /// the attack leaves uncommitted, whether the main effort is superior, what is withheld
+    pub reserve: Option<Value>,
     /// with an operation: own divisions on its borders (hold + attack quotas) over the enemy's
     pub attack_ratio: Option<f64>,
     /// with an operation: what each other border keeps and why ({key, tag, keeps, enemy, why})
@@ -161,7 +169,7 @@ impl Allocation {
             };
             *by.entry(k.into()).or_default() += 1;
         }
-        json!({"tasks": by, "free": self.free, "front": self.front.len(), "covered": self.covered, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
+        json!({"tasks": by, "free": self.free, "front": self.front.len(), "covered": self.covered, "front_attack": self.front_attack, "reserve": self.reserve, "armour_axis": self.armour_axis, "objective": (self.objective * 100.0).round() / 100.0,
                "hold_shortfall": self.hold_shortfall, "moved": self.moved, "attack_ratio": self.attack_ratio,
                "screens": self.screens, "raised": self.raised, "stretches": self.stretches, "shapes": self.decisions,
                "quota": self.quota.iter().filter(|(_, q)| q.0 + q.1 > 0).map(|(k, q)| json!([k, q.0, q.1])).collect::<Vec<_>>()})
@@ -529,6 +537,16 @@ pub fn allocate(
     // were not counted, so nothing was left to attack with): a front-task division counts toward
     // the hold of the segment it stands on, each once
     let mut covered: BTreeMap<usize, usize> = BTreeMap::new();
+    // where a front division counts among the stretches it could count on: the one its hold misses
+    // most, then the one with more enemy seen; never the first by name (a renamed country moved a
+    // division of a state facing two countries from one count to the other)
+    let pick = |c: &BTreeMap<usize, usize>, js: &mut dyn Iterator<Item = usize>| -> Option<usize> {
+        js.max_by(|a, b| {
+            let gap = |j: &usize| m.segments[*j].need as i64 - c.get(j).copied().unwrap_or(0) as i64;
+            let seen = |j: &usize| m.segments[*j].enemy_seen.unwrap_or(0.0);
+            gap(a).cmp(&gap(b)).then(seen(a).total_cmp(&seen(b))).then(b.cmp(a))
+        })
+    };
     let mut group_front: BTreeMap<String, BTreeSet<StateId>> = BTreeMap::new();
     for d in out.front.keys() {
         let st = w.div_index.get(d).and_then(|i| w.divs[*i].state);
@@ -537,7 +555,7 @@ pub fn allocate(
         if st.is_some_and(|st| cut_states.contains(&st)) {
             continue;
         }
-        if let Some(&si) = must.iter().find(|&&j| Some(m.segments[j].own_state) == st) {
+        if let Some(si) = pick(&covered, &mut must.iter().copied().filter(|&j| Some(m.segments[j].own_state) == st)) {
             *covered.entry(si).or_default() += 1;
             continue;
         }
@@ -551,9 +569,8 @@ pub fn allocate(
             .iter()
             .copied()
             .filter(|&j| fs.contains(&m.segments[j].own_state) || m.segments[j].enemy_states.iter().any(|t| fs.contains(t)))
-            .filter(|j| !cut_states.contains(&m.segments[*j].own_state))
-            .min_by_key(|j| covered.get(j).copied().unwrap_or(0));
-        if let Some(si) = at {
+            .filter(|j| !cut_states.contains(&m.segments[*j].own_state));
+        if let Some(si) = pick(&covered, &mut at.collect::<Vec<_>>().into_iter()) {
             *covered.entry(si).or_default() += 1;
         }
     }
@@ -608,7 +625,12 @@ pub fn allocate(
     // operation's holds first every screen kept 0 against 5 to 7 divisions seen across; with all
     // screens first the operation's border kept 0.)
     let mut order = must.clone();
-    order.sort_by_key(|i| std::cmp::Reverse(hold_need(&m.segments[*i]).0.saturating_sub(m.segments[*i].own.len())));
+    // ties by the enemy seen there, never by name
+    order.sort_by(|a, b| {
+        let gap = |i: &usize| hold_need(&m.segments[*i]).0.saturating_sub(m.segments[*i].own.len());
+        let seen = |i: &usize| m.segments[*i].enemy_seen.unwrap_or(0.0);
+        gap(b).cmp(&gap(a)).then(seen(b).total_cmp(&seen(a)))
+    });
     let screen_at_peace = |s: &super::front::Segment| focused && !focus(s) && s.relation == Relation::Peace && !ap.war_due.contains(&s.tag);
     let mut need_of: BTreeMap<usize, (usize, &'static str)> = BTreeMap::new();
     // A HOLD IS FUNDED FROM WHAT CAN REACH IT (the exclave above: its 26-division quota was spent on
@@ -665,8 +687,7 @@ pub fn allocate(
     // (FrontModel::reserve_answer: the holds are sized against the conserved enemy); without an
     // operation the plan's reserve share stands when larger
     let share_keep = if focused { 0 } else { ((left as f64) * ap.reserve_share).floor() as usize };
-    let reserve_keep = share_keep.max(m.reserve_answer).min(left);
-    let mut attackable = left.saturating_sub(reserve_keep);
+    let mut attackable = left;
     let ground = |s: &super::front::Segment| Ground {
         terrain: s.terrain,
         river: s.river,
@@ -724,6 +745,50 @@ pub fn allocate(
         })
         .collect();
     fronts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // THE RESERVE IS NOT A SECOND FULL HOLD (the recorded Polish hours: a reserve answer of 58 to 66
+    // divisions taken from the pool on top of holds already sized against the same enemy, so the
+    // enemy was answered twice and no attack was funded). The reserve answers the enemy's best
+    // single concentration beyond its conserved charge (FrontModel::reserve_answer); what the
+    // best attack leaves uncommitted counts toward it, and an attack whose every attacked stretch
+    // reaches the attack confidence pins the enemy that must answer it: an enemy that masses
+    // elsewhere uncovers its own line, and our attackers and their second line are the answer.
+    // Only the part neither covers is withheld from the attack.
+    let (reserve_keep, reserve_row) = {
+        let main = fronts.first().map(|(_, t)| t.clone());
+        let (used, superior, p_min) = match &main {
+            Some(t) => {
+                let segs = &by_tag[t];
+                let sts = stretches_of(segs, &quota);
+                let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+                let best = choose_shape(&sts, &own, &pool_f[..left.min(pool_f.len())], ap.attack_cap, &mut hops, gr, sp, at_war(segs)).0;
+                let planning = (!at_war(segs)).then_some(sp.planning_ready);
+                let ps: Vec<f64> = best.attack.iter().zip(&best.att).filter(|((i, n), _)| *n > 0 || !sts[*i].holders.is_empty()).map(|((i, _), f)| stretch_rate(&sts[*i], f, planning, gr, sp).2).collect();
+                let used: usize = best.attack.iter().map(|(_, n)| n).sum();
+                let p_min = ps.iter().copied().fold(f64::INFINITY, f64::min);
+                (used, !ps.is_empty() && p_min >= fp.attack_confidence, if ps.is_empty() { 0.0 } else { p_min })
+            }
+            None => (0, false, 0.0),
+        };
+        let uncommitted = left.saturating_sub(used);
+        let answer_left = if superior { 0 } else { m.reserve_answer.saturating_sub(uncommitted) };
+        let keep = share_keep.max(answer_left).min(left);
+        let row = json!({"kind": "reserve", "answer": m.reserve_answer, "share_keep": share_keep, "free": left,
+            "attack_uses": used, "uncommitted": uncommitted, "main_front": main, "attack_p_min": (p_min * 1000.0).round() / 1000.0,
+            "confidence": fp.attack_confidence, "superior": superior, "withheld": keep,
+            "why": if superior { "every attacked stretch of the main effort reaches the attack confidence: the attack pins the enemy's free mass, its attackers answer a concentration" }
+                   else if answer_left == 0 { "what the attack leaves uncommitted covers the reserve's answer" }
+                   else { "the attack is not superior and leaves less uncommitted than the answer: the rest is withheld" }});
+        (keep, row)
+    };
+    out.reserve = Some(reserve_row);
+    attackable = left.saturating_sub(reserve_keep);
+    for f in fronts.iter_mut().filter(|_| reserve_keep > 0) {
+        let segs = &by_tag[&f.1];
+        let sts = stretches_of(segs, &quota);
+        let own: Vec<StateId> = segs.iter().map(|i| m.segments[*i].own_state).collect();
+        f.0 = choose_shape(&sts, &own, &pool_f[..attackable.min(pool_f.len())], ap.attack_cap, &mut hops, gr, sp, at_war(segs)).0.value;
+    }
+    fronts.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut opened: Vec<usize> = Vec::new();
     let mut pool_off = 0;
     // the stretch the strongest attackers went to (the armour axis), by their mean figure
@@ -745,9 +810,13 @@ pub fn allocate(
             // was scored at) reach the attack confidence; a superior enemy leaves them holding
             let p_scored = stretch_rate(&sts[i], f, (!at_war(segs)).then_some(sp.planning_ready), gr, sp).2;
             let q = quota.get_mut(&s.key).unwrap();
-            let attacks = n > 0 || (q.0 > 0 && p_scored >= fp.attack_confidence);
+            let front_here = cov(sts[i].seg);
+            let attacks = n > 0 || (q.0 + front_here > 0 && p_scored >= fp.attack_confidence);
             if attacks {
                 *q = (0, q.0 + n);
+                if front_here > 0 {
+                    out.front_attack.insert(s.key.clone(), front_here);
+                }
                 opened.push(sts[i].seg);
             }
             attackable -= n;
@@ -822,9 +891,9 @@ pub fn allocate(
             // (they attack from the line they hold); enemy_worst: its best single concentration
             let need = hold_need(s).0;
             let front = out.covered.get(&s.key).copied().unwrap_or(0);
-            let attackers = if q.1 > 0 { q.1 + front } else { (q.0 + front).saturating_sub(need) };
+            let attackers = if q.1 > 0 || out.front_attack.contains_key(&s.key) { q.1 + front } else { (q.0 + front).saturating_sub(need) };
             json!({"key": s.key, "hold": q.0, "attack": q.1, "attackers": attackers, "can_fight": fits(s), "front": out.covered.get(&s.key), "need": need,
-                   "enemy_seen": s.enemy_seen, "enemy": s.enemy, "enemy_worst": s.enemy_worst, "enemy_attack": s.enemy_attack})
+                   "enemy_seen": s.enemy_seen, "enemy": s.enemy, "enemy_worst": s.enemy_worst, "enemy_expected": s.enemy_expected, "enemy_attack": s.enemy_attack})
         }).collect();
         // WAR READINESS, read from where the divisions stand, not from what a plan claims (once a
         // game day): per axis (a stretch the operation attacks) the divisions wanted, in place,
@@ -837,7 +906,7 @@ pub fn allocate(
             for s in m.segments.iter().filter(|s| focus(s)) {
                 let q = quota.get(&s.key).copied().unwrap_or((0, 0));
                 let front = out.covered.get(&s.key).copied().unwrap_or(0);
-                let attackers = if q.1 > 0 { q.1 + front } else { (q.0 + front).saturating_sub(hold_need(s).0) };
+                let attackers = if q.1 > 0 || out.front_attack.contains_key(&s.key) { q.1 + front } else { (q.0 + front).saturating_sub(hold_need(s).0) };
                 if attackers == 0 {
                     continue;
                 }

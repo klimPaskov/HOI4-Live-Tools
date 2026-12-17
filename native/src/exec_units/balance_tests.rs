@@ -27,21 +27,51 @@ fn fixture() -> Value {
     serde_json::from_str(include_str!("fixtures/force_balance.json")).unwrap()
 }
 
+/// The enemy reader's estimate at that hour: the recorded charge is its worst case; its mean is the
+/// recorded `enemy_expected` where the allocation row carries it, else rebuilt with the reader's
+/// own formula (exec_enemy: no ledger read, the total is known x (1 + unseen_share) and each
+/// segment gets seen plus unseen x reserve_reach / segments of that enemy), from what the hour's
+/// reads show on each segment.
 fn picture(m: &Value, enemy_scale: f64) -> Picture {
+    let base = |segs: Vec<Value>| {
+        Picture::from_bodies(
+            1,
+            &[("clock", json!({"player": m["player"]})), ("armies", m["armies"].clone()), ("wars", m["wars"].clone())],
+            &[("enemy_estimate", json!({}), json!({"segments": segs}))],
+        )
+    };
+    // what the reads show per segment (no estimate fed)
+    let w0 = World::from_picture(&base(vec![]), &TemplateBook::default(), &json!({}));
+    let m0 = FrontModel::build(&w0, &TemplateBook::default(), &FrontParams { conserve: false, ..FrontParams::default() }, &GroundRules::vanilla());
+    let rp = crate::exec_enemy::Params::default();
+    let mut known: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    for s in &m0.segments {
+        let e = known.entry(s.tag.as_str()).or_default();
+        e.0 += s.enemy_seen.unwrap_or(0.0);
+        e.1 += 1.0;
+    }
+    let seen_of: BTreeMap<&str, (f64, &str)> = m0.segments.iter().map(|s| (s.key.as_str(), (s.enemy_seen.unwrap_or(0.0), s.tag.as_str()))).collect();
+    let recorded = m["expected"].as_object();
     let segs: Vec<Value> = m["enemy"]
         .as_object()
         .unwrap()
         .iter()
         .map(|(k, e)| {
-            let e = e.as_f64().unwrap_or(0.0) * enemy_scale;
-            json!({"key": k, "expected": e, "worst": e, "horizon_h": 168})
+            let worst = e.as_f64().unwrap_or(0.0) * enemy_scale;
+            let mean = match recorded.and_then(|r| r.get(k)).and_then(Value::as_f64) {
+                Some(x) => x * enemy_scale,
+                None => match seen_of.get(k.as_str()) {
+                    Some(&(seen, tag)) => {
+                        let (kn, n) = known[tag];
+                        (seen + kn * rp.unseen_share * rp.reserve_reach / n.max(1.0)) * enemy_scale
+                    }
+                    None => worst,
+                },
+            };
+            json!({"key": k, "expected": mean.min(worst), "worst": worst, "horizon_h": 168})
         })
         .collect();
-    Picture::from_bodies(
-        1,
-        &[("clock", json!({"player": m["player"]})), ("armies", m["armies"].clone()), ("wars", m["wars"].clone())],
-        &[("enemy_estimate", json!({}), json!({"segments": segs}))],
-    )
+    base(segs)
 }
 
 fn run(m: &Value, conserve: bool, enemy_scale: f64, prev: Option<&Allocation>) -> (World, FrontModel, Allocation) {
@@ -103,10 +133,19 @@ fn the_recorded_hours_hold_what_they_must_and_fund_the_main_effort() {
         // by its attackers)
         let quiet: usize = model.segments.iter().filter(|s| (s.relation != Relation::Peace || a.war_due_tags.contains(&s.tag)) && a.quota.get(&s.key).is_none_or(|q| q.1 == 0)).map(|s| s.need).sum();
         chk!(fails, quiet <= owned, "{name}: hold need {quiet} of the borders not attacked over {owned} divisions");
-        // no border at war or due is left below its hold while divisions go to attacks
-        if k1 > 0 {
-            chk!(fails, a.hold_shortfall == 0, "{name}: an attack is funded while a hold is short");
+        // no border at war or due is left below its hold while divisions go to attacks: the
+        // extra attackers an operation shape funds beyond the stretches' own holders (holders that
+        // attack from the line they hold take nothing from another border)
+        let extra: u64 = a.decisions.iter().filter(|d| d["kind"] == "operation_shape").flat_map(|d| d["attack"].as_array().cloned().unwrap_or_default()).filter_map(|x| x[2].as_u64()).sum();
+        if extra > 0 {
+            let short: Vec<String> = model.segments.iter().filter_map(|s| {
+                let q = a.quota.get(&s.key)?;
+                let have = q.0 + q.1 + a.covered.get(&s.key).copied().unwrap_or(0);
+                (q.1 == 0 && !a.front_attack.contains_key(&s.key) && have < s.need).then(|| format!("{} {:?} {have}/{}", s.key, s.relation, s.need))
+            }).collect();
+            chk!(fails, a.hold_shortfall == 0, "{name}: {extra} extra attackers funded while a hold is {} short (below the full need: {short:?})", a.hold_shortfall);
         }
+        let _ = k1;
         // at war with the focus enemy and outnumbering it there, the main effort is funded
         let focus_war = model.segments.iter().any(|s| a.focus.contains(&s.tag) && s.relation == Relation::War);
         if focus_war && owned as f64 > 2.0 * c1 {
