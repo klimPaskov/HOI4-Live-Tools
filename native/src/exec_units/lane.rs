@@ -1609,8 +1609,10 @@ impl UnitsLane {
             }
         }
         // the operations running, for the core's speed writer: a war speed is held while one runs
+        let axis_key = self.mem.alloc.as_ref().and_then(|al| al.armour_axis.clone());
         let ops_now: Vec<Value> = gp.iter().map(|p| json!({"op": p.op, "group": p.group, "objective": p.objective, "enemies": p.enemies, "border": p.border,
-            "ahead": p.ahead, "deadline": p.deadline, "armies": p.armies, "declare_at": p.execute_ahead.as_ref().and_then(|e| e.declare_at)})).collect();
+            "ahead": p.ahead, "deadline": p.deadline, "armies": p.armies, "declare_at": p.execute_ahead.as_ref().and_then(|e| e.declare_at),
+            "main_axis": super::mobile_army::op_main_axis(&m, axis_key.as_ref(), &p.enemies)})).collect();
         // an order pending past its settle is judged from the armies read, never left for ever
         rep.records.extend(self.mem.ledger.judge_stale(&w, hour, DAY));
         let mut cp = ControlParams::from_plan(plan);

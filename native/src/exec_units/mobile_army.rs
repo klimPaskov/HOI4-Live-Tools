@@ -83,6 +83,17 @@ pub fn plan(w: &World, axis_state: Option<StateId>) -> (Vec<MobilePlan>, Vec<Val
     (plans, rows)
 }
 
+/// The operation's main axis for the `units:operation` row (`main_axis`, read by the air lane for
+/// its close support): the enemy states across the allocation's main-axis stretch, when that
+/// stretch faces one of the operation's enemies; empty otherwise (no axis, or another war's).
+pub fn op_main_axis(m: &super::front::FrontModel, axis: Option<&String>, enemies: &[String]) -> Vec<StateId> {
+    axis.and_then(|k| m.by_key.get(k))
+        .map(|i| &m.segments[*i])
+        .filter(|s| enemies.iter().any(|e| *e == s.tag))
+        .map(|s| s.enemy_states.clone())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +134,18 @@ mod tests {
         assert!(plan(&w, None).0.is_empty());
         // a group not on the axis's state: nothing
         assert!(plan(&w, Some(8)).0.is_empty());
+    }
+
+    /// The operation row's `main_axis` (the air lane's close-support weight) is the enemy states
+    /// across the main-axis stretch of that operation's war, empty for another war or no axis.
+    #[test]
+    fn the_operation_row_names_the_enemy_states_of_its_main_axis() {
+        let w = super::super::synth::line(4, 60, 3.0);
+        let m = super::super::front::FrontModel::build(&w, &Default::default(), &Default::default(), &super::super::odds::GroundRules::vanilla());
+        let s = &m.segments[1];
+        assert!(!s.enemy_states.is_empty());
+        assert_eq!(op_main_axis(&m, Some(&s.key), &[s.tag.clone()]), s.enemy_states);
+        assert!(op_main_axis(&m, Some(&s.key), &["OTHER".to_string()]).is_empty());
+        assert!(op_main_axis(&m, None, &[s.tag.clone()]).is_empty());
     }
 }
