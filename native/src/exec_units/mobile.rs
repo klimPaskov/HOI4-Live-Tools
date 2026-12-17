@@ -60,7 +60,7 @@ impl Default for MobileParams {
             stat_classes: true,
             reread_days: 7,
             reads_per_hour: 2,
-            security_ratio: 0.5,
+            security_ratio: 0.6,
         }
     }
 }
@@ -258,10 +258,11 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
             }
         }
     }
+    let p = MobileParams::from_plan(plan);
     if !changed {
+        plan_facts(book, plan);
         return;
     }
-    let p = MobileParams::from_plan(plan);
     let counts = fielded(pic);
     let plan_rows = TemplateBook::from_plan(plan);
     let line_of = |stats: &BTreeMap<String, Stats>| {
@@ -273,7 +274,13 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
             })
             .map(|(_, s)| *s)
     };
-    let held: BTreeMap<String, Stats> = book.held.iter().filter_map(|(n, v)| Some((n.clone(), Stats::of(v)?))).collect();
+    // a template none of whose battalions had a variant read has no role fact: Unknown, named
+    let held: BTreeMap<String, Stats> = book
+        .held
+        .iter()
+        .filter(|(_, v)| v["variants_read"].as_bool() != Some(false) && !v["speed"].is_null())
+        .filter_map(|(n, v)| Some((n.clone(), Stats::of(v)?)))
+        .collect();
     let sim: BTreeMap<String, Stats> = book
         .real
         .iter()
@@ -287,11 +294,12 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
     for (stats, line) in [(&held, line_of(&held)), (&sim, sim_line)] {
         let Some(line) = line else { continue };
         for (name, s) in stats {
-            // a plan row about the template wins (the strategist's own model)
+            let (role, _) = role_of(s, &line, &p);
+            book.stat_role.insert(name.clone(), role);
+            // a plan row about the template wins (the strategist's own model): plan_facts
             if plan_rows.by_name.contains_key(name) {
                 continue;
             }
-            let (role, _) = role_of(s, &line, &p);
             let rel = |a: f64, b: f64| {
                 if p.stat_classes && b > 0.0 {
                     a / b
@@ -314,6 +322,27 @@ pub fn absorb(book: &mut TemplateBook, pic: &Picture, plan: &Value) {
                     role: Some(role),
                 },
             );
+        }
+    }
+    plan_facts(book, plan);
+}
+
+/// The plan's template rows (`units.templates`, the planner's model) into the book: their `fast`
+/// wins; the role within it comes from the template's statistics when read (armour when hard,
+/// security when it attacks far below the line), else motorised or line. A plan row used to keep
+/// the statistics out and was itself never put in the book: every division counted as not fast
+/// (a recorded Polish war: 40 mobile rows, mobile 0, templates {}).
+fn plan_facts(book: &mut TemplateBook, plan: &Value) {
+    for (name, mut f) in TemplateBook::from_plan(plan).by_name {
+        let stat = book.stat_role.get(&name).copied();
+        f.role = Some(match (f.fast, stat) {
+            (true, Some(Role::Armour)) => Role::Armour,
+            (true, _) => Role::Motorised,
+            (false, Some(Role::Security)) => Role::Security,
+            (false, _) => Role::Line,
+        });
+        if book.by_name.get(&name) != Some(&f) {
+            book.by_name.insert(name, f);
         }
     }
 }
@@ -456,9 +485,8 @@ pub fn rows(
         *roles.entry(d.role.name()).or_default() += 1;
     }
     let classes: BTreeMap<&String, Value> = book
-        .real
+        .by_name
         .keys()
-        .chain(book.held.keys())
         .filter_map(|n| {
             let f = book.by_name.get(n)?;
             Some((n, json!({"mobile": f.fast, "role": f.role.map(|r| r.name()), "family": family(f, &p), "speed": f.speed, "hardness": f.hardness,
@@ -591,7 +619,7 @@ mod tests {
         let n = |r: Role| w.divs.iter().filter(|d| d.role == r).count();
         assert_eq!(n(Role::Armour), 14, "every 9th of 120");
         assert_eq!(n(Role::Motorised), 8);
-        assert_eq!(n(Role::Security), 6);
+        assert_eq!(n(Role::Security), 7);
         assert_eq!(n(Role::Unknown), 0);
         assert!(!w.unread.contains_key("template_unclassified"));
         assert_eq!(w.divs.iter().filter(|d| d.fast).count(), 22);
@@ -609,6 +637,27 @@ mod tests {
             .filter(|(d, t)| w.divs[w.div_index[*d]].role == Role::Armour && **t == Task::Attack(axis.clone()))
             .count();
         assert!(on_axis > 0, "armour attacks on the axis {axis}: {:?}", a.task);
+    }
+
+    #[test]
+    fn the_plans_template_rows_reach_the_book_and_the_statistics_refine_the_role() {
+        // the recorded war (units_rec 1-23 Sept 1939): the plan carried units.templates for every
+        // template and the sim answered; the plan rows kept the statistics out and were never put in
+        // the book: 40 mobile rows with mobile 0, templates {}
+        let plan = json!({"units": {"templates": {
+            "Panzer-Division": {"fast": true, "width": 14.0}, "Infanterie-Division (mot.)": {"fast": true},
+            "Infanterie-Division": {"fast": false}, "Gebirgs-Division": {"fast": false}, "Sicherungs-Division": {"fast": false}}}});
+        let mut book = TemplateBook::default();
+        let pic = polish_hour(false);
+        absorb(&mut book, &pic, &plan);
+        let w = World::from_picture(&pic, &book, &plan);
+        assert_eq!(w.divs.iter().filter(|d| d.fast).count(), 22, "plan rows alone: 14 + 8 fast");
+        assert_eq!(w.divs.iter().filter(|d| d.role == Role::Motorised).count(), 22, "no statistics: motorised, not armour");
+        let pic = polish_hour(true);
+        absorb(&mut book, &pic, &plan);
+        let w = World::from_picture(&pic, &book, &plan);
+        let n = |r: Role| w.divs.iter().filter(|d| d.role == r).count();
+        assert_eq!((n(Role::Armour), n(Role::Motorised), n(Role::Security)), (14, 8, 7));
     }
 
     #[test]
@@ -632,6 +681,15 @@ mod tests {
         let w = World::from_picture(&pic, &book, &json!({}));
         assert_eq!(w.role(1), Role::Armour);
         assert!(w.divs[1].fast);
+        // a template whose held equipment gave no variant: no fact, Unknown and named, never line
+        let mut book = TemplateBook::default();
+        let mut body = (*pic.sections["divisions"].body).clone();
+        body["template_stats"]["Xq-77 Stoßverband"] = json!({"width": 22.0, "speed": null, "hardness": null, "variants_read": false});
+        pic.sections.get_mut("divisions").unwrap().body = std::sync::Arc::new(body);
+        absorb(&mut book, &pic, &json!({}));
+        let w = World::from_picture(&pic, &book, &json!({}));
+        assert_eq!(w.role(1), Role::Unknown);
+        assert!(w.unread["template_unclassified"].contains("Xq-77"), "{:?}", w.unread);
     }
 
     fn world(rows: &[(&str, bool, f64)]) -> World {
