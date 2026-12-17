@@ -639,6 +639,54 @@ mod tests {
         assert!(on_axis > 0, "armour attacks on the axis {axis}: {:?}", a.task);
     }
 
+    /// The recorded western war (c10/rec-wars/west-0335bee5, 1940.05): the game's own division
+    /// statistics (hoi4_sim op=division: width, speed, hardness, soft+hard attack) of every
+    /// fielded German template and the division counts of its first hour; the plan's template rows.
+    #[test]
+    fn the_recorded_western_war_classes_by_the_games_own_statistics() {
+        // (template, divisions first hour, speed, hardness, width, attack per width)
+        let rec: [(&str, usize, f64, f64, f64, f64); 9] = [
+            ("Infanterie-Division", 107, 4.0, 0.0, 18.0, 6.89),
+            ("Sicherungs-Division", 16, 4.0, 0.0, 18.0, 6.89),
+            ("Leichte Division", 14, 6.0, 0.24, 10.0, 5.48),
+            ("Gebirgs-Division", 6, 4.0, 0.0, 18.0, 6.04),
+            ("Panzer-Division", 6, 6.0, 0.5, 14.0, 3.06),
+            ("Infanterie-Division (mot.)", 4, 10.0, 0.1, 18.0, 7.18),
+            ("SS-Regiment", 3, 10.0, 0.1, 6.0, 8.47),
+            ("Kavallerie-Brigade", 2, 6.4, 0.0, 6.0, 5.88),
+            ("Fallschirmjäger-Division", 1, 4.0, 0.0, 10.0, 5.7),
+        ];
+        let plan = json!({"units": {"templates": {"Gebirgs-Brigade": {"fast": false}, "Infanterie-Division": {"fast": false},
+            "Kavallerie-Brigade": {"fast": true}, "Panzer-Division": {"fast": true}, "Panzer-Division (M)": {"fast": true}}}});
+        let mut rows = Vec::new();
+        for (t, n, ..) in &rec {
+            for k in 0..*n {
+                rows.push(json!({"id": format!("{t}-{k}"), "template": t}));
+            }
+        }
+        let extra: Vec<(&str, Value, Value)> = rec
+            .iter()
+            .map(|(t, _, speed, hard, width, apw)| {
+                ("hoi4_sim", sim_args(t), json!({"stats": {"width": width, "speed": speed, "hardness": hard, "soft_attack": apw * width, "hard_attack": 0.0, "breakthrough": 1.0, "defense": 1.0}}))
+            })
+            .collect();
+        let pic = Picture::from_bodies(60797280, &[("divisions", json!({"divisions": rows}))], &extra);
+        let mut book = TemplateBook::default();
+        absorb(&mut book, &pic, &plan);
+        let w = World::from_picture(&pic, &book, &plan);
+        let role_of_t = |t: &str| w.divs.iter().find(|d| d.template.as_deref() == Some(t)).map(|d| d.role);
+        // faster than the line (4) by 1.5 or hard: fast; the rest line; the slowest battalion's speed is the sim's
+        assert_eq!(role_of_t("Panzer-Division"), Some(Role::Armour));
+        for t in ["Leichte Division", "Infanterie-Division (mot.)", "SS-Regiment", "Kavallerie-Brigade"] {
+            assert_eq!(role_of_t(t), Some(Role::Motorised), "{t}");
+        }
+        for t in ["Infanterie-Division", "Sicherungs-Division", "Gebirgs-Division", "Fallschirmjäger-Division"] {
+            assert_eq!(role_of_t(t), Some(Role::Line), "{t}");
+        }
+        let n = |r: Role| w.divs.iter().filter(|d| d.role == r).count();
+        assert_eq!((n(Role::Armour), n(Role::Motorised), n(Role::Line), n(Role::Unknown)), (6, 23, 130, 0));
+    }
+
     #[test]
     fn the_plans_template_rows_reach_the_book_and_the_statistics_refine_the_role() {
         // the recorded war (units_rec 1-23 Sept 1939): the plan carried units.templates for every

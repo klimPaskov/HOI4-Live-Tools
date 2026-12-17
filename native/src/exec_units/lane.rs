@@ -2334,12 +2334,26 @@ impl UnitsLane {
                     }
                 }
             }
+            // THE FOLD'S CAUSE NAMES THE DIVISIONS IT FOLDS (a recorded western war: an assign of
+            // the training state's divisions read applied, newly trained ones stood there without an
+            // army and the same cause waited the ledger's week: no_idle_division 34 times): other
+            // divisions of no army in the state are a new cause and are folded at once; the same
+            // divisions still of no army a game day after an applied fold are folded again (the
+            // verdict read the call, the armies read shows whether it took)
+            let waiting = |state: super::world::StateId| {
+                use std::hash::{Hash, Hasher};
+                let mut ids: Vec<&str> = w.unassigned.iter().filter(|i| w.divs[**i].state == Some(state)).map(|i| w.divs[*i].id.as_str()).collect();
+                ids.sort_unstable();
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                ids.hash(&mut h);
+                format!("{}d{:x}", ids.len(), h.finish() & 0xffff_ffff)
+            };
             for fold in folds {
                 match fold {
-                    super::layout::Fold::Assign(state) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}"),
-                        "hoi4_army_assign", json!({"state_id": state}), vec![format!("state:{state}")], settle),
-                    super::layout::Fold::Join(state, army) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}:{army}"),
-                        "hoi4_army_assign", json!({"state_id": state, "army": army}), vec![format!("state:{state}"), format!("army:{army}")], settle),
+                    super::layout::Fold::Assign(state) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}:{}", waiting(state)),
+                        "hoi4_army_assign", json!({"state_id": state}), vec![format!("state:{state}")], DAY),
+                    super::layout::Fold::Join(state, army) => once(&mut rep, &mut self.mem.ledger, format!("state:{state}|unassigned"), format!("unassigned:{state}:{army}:{}", waiting(state)),
+                        "hoi4_army_assign", json!({"state_id": state, "army": army}), vec![format!("state:{state}"), format!("army:{army}")], DAY),
                     super::layout::Fold::Create(state) => {
                         let key = format!("state:{state}|unassigned");
                         if self.mem.ledger.may_send(&key, &format!("unassigned:{state}"), hour, lp.recreate_hours()) {
