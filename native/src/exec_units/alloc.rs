@@ -427,9 +427,6 @@ impl Hops {
     }
 }
 
-/// Allocate. `claims`: division id -> (operation, role) fixed by the operation layer.
-/// `prev`: the previous allocation for hysteresis.
-#[allow(clippy::too_many_arguments)]
 /// The hold a border needs from the shared assessment (the allocation's holds use it, and the cover
 /// cap): with no operation, or on the operation's own enemy, the frontage need (at peace the need
 /// if war came); elsewhere the defenders the odds need against the enemy seen there, on our ground,
@@ -485,15 +482,12 @@ fn border_hold_need(w: &World, s: &super::front::Segment, fp: &FrontParams, gr: 
 /// those standing on each border first, then by id; the rest leaves the front for the free
 /// force. A border whose enemy is unread, or a front whose states face no read border, makes the
 /// need UNKNOWN: nothing is freed and the row says so. One `cover_claim` row per group.
-#[allow(clippy::too_many_arguments)]
 fn cap_cover_claims(
     w: &World,
     m: &FrontModel,
-    fp: &FrontParams,
-    gr: &GroundRules,
     ap: &AllocParams,
     claims: &BTreeMap<String, (String, String)>,
-    focused: bool,
+    need_of: &dyn Fn(&super::front::Segment) -> (usize, &'static str),
     kept_for: &BTreeMap<String, usize>,
     out: &mut Allocation,
 ) {
@@ -509,7 +503,7 @@ fn cap_cover_claims(
         let by_seg: Vec<(&super::front::Segment, usize, &'static str)> = segs
             .iter()
             .map(|s| {
-                let (n, why) = border_hold_need(w, s, fp, gr, ap, focused);
+                let (n, why) = need_of(s);
                 (*s, n.saturating_sub(kept_for.get(&s.key).copied().unwrap_or(0)), why)
             })
             .collect();
@@ -566,6 +560,9 @@ fn cap_cover_claims(
     }
 }
 
+/// Allocate. `claims`: division id -> (operation, role) fixed by the operation layer.
+/// `prev`: the previous allocation for hysteresis.
+#[allow(clippy::too_many_arguments)]
 pub fn allocate(
     w: &World,
     m: &FrontModel,
@@ -678,7 +675,7 @@ pub fn allocate(
     }
     let focus = |s: &super::front::Segment| ap.focus.contains(&s.tag);
     let focused = !ap.focus.is_empty() && m.segments.iter().any(focus);
-    cap_cover_claims(w, m, fp, gr, ap, claims, focused, &kept_for, &mut out);
+    cap_cover_claims(w, m, ap, claims, &|s| border_hold_need(w, s, fp, gr, ap, focused), &kept_for, &mut out);
     let free: Vec<usize> = (0..w.divs.len())
         .filter(|i| { let id = &w.divs[*i].id; out.war_due_kept.contains(id) || (!claims.contains_key(id) && !out.front.contains_key(id)) })
         .collect();
