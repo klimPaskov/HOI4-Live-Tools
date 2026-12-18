@@ -116,3 +116,21 @@ def call(name, args, reader):
     except (KeyError, ValueError) as exc:
         return {"isError": True, "body": {"error": "%s: %s" % (type(exc).__name__, exc)}}
     return {"isError": False, "body": body}
+
+
+def register(reader_for):
+    """Register the tool with the Python stdio server. ``reader_for(session)`` returns the series reader (the
+    series store's binding); until a store binds one, nothing calls this, so the tool list is unchanged."""
+    from ..errors import ToolError
+    from ..tools.registry import tool
+
+    spec = TOOLS[0]
+
+    @tool(TOOL, spec["description"], schema=dict(spec["inputSchema"]), family="analytics", lock="none", phase=8)
+    def handler(session, args):
+        out = call(TOOL, args, reader_for(session))
+        if out["isError"]:
+            raise ToolError(out["body"]["error"])
+        return out["body"]
+
+    return handler

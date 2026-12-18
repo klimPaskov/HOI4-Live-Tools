@@ -84,6 +84,20 @@ class Economy(unittest.TestCase):
         self.assertTrue(bad["isError"])
         self.assertEqual(economy.TOOLS[0]["name"], economy.TOOL)
 
+    def test_register_binds_the_reader(self):
+        from unittest import mock
+        seen = {}
+
+        def fake_tool(name, description, **kw):
+            def deco(fn):
+                seen["fn"] = fn
+                return fn
+            return deco
+        with mock.patch("hoi4_live.tools.registry.tool", fake_tool):
+            economy.register(lambda session: self.r)
+        body = seen["fn"](None, {"record": "run"})
+        self.assertIn("GER", body["countries"])
+
 
 if __name__ == "__main__":
     unittest.main()
