@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from hoi4_live.analytics import import_run, open_store  # noqa: E402
-from hoi4_live.analytics.live import STORE_ENV, record_snapshot  # noqa: E402
+from hoi4_live.analytics.live import STORE_ENV, ic_coverage, lines_missing_reason, record_snapshot  # noqa: E402
 
 FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "synthetic_mini")
 
@@ -94,6 +94,28 @@ class RecordSnapshot(unittest.TestCase):
         tls = self.conn.execute("SELECT reason, branch_hour FROM timeline ORDER BY id").fetchall()
         self.assertEqual([r[0] for r in tls], ["start", "reload"])
         self.assertEqual(tls[1][1], out["hour"])
+
+    def test_missing_ic_is_named_never_silent(self):
+        (_p1, a), (_p2, b), (_p3, c) = snapshots()
+        full = copy.deepcopy(b)
+        full["production"]["lines_complete"] = True
+        full["production"]["lines"] = [{"equipment": "infantry_equipment_1", "kind": "military", "factories": 10,
+                                        "efficiency": 50.0, "ic_last_day": 35.0}]
+        partial = copy.deepcopy(c)
+        partial["production"]["lines_complete"] = False
+        partial["production"]["lines"] = full["production"]["lines"]
+        for doc in (a, full, partial):
+            self.assertTrue(record_snapshot(self.conn, doc, None, run_dir=self.run)["ok"])
+        self.assertIsNone(lines_missing_reason(full))
+        self.assertIn("partial", lines_missing_reason(partial))
+        cov = ic_coverage(self.conn, 1)
+        self.assertEqual(len(cov["days"]), 3)
+        self.assertEqual([d["ic"] for _k, d in sorted(cov["days"].items())], [False, True, False])
+        self.assertEqual(len(cov["problems"]), 2)               # the two days without IC, each with its reason
+        self.assertTrue(all("no IC (" in p for p in cov["problems"]))
+
+    def test_an_empty_session_fails_the_coverage_check(self):
+        self.assertTrue(ic_coverage(self.conn, 99)["problems"])
 
     def test_never_raises(self):
         self.assertFalse(record_snapshot(self.conn, {"no": "date"}, None)["ok"])

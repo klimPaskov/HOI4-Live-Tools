@@ -58,6 +58,43 @@ def lines_body(doc):
     return {"lines": out}
 
 
+def lines_missing_reason(doc):
+    """Why this snapshot carries no per-line IC (None when it does): the series are named missing, never zero."""
+    prod = doc.get("production") if isinstance(doc.get("production"), dict) else {}
+    lines = prod.get("lines")
+    if not isinstance(lines, list):
+        return "no production lines in the snapshot"
+    if not prod.get("lines_complete"):
+        return "production line list partial (lines_complete false)"
+    if any(not isinstance(ln, dict) or "ic_last_day" not in ln for ln in lines):
+        return "a line has no ic_last_day (this build does not report it)"
+    if any(ln.get("ic_last_day") is None for ln in lines):
+        return "a line's ic_last_day read as null"
+    return None
+
+
+def ic_coverage(conn, session):
+    """Per recorded game day of a session: whether the day has ind.ic.mil and ind.ic.nav (own country) and, when
+    it has not, the reason the recorder wrote down. Returns {"days": {"YYYY.MM.DD": {"ic": bool, "reason": str}},
+    "problems": [...]}; ``problems`` is empty only when every recorded day has its IC (a day counts as covered
+    when any snapshot of it did)."""
+    days = {}
+    for (rep,) in conn.execute("SELECT report FROM import_log WHERE session_id=? ORDER BY id", (session,)):
+        r = json.loads(rep)
+        if "hour" not in r:
+            continue
+        day = gamehour.day_text(r["hour"])
+        d = days.setdefault(day, {"ic": False, "reason": None})
+        if r.get("line_ic"):
+            d["ic"], d["reason"] = True, None
+        elif not d["ic"]:
+            d["reason"] = r.get("ic_missing") or "not recorded"
+    problems = ["%s: no IC (%s)" % (k, v["reason"]) for k, v in sorted(days.items()) if not v["ic"]]
+    if not days:
+        problems.append("the session recorded no snapshot")
+    return {"days": days, "problems": problems}
+
+
 def _session(conn, run_dir, doc):
     sess_json = {}
     if run_dir:
@@ -194,7 +231,8 @@ def _record(conn, doc, clock_row, run_dir, path):
                      "last_hour=max(coalesce(last_hour, ?), ?), clean=clean AND ? WHERE id=?",
                      (h, h, h, h, 1 if doc.get("clean_run") is True and doc.get("test_marks") == 0 else 0, session))
         out = {"ok": True, "session": session, "timeline": tl, "hour": h, "points": points,
-               "line_ic": body is not None, "last_clock_hour": order_hour, "importer": IMPORTER}
+               "line_ic": body is not None, "ic_missing": lines_missing_reason(doc),
+               "last_clock_hour": order_hour, "importer": IMPORTER}
         conn.execute("INSERT INTO import_log(session_id, utc, report) VALUES(?,?,?)",
                      (session, time.time(), json.dumps(out, sort_keys=True)))
         conn.execute("COMMIT")
