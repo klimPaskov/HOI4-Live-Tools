@@ -1981,3 +1981,58 @@ fn standing_judges_each_unit_order_kind_on_the_armies_read() {
     // a research order is not judged by the armies read
     assert_eq!(judge(&Order::new("research", "r".to_string(), "hoi4_research_start", json!({})), &p), Standing::Unjudged);
 }
+
+/// A RECORDED WAR'S ORDERS CUT BY AGE, JUDGED AGAIN ON THE RECORDED PICTURES (open loop):
+/// `DELIVERY_REPLAY=<recorder dir>[;<dir>]`. For every order the run cut stale_at_post, the
+/// picture of its cut hour gives its standing under the picture's judgment: kept (it would have
+/// posted when the poster was free), dropped (gone, satisfied, unknown) or unjudged (its kind's
+/// tolerance still applies). Prints one JSON line per recording.
+#[test]
+fn delivery_replay_from_the_environment() {
+    let Ok(dirs) = std::env::var("DELIVERY_REPLAY") else { return };
+    for dir in dirs.split(';').filter(|d| !d.trim().is_empty()) {
+        let mut hours = Vec::new();
+        for text in crate::exec_units::recorder::read_dir(std::path::Path::new(dir.trim())) {
+            hours.extend(crate::exec_units::recorder::hours(&text));
+        }
+        let mut orders: BTreeMap<String, Value> = BTreeMap::new();
+        for h in &hours {
+            for o in &h.orders {
+                orders.insert(o["id"].as_str().unwrap_or("").to_string(), o.clone());
+            }
+        }
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut kept_ids = Vec::new();
+        let mut seen = BTreeSet::new();
+        for h in &hours {
+            for oc in &h.outcomes {
+                let Some(w) = oc["result"]["deferred"].as_str().and_then(|w| w.strip_prefix("stale_at_post:")) else { continue };
+                let id = oc["id"].as_str().unwrap_or("").to_string();
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let cut: GameHour = w.split(':').nth(1).and_then(|x| x.parse().ok()).unwrap_or(h.pic.hour);
+                let tool = oc["tool"].as_str().unwrap_or("").to_string();
+                *counts.entry(format!("stale_at_post:{tool}")).or_default() += 1;
+                *counts.entry("stale_at_post".into()).or_default() += 1;
+                let Some(rec) = orders.get(&id) else {
+                    *counts.entry("order_not_in_recording".into()).or_default() += 1;
+                    continue;
+                };
+                let o = Order::new("units", id.clone(), &tool, rec["args"].clone());
+                let at = hours.iter().filter(|x| x.pic.hour <= cut).last().unwrap_or(h);
+                let st = standing(&o, Some(&world_of(&at.pic, &at.plan)), &at.pic);
+                let key = match &st {
+                    Standing::Holds(_) => {
+                        kept_ids.push(format!("{id}@{cut}"));
+                        "now:kept".to_string()
+                    }
+                    Standing::Drop(v, r, _) => format!("now:{v}:{r}"),
+                    Standing::Unjudged => "now:unjudged".to_string(),
+                };
+                *counts.entry(key).or_default() += 1;
+            }
+        }
+        println!("{}", json!({"recording": dir, "hours": hours.len(), "counts": counts, "kept": kept_ids}));
+    }
+}
