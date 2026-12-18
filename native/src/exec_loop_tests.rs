@@ -1113,32 +1113,20 @@ fn batch(hour: GameHour, orders: &[(&str, &str)]) -> PostBatch {
     PostBatch { args: json!({"orders": list}), ids: orders.iter().map(|(id, _)| id.to_string()).collect(), hour }
 }
 
-/// STALENESS AT POST TIME: a batch the poster takes late loses the orders older than their kind's
-/// tolerance (a unit order: hours; an economy order: a game day); the rest go out with their lag;
-/// an unknown hour cuts nothing.
+/// THE POST CUTS NOTHING BY AGE: a batch the poster takes late goes out whole, each order with its
+/// lag (the hour's picture judged it when the core handed it over; the poster's load is not a fact
+/// of the game); an unknown hour is lag 0.
 #[test]
-fn an_order_older_than_its_kinds_tolerance_is_cut_at_the_post() {
+fn a_batch_the_poster_takes_late_goes_out_whole_with_its_lag() {
     let unit = crate::plan_run::UNITS_LANE_ORDERS[0];
     let (_, ut, _) = post_tolerance(unit);
     assert_eq!(post_tolerance(unit).0, "army");
     assert_eq!(post_tolerance("hoi4_research_start").1, POST_TOLERANCE_OTHER.0);
     let orders = [("u1", unit), ("r1", "hoi4_research_start")];
-    let mut b = batch(100, &orders);
-    let (stale, lags) = cut_stale(&mut b, 100 + ut);
-    assert!(stale.is_empty());
-    assert_eq!(lags, vec![("army", ut), ("research", ut)]);
-    let mut b = batch(100, &orders);
-    let (stale, lags) = cut_stale(&mut b, 101 + ut);
-    assert_eq!(stale.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["u1"]);
-    assert_eq!((stale[0].decided, stale[0].now, stale[0].tolerance), (100, 101 + ut, ut));
-    assert_eq!(lags, vec![("research", 1 + ut)]);
-    assert_eq!(b.ids, ["r1"]);
-    assert_eq!(b.args["orders"].as_array().unwrap().len(), 1);
-    let mut b = batch(100, &orders);
-    assert_eq!(cut_stale(&mut b, 101 + POST_TOLERANCE_OTHER.0).0.len(), 2);
-    assert!(b.ids.is_empty());
-    let mut b = batch(100, &orders);
-    assert!(cut_stale(&mut b, 0).0.is_empty(), "the hour unknown: nothing cut");
+    let b = batch(100, &orders);
+    assert_eq!(batch_lags(&b, 100 + ut), vec![("army", ut), ("research", ut)]);
+    assert_eq!(batch_lags(&b, 101 + POST_TOLERANCE_OTHER.0), vec![("army", 1 + POST_TOLERANCE_OTHER.0), ("research", 1 + POST_TOLERANCE_OTHER.0)]);
+    assert_eq!(batch_lags(&b, 0), vec![("army", 0), ("research", 0)], "the hour unknown: lag 0");
 }
 
 /// A GROUP'S OWN PLAN ORDER IS NOT DROPPED FOR AN HOUR-SCALE LAG (campaign game 4 on head f15fbe2c:
@@ -1373,7 +1361,7 @@ fn war_bed_a_unit_order_decided_behind_a_slow_post_waits_in_the_outbox_and_goes_
         && matches!(&o.result, Result_::Deferred(w) if w.starts_with("superseded by u:60791114"))));
     // the post of 14.8 s ends: the next hour's decision goes at once
     answer.send(PostAnswer { ids: vec!["u:60791052:7551fb1cb7755f7b".into()], hour: 60791052,
-        answer: Ok(json!({"results": [{"id": "u:60791052:7551fb1cb7755f7b", "result": "pending"}]})), ms: 14_810.0, stale: vec![], lags: vec![] }).unwrap();
+        answer: Ok(json!({"results": [{"id": "u:60791052:7551fb1cb7755f7b", "result": "pending"}]})), ms: 14_810.0, lags: vec![] }).unwrap();
     s.at(60791117, 4, json!({"research": {}}));
     let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
     assert_eq!((rep.posted, rep.outbox, rep.refused), (1, 0, 0));
@@ -1795,4 +1783,256 @@ fn an_execute_replaced_after_a_drawing_goes_behind_it() {
     core.enqueue(vec![f], 11);
     core.enqueue(vec![plan_order("e2", a, json!({"army": "Army 2", "execute": true}))], 12);
     assert_eq!(outbox_ids(&core), vec!["f1", "e2"]);
+}
+
+// ---- ORDER DELIVERY BY THE PICTURE, NOT BY THE POSTER'S LOAD (the Polish beds on 44c6e68b) ----
+
+/// A lane that reads the armies and divisions (as the units lane does) and decides nothing.
+struct ArmiesReader;
+
+impl Lane for ArmiesReader {
+    fn name(&self) -> &'static str {
+        "armies_reader"
+    }
+    fn sections(&self) -> &[&'static str] {
+        &["armies", "divisions"]
+    }
+    fn decide(&mut self, _: &Picture, _: &dyn Memory, _: &Value, _: &[Outcome], _: &[Assumption]) -> Decision {
+        Decision::default()
+    }
+}
+
+/// One unit order of the Polish beds' recorded hours and ids.
+fn unit_order(id: &str, tool: &str, args: Value, objects: &[&str]) -> Order {
+    let mut o = Order::new("units", id.to_string(), tool, args);
+    o.objects = objects.iter().map(|x| x.to_string()).collect();
+    o.cause = id.to_string();
+    o
+}
+
+/// The four structure orders both beds decided at 60791076 (decision_record G:383-386, F:391-394).
+fn poland_structure_1076() -> Vec<Order> {
+    vec![
+        unit_order("u:60791076:571a9aee29d59d53", "hoi4_army_create", json!({"state_id": 75}), &["state:75"]),
+        unit_order("u:60791076:49f990f2aab276fa", "hoi4_army_create", json!({"state_id": 5}), &["state:5"]),
+        unit_order("u:60791076:6464e363381a210a", "hoi4_army_assign", json!({"state_id": 67, "army": "Army 2"}), &["state:67", "army:Army 2"]),
+        unit_order("u:60791076:dc4914e0accd3e25", "hoi4_army_assign", json!({"state_id": 51, "army": "Army 1"}), &["state:51", "army:Army 1"]),
+    ]
+}
+
+const POLAND_A1_MOVE: [&str; 3] = ["00000033:0000005d", "00000033:0000005e", "00000033:0000005f"];
+const POLAND_A2_MOVE: [&str; 3] = ["00000033:00000045", "00000033:00000046", "00000033:00000047"];
+
+/// The two army moves decided at 60791081 (G posted them at 1086, F dropped them at 1088).
+fn poland_moves_1081() -> Vec<Order> {
+    let mv = |id: &str, army: &str, divs: &[&str], prov: u32| {
+        let objects: Vec<String> = divs.iter().map(|d| format!("division:{d}")).collect();
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        unit_order(id, "hoi4_army_move", json!({"army": army, "divisions": divs, "state_id": 7, "province_id": prov, "hold": true}), &objects)
+    };
+    vec![mv("u:60791081:262d8079969087e0", "Army 1", &POLAND_A1_MOVE, 3500), mv("u:60791081:c374b5a9b833d7f8", "Army 2", &POLAND_A2_MOVE, 3600)]
+}
+
+/// The armies read of those hours, as far as the orders name it: Army 1 and Army 2 with the moved
+/// divisions (elsewhere than the moves' provinces), divisions of no army in states 75, 5, 67 and 51.
+/// `folded`: state 75's divisions already in Army 1.
+fn poland_picture(folded: bool) -> Value {
+    let mut a1: Vec<&str> = POLAND_A1_MOVE.to_vec();
+    let mut unassigned = vec![json!({"state_id": 5, "division_ids": ["d5a"]}), json!({"state_id": 67, "division_ids": ["d67a"]}),
+        json!({"state_id": 51, "division_ids": ["d51a"]})];
+    if folded {
+        a1.extend(["d75a", "d75b"]);
+    } else {
+        unassigned.push(json!({"state_id": 75, "division_ids": ["d75a", "d75b"]}));
+    }
+    let rows: Vec<Value> = POLAND_A1_MOVE.iter().chain(POLAND_A2_MOVE.iter()).map(|d| json!({"id": d, "province_id": 100, "state_id": 7})).collect();
+    json!({"research": {}, "armies": {"armies": [{"army": "Army 1", "divisions": a1}, {"army": "Army 2", "divisions": POLAND_A2_MOVE}],
+        "unassigned_by_state": unassigned}, "divisions": {"divisions": rows}})
+}
+
+/// One run of the core over hours `from..=to`: the lane decides `orders` at `decided`; the poster
+/// holds a post from `from` and is free at `free_at`; the picture of each hour is `pic(hour)`.
+/// Returns the ids posted after the busy one, in order.
+fn poster_run(from: GameHour, decided: GameHour, orders: Vec<Order>, free_at: GameHour, to: GameHour, pic: &dyn Fn(GameHour) -> Value) -> Vec<String> {
+    poster_run_seen(from, decided, orders, free_at, to, pic).0
+}
+
+/// [`poster_run`], with the outcomes the lane saw, each with the hour its decide ran, and the
+/// picture cuts per hour.
+#[allow(clippy::type_complexity)]
+fn poster_run_seen(from: GameHour, decided: GameHour, orders: Vec<Order>, free_at: GameHour, to: GameHour, pic: &dyn Fn(GameHour) -> Value)
+    -> (Vec<String>, Vec<(GameHour, Outcome)>, Vec<(GameHour, usize)>) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut seen_at = Vec::new();
+    let mut cuts = Vec::new();
+    let busy = Order::new("units", "busy", "hoi4_probe_order", json!({}));
+    let lane = Script { name: "units", at: BTreeMap::from([(from, vec![busy]), (decided, orders)]), every: None, seen: seen.clone() };
+    let (mut core, batches, answer) = posted_core(lane);
+    core.add_lane(Box::new(ArmiesReader));
+    let plan = json!({"speed": {"max": 5}, "executor": {"core": true}});
+    let s = server(vec![]);
+    let mut posted = Vec::new();
+    for h in from..=to {
+        if h == free_at {
+            answer.send(PostAnswer { ids: vec!["busy".into()], hour: from,
+                answer: Ok(json!({"results": [{"id": "busy", "result": "applied"}]})), ms: 5_000.0, lags: vec![] }).unwrap();
+        }
+        s.at(h, 4, pic(h));
+        let rep = core.hour(&s, &plan, "L").unwrap().unwrap();
+        cuts.push((h, rep.picture_cut));
+        seen_at.extend(seen.lock().unwrap().drain(..).map(|o| (h, o)));
+        while let Ok(b) = batches.try_recv() {
+            posted.extend(batch_ids(&b).into_iter().filter(|i| i != "busy"));
+        }
+    }
+    (posted, seen_at, cuts)
+}
+
+/// THE SAME DECISIONS ON THE SAME PICTURE GIVE THE SAME ORDERS, WHATEVER THE POSTER'S LOAD. The
+/// Polish beds decided the same four structure orders at 60791076; G's poster was free at 1083 and
+/// cut all four as 7 hours old, F's at 1082 and posted the state-75 army (the war turned on it).
+/// Then the 60791081 moves: posted at 1086 in G, dropped at 1088 in F. Now each waiting order is
+/// judged against the hour's picture: the divisions it folds or moves are still there, so it
+/// posts whenever the poster is free, in both runs alike.
+#[test]
+fn poland_beds_a_fast_and_a_slow_poster_post_the_same_orders() {
+    let same = |_: GameHour| poland_picture(false);
+    let fast = poster_run(60791075, 60791076, poland_structure_1076(), 60791082, 60791090, &same);
+    let slow = poster_run(60791075, 60791076, poland_structure_1076(), 60791083, 60791090, &same);
+    let want: Vec<String> = poland_structure_1076().into_iter().map(|o| o.id).collect();
+    assert_eq!(fast, want, "the poster free at 1082");
+    assert_eq!(slow, fast, "the poster free at 1083 posts what the poster free at 1082 posts");
+    let fast = poster_run(60791080, 60791081, poland_moves_1081(), 60791086, 60791092, &same);
+    let slow = poster_run(60791080, 60791081, poland_moves_1081(), 60791088, 60791092, &same);
+    assert_eq!(fast, ["u:60791081:262d8079969087e0", "u:60791081:c374b5a9b833d7f8"], "the moves, the poster free at 1086");
+    assert_eq!(slow, fast, "the moves, the poster free at 1088");
+}
+
+/// AN ORDER WHOSE OBJECTS ARE GONE IS DROPPED BY THE PICTURE, IN BOTH RUNS ALIKE, AND ITS LANE HEARS IT
+/// IN THE SAME HOUR: from 60791079 the armies read shows state 75's divisions in Army 1; the
+/// creation of an army for them is dropped at 1079 (gone: no division of no army in the state)
+/// with the poster free at 1082 or 1083, its lane is told in the decide of 1079, and the other
+/// three orders post.
+#[test]
+fn poland_beds_a_creation_whose_divisions_were_folded_is_dropped_by_the_picture_whatever_the_poster() {
+    let pic = |h: GameHour| poland_picture(h >= 60791079);
+    let (fast, seen_fast, cuts_fast) = poster_run_seen(60791075, 60791076, poland_structure_1076(), 60791082, 60791090, &pic);
+    let (slow, seen_slow, cuts_slow) = poster_run_seen(60791075, 60791076, poland_structure_1076(), 60791083, 60791090, &pic);
+    let want: Vec<String> = poland_structure_1076().into_iter().skip(1).map(|o| o.id).collect();
+    assert_eq!(fast, want);
+    assert_eq!(slow, fast);
+    assert_eq!(cuts_fast, cuts_slow, "the same hours cut the same count");
+    assert_eq!(cuts_fast.iter().filter(|(_, n)| *n > 0).collect::<Vec<_>>(), [&(60791079, 1)]);
+    for seen in [&seen_fast, &seen_slow] {
+        let told: Vec<&(GameHour, Outcome)> = seen.iter().filter(|(_, o)| o.id == "u:60791076:571a9aee29d59d53"
+            && matches!(&o.result, Result_::Deferred(w) if w == "judged_at_post:gone:no_division_of_no_army_in_state")).collect();
+        assert_eq!(told.len(), 1, "{seen:?}");
+        assert_eq!(told[0].0, 60791079, "the lane decides again in the hour of the cut");
+    }
+}
+
+/// THE STANDING OF EACH UNIT ORDER KIND on the armies read, and UNKNOWN against the order.
+#[test]
+fn standing_judges_each_unit_order_kind_on_the_armies_read() {
+    let core_pic = |v: Value, err: Option<&str>| {
+        let mut p = Picture { hour: 10, ..Default::default() };
+        for (k, body) in v.as_object().unwrap() {
+            p.sections.insert(k.clone(), crate::exec_core::Section { counter: 1, body: std::sync::Arc::new(body.clone()), hour: 10,
+                error: if k == "armies" { err.map(str::to_string) } else { None } });
+        }
+        p
+    };
+    let plan = json!({});
+    let judge = |o: &Order, p: &Picture| standing(o, Some(&world_of(p, &plan)), p);
+    let p = core_pic(poland_picture(false), None);
+    let [c75, _, a67, _] = <[Order; 4]>::try_from(poland_structure_1076()).unwrap();
+    assert!(matches!(judge(&c75, &p), Standing::Holds(_)));
+    assert!(matches!(judge(&a67, &p), Standing::Holds(_)));
+    let mut ghost = a67.clone();
+    ghost.args["army"] = json!("Army 9");
+    assert_eq!(judge(&ghost, &p).clone(), Standing::Drop("gone", "army_absent".into(), match judge(&ghost, &p) { Standing::Drop(_, _, i) => i, _ => unreachable!() }));
+    let folded = core_pic(poland_picture(true), None);
+    assert!(matches!(judge(&c75, &folded), Standing::Drop("gone", ref r, _) if r == "no_division_of_no_army_in_state"));
+    let [m1, _] = <[Order; 2]>::try_from(poland_moves_1081()).unwrap();
+    assert!(matches!(judge(&m1, &p), Standing::Holds(_)));
+    let mut there = poland_picture(false);
+    for r in there["divisions"]["divisions"].as_array_mut().unwrap() {
+        r["province_id"] = json!(3500);
+    }
+    assert!(matches!(judge(&m1, &core_pic(there, None)), Standing::Drop("satisfied", ref r, _) if r == "divisions_at_target"));
+    let mut left = poland_picture(false);
+    left["armies"]["armies"][0]["divisions"] = json!([]);
+    assert!(matches!(judge(&m1, &core_pic(left, None)), Standing::Drop("gone", ref r, _) if r == "divisions_left_army"));
+    let mut blind = poland_picture(false);
+    blind.as_object_mut().unwrap().remove("divisions");
+    assert!(matches!(judge(&m1, &core_pic(blind, None)), Standing::Drop("unknown", ref r, _) if r == "divisions"), "where the divisions stand is UNKNOWN: against the move");
+    assert!(matches!(judge(&c75, &core_pic(poland_picture(false), Some("torn"))), Standing::Drop("unknown", ref r, _) if r == "armies"));
+    // no armies read in the picture at all (a core without the units lane): its kind's tolerance applies
+    assert_eq!(standing(&c75, None, &core_pic(json!({"research": {}}), None)), Standing::Unjudged);
+    let mut g = Order::new("units", "g".to_string(), "hoi4_army_group_create", json!({"armies": ["Army 1", "Army 2"]}));
+    assert!(matches!(judge(&g, &p), Standing::Holds(_)));
+    let mut grouped = poland_picture(false);
+    for a in grouped["armies"]["armies"].as_array_mut().unwrap() {
+        a["army_group"] = json!("Army Group 1");
+    }
+    assert!(matches!(judge(&g, &core_pic(grouped.clone(), None)), Standing::Drop("satisfied", _, _)));
+    g.args["group"] = json!("Army Group 2");
+    assert!(matches!(judge(&g, &core_pic(grouped, None)), Standing::Holds(_)), "joining another group still holds");
+    // a research order is not judged by the armies read
+    assert_eq!(judge(&Order::new("research", "r".to_string(), "hoi4_research_start", json!({})), &p), Standing::Unjudged);
+}
+
+/// A RECORDED WAR'S ORDERS CUT BY AGE, JUDGED AGAIN ON THE RECORDED PICTURES (open loop):
+/// `DELIVERY_REPLAY=<recorder dir>[;<dir>]`. For every order the run cut stale_at_post, the
+/// picture of its cut hour gives its standing under the picture's judgment: kept (it would have
+/// posted when the poster was free), dropped (gone, satisfied, unknown) or unjudged (its kind's
+/// tolerance still applies). Prints one JSON line per recording.
+#[test]
+fn delivery_replay_from_the_environment() {
+    let Ok(dirs) = std::env::var("DELIVERY_REPLAY") else { return };
+    for dir in dirs.split(';').filter(|d| !d.trim().is_empty()) {
+        let mut hours = Vec::new();
+        for text in crate::exec_units::recorder::read_dir(std::path::Path::new(dir.trim())) {
+            hours.extend(crate::exec_units::recorder::hours(&text));
+        }
+        let mut orders: BTreeMap<String, Value> = BTreeMap::new();
+        for h in &hours {
+            for o in &h.orders {
+                orders.insert(o["id"].as_str().unwrap_or("").to_string(), o.clone());
+            }
+        }
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut kept_ids = Vec::new();
+        let mut seen = BTreeSet::new();
+        for h in &hours {
+            for oc in &h.outcomes {
+                let Some(w) = oc["result"]["deferred"].as_str().and_then(|w| w.strip_prefix("stale_at_post:")) else { continue };
+                let id = oc["id"].as_str().unwrap_or("").to_string();
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let cut: GameHour = w.split(':').nth(1).and_then(|x| x.parse().ok()).unwrap_or(h.pic.hour);
+                let tool = oc["tool"].as_str().unwrap_or("").to_string();
+                *counts.entry(format!("stale_at_post:{tool}")).or_default() += 1;
+                *counts.entry("stale_at_post".into()).or_default() += 1;
+                let Some(rec) = orders.get(&id) else {
+                    *counts.entry("order_not_in_recording".into()).or_default() += 1;
+                    continue;
+                };
+                let o = Order::new("units", id.clone(), &tool, rec["args"].clone());
+                let at = hours.iter().rev().find(|x| x.pic.hour <= cut).unwrap_or(h);
+                let st = standing(&o, Some(&world_of(&at.pic, &at.plan)), &at.pic);
+                let key = match &st {
+                    Standing::Holds(_) => {
+                        kept_ids.push(format!("{id}@{cut}"));
+                        "now:kept".to_string()
+                    }
+                    Standing::Drop(v, r, _) => format!("now:{v}:{r}"),
+                    Standing::Unjudged => "now:unjudged".to_string(),
+                };
+                *counts.entry(key).or_default() += 1;
+            }
+        }
+        println!("{}", json!({"recording": dir, "hours": hours.len(), "counts": counts, "kept": kept_ids}));
+    }
 }
