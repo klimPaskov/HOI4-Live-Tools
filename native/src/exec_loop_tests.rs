@@ -2020,7 +2020,7 @@ fn delivery_replay_from_the_environment() {
                     continue;
                 };
                 let o = Order::new("units", id.clone(), &tool, rec["args"].clone());
-                let at = hours.iter().filter(|x| x.pic.hour <= cut).last().unwrap_or(h);
+                let at = hours.iter().rev().find(|x| x.pic.hour <= cut).unwrap_or(h);
                 let st = standing(&o, Some(&world_of(&at.pic, &at.plan)), &at.pic);
                 let key = match &st {
                     Standing::Holds(_) => {
