@@ -313,6 +313,38 @@ impl Cover {
             .collect();
         Cover { sides, due, groups }
     }
+
+    /// The borders a group stands on, per enemy: (its divisions there, the own states). A cover
+    /// group (`covers`): every border of its side at war or due; any other group: borders at war.
+    /// The writer of the group fronts and the release of fronts without an owner read this one map.
+    pub(crate) fn borders<'a>(&self, w: &'a World, m: &'a FrontModel, group: &super::world::Group) -> BTreeMap<&'a str, (u32, BTreeSet<u32>)> {
+        let covers = self.groups.contains(&group.name);
+        let armies: Vec<&super::world::Army> = group.armies.iter().filter_map(|a| w.army_index.get(a).map(|i| &w.armies[*i])).filter(|a| !a.divs.is_empty()).collect();
+        let at_war = |s: &super::front::Segment| s.relation == super::front::Relation::War && w.enemies.contains(&s.tag);
+        let mut by_tag: BTreeMap<&str, (u32, BTreeSet<u32>)> = BTreeMap::new();
+        for s in m.segments.iter().filter(|s| {
+            if covers {
+                self.sides.get(&s.own_state) == Some(&alloc::Side::Screen) && (at_war(s) || self.due.contains(&s.tag))
+            } else {
+                at_war(s)
+            }
+        }) {
+            let n: u32 = armies.iter().map(|a| a.states.get(&s.own_state).copied().unwrap_or(0)).sum();
+            if n > 0 {
+                let e = by_tag.entry(s.tag.as_str()).or_default();
+                if e.1.insert(s.own_state) {
+                    e.0 += n;
+                }
+            }
+        }
+        by_tag
+    }
+
+    /// The cover groups that stand on a border of their side at war or due: their front has an
+    /// owner (the cover) and is never released as orphaned while they hold it.
+    pub(crate) fn holding(&self, w: &World, m: &FrontModel) -> BTreeSet<String> {
+        w.groups.iter().filter(|g| self.groups.contains(&g.name) && !self.borders(w, m, g).is_empty()).map(|g| g.name.clone()).collect()
+    }
 }
 
 /// NO COVER GROUP IN AN OPERATION (the invariant behind `group_tasks`' cover hold: a lost
@@ -368,25 +400,9 @@ pub(crate) fn group_tasks(w: &World, m: &FrontModel, gp: &[super::lines::GroupPl
         let idle_key = format!("untasked:{}", g.name);
         let planned = gp.iter().any(|p| p.group == g.name || armies.iter().any(|a| p.armies.contains(&a.name)));
         let covers = cover.groups.contains(&g.name);
-        let at_war = |s: &super::front::Segment| s.relation == super::front::Relation::War && w.enemies.contains(&s.tag);
         // divisions of the group per enemy at war across (a cover group: per border of its side
         // at war or due), and the own states they stand on
-        let mut by_tag: BTreeMap<&str, (u32, BTreeSet<u32>)> = BTreeMap::new();
-        for s in m.segments.iter().filter(|s| {
-            if covers {
-                cover.sides.get(&s.own_state) == Some(&alloc::Side::Screen) && (at_war(s) || cover.due.contains(&s.tag))
-            } else {
-                at_war(s)
-            }
-        }) {
-            let n: u32 = armies.iter().map(|a| a.states.get(&s.own_state).copied().unwrap_or(0)).sum();
-            if n > 0 {
-                let e = by_tag.entry(s.tag.as_str()).or_default();
-                if e.1.insert(s.own_state) {
-                    e.0 += n;
-                }
-            }
-        }
+        let by_tag = cover.borders(w, m, g);
         let fronted = g.orders.iter().any(|o| o.kind == "front") || armies.iter().any(|a| a.orders.iter().any(|o| o.kind == "front"));
         if planned || fronted || by_tag.is_empty() {
             ledger.gate.remove(&idle_key);
@@ -1338,6 +1354,8 @@ impl UnitsLane {
         self.mem.directives.alloc(&mut ap);
         self.mem.front_home = alloc::front_tasks(&w, &self.mem.front_home);
         ap.front = self.mem.front_home.clone();
+        // the cover groups claim only their borders' hold need (the rest is the attack's)
+        ap.cover_groups = Cover::of(&w, self.structure_sides(plan, &w, &m), self.mem.war_due.iter().chain(&self.joiners).cloned().collect()).groups;
         let rerun = match &self.mem.alloc {
             None => true,
             Some(a) => {
@@ -1347,7 +1365,8 @@ impl UnitsLane {
                     || a.focus != ap.focus
                     || a.war_due_tags != ap.war_due
                     || a.task.values().filter(|t| matches!(t, Task::Op(..))).count() != out.claims.len()
-                    || a.front != ap.front
+                    || a.front_in != ap.front
+                    || a.cover_groups != ap.cover_groups
             }
         };
         if rerun {
@@ -1355,7 +1374,7 @@ impl UnitsLane {
             rep.records.push(json!({"kind": "allocation", "hour": hour, "chosen": a.objective,
                 "value": a.hold_shortfall, "reason": "re-run: front changed materially, new divisions, claims changed or a day passed",
                 "moved": a.moved, "free": a.free, "pool_shares": a.pool_shares, "front": a.front.len(), "covered": a.covered, "tasks": a.json()["tasks"], "attack_ratio": a.attack_ratio, "screens": a.screens, "stretches": a.stretches, "focus": ap.focus,
-"war_due": a.war_due, "war_due_tags": ap.war_due, "war_due_kept": a.war_due_kept.len(),
+"war_due": a.war_due, "war_due_tags": ap.war_due, "war_due_kept": a.war_due_kept.len(), "cover_claim": a.cover_claim.iter().map(|(g, (c, n, k, f))| json!({"group": g, "claimed": c, "need": n.map_or(json!("UNKNOWN"), |n| json!(n)), "kept": k, "freed": f})).collect::<Vec<_>>(),
                 "side": w.enemies.iter().map(|t| { let s = w.side.get(t).copied().unwrap_or_else(super::odds::side_prior);
                     (t.clone(), json!({"value": (s.value * 1000.0).round() / 1000.0, "battles": s.battles, "basis": if s.battles > 0 { "this war's ended battles against it at their own predictions, prior 1.0 at weight 1" } else { "neutral prior: no battle against it has ended" },
                         "band": [(s.band.0 * 1000.0).round() / 1000.0, (s.band.1 * 1000.0).round() / 1000.0]})) }).collect::<serde_json::Map<String, Value>>(),
@@ -1493,7 +1512,9 @@ impl UnitsLane {
         // A CAPITULATION RELEASES ITS PLANS: the group plans drawn against an enemy that has
         // capitulated are deleted and their armies pass the guard to the allocator's tasks
         super::capitulation::note_groups(&mut self.mem.cap, gp.iter().map(|p| (p.group.as_str(), p.enemies.as_slice())));
-        let live_groups: BTreeSet<String> = gp.iter().map(|p| p.group.clone()).collect();
+        // a cover group standing on its border at war or due owns its front: the release reads the
+        // same map the writer does (no release after a day of a front the writer then rewrites)
+        let live_groups: BTreeSet<String> = gp.iter().map(|p| p.group.clone()).chain(cover.holding(&w, &m)).collect();
         let (cap_orders, cap_rows) = super::capitulation::release(&mut self.mem.cap, &w, &live_groups, &mut self.mem.ledger, hour);
         rep.war_path.extend(cap_orders.iter().map(|o| o.id.clone()));
         let mut cap_orders = cap_orders;
@@ -2560,14 +2581,10 @@ mod tests {
         assert!(o5.is_empty() && r5.is_empty());
     }
 
-    /// Cut from a lost campaign's first war hour: the cover group (its army mostly on the border
-    /// of a war due, a few of its divisions on the attacked enemy's border, the due enemy not yet
-    /// at war) in no group plan was fronted against the attacked enemy, then taken by the
-    /// operation. Now it holds its cover of the due border only, a plan that names it is refused
-    /// with a counted fault row, and the allocation's keeps on the due border are met.
-    #[test]
-    fn a_cover_group_holds_its_cover_and_never_joins_the_operation() {
-        use crate::exec_units::lines::{GroupPlan, GroupPlans};
+    /// The cover bed: state 1 the attack army A1 (group AG2) against E; state 2 three cover
+    /// divisions on the attacked border; states 3, 4 the cover army A0 (group AG1) on the border of
+    /// NF, a war due. Returns the world, its front model, the cover, the due and the targets.
+    fn cover_bed() -> (World, FrontModel, Cover, BTreeSet<String>, BTreeSet<String>) {
         use crate::exec_units::world::Group;
         // state 1: the attack army; state 2: three cover divisions on the attacked border;
         // states 3, 4: the cover on the due neighbour's border
@@ -2598,6 +2615,55 @@ mod tests {
         let targets: BTreeSet<String> = ["E".to_string()].into_iter().collect();
         let cover = Cover::of(&w, alloc::state_sides_covering(&m, &targets, &due), due.clone());
         assert_eq!(cover.groups, ["AG1".to_string()].into_iter().collect::<BTreeSet<String>>(), "{:?}", cover.sides);
+        (w, m, cover, due, targets)
+    }
+
+    /// ONE OWNER FOR A COVER FRONT (a war bed: the cover writer wrote the cover group's front 15
+    /// times and the orphan release deleted it 10 times, about once a day, because the border was
+    /// due, not at war, and no operation drew the group; each release freed 76 divisions and each
+    /// rewrite took them back): the writer and the release read the same map
+    /// (`Cover::borders`). A cover front of a border due is written once, then neither rewritten
+    /// nor released after a day; without the cover's ownership the release deletes it (the cycle).
+    #[test]
+    fn a_cover_front_of_a_due_border_is_neither_released_nor_rewritten() {
+        use crate::exec_units::world::PlanOrder;
+        let (mut w, m, cover, _, _) = cover_bed();
+        let (o, r) = group_tasks(&w, &m, &[], &cover, &mut Ledger::default(), 100, &[]);
+        let ag1 = o.iter().position(|o| o.args["army"] == "AG1").expect("the cover front is written");
+        assert_eq!((o[ag1].args["against"].clone(), r[ag1]["group_task"].clone()), (json!("NF"), json!("cover")), "{r:?}");
+        // the attack's group AG2 is in no plan here: it gets its hold of E, not the cover's
+        // the order took: AG1 has its front over the due border's states
+        let ids: Vec<String> = w.armies[0].divs.iter().map(|i| w.divs[*i].id.clone()).collect();
+        let g = w.groups.iter_mut().find(|g| g.name == "AG1").unwrap();
+        g.orders = vec![PlanOrder { id: 77, kind: "front".into(), states: vec![3, 4], division_ids: ids, ..Default::default() }];
+        assert_eq!(cover.holding(&w, &m), ["AG1".to_string()].into_iter().collect::<BTreeSet<String>>());
+        let mut ledger = Ledger::default();
+        let mut st = super::super::capitulation::CapState::default();
+        for hour in [100, 101, 100 + DAY, 100 + 3 * DAY] {
+            let (o, _) = group_tasks(&w, &m, &[], &cover, &mut ledger, hour, &[]);
+            assert!(!o.iter().any(|o| o.args["army"] == "AG1"), "hour {hour}: the writer does not rewrite a standing cover front: {o:?}");
+            let (rel, rows) = super::super::capitulation::release(&mut st, &w, &cover.holding(&w, &m), &mut ledger, hour);
+            assert!(rel.is_empty() && rows.is_empty(), "hour {hour}: the cover front has its owner: {rows:?}");
+        }
+        // the old reading: nobody owns it, and it is deleted after a day (the cycle this cuts)
+        let mut st = super::super::capitulation::CapState::default();
+        let (mut ledger, mut deleted) = (Ledger::default(), 0);
+        for hour in [100, 100 + DAY] {
+            deleted += super::super::capitulation::release(&mut st, &w, &BTreeSet::new(), &mut ledger, hour).0.len();
+        }
+        assert!(deleted > 0, "without the cover's ownership the release deletes the front");
+    }
+
+    /// Cut from a lost campaign's first war hour: the cover group (its army mostly on the border
+    /// of a war due, a few of its divisions on the attacked enemy's border, the due enemy not yet
+    /// at war) in no group plan was fronted against the attacked enemy, then taken by the
+    /// operation. Now it holds its cover of the due border only, a plan that names it is refused
+    /// with a counted fault row, and the allocation's keeps on the due border are met.
+    #[test]
+    fn a_cover_group_holds_its_cover_and_never_joins_the_operation() {
+        use crate::exec_units::lines::{GroupPlan, GroupPlans};
+        let (w, m, cover, due, targets) = cover_bed();
+        let (fp, gr) = (FrontParams::default(), GroundRules::vanilla());
         let plan = |g: &str, a: &str| GroupPlan { op: "op_e".into(), group: g.into(), enemies: vec!["E".into()], armies: [a.to_string()].into_iter().collect(),
             border: [1, 2].into_iter().collect(), objective: None, deadline: None, ahead: false, covers: vec![], execute_ahead: None };
         // the old reading: the cover group fronted against the attacked enemy

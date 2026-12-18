@@ -85,6 +85,14 @@ pub fn main(args: &[String]) -> i32 {
             r["day"].as_str().unwrap_or(""), r["at_war"], r["orders"], r["attack_armies"], r["attack_divisions_lane"], r["attack_divisions_world"],
             r["untasked_world"], r["empty_borders"], r["refused"], r["holds"]);
     }
+    // HOLD BY NEED (owner, "Force use"): every allocation run's front / free / attack and the
+    // cover groups' claims against their need, and the hours the attack went unfunded
+    for r in rp.records.iter().filter(|r| r["kind"] == "allocation") {
+        println!("ALLOC {} front {} free {} attack {} hold {} cover {}", r["hour"], r["front"], r["free"], r["tasks"]["attack"], r["tasks"]["hold"], r["cover_claim"]);
+    }
+    let unfunded: std::collections::BTreeSet<i64> = rp.records.iter().filter(|r| r["fault"] == "no_attack_funded").filter_map(|r| r["hour"].as_i64()).collect();
+    let closes = rp.records.iter().filter(|r| r["kind"] == "recovery" && r["fault_code"] == "no_attack_funded" && r["outcome"].as_str().is_some_and(|o| o.starts_with("closed"))).count();
+    println!("FUNDING no_attack_funded hours {} (first {:?} last {:?}) recovery closes {}", unfunded.len(), unfunded.first(), unfunded.last(), closes);
     // THE MAIN ATTACK BY ONE ARMY, per game day (owner, "Attack width"): the mobile armies the lane
     // chose, the orders it sent them (gathering detaches, their own front and offensive), the
     // group offensives it still sent, and the days a group only held beside its attacking army

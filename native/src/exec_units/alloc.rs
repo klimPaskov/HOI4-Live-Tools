@@ -157,9 +157,34 @@ pub struct Allocation {
     pub war_due: Vec<Value>,
     /// the countries of the war due this allocation was made for (a change re-runs it)
     pub war_due_tags: BTreeSet<String>,
+    /// the front task map the run was given (`AllocParams::front`): the re-run test compares the
+    /// next read with this, not with `front`, which the run trims (war due, cut off, cover cap)
+    pub front_in: BTreeMap<String, FrontTask>,
+    /// per cover group: (its front divisions, the hold need of the borders it covers, the
+    /// divisions it keeps, the divisions given to the free force); need None = UNKNOWN
+    pub cover_claim: BTreeMap<String, (usize, Option<usize>, usize, usize)>,
+    /// the cover groups the run was given (a change re-runs it)
+    pub cover_groups: BTreeSet<String>,
+    /// the divisions the cover cap took off cover fronts for the free force
+    pub cover_freed: BTreeSet<String>,
 }
 
 impl Allocation {
+    /// What the attack was funded with, for a recovery that closes by effect: attack-task
+    /// divisions and the group fronts' attackers, the cover divisions freed and how many of them
+    /// attack, the cover groups whose need is UNKNOWN (their claim is not verified as no more than
+    /// their need). `funded` holds only with an operation, attackers above zero and no UNKNOWN.
+    pub fn attack_funding(&self) -> Value {
+        let attack = self.task.values().filter(|t| matches!(t, Task::Attack(_))).count();
+        let front_attack: usize = self.front_attack.values().sum();
+        let freed: Vec<&String> = self.cover_freed.iter().collect();
+        let freed_attacking = freed.iter().filter(|d| matches!(self.task.get(**d), Some(Task::Attack(_)))).count();
+        let unknown: Vec<&String> = self.cover_claim.iter().filter(|(_, c)| c.1.is_none()).map(|(g, _)| g).collect();
+        json!({"operation": !self.focus.is_empty(), "attackers": attack + front_attack, "attack_tasks": attack, "front_attack": front_attack,
+            "cover_freed": freed.len(), "cover_freed_attacking": freed_attacking, "cover_need_unknown": unknown,
+            "funded": !self.focus.is_empty() && attack + front_attack > 0 && unknown.is_empty()})
+    }
+
     pub fn json(&self) -> Value {
         let mut by: BTreeMap<String, usize> = BTreeMap::new();
         for t in self.task.values() {
@@ -207,6 +232,9 @@ pub struct AllocParams {
     /// allocation's to hold, attack or keep in reserve, and they count toward the hold of the
     /// segment they stand on (they hold the line they attack from)
     pub front: BTreeMap<String, FrontTask>,
+    /// the cover groups of the command structure (`lane::Cover::groups`): their group front
+    /// claims only the hold need of the borders it covers; the rest is the free force's
+    pub cover_groups: BTreeSet<String>,
 }
 
 impl Default for AllocParams {
@@ -222,6 +250,7 @@ impl Default for AllocParams {
             war_due: BTreeSet::new(),
             neutral_share: 0.25,
             front: BTreeMap::new(),
+            cover_groups: BTreeSet::new(),
         }
     }
 }
@@ -401,6 +430,142 @@ impl Hops {
 /// Allocate. `claims`: division id -> (operation, role) fixed by the operation layer.
 /// `prev`: the previous allocation for hysteresis.
 #[allow(clippy::too_many_arguments)]
+/// The hold a border needs from the shared assessment (the allocation's holds use it, and the cover
+/// cap): with no operation, or on the operation's own enemy, the frontage need (at peace the need
+/// if war came); elsewhere the defenders the odds need against the enemy seen there, on our ground,
+/// forts and rivers at the hold confidence, capped by the full hold; a border of a war due keeps
+/// its war need; a neutral with no planned war its threat share. Returns the need and why.
+fn border_hold_need(w: &World, s: &super::front::Segment, fp: &FrontParams, gr: &GroundRules, ap: &AllocParams, focused: bool) -> (usize, &'static str) {
+    let focus = ap.focus.contains(&s.tag);
+    if !focused || focus {
+        return (if s.relation == Relation::Peace { s.need_if_war } else { s.need }, if focus { "operation" } else { "hold" });
+    }
+    if s.battles.iter().any(|(we_attack, _)| !we_attack) {
+        return (s.need, "its enemy attacks here: held in full");
+    }
+    // what is seen there, not the enemy reader's worst case (a live bed: hold needs of 337
+    // divisions against expectations on every hostile border left nothing to attack with)
+    let foe = Fighter {
+        class: fp.enemy_class,
+        ..Fighter::infantry()
+    };
+    let foes = vec![foe; s.enemy_seen.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
+    let g_def = Ground {
+        terrain: s.terrain,
+        river: s.river,
+        forts: s.own_forts,
+        planning: 0.0,
+        air_share: s.air_share.map(|x| 1.0 - x),
+        weather: s.weather,
+        frontage: s.frontage,
+        entrenched: true,
+    };
+    // capped by the full hold (at peace: the hold if war came); never zero while the
+    // neighbour has divisions there
+    let floor = usize::from(s.enemy_seen.or(s.enemy).unwrap_or(0.0) > 0.0);
+    let full = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, &gr.for_foe(&w.side, &s.tag), fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor);
+    // A NEUTRAL IS SCREENED BY ITS THREAT (a live bed: 32 divisions asked against a neutral
+    // that never moved while the operation ran short): no war planned with it, its share of
+    // the full screen, zero when the plan says so
+    if s.relation == Relation::Peace && ap.war_due.contains(&s.tag) {
+        return (full.max(s.need_if_war), "a border of a war due: its war need stands before the declaration");
+    }
+    if s.relation == Relation::Peace && !ap.planned_war.contains(&s.tag) {
+        let q = (full as f64 * ap.neutral_share).ceil() as usize;
+        return (if ap.neutral_share > 0.0 { q.max(floor) } else { 0 }, "a neutral's screen: no war is planned with it, its threat share of the defenders the odds need against what is seen");
+    }
+    (full, "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
+}
+
+/// A COVER FRONT CLAIMS ONLY ITS BORDERS' HOLD NEED (a war bed: one cover group's front held 76 of
+/// 98 divisions against a war-due border whose hold need was 13, and the operation was funded with
+/// 12-13 attackers, no_attack_funded every hour the front stood): per cover group, the need is the
+/// sum of the assessment's hold need ([`border_hold_need`]) over the borders its front's states
+/// face, less what the war-due and cut-off steps already kept there. Its front keeps that many,
+/// those standing on each border first, then by id; the rest leaves the front for the free
+/// force. A border whose enemy is unread, or a front whose states face no read border, makes the
+/// need UNKNOWN: nothing is freed and the row says so. One `cover_claim` row per group.
+#[allow(clippy::too_many_arguments)]
+fn cap_cover_claims(
+    w: &World,
+    m: &FrontModel,
+    fp: &FrontParams,
+    gr: &GroundRules,
+    ap: &AllocParams,
+    claims: &BTreeMap<String, (String, String)>,
+    focused: bool,
+    kept_for: &BTreeMap<String, usize>,
+    out: &mut Allocation,
+) {
+    for g in &ap.cover_groups {
+        let mut mine: Vec<String> = out.front.iter().filter(|(d, (gg, _))| gg == g && !claims.contains_key(*d)).map(|(d, _)| d.clone()).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        mine.sort();
+        let states = front_states(w, g);
+        let segs: Vec<&super::front::Segment> = m.segments.iter().filter(|s| states.contains(&s.own_state)).collect();
+        let unread: Vec<&str> = segs.iter().filter(|s| s.enemy_seen.or(s.enemy).is_none()).map(|s| s.key.as_str()).collect();
+        let by_seg: Vec<(&super::front::Segment, usize, &'static str)> = segs
+            .iter()
+            .map(|s| {
+                let (n, why) = border_hold_need(w, s, fp, gr, ap, focused);
+                (*s, n.saturating_sub(kept_for.get(&s.key).copied().unwrap_or(0)), why)
+            })
+            .collect();
+        let inputs: Vec<Value> = by_seg
+            .iter()
+            .map(|(s, n, why)| json!({"key": s.key, "tag": s.tag, "relation": format!("{:?}", s.relation), "war_due": ap.war_due.contains(&s.tag),
+                "need": n, "why": why, "kept_by_war_due_or_cut": kept_for.get(&s.key).copied().unwrap_or(0), "standing": s.own.len(),
+                "enemy_seen": s.enemy_seen, "enemy": s.enemy, "terrain": format!("{:?}", s.terrain), "river": s.river, "forts": s.own_forts}))
+            .collect();
+        let tags: BTreeSet<&str> = segs.iter().map(|s| s.tag.as_str()).collect();
+        let claimed = mine.len();
+        if segs.is_empty() || !unread.is_empty() {
+            out.cover_claim.insert(g.clone(), (claimed, None, claimed, 0));
+            out.decisions.push(json!({"kind": "cover_claim", "group": g, "tags": tags, "states": states, "claimed": claimed, "need": "UNKNOWN", "kept": claimed, "freed": 0,
+                "unknown": if segs.is_empty() { json!("no read border faces the front's states") } else { json!({"enemy_unread": unread}) }, "inputs": inputs,
+                "reason": "the hold need of the borders this cover front holds is not known: it keeps every division it has (nothing freed on an unread need)"}));
+            continue;
+        }
+        let need: usize = by_seg.iter().map(|x| x.1).sum();
+        let mut kept: BTreeSet<String> = BTreeSet::new();
+        // those standing on each border first, up to its need
+        for (s, n, _) in &by_seg {
+            let mut here = 0;
+            for &i in &s.own {
+                if here >= *n {
+                    break;
+                }
+                let id = &w.divs[i].id;
+                if mine.binary_search(id).is_ok() && kept.insert(id.clone()) {
+                    here += 1;
+                }
+            }
+        }
+        // then the rest of the need: on the front's states first, then by id
+        let on_front = |id: &String| w.div_index.get(id).and_then(|i| w.divs[*i].state).is_some_and(|st| states.contains(&st));
+        let rest: Vec<&String> = mine.iter().filter(|d| on_front(d)).chain(mine.iter().filter(|d| !on_front(d))).collect();
+        for d in rest {
+            if kept.len() >= need {
+                break;
+            }
+            kept.insert(d.clone());
+        }
+        let freed: Vec<&String> = mine.iter().filter(|d| !kept.contains(*d)).collect();
+        for d in &freed {
+            out.task.remove(*d);
+            out.front.remove(*d);
+            out.cover_freed.insert((*d).clone());
+        }
+        out.cover_claim.insert(g.clone(), (claimed, Some(need), kept.len(), freed.len()));
+        out.decisions.push(json!({"kind": "cover_claim", "group": g, "tags": tags, "states": states, "claimed": claimed, "need": need, "kept": kept.len(), "freed": freed.len(),
+            "inputs": inputs,
+            "reason": if freed.is_empty() { "the cover front holds no more than its borders' hold need: it keeps them all" }
+                else { "the cover front keeps its borders' hold need (threat seen, ground, forts, rivers); every division above it is the free force's for the attack" }}));
+    }
+}
+
 pub fn allocate(
     w: &World,
     m: &FrontModel,
@@ -415,6 +580,8 @@ pub fn allocate(
         made_at: hour,
         front_signature: m.signature,
         war_due_tags: ap.war_due.clone(),
+        front_in: ap.front.clone(),
+        cover_groups: ap.cover_groups.clone(),
         ..Default::default()
     };
     for (d, (op, role)) in claims {
@@ -509,6 +676,9 @@ pub fn allocate(
             "need": need, "kept": kept_for.get(&s.key).copied().unwrap_or(0),
             "reason": "most of our divisions reach this border only across land another country controls: it keeps what stands on it"}));
     }
+    let focus = |s: &super::front::Segment| ap.focus.contains(&s.tag);
+    let focused = !ap.focus.is_empty() && m.segments.iter().any(focus);
+    cap_cover_claims(w, m, fp, gr, ap, claims, focused, &kept_for, &mut out);
     let free: Vec<usize> = (0..w.divs.len())
         .filter(|i| { let id = &w.divs[*i].id; out.war_due_kept.contains(id) || (!claims.contains_key(id) && !out.front.contains_key(id)) })
         .collect();
@@ -525,8 +695,6 @@ pub fn allocate(
     // screen); an enemy that attacks there is held in full. No reserve is kept back: the rest
     // goes to the operation
     out.focus = ap.focus.clone();
-    let focus = |s: &super::front::Segment| ap.focus.contains(&s.tag);
-    let focused = !ap.focus.is_empty() && m.segments.iter().any(focus);
     // (with an operation, every other neighbour with divisions across keeps a screen, at peace
     // too: an operation never uncovers another border; a live bed's group front marched the
     // whole western cover east and a border toward an armed neighbour stood empty)
@@ -583,42 +751,7 @@ pub fn allocate(
         class: fp.enemy_class,
         ..Fighter::infantry()
     };
-    let hold_need = |s: &super::front::Segment| -> (usize, &'static str) {
-        if !focused || focus(s) {
-            return (if s.relation == Relation::Peace { s.need_if_war } else { s.need }, if focus(s) { "operation" } else { "hold" });
-        }
-        if s.battles.iter().any(|(we_attack, _)| !we_attack) {
-            return (s.need, "its enemy attacks here: held in full");
-        }
-        // what is seen there, not the enemy reader's worst case (a live bed: hold needs of 337
-        // divisions against expectations on every hostile border left nothing to attack with)
-        let foes = vec![foe; s.enemy_seen.or(s.enemy).unwrap_or(0.0).round().max(0.0) as usize];
-        let g_def = Ground {
-            terrain: s.terrain,
-            river: s.river,
-            forts: s.own_forts,
-            planning: 0.0,
-            air_share: s.air_share.map(|x| 1.0 - x),
-            weather: s.weather,
-            frontage: s.frontage,
-            entrenched: true,
-        };
-        // capped by the full hold (at peace: the hold if war came); never zero while the
-        // neighbour has divisions there
-        let floor = usize::from(armed(s));
-        let full = odds::defenders_needed(&foes, Fighter::infantry(), &g_def, &gr.for_foe(&w.side, &s.tag), fp.hold_confidence, 96).min(s.need.max(s.need_if_war)).max(floor);
-        // A NEUTRAL IS SCREENED BY ITS THREAT (a live bed: 32 divisions asked against a neutral
-        // that never moved while the operation ran short): no war planned with it, its share of
-        // the full screen, zero when the plan says so
-        if s.relation == Relation::Peace && ap.war_due.contains(&s.tag) {
-            return (full.max(s.need_if_war), "a border of a war due: its war need stands before the declaration");
-        }
-        if s.relation == Relation::Peace && !ap.planned_war.contains(&s.tag) {
-            let q = (full as f64 * ap.neutral_share).ceil() as usize;
-            return (if ap.neutral_share > 0.0 { q.max(floor) } else { 0 }, "a neutral's screen: no war is planned with it, its threat share of the defenders the odds need against what is seen");
-        }
-        (full, "a screen: the defenders the odds need against the enemy seen, on our forts and rivers; it has not attacked here")
-    };
+    let hold_need = |s: &super::front::Segment| border_hold_need(w, s, fp, gr, ap, focused);
     let mut left = free.len();
     // holds first, the most threatened (largest gap) first. With an operation, in three passes
     // so that it never uncovers another border and is never starved by screens at peace: (1)
@@ -2345,6 +2478,71 @@ mod tests {
         // every free division has a task of the allocation's own
         assert!((0..6).all(|k| a.task.get(&format!("d2-{k}")).is_some_and(|t| !matches!(t, Task::Front(..) | Task::Op(..)))));
         assert_eq!(a.json()["free"], 6);
+    }
+
+    /// Cut from a war bed (no_attack_funded every hour the cover front stood: front 76-77 of 98
+    /// divisions, attack 12-13, while the covered border's hold need was 13): a cover group's front
+    /// keeps only its borders' hold need from the assessment; every division above it is free for
+    /// the attack; an unread enemy on a covered border is UNKNOWN and frees nothing.
+    #[test]
+    fn a_cover_front_claims_only_its_borders_hold_need() {
+        // state 1 faces F (the cover, 20 of ours in group G's front), state 2 faces E (the operation)
+        let mut w = synth::two_borders(&[(1, 20), (2, 6)], &[(11, "E", Some(3.0)), (12, "F", Some(2.0))], &[(1, 12), (2, 11), (1, 2)]);
+        let cover: Vec<String> = (0..20).map(|k| format!("d1-{k}")).collect();
+        with_group_front(&mut w, &cover.iter().map(String::as_str).collect::<Vec<_>>(), &[], &[1]);
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let base = AllocParams { front: front_tasks(&w, &BTreeMap::new()), focus: ["E".to_string()].into_iter().collect(), ..AllocParams::default() };
+        let uncapped = allocate(&w, &m, &fp, &gr, &base, &BTreeMap::new(), None, 1);
+        assert_eq!((uncapped.front.len(), uncapped.free), (20, 6), "without the cap the cover front holds all 20");
+        let ap = AllocParams { cover_groups: ["G".to_string()].into_iter().collect(), ..base.clone() };
+        let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 1);
+        let need: usize = m.segments.iter().filter(|s| s.own_state == 1).map(|s| border_hold_need(&w, s, &fp, &gr, &ap, true).0).sum();
+        assert!(need > 0 && need < 20, "the test needs a need below the claim: {need}");
+        assert_eq!(a.front.len(), need, "the cover front keeps exactly its need, no margin: {:?}", a.cover_claim);
+        assert_eq!(a.free, 6 + 20 - need, "every division above the need is free");
+        assert_eq!(a.cover_claim["G"], (20, Some(need), need, 20 - need));
+        assert_eq!(a.front_in, ap.front, "the re-run test reads the given map, not the trimmed one");
+        let row = a.decisions.iter().find(|d| d["kind"] == "cover_claim").expect("a cover_claim row");
+        assert!(row["inputs"][0]["enemy_seen"].is_number() && row["inputs"][0]["need"].is_number() && row["freed"] == json!(20 - need), "{row}");
+        // the kept stand on the covered border; the freed get the allocation's own tasks
+        assert!(a.front.keys().all(|d| d.starts_with("d1-")));
+        assert!(cover.iter().filter(|d| !a.front.contains_key(*d)).all(|d| a.task.get(d).is_none_or(|t| !matches!(t, Task::Front(..)))));
+        // same input, same answer (stable across hours)
+        let again = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), Some(&a), 2);
+        assert_eq!(again.front.keys().collect::<Vec<_>>(), a.front.keys().collect::<Vec<_>>());
+        // the enemy across the cover is unread: UNKNOWN, nothing freed, said
+        let mut blind = m.clone();
+        for s in blind.segments.iter_mut().filter(|s| s.own_state == 1) {
+            s.enemy = None;
+            s.enemy_seen = None;
+        }
+        let u = allocate(&w, &blind, &fp, &gr, &ap, &BTreeMap::new(), None, 1);
+        assert_eq!((u.front.len(), u.free), (20, 6), "an unknown need frees nothing");
+        let row = u.decisions.iter().find(|d| d["kind"] == "cover_claim").expect("the UNKNOWN is a row");
+        assert_eq!(row["need"], "UNKNOWN", "{row}");
+        assert!(row["unknown"]["enemy_unread"].as_array().is_some_and(|v| !v.is_empty()), "{row}");
+    }
+
+    /// Pitfall of the side structure: a cover army that stays ungrouped (alone) on the border of a
+    /// war due has no group front to cap and no group-front writer; it still gets its hold from
+    /// the allocation.
+    #[test]
+    fn a_lone_ungrouped_cover_army_still_gets_its_hold() {
+        let w = synth::two_borders(&[(1, 8), (2, 6)], &[(11, "E", Some(3.0)), (12, "NF", Some(2.0))], &[(1, 12), (2, 11), (1, 2)]);
+        assert!(w.groups.is_empty());
+        let fp = FrontParams::default();
+        let gr = GroundRules::vanilla();
+        let m = FrontModel::build(&w, &TemplateBook::default(), &fp, &gr);
+        let ap = AllocParams { focus: ["E".to_string()].into_iter().collect(), war_due: ["NF".to_string()].into_iter().collect(), cover_groups: ["G".to_string()].into_iter().collect(), ..AllocParams::default() };
+        let a = allocate(&w, &m, &fp, &gr, &ap, &BTreeMap::new(), None, 1);
+        assert!(a.cover_claim.is_empty() && a.front.is_empty());
+        for s in m.segments.iter().filter(|s| s.own_state == 1) {
+            let need = border_hold_need(&w, s, &fp, &gr, &ap, true).0;
+            let held = a.task.values().filter(|t| matches!(t, Task::Hold(k) if *k == s.key)).count();
+            assert!(need > 0 && held >= need.min(s.own.len()), "{}: holds {held} of {need}: quota {:?} tasks {:?} shortfall {}", s.key, a.quota, a.task, a.hold_shortfall);
+        }
     }
 
     /// Cut from a live war's screen rows: with the operation on one enemy, 42 divisions stood on

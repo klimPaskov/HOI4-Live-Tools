@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use super::alloc::Task;
+use super::alloc::{Allocation, Task};
 use super::control::SentState;
 use super::core_draft::{GameHour, DAY};
 use super::lane::UnitsMemory;
@@ -298,7 +298,29 @@ impl Recovery {
                 _ => true,
             }
         };
+        // NO ATTACK FUNDED CLOSES BY ITS EFFECT (a war bed: the fault stopped for a day each time the
+        // cover front was released, the recovery closed 11 times and restarted its ladder while
+        // the cover front took the attack's divisions back the next day): with an operation it
+        // closes only when the allocation funds an attack (attackers above zero) and no cover
+        // group's need is UNKNOWN; else it stays open with those inputs
+        let funding = mem.alloc.as_ref().map(Allocation::attack_funding);
+        let funded = |e: &Open| -> bool {
+            if e.fault != "no_attack_funded" {
+                return true;
+            }
+            match &funding {
+                Some(f) => f["operation"] == false || f["funded"] == true,
+                None => false,
+            }
+        };
         for (key, e) in self.open.iter_mut().filter(|(_, e)| hour - e.seen >= DAY) {
+            if !funded(e) {
+                e.seen = hour;
+                records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault_code": e.fault, "object": key.1, "cause": e.cause,
+                    "action": "none", "since": e.since, "attempts": e.attempts, "outcome": "condition_standing", "funding": funding.clone().unwrap_or(json!("UNKNOWN: no allocation")),
+                    "reason": "the fault row stopped but the allocation funds no attack (or a cover group's need is unknown): it stays open until attackers stand"}));
+                continue;
+            }
             if !held(key) {
                 e.seen = hour;
                 records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault_code": e.fault, "object": key.1, "cause": e.cause,
@@ -313,6 +335,7 @@ impl Recovery {
             records.push(json!({"kind": "recovery", "hour": hour, "class": e.class.name(), "fault_code": e.fault, "object": key.1, "cause": e.cause,
                 "action": "none", "by": by, "since": e.since, "deadline": e.deadline, "attempts": e.attempts,
                 "outcome": if e.escalated { "closed_after_escalation" } else { "closed" },
+                "effect": if e.fault == "no_attack_funded" { funding.clone().unwrap_or(Value::Null) } else { Value::Null },
                 "reason": "the fault was not written again for a game day"}));
         }
     }
@@ -533,6 +556,39 @@ mod tests {
         let mut rows = rows;
         run(m, armies, plan, h, true, &mut rows);
         rows
+    }
+
+    /// Cut from a war bed: no_attack_funded stopped for a day each time the cover front was
+    /// released, the recovery closed 11 times and the next day's cover took the attack back.
+    /// It closes only by effect: an operation with attackers and no cover need UNKNOWN.
+    #[test]
+    fn no_attack_funded_closes_only_when_an_attack_is_funded() {
+        let mut m = mem_with_alloc();
+        let focus: BTreeSet<String> = ["E".to_string()].into_iter().collect();
+        m.alloc.as_mut().unwrap().focus = focus.clone();
+        let fault = json!({"kind": "fault", "fault": "no_attack_funded", "code": "no_attack_funded", "stretch": "s1", "tag": "E", "attackers": 0});
+        let plan = json!({});
+        hour(&mut m, vec![fault], None, &plan, H);
+        assert_eq!(m.recovery.open.len(), 1);
+        // a quiet day, nothing attacks: it stays open and says what it read
+        let rows = hour(&mut m, vec![], None, &plan, H + DAY);
+        let r = kinds(&rows, "recovery");
+        assert!(r.iter().any(|r| r["outcome"] == "condition_standing" && r["funding"]["attackers"] == 0), "{rows:?}");
+        assert!(!r.iter().any(|r| r["outcome"].as_str().is_some_and(|o| o.starts_with("closed"))), "{rows:?}");
+        // attackers but a cover group's need UNKNOWN: still open
+        let a = m.alloc.as_mut().unwrap();
+        a.task.insert("d1".into(), Task::Attack("s1".into()));
+        a.cover_claim.insert("AG1".into(), (40, None, 40, 0));
+        let rows = hour(&mut m, vec![], None, &plan, H + 2 * DAY);
+        assert!(kinds(&rows, "recovery").iter().any(|r| r["outcome"] == "condition_standing" && r["funding"]["cover_need_unknown"][0] == "AG1"), "{rows:?}");
+        // the cover need read and capped, its freed division attacking: closed, with the effect
+        let a = m.alloc.as_mut().unwrap();
+        a.cover_claim.insert("AG1".into(), (40, Some(13), 13, 27));
+        a.cover_freed.insert("d1".into());
+        let rows = hour(&mut m, vec![], None, &plan, H + 3 * DAY);
+        let closed = kinds(&rows, "recovery").into_iter().find(|r| r["outcome"] == "closed").cloned().expect("closed by effect");
+        assert_eq!((closed["effect"]["attackers"].clone(), closed["effect"]["cover_freed_attacking"].clone()), (json!(1), json!(1)), "{closed}");
+        assert!(m.recovery.open.is_empty());
     }
 
     #[test]
