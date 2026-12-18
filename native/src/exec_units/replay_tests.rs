@@ -699,7 +699,7 @@ fn a_stall_needs_an_executing_plan_and_never_leaves_an_army_without_an_objective
     let op = Operation::new("op", vec!["POL".into()], vec![Axis { group: None, armies: vec![army.clone()], from_states: vec![], objectives: vec![] }], 0);
     let mut ledger = Ledger::default();
     ledger.sent.insert(format!("army:{army}|offensive"), Sent { hour: 60_791_800 - 30 * 24, cause: format!("op:offensive:{obj}"), state: SentState::Applied, order_id: "x".into() });
-    let (_, recs) = super::lines::draw(std::slice::from_ref(&op), &w, &m, &mut ledger, 60_791_800, &BTreeSet::new(), &[]);
+    let (_, recs) = super::lines::draw(std::slice::from_ref(&op), &w, &m, &mut ledger, 60_791_800, super::lines::DrawArmies { reshaped: &BTreeSet::new(), mobile: &BTreeSet::new() }, &[]);
     if !a.executing {
         assert!(!recs.iter().any(|r| r["kind"] == "axis_stalled"), "not executing: no stall: {recs:?}");
         assert!(recs.iter().any(|r| r["fault"] == "offensive_not_executing"), "a fault to re-execute");

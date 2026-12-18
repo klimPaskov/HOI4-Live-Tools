@@ -6,7 +6,8 @@
 //! army; the group's other ready fast divisions (out of battle) go into it up to its limit, and
 //! the line divisions it holds go out to the group's other armies with room, so it stays under
 //! its limit. A division in battle is never moved. A role not read (Unknown) is never counted as
-//! fast. Returns the plan and its row; the structure pass turns it into Detach orders.
+//! fast. A source army keeps a division on each state it stands on (its front stays held).
+//! Returns the plan and its row; the structure pass turns it into Detach orders.
 
 use serde_json::{json, Value};
 
@@ -51,7 +52,9 @@ pub fn plan(w: &World, axis_state: Option<StateId>) -> (Vec<MobilePlan>, Vec<Val
         let mut room: Vec<(String, usize)> =
             armies.iter().filter(|a| a.name != mob.name).map(|a| (a.name.clone(), (a.limit as usize).saturating_sub(a.divs.len()))).collect();
         for a in armies.iter().filter(|a| a.name != mob.name) {
-            let ready: Vec<usize> = a.divs.iter().copied().filter(|i| w.role(*i).fast() && !w.divs[*i].in_combat).collect();
+            // the source army keeps its front: a division stays on each state it stands on
+            let spare = a.divs.len().saturating_sub(a.states.len().max(1));
+            let ready: Vec<usize> = a.divs.iter().copied().filter(|i| w.role(*i).fast() && !w.divs[*i].in_combat).take(spare).collect();
             let mut moved = Vec::new();
             for i in ready {
                 if size >= limit {
@@ -130,6 +133,12 @@ mod tests {
         let out: usize = p.out.iter().map(|o| o.1.len()).sum();
         assert_eq!(out, 2, "two line divisions out so A stays at its limit: {:?}", p.out);
         assert_eq!(rows[0]["unknown_roles"], json!(1));
+        // a source army keeps a division on each state it stands on: C on two states gives none
+        let c = w.army_index["C"];
+        w.armies[c].states.insert(8, 1);
+        let (plans, _) = plan(&w, Some(7));
+        assert!(plans[0].into.iter().all(|(from, _)| from != "C"), "C keeps its front: {:?}", plans[0].into);
+        w.armies[c].states.remove(&8);
         // no axis: nothing
         assert!(plan(&w, None).0.is_empty());
         // a group not on the axis's state: nothing

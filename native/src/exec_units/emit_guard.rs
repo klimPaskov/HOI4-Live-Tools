@@ -36,6 +36,10 @@ pub struct GroupFacts {
     /// axis): their own front, offensive and plan orders pass beside their group's holding plan,
     /// and the group's own offensive and distribute, which would order their divisions too, do not
     pub attacking: BTreeSet<String>,
+    /// each group's mobile army on the main axis: the detaches of its gathering (fast divisions
+    /// in from its group's other armies, line divisions out to them) and its own front,
+    /// offensive and execute pass beside the group's plan
+    pub mobile: BTreeSet<String>,
 }
 
 impl GroupFacts {
@@ -65,7 +69,7 @@ impl GroupFacts {
 
     /// The row the lane publishes for every other producer (`units:group_plans`).
     pub fn json(&self) -> Value {
-        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups, "pocket_claimed": self.pocket_claimed, "attacking": self.attacking})
+        json!({"group_of": self.group_of, "planned": self.planned, "groups": self.groups, "pocket_claimed": self.pocket_claimed, "attacking": self.attacking, "mobile": self.mobile})
     }
 
     /// From the row the units lane publishes (`units:group_plans`): what another producer (the
@@ -78,6 +82,7 @@ impl GroupFacts {
             groups: set("groups"),
             pocket_claimed: set("pocket_claimed"),
             attacking: set("attacking"),
+            mobile: set("mobile"),
         }
     }
 
@@ -115,7 +120,7 @@ pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, Stri
     // offensive and distribute, which would order the attacking army's divisions too, are refused
     // while one of its armies attacks on its own
     if let Some(a) = args["army"].as_str() {
-        if f.attacking.contains(a) && matches!(tool, "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
+        if (f.attacking.contains(a) || f.mobile.contains(a)) && matches!(tool, "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan") {
             return None;
         }
         if f.groups.contains(a) {
@@ -123,6 +128,17 @@ pub fn blocked(tool: &str, args: &Value, f: &GroupFacts) -> Option<(String, Stri
             let orders_them = tool == "hoi4_army_offensive" || (tool == "hoi4_army_plan" && args["distribute"] == json!(true));
             if let (Some(x), true) = (own_attack, orders_them) {
                 return Some((x.clone(), a.to_string()));
+            }
+        }
+    }
+    // THE MOBILE ARMY GATHERS INSIDE ITS GROUP: a detach between the mobile army and another
+    // army of the same group (the structure pass's mobile plan; it never moves a division in
+    // battle) is the one reshaping that passes beside the group's plan
+    if tool == "hoi4_army_detach" {
+        if let (Some(a), Some(into)) = (args["army"].as_str(), args["into"].as_str()) {
+            let same = f.group_of.contains_key(a) && f.group_of.get(a) == f.group_of.get(into);
+            if same && (f.mobile.contains(a) || f.mobile.contains(into)) {
+                return None;
             }
         }
     }
@@ -273,6 +289,28 @@ mod tests {
 #[cfg(test)]
 mod attack_width_tests {
     use super::*;
+
+    /// The mobile army gathers inside its planned group and orders its own line: a detach between
+    /// it and another army of its group passes, as do its own front and offensive; a detach out of
+    /// the group, a merge, or another army's own front stay refused.
+    #[test]
+    fn the_mobile_army_gathers_its_groups_fast_divisions_beside_the_groups_plan() {
+        let body = json!({"armies": [{"army": "A1", "army_group": "G1"}, {"army": "A2", "army_group": "G1"}, {"army": "C1"}],
+            "army_groups": [{"army_group": "G1", "plan": [{"kind": "front", "id": 1}]}]});
+        let mut f = GroupFacts::from_armies(&body, &BTreeSet::new());
+        let into = json!({"army": "A2", "divisions": ["d1"], "into": "A1"});
+        assert!(blocked("hoi4_army_detach", &into, &f).is_some(), "no mobile army: refused as before");
+        f.mobile.insert("A1".into());
+        assert!(blocked("hoi4_army_detach", &into, &f).is_none(), "fast divisions into the mobile army");
+        assert!(blocked("hoi4_army_detach", &json!({"army": "A1", "divisions": ["d2"], "into": "A2"}), &f).is_none(), "line divisions out of it");
+        assert!(blocked("hoi4_army_detach", &json!({"army": "A1", "divisions": ["d2"], "into": "C1"}), &f).is_some(), "never out of the group");
+        assert!(blocked("hoi4_army_merge", &json!({"source": "A2", "target": "A1"}), &f).is_some(), "no merge");
+        assert!(blocked("hoi4_army_front", &json!({"army": "A1"}), &f).is_none());
+        assert!(blocked("hoi4_army_offensive", &json!({"army": "A1", "state_id": 10}), &f).is_none());
+        assert!(blocked("hoi4_army_front", &json!({"army": "A2"}), &f).is_some(), "the group's other armies hold by its front");
+        let back = GroupFacts::from_published(&f.json());
+        assert!(back.mobile.contains("A1"));
+    }
 
     /// No formation is ordered by both: a group's mobile army attacks with its own front,
     /// offensive and execute beside its group's holding plan; the group's own offensive and

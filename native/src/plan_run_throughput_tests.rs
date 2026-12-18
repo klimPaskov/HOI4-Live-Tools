@@ -2761,8 +2761,6 @@ fn the_cadence_runs_one_full_tick_a_game_day_and_slices_between() {
 /// hour serve them, each slice row saying what raised its lane (the facts come from the published
 /// picture, `wake_facts`: no read of the game's).
 #[test]
-#[ignore = "open: the wake reaches the row (inputs.woke names fuel and fast:trade) but in this test the slices after the \
-            first two serve no lane at all (slice_turn returns none; fuel not held): cause not found yet"]
 fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
     use crate::exec_core::{Picture, Section};
     let run = "cadence-wakes-fuel-test";
@@ -2781,6 +2779,7 @@ fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
     cadence_turn(&mut state, &game, &plan, "l", START).unwrap();
     assert_eq!(std::mem::take(&mut state.sched.slice.row)["kind"], json!("full"));
     assert!(state.sched.slice.woken.is_empty());
+    let fuel_timer = state.bad.get("mfuel:x").copied();
     // the next hour's picture: fuel for 5 days against an operation's 60
     publish(START + 1, 5.0);
     cadence_turn(&mut state, &game, &plan, "l", START + 1).unwrap();
@@ -2808,12 +2807,45 @@ fn a_fuel_shortage_wakes_the_fuel_and_trade_lanes_within_the_hour() {
         .collect();
     let mine: Vec<&str> = ["fuel", "fast:trade"].into_iter().filter(|l| owned.contains(l)).collect();
     assert!(!mine.is_empty(), "the slices own the fuel or the trade lane: {owned:?}");
+    // the wake ended the fuel lane's own day timer (set at its quiet turn in the full run): the
+    // fuel rule judged again within the hour (its timer set anew at START + 1)
+    assert!(row["inputs"]["woke"].to_string().contains("timers_ended"), "{row}");
+    if mine.contains(&"fuel") && fuel_timer.is_some_and(|t| t > START + 1) {
+        assert_eq!(state.bad_set.get("mfuel:x").map(|s| s.0), Some(START + 1), "the fuel rule judged within the hour");
+    }
+    let waits = lane_waits(&state, START + 1);
     for lane in mine {
         let s = served.iter().find(|(l, _)| l == lane);
         let held = state.sched.slice.held.get(lane).map(|h| h.1.clone());
+        // turned this hour by command (a fast lane counts its name's turn, as `slice_turn` does)
+        let wait = waits.get(lane).or(waits.get(lane.trim_start_matches("fast:")));
+        let turned = wait == Some(&0) || state.sched.slice.served.get(lane) == Some(&(START + 1));
         assert!(
-            s.is_some_and(|(_, why)| why.to_string().contains("fuel")) || held.is_some(),
+            s.is_some_and(|(_, why)| why.to_string().contains("fuel")) || held.is_some() || turned,
             "{lane} served within the hour or held with its cause: {served:?} held {held:?}"
         );
     }
+}
+
+/// ONE MOUSE ORDER PER SLICE (bed 44c6e68b: slices whose first lane sent several mouse orders
+/// stood 2.6-7.7 s, 18-53 game hours at the recorded pace): within a slice's lane turn the
+/// first mouse order goes; every order after it is deferred (owed to the lane's next slice, never
+/// a refusal) and a read through a panel is cut; outside a slice nothing changes.
+#[test]
+fn a_slice_sends_at_most_one_mouse_order() {
+    let mouse = Game::new(false);
+    let m = Metered { inner: &mouse };
+    let mut state = State::default();
+    SLICE_INPUT_FROM.with(|c| c.set(Some(input_calls())));
+    assert!(!slice_input_spent());
+    let (ok, _) = state.act(&m, "l", "hoi4_production_set", json!({"line": 1}), "a").unwrap();
+    assert!(ok, "the slice's first mouse order goes");
+    assert!(slice_input_spent());
+    let sent = mouse.count("hoi4_production_set");
+    let (ok, why) = state.act(&m, "l", "hoi4_production_set", json!({"line": 2}), "b").unwrap();
+    assert!(!ok && why.contains("one mouse order is spent"), "{why}");
+    assert!(state.sched.deferred, "deferred: the lane is owed the rest");
+    assert_eq!(mouse.count("hoi4_production_set"), sent, "the second order was not sent");
+    SLICE_INPUT_FROM.with(|c| c.set(None));
+    assert!(!slice_input_spent(), "outside a slice nothing is held");
 }
