@@ -120,6 +120,8 @@ pub struct HourReport {
     pub outbox_wait_max: GameHour,
     pub superseded: usize,
     pub stale_cut: usize,
+    /// waiting orders the hour's picture dropped (gone, satisfied or unknown): [`Core::judge_waiting`]
+    pub picture_cut: usize,
     pub post_cap: Option<usize>,
     /// orders waiting for the input route (no in-process route for their kind), counted apart
     pub input_queue: usize,
@@ -144,7 +146,7 @@ impl HourReport {
             "refused": self.refused, "deferred": self.deferred,
             "judged": self.judged, "settled_at_send": self.settled_at_send, "speed_order": self.speed_order, "missed_with_work": self.missed_with_work, "speed": self.speed, "speed_reason": self.speed_reason, "speed_verdict": self.speed_verdict, "speed_term": self.speed_term, "tick_wait": self.tick_wait, "shed": self.shed, "speed_hours": self.speed_hours, "faults": self.faults,
             "outbox": self.outbox, "outbox_wait_max": self.outbox_wait_max, "superseded": self.superseded, "stale_cut": self.stale_cut,
-            "post_cap": self.post_cap, "input_queue": self.input_queue,
+            "picture_cut": self.picture_cut, "post_cap": self.post_cap, "input_queue": self.input_queue,
             "speed_choice": self.speed_choice, "speed_held": self.speed_held.map(|v| v + 1)})
     }
 }
@@ -942,14 +944,15 @@ pub fn run_core(
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
+                // nothing is cut here by age: the core judged every order of the batch on the
+                // picture of the hour it handed the batch over (judge_waiting), and what the
+                // poster's own load would add is not a fact of the game
                 let now = newest.load(std::sync::atomic::Ordering::Relaxed);
-                let (mut stale, mut lags) = cut_stale(&mut b, now);
+                let mut lags = batch_lags(&b, now);
                 // batches queued behind a slow post go out together as one (a live 1939 war bed: 41 batches,
                 // 23 answered by the bed's end, the rest waiting behind posts of 5 and 16 s)
-                for mut more in post_rx.try_iter() {
-                    let (s, l) = cut_stale(&mut more, now);
-                    stale.extend(s);
-                    lags.extend(l);
+                for more in post_rx.try_iter() {
+                    lags.extend(batch_lags(&more, now));
                     if let (Some(a), Some(m)) = (b.args["orders"].as_array_mut(), more.args["orders"].as_array()) {
                         a.extend(m.iter().cloned());
                     }
@@ -958,7 +961,7 @@ pub fn run_core(
                 let t = Instant::now();
                 let answer = if b.ids.is_empty() { Ok(json!({"results": []})) } else { tools.call("hoi4_orders", &b.args) };
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
-                if ans_tx.send(PostAnswer { ids: b.ids, hour: b.hour, answer, ms, stale, lags }).is_err() {
+                if ans_tx.send(PostAnswer { ids: b.ids, hour: b.hour, answer, ms, lags }).is_err() {
                     break;
                 }
             }
@@ -1185,6 +1188,116 @@ pub fn must_follow(o: &Order, q: &Order) -> bool {
     (o.tool == "hoi4_army_plan" && o.args.get("execute").is_some() && draws_plan(q)) || (draws_plan(o) && removes_plan(q))
 }
 
+/// WHAT THE HOUR'S PICTURE SAYS OF A WAITING ORDER (decided earlier, not yet posted). Its fate is a
+/// function of the picture, never of the hour the poster happens to be free: an order whose objects
+/// still stand as its decision found them is kept whatever its age; one whose objects are gone, whose
+/// effect already shows, or whose input could not be read (UNKNOWN counts against it) is dropped,
+/// and its lane decides again on this picture in this hour.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Standing {
+    /// the picture still shows what the order acts on; its inputs
+    Holds(Value),
+    /// dropped: verdict (gone, satisfied, unknown), reason, inputs
+    Drop(&'static str, String, Value),
+    /// no test of its kind against the picture (or the picture does not read its objects): its
+    /// kind's post tolerance applies ([`order_tolerance`])
+    Unjudged,
+}
+
+/// The unit structure and move orders the picture judges ([`standing`]): their objects are the
+/// armies read's armies, divisions and divisions of no army.
+pub fn judged_by_picture(tool: &str) -> bool {
+    matches!(tool, "hoi4_army_create" | "hoi4_army_assign" | "hoi4_army_move" | "hoi4_army_detach" | "hoi4_army_group_create")
+}
+
+/// The units world of a picture (the shared assessment the units lane decides on).
+fn world_of(pic: &Picture, plan: &Value) -> crate::exec_units::world::World {
+    let dp = crate::exec_units::core_lane::picture(pic);
+    crate::exec_units::world::World::from_picture(&dp, &crate::exec_units::world::TemplateBook::from_plan(plan), plan)
+}
+
+/// [`Standing`] of one waiting order. Any order whose expected effect the picture already shows is
+/// satisfied. A unit order ([`judged_by_picture`]) is judged on the armies read: a creation or an
+/// assignment holds while its state has divisions of no army (and the named army exists); a move
+/// or a detach while its army exists and some of its divisions are still in that army (a move: not
+/// all of them at its province already); a group's creation while its armies exist and are not all
+/// in the group already. `world` is None when the picture has no armies read: unjudged.
+pub fn standing(o: &Order, world: Option<&crate::exec_units::world::World>, pic: &Picture) -> Standing {
+    if o.expect.as_ref().and_then(|e| e.holds(pic)) == Some(true) {
+        return Standing::Drop("satisfied", "the picture shows its expected effect".into(), json!({"hour": pic.hour}));
+    }
+    if !judged_by_picture(&o.tool) {
+        return Standing::Unjudged;
+    }
+    let Some(sec) = pic.sections.get("armies") else { return Standing::Unjudged };
+    let Some(w) = world else { return Standing::Unjudged };
+    let read_hour = sec.hour;
+    if let Some(e) = &sec.error {
+        return Standing::Drop("unknown", "armies".into(), json!({"unread": {"armies": e}, "read_hour": read_hour}));
+    }
+    let a = &o.args;
+    let army = a["army"].as_str();
+    let army_known = |name: &str| w.army_index.contains_key(name);
+    match o.tool.as_str() {
+        "hoi4_army_create" | "hoi4_army_assign" => {
+            let Some(state) = a["state_id"].as_u64().map(|x| x as u32) else {
+                return Standing::Drop("unknown", "state_id".into(), json!({"args": a}));
+            };
+            let free = w.unassigned.iter().filter(|i| w.divs[**i].state == Some(state)).count();
+            let inputs = json!({"state": state, "divisions_of_no_army": free, "army": army, "army_read": army.map(army_known), "read_hour": read_hour});
+            if free == 0 {
+                return Standing::Drop("gone", "no_division_of_no_army_in_state".into(), inputs);
+            }
+            if army.is_some_and(|n| !army_known(n)) {
+                return Standing::Drop("gone", "army_absent".into(), inputs);
+            }
+            Standing::Holds(inputs)
+        }
+        "hoi4_army_move" | "hoi4_army_detach" => {
+            let Some(name) = army else { return Standing::Drop("unknown", "army".into(), json!({"args": a})) };
+            if !army_known(name) {
+                return Standing::Drop("gone", "army_absent".into(), json!({"army": name, "read_hour": read_hour}));
+            }
+            let listed: Vec<&str> = a["divisions"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let still: Vec<usize> = listed.iter().filter_map(|d| w.div_index.get(*d).copied()).filter(|i| w.divs[*i].army.as_deref() == Some(name)).collect();
+            let mut inputs = json!({"army": name, "listed": listed.len(), "still_in_army": still.len(), "read_hour": read_hour});
+            if still.is_empty() {
+                return Standing::Drop("gone", "divisions_left_army".into(), inputs);
+            }
+            if o.tool == "hoi4_army_move" {
+                let target = a["province_id"].as_u64().map(|x| x as u32);
+                if let Some(why) = w.unread.get("divisions") {
+                    inputs["unread"] = json!({"divisions": why});
+                    return Standing::Drop("unknown", "divisions".into(), inputs);
+                }
+                let there = still.iter().filter(|i| target.is_some() && w.divs[**i].province == target).count();
+                inputs["at_target"] = json!(there);
+                inputs["province"] = json!(target);
+                if there == still.len() {
+                    return Standing::Drop("satisfied", "divisions_at_target".into(), inputs);
+                }
+            }
+            Standing::Holds(inputs)
+        }
+        "hoi4_army_group_create" => {
+            let armies: Vec<&str> = a["armies"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let known: Vec<&str> = armies.iter().copied().filter(|n| army_known(n)).collect();
+            let group = a["group"].as_str();
+            let groups: BTreeSet<Option<&str>> = known.iter().map(|n| w.armies[w.army_index[*n]].group.as_deref()).collect();
+            let inputs = json!({"armies": armies.len(), "armies_read": known.len(), "group": group, "groups_read": groups, "read_hour": read_hour});
+            if known.len() < armies.len() || armies.is_empty() {
+                return Standing::Drop("gone", "army_absent".into(), inputs);
+            }
+            let together = groups.len() == 1 && groups.iter().next().is_some_and(|g| g.is_some() && (group.is_none() || *g == group));
+            if together {
+                return Standing::Drop("satisfied", "armies_in_one_group".into(), inputs);
+            }
+            Standing::Holds(inputs)
+        }
+        _ => Standing::Unjudged,
+    }
+}
+
 /// Whether an order is an army group's own plan order (its object is the group).
 pub fn is_group_plan(o: &Order) -> bool {
     o.objects.iter().any(|x| x.starts_with("army_group:"))
@@ -1229,31 +1342,12 @@ pub struct StaleOrder {
     pub tolerance: GameHour,
 }
 
-/// THE STALENESS CHECK AT POST TIME for one batch: `now` is the newest game hour known (the hour
-/// ring's, else the newest picture's; 0: unknown, nothing is cut). Orders older than their kind's
-/// tolerance leave the batch; returns them and the picture-to-post lag of every order kept (kind,
-/// game hours). Pure.
-pub fn cut_stale(b: &mut PostBatch, now: GameHour) -> (Vec<StaleOrder>, Vec<(&'static str, GameHour)>) {
-    let (mut stale, mut lags) = (Vec::new(), Vec::new());
+/// THE LAG AT POST TIME of one batch: `now` is the newest game hour known (the hour ring's, else
+/// the newest picture's; 0: unknown, lag 0); per order (kind, game hours since the batch was handed
+/// over). Pure; it cuts nothing (the hour's picture judged the batch: [`Core::judge_waiting`]).
+pub fn batch_lags(b: &PostBatch, now: GameHour) -> Vec<(&'static str, GameHour)> {
     let lag = if now > 0 { (now - b.hour).max(0) } else { 0 };
-    let Some(list) = b.args["orders"].as_array_mut() else { return (stale, lags) };
-    let mut keep = Vec::new();
-    for o in list.drain(..) {
-        let tool = o["tool"].as_str().unwrap_or_default().to_string();
-        let (kind, tolerance, _) = post_tolerance(&tool);
-        if lag > tolerance {
-            // the list carries each order's wire id; the stale row names the order's own
-            let wire = o["id"].as_str().unwrap_or_default();
-            let id = b.ids.iter().find(|i| wire_id(i) == wire).cloned().unwrap_or_else(|| wire.to_string());
-            stale.push(StaleOrder { id, tool, kind, decided: b.hour, now, tolerance });
-        } else {
-            lags.push((kind, lag));
-            keep.push(o);
-        }
-    }
-    *list = keep;
-    b.ids.retain(|id| !stale.iter().any(|s| s.id == *id));
-    (stale, lags)
+    b.args["orders"].as_array().into_iter().flatten().map(|o| (post_tolerance(o["tool"].as_str().unwrap_or_default()).0, lag)).collect()
 }
 
 /// THE OWNERSHIP GATE of the core's orders (crate::ownership): an order of a family another
@@ -1311,8 +1405,7 @@ pub struct PostAnswer {
     pub hour: GameHour,
     pub answer: Result<Value>,
     pub ms: f64,
-    /// orders dropped at the post as stale (never posted), and the lag of those posted
-    pub stale: Vec<StaleOrder>,
+    /// the lag of the orders posted (kind, game hours from the batch's hand-over to the post)
     pub lags: Vec<(&'static str, GameHour)>,
 }
 
@@ -1467,6 +1560,10 @@ pub struct Core {
     superseded: usize,
     stale_cut: usize,
     stale_prev: usize,
+    /// waiting orders the latest picture judged holding ([`standing`]), with whether their row
+    /// "kept_by_picture" (past their kind's tolerance) was written
+    held_by_picture: BTreeMap<String, bool>,
+    picture_cut: usize,
     post_cap: Option<usize>,
     /// game hours a row covers, smoothed (the keep-up judgement)
     hours_a_row: f64,
@@ -1613,6 +1710,8 @@ impl Core {
             superseded: 0,
             stale_cut: 0,
             stale_prev: 0,
+            held_by_picture: BTreeMap::new(),
+            picture_cut: 0,
             post_cap: None,
             hours_a_row: 1.0,
             input_day: crate::input_day::InputDay::default(),
@@ -1794,6 +1893,8 @@ impl Core {
         }
 
         // decide
+        // the waiting orders on this picture: a lane that lost one decides again in this hour
+        let redecide = self.judge_waiting(&pic, plan);
         let t = Instant::now();
         let mut orders: Vec<Order> = Vec::new();
         let mut records: Vec<Value> = std::mem::take(&mut self.judge_records);
@@ -1812,7 +1913,7 @@ impl Core {
         for (i, l) in self.lanes.iter().enumerate() {
             let name = l.name();
             let skipped = self.shed_hours.get(name).copied().unwrap_or(0);
-            let due = l.due(&pic, &mem_view);
+            let due = l.due(&pic, &mem_view) || redecide.contains(name);
             if due {
                 let e = self.lane_due.entry(name).or_insert((pic.hour, 0));
                 *e = (pic.hour, pic.hour - e.0);
@@ -2072,6 +2173,7 @@ impl Core {
         rep.outbox_wait_max = self.outbox.iter().map(|(_, d)| pic.hour - d).max().unwrap_or(0);
         rep.superseded = std::mem::take(&mut self.superseded);
         rep.stale_cut = std::mem::take(&mut self.stale_cut);
+        rep.picture_cut = std::mem::take(&mut self.picture_cut);
         self.stale_prev = rep.stale_cut;
         rep.post_cap = self.post_cap;
         rep.input_queue = self.ui_queue.len();
@@ -2361,8 +2463,9 @@ impl Core {
         if self.post.is_some() {
             // the poster runs one batch at a time: while it has one in hand, the hour's orders
             // wait in the outbox (replacing an older decision of their kind), never in its queue
+            // (the waiting orders were judged on this hour's picture before the lanes decided:
+            // judge_waiting; what was enqueued now was decided on it)
             self.enqueue(orders, hour);
-            self.cut_outbox(hour);
             if !self.in_flight.is_empty() {
                 return Ok(rep);
             }
@@ -2482,13 +2585,14 @@ impl Core {
     /// Every hour, the poster free or not: outbox orders older than their kind's tolerance are cut
     /// (Deferred, a row each: their lanes decide again on the current picture). With supersession
     /// this bounds the outbox by the lanes' decisions within their kinds' tolerances.
-    fn cut_outbox(&mut self, now: GameHour) {
+    fn cut_outbox(&mut self, now: GameHour) -> BTreeSet<&'static str> {
         let (mut fresh, mut stale) = (Vec::new(), Vec::new());
         for (o, decided) in std::mem::take(&mut self.outbox) {
             let (kind, tolerance, _) = order_tolerance(&o);
             // a replacement keeps its queue place; its staleness counts from its own decision
             let own = self.decided_at.get(&o.id).copied().unwrap_or(decided);
-            if now - own > tolerance {
+            // an order the hour's picture judged holding is kept whatever its age
+            if now - own > tolerance && !self.held_by_picture.contains_key(&o.id) {
                 self.decided_at.remove(&o.id);
                 let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided: own, now, tolerance };
                 stale.push((o, st));
@@ -2498,10 +2602,87 @@ impl Core {
         }
         self.outbox = fresh;
         // the rows name what still stands before the poster
+        let mut lanes = BTreeSet::new();
         for (o, st) in stale {
             self.stale_cut += 1;
             self.stale_out(&o, &st);
+            lanes.insert(o.lane);
         }
+        lanes
+    }
+
+    /// THE WAITING ORDERS JUDGED ON THE HOUR'S PICTURE, before the lanes decide (every hour, the
+    /// poster free or not): each order of the outbox and of the input queue gets its [`standing`].
+    /// Holds: kept whatever its age (one row "kept_by_picture" once it is past its kind's
+    /// tolerance). Gone, satisfied or unknown: dropped (Deferred "judged_at_post", a row with its
+    /// inputs, its pending mark released). Unjudged: its kind's tolerance cuts it as before
+    /// ([`Core::cut_outbox`]). Returns the lanes that lost an order: they decide again on this
+    /// picture in this hour.
+    fn judge_waiting(&mut self, pic: &Picture, plan: &Value) -> BTreeSet<&'static str> {
+        let now = pic.hour;
+        let prev = std::mem::take(&mut self.held_by_picture);
+        let needs_world = pic.sections.contains_key("armies")
+            && self.outbox.iter().chain(self.ui_queue.iter()).any(|(o, _)| judged_by_picture(&o.tool));
+        let world = needs_world.then(|| world_of(pic, plan));
+        let mut lanes = BTreeSet::new();
+        let mut keep = Vec::new();
+        let mut dropped = Vec::new();
+        for (o, queued) in std::mem::take(&mut self.outbox) {
+            let decided = self.decided_at.get(&o.id).copied().unwrap_or(queued);
+            match standing(&o, world.as_ref(), pic) {
+                Standing::Holds(inputs) => {
+                    self.hold_by_picture(&o, decided, now, inputs, &prev);
+                    keep.push((o, queued));
+                }
+                Standing::Drop(verdict, reason, inputs) => {
+                    self.decided_at.remove(&o.id);
+                    dropped.push((o, decided, verdict, reason, inputs));
+                }
+                Standing::Unjudged => keep.push((o, queued)),
+            }
+        }
+        self.outbox = keep;
+        let mut keep = Vec::new();
+        for (o, queued) in std::mem::take(&mut self.ui_queue) {
+            let decided = self.decided.get(&o.id).copied().unwrap_or(queued);
+            match standing(&o, world.as_ref(), pic) {
+                Standing::Holds(inputs) => {
+                    self.hold_by_picture(&o, decided, now, inputs, &prev);
+                    keep.push((o, queued));
+                }
+                Standing::Drop(verdict, reason, inputs) => {
+                    self.decided.remove(&o.id);
+                    dropped.push((o, decided, verdict, reason, inputs));
+                }
+                Standing::Unjudged => keep.push((o, queued)),
+            }
+        }
+        self.ui_queue = keep;
+        for (o, decided, verdict, reason, inputs) in dropped {
+            self.picture_cut += 1;
+            lanes.insert(o.lane);
+            self.judge_records.push(json!({"v": 1, "hour": now, "by": "core:post", "kind": "judged_at_post", "verdict": verdict, "reason": reason,
+                "lane": o.lane, "id": o.id, "tool": o.tool, "decided_hour": decided, "waited_hours": now - decided, "inputs": inputs,
+                "outbox": self.outbox.len(), "in_flight": self.in_flight.len(), "input_queue": self.ui_queue.len(),
+                "why": "judged on the hour's picture before its post: what it acts on is gone, its effect already shows, or an input it rests on could not be read; its lane decides again on this picture"}));
+            self.ledger.release(&o);
+            self.outcome(&o, now, Result_::Deferred(format!("judged_at_post:{verdict}:{reason}")));
+        }
+        lanes.extend(self.cut_outbox(now));
+        lanes
+    }
+
+    /// A waiting order the picture judged holding: kept; past its kind's tolerance, one row.
+    fn hold_by_picture(&mut self, o: &Order, decided: GameHour, now: GameHour, inputs: Value, prev: &BTreeMap<String, bool>) {
+        let (kind, tolerance, _) = order_tolerance(o);
+        let mut noted = prev.get(&o.id).copied().unwrap_or(false);
+        if !noted && now - decided > tolerance {
+            noted = true;
+            self.judge_records.push(json!({"v": 1, "hour": now, "by": "core:post", "kind": "kept_by_picture", "lane": o.lane, "id": o.id,
+                "tool": o.tool, "order_kind": kind, "decided_hour": decided, "waited_hours": now - decided, "tolerance_hours": tolerance, "inputs": inputs,
+                "why": "past its kind's tolerance, but the hour's picture still shows what it acts on as its decision found it: kept until the poster is free"}));
+        }
+        self.held_by_picture.insert(o.id.clone(), noted);
     }
 
     /// The next batch from the outbox, the poster being free: ordered by [`pick_batch`] and cut to
@@ -2580,11 +2761,6 @@ impl Core {
             }
             for (kind, lag) in &a.lags {
                 *self.post_lag.entry(kind).or_default().entry(*lag).or_insert(0) += 1;
-            }
-            for st in &a.stale {
-                if let Some((o, _)) = self.in_flight.remove(&st.id) {
-                    self.stale_out(&o, st);
-                }
             }
             let orders: Vec<Order> = a.ids.iter().filter_map(|id| self.in_flight.remove(id).map(|x| x.0)).collect();
             match a.answer {
@@ -2693,7 +2869,8 @@ impl Core {
         let Some(decided) = self.decided.remove(&o.id) else { return true };
         let (kind, tolerance, _) = order_tolerance(o);
         let lag = if now > 0 { (now - decided).max(0) } else { 0 };
-        if lag > tolerance {
+        // the latest picture judged it holding: it runs whatever its age (judge_waiting)
+        if lag > tolerance && !self.held_by_picture.contains_key(&o.id) {
             let st = StaleOrder { id: o.id.clone(), tool: o.tool.clone(), kind, decided, now, tolerance };
             self.stale_out(o, &st);
             return false;
