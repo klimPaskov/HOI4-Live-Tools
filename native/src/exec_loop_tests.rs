@@ -1796,3 +1796,98 @@ fn an_execute_replaced_after_a_drawing_goes_behind_it() {
     core.enqueue(vec![plan_order("e2", a, json!({"army": "Army 2", "execute": true}))], 12);
     assert_eq!(outbox_ids(&core), vec!["f1", "e2"]);
 }
+
+// ---- ORDER DELIVERY BY THE PICTURE, NOT BY THE POSTER'S LOAD (the Polish beds on 44c6e68b) ----
+
+/// One unit order of the Polish beds' recorded hours and ids.
+fn unit_order(id: &str, tool: &str, args: Value, objects: &[&str]) -> Order {
+    let mut o = Order::new("units", id.to_string(), tool, args);
+    o.objects = objects.iter().map(|x| x.to_string()).collect();
+    o.cause = id.to_string();
+    o
+}
+
+/// The four structure orders both beds decided at 60791076 (decision_record G:383-386, F:391-394).
+fn poland_structure_1076() -> Vec<Order> {
+    vec![
+        unit_order("u:60791076:571a9aee29d59d53", "hoi4_army_create", json!({"state_id": 75}), &["state:75"]),
+        unit_order("u:60791076:49f990f2aab276fa", "hoi4_army_create", json!({"state_id": 5}), &["state:5"]),
+        unit_order("u:60791076:6464e363381a210a", "hoi4_army_assign", json!({"state_id": 67, "army": "Army 2"}), &["state:67", "army:Army 2"]),
+        unit_order("u:60791076:dc4914e0accd3e25", "hoi4_army_assign", json!({"state_id": 51, "army": "Army 1"}), &["state:51", "army:Army 1"]),
+    ]
+}
+
+const POLAND_A1_MOVE: [&str; 3] = ["00000033:0000005d", "00000033:0000005e", "00000033:0000005f"];
+const POLAND_A2_MOVE: [&str; 3] = ["00000033:00000045", "00000033:00000046", "00000033:00000047"];
+
+/// The two army moves decided at 60791081 (G posted them at 1086, F dropped them at 1088).
+fn poland_moves_1081() -> Vec<Order> {
+    let mv = |id: &str, army: &str, divs: &[&str], prov: u32| {
+        let objects: Vec<String> = divs.iter().map(|d| format!("division:{d}")).collect();
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        unit_order(id, "hoi4_army_move", json!({"army": army, "divisions": divs, "state_id": 7, "province_id": prov, "hold": true}), &objects)
+    };
+    vec![mv("u:60791081:262d8079969087e0", "Army 1", &POLAND_A1_MOVE, 3500), mv("u:60791081:c374b5a9b833d7f8", "Army 2", &POLAND_A2_MOVE, 3600)]
+}
+
+/// The armies read of those hours, as far as the orders name it: Army 1 and Army 2 with the moved
+/// divisions (elsewhere than the moves' provinces), divisions of no army in states 75, 5, 67 and 51.
+/// `folded`: state 75's divisions already in Army 1.
+fn poland_picture(folded: bool) -> Value {
+    let mut a1: Vec<&str> = POLAND_A1_MOVE.to_vec();
+    let mut unassigned = vec![json!({"state_id": 5, "division_ids": ["d5a"]}), json!({"state_id": 67, "division_ids": ["d67a"]}),
+        json!({"state_id": 51, "division_ids": ["d51a"]})];
+    if folded {
+        a1.extend(["d75a", "d75b"]);
+    } else {
+        unassigned.push(json!({"state_id": 75, "division_ids": ["d75a", "d75b"]}));
+    }
+    let rows: Vec<Value> = POLAND_A1_MOVE.iter().chain(POLAND_A2_MOVE.iter()).map(|d| json!({"id": d, "province_id": 100, "state_id": 7})).collect();
+    json!({"research": {}, "armies": {"armies": [{"army": "Army 1", "divisions": a1}, {"army": "Army 2", "divisions": POLAND_A2_MOVE}],
+        "unassigned_by_state": unassigned}, "divisions": {"divisions": rows}})
+}
+
+/// One run of the core over hours `from..=to`: the lane decides `orders` at `decided`; the poster
+/// holds a post from `from` and is free at `free_at`; the picture of each hour is `pic(hour)`.
+/// Returns the ids posted after the busy one, in order.
+fn poster_run(from: GameHour, decided: GameHour, orders: Vec<Order>, free_at: GameHour, to: GameHour, pic: &dyn Fn(GameHour) -> Value) -> Vec<String> {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let busy = Order::new("units", "busy", "hoi4_probe_order", json!({}));
+    let lane = Script { name: "units", at: BTreeMap::from([(from, vec![busy]), (decided, orders)]), every: None, seen };
+    let (mut core, batches, answer) = posted_core(lane);
+    let plan = json!({"speed": {"max": 5}, "executor": {"core": true}});
+    let s = server(vec![]);
+    let mut posted = Vec::new();
+    for h in from..=to {
+        if h == free_at {
+            answer.send(PostAnswer { ids: vec!["busy".into()], hour: from,
+                answer: Ok(json!({"results": [{"id": "busy", "result": "applied"}]})), ms: 5_000.0, stale: vec![], lags: vec![] }).unwrap();
+        }
+        s.at(h, 4, pic(h));
+        core.hour(&s, &plan, "L").unwrap();
+        while let Ok(b) = batches.try_recv() {
+            posted.extend(batch_ids(&b).into_iter().filter(|i| i != "busy"));
+        }
+    }
+    posted
+}
+
+/// THE SAME DECISIONS ON THE SAME PICTURE GIVE THE SAME ORDERS, WHATEVER THE POSTER'S LOAD. The
+/// Polish beds decided the same four structure orders at 60791076; G's poster was free at 1083 and
+/// cut all four as 7 hours old, F's at 1082 and posted the state-75 army (the war turned on it).
+/// Then the 60791081 moves: posted at 1086 in G, dropped at 1088 in F. Now each waiting order is
+/// judged against the hour's picture: the divisions it folds or moves are still there, so it
+/// posts whenever the poster is free, in both runs alike.
+#[test]
+fn poland_beds_a_fast_and_a_slow_poster_post_the_same_orders() {
+    let same = |_: GameHour| poland_picture(false);
+    let fast = poster_run(60791075, 60791076, poland_structure_1076(), 60791082, 60791090, &same);
+    let slow = poster_run(60791075, 60791076, poland_structure_1076(), 60791083, 60791090, &same);
+    let want: Vec<String> = poland_structure_1076().into_iter().map(|o| o.id).collect();
+    assert_eq!(fast, want, "the poster free at 1082");
+    assert_eq!(slow, fast, "the poster free at 1083 posts what the poster free at 1082 posts");
+    let fast = poster_run(60791080, 60791081, poland_moves_1081(), 60791086, 60791092, &same);
+    let slow = poster_run(60791080, 60791081, poland_moves_1081(), 60791088, 60791092, &same);
+    assert_eq!(fast, ["u:60791081:262d8079969087e0", "u:60791081:c374b5a9b833d7f8"], "the moves, the poster free at 1086");
+    assert_eq!(slow, fast, "the moves, the poster free at 1088");
+}
