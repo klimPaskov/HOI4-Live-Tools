@@ -44,15 +44,114 @@ class Font:
             self.templates[ch] = {"t": t, "top": yo + rows[0], "adv": adv}
 
 
+class TrueTypeFont:
+    """The same templates for a font the game draws from a TrueType file (game 1.20.3.0 and later, which ship no .fnt).
+
+    The glyph is rendered white on black at the font's size with the baseline on the font's baseline row. The game adds
+    an outline and a shadow around it; both are darker than the text, so the brightness the matcher uses ignores them.
+    `face` is a Pillow FreeTypeFont. Only the shapes can be checked without the game: whether the game's rasteriser
+    gives the same weight as FreeType is settled by the live check.
+    """
+
+    def __init__(self, face, line_height, baseline):
+        from PIL import Image, ImageDraw
+        self.templates = {}
+        for ch in CHARSET:
+            w = max(int(face.getlength(ch)) + 8, 8)
+            img = Image.new("L", (w, line_height * 2), 0)
+            ImageDraw.Draw(img).text((4, baseline), ch, font=face, fill=255, anchor="ls")
+            a = np.asarray(img).astype(np.float32) / 255.0
+            rows = np.flatnonzero(a.max(1) > 0.15)
+            cols = np.flatnonzero(a.max(0) > 0.15)
+            if rows.size == 0 or cols.size == 0:
+                continue
+            t = a[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+            self.templates[ch] = {"t": t, "top": int(rows[0]) - baseline, "adv": int(round(face.getlength(ch)))}
+
+
+def _number(block, key):
+    m = re.search(r"\b" + key + r"\s*=\s*(-?\d+(?:\.\d+)?)", block)
+    return float(m.group(1)) if m else None
+
+
+def truetype_definition(game_dir, name):
+    """{fontfiles, size, line_height, baseline} of a `truetypefont` block named `name` in interface/*.gfx, or None."""
+    folder = os.path.join(game_dir or "", "interface")
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".gfx"))
+    except OSError:
+        return None
+    for fname in names:
+        try:
+            with open(os.path.join(folder, fname), encoding="utf-8-sig", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for m in re.finditer(r"truetypefont\s*=\s*\{", text):
+            depth, i = 1, m.end()
+            while i < len(text) and depth:
+                depth += {"{": 1, "}": -1}.get(text[i], 0)
+                i += 1
+            block = text[m.end():i - 1]
+            if not re.search(r'\bname\s*=\s*"' + re.escape(name) + '"', block):
+                continue
+            ff = re.search(r'fontfiles\s*=\s*"([^"]+)"', block)
+            size, lh, base = _number(block, "size"), _number(block, "line_height"), _number(block, "baseline")
+            if ff and size and lh and base is not None:
+                return {"fontfiles": ff.group(1), "size": int(size), "line_height": int(lh), "baseline": int(base)}
+    return None
+
+
+def truetype_file(game_dir, fontfiles, language="l_english"):
+    """Path of the first file of the group for `language` in gfx/fonts/truetype_fonts.font, or None."""
+    try:
+        with open(os.path.join(game_dir or "", "gfx", "fonts", "truetype_fonts.font"), encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    for m in re.finditer(r"fontfiles\s*=\s*\{", text):
+        depth, i = 1, m.end()
+        while i < len(text) and depth:
+            depth += {"{": 1, "}": -1}.get(text[i], 0)
+            i += 1
+        block = text[m.end():i - 1]
+        if not re.search(r'\bname\s*=\s*"' + re.escape(fontfiles) + '"', block):
+            continue
+        groups = re.findall(r"group\s*=\s*\{(.*?)files\s*=\s*\{(.*?)\}", block, re.S)
+        for langs, files in groups:
+            if language in langs:
+                first = re.search(r'"([^"]+)"', files)
+                if first:
+                    path = os.path.join(game_dir, first.group(1))
+                    return path if os.path.exists(path) else None
+    return None
+
+
 _FONTS = {}
 
 
 def font(game_dir, name="hoi_18mbs"):
+    """The bitmap font's templates (a .fnt file, game 1.20.2 and earlier), else the TrueType definition's (1.20.3.0 on)."""
     key = (game_dir, name)
     if key not in _FONTS:
         p = os.path.join(game_dir or "", "gfx", "fonts", name + ".fnt")
-        _FONTS[key] = Font(p) if os.path.exists(p) else None
+        if os.path.exists(p):
+            _FONTS[key] = Font(p)
+        else:
+            _FONTS[key] = _truetype(game_dir, name)
     return _FONTS[key]
+
+
+def _truetype(game_dir, name):
+    d = truetype_definition(game_dir, name)
+    path = truetype_file(game_dir, d["fontfiles"]) if d else None
+    if not path:
+        return None
+    try:
+        from PIL import ImageFont
+        return TrueTypeFont(ImageFont.truetype(path, d["size"]), d["line_height"], d["baseline"])
+    except (OSError, ValueError):
+        return None
 
 
 def brightness(crop):

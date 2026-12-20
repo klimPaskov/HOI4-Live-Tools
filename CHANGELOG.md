@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Number reading on game 1.20.3.0 and later: the game no longer ships `.fnt` bitmap fonts, so the top bar, army, decision and production numbers were not read. The glyph templates are now built from the game's own `truetypefont` blocks (`interface/*.gfx`) and the font files listed in `gfx/fonts/truetype_fonts.font`; a `.fnt` is still used first when it exists (1.20.2 and earlier). Unit-tested on invented definitions and rendered text; not yet checked in the game.
 
 - **Licence.** HOI4 Live Tools is now licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE`): free to
   use, change and share for any noncommercial purpose; selling it or a version of it, or running a paid or monetised
