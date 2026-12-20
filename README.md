@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://hoi4factory.app"><img alt="Website" src="https://img.shields.io/badge/Website-hoi4factory.app-1f6feb"></a>
   <a href="https://github.com/klimPaskov/HOI4-Live-Tools/releases"><img alt="Download" src="https://img.shields.io/github/v/release/klimPaskov/HOI4-Live-Tools?include_prereleases&label=Download&logo=github&color=2ea44f"></a>
   <a href="https://discord.gg/rAXesGcT2t"><img alt="Discord" src="https://img.shields.io/badge/Discord-Join%20Community-7289da?logo=discord&logoColor=white"></a>
   <a href="https://www.youtube.com/@ChaosRedux"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-Chaos%20Redux-ff0000?logo=youtube&logoColor=white"></a>
@@ -144,6 +145,8 @@ How the setup app and the kit install and call HOI4 Live Tools: [Integration](do
 
 ## Install
 
+Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://hoi4factory.app) ([docs.hoi4factory.app](https://docs.hoi4factory.app)).
+
 ### With HOI4 Agentic Setup (recommended)
 
 1. Download **[HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup/releases/latest)** and create a
@@ -274,6 +277,7 @@ game's files or saves, and is off unless you start the game with it: [The in-gam
 | [Status](docs/STATUS.md) and [Game versions](docs/GAME_VERSIONS.md) | what works where, and what happens when the game updates |
 | [Integration](docs/integration.md) | the installer contract used by HOI4 Agentic Setup and Agentic HOI4 Modding |
 | [Every page](docs/README.md) and the [changelog](CHANGELOG.md) | the full index |
+| [docs.hoi4factory.app](https://docs.hoi4factory.app) | docs for all HOI4 Factory tools |
 
 ## Fair play and safety
 
