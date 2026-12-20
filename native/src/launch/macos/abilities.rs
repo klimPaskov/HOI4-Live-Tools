@@ -1,5 +1,5 @@
 //! Commander abilities (generals and field marshals), read from the game's files with a value judgement per
-//! situation (engineer 110, 28 Nov 2026). The order itself (CTriggerAbilityCommand) is not issued yet: its layout
+//! situation. The order itself (CTriggerAbilityCommand) is not issued yet: its layout
 //! is known from the executable (below) and the module family is the next step; until then this read tells the
 //! player and the executor which ability is worth its command power and why.
 //!
@@ -37,7 +37,7 @@ pub(super) struct Ability {
     pub dlc_in_allowed: Vec<String>,
     /// Conditions on the country in `allowed` (a completed focus, a country flag, a tag, ...), as
     /// "key = value": no tool checks them here, so such an ability is never a best pick (live 115,
-    /// 28 Nov 2026: Germany was offered Japan's staff plan and the quinine ability).
+    /// Germany was offered Japan's staff plan and the quinine ability).
     pub country_requires: Vec<String>,
     pub modifiers: Vec<(String, f64)>,
     pub nested: Vec<(String, String, f64)>,
@@ -300,10 +300,10 @@ pub(super) fn call(
     Ok(answer(&all, cp))
 }
 
-/// engineer 144: the longest key the module takes (its request carries the key as character codes).
+/// the longest key the module takes (its request carries the key as character codes).
 const KEY_MAX: usize = 63;
 
-/// engineer 144: what a trigger call asks, checked before any lease or post (pure): the ability's key (one of the
+/// what a trigger call asks, checked before any lease or post (pure): the ability's key (one of the
 /// game's abilities) and 1..32 distinct leader names.
 fn trigger_request(args: &Map<String, Value>, all: &[Ability]) -> Result<(String, Vec<String>)> {
     let key = args
@@ -355,11 +355,12 @@ fn trigger_request(args: &Map<String, Value>, all: &[Ability]) -> Result<(String
     Ok((key, leaders))
 }
 
-/// engineer 144: a commander ability by the army card's own command (CTriggerAbilityCommand, module family
+/// a commander ability by the army card's own command (CTriggerAbilityCommand, module family
 /// `ability`): ONE command for the named leaders, as the card posts it for its selection. The game's own check decides
 /// (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply
 /// (refused_by_game_check, nothing posted). There is no mouse path: without the family the call is not built yet.
-/// The ability's running state is not read back yet: the module's posted count is the verdict. FAIR: only an
+/// Read back: the country's running abilities, a new entry after the post (an ability with a duration);
+/// without the module's read, or for an ability without a duration, the module's posted count is the verdict. FAIR: only an
 /// order the army card offers, for our own leaders.
 pub(super) fn trigger(
     args: &Map<String, Value>,
@@ -402,9 +403,23 @@ pub(super) fn trigger(
     let what = json!({"kind":"ability_trigger","ability":key,"leaders":leaders});
     let mut reply = Value::Null;
     let refused = std::cell::Cell::new(false);
+    // the country's running abilities around the post (an ability with a duration is listed while it runs)
+    let lasting = all.iter().any(|a| a.key == key && a.duration_h != 0);
+    let before = if lasting {
+        super::landspec::running_abilities(&objs)
+    } else {
+        None
+    };
     let mut settle = || -> Result<super::journal::Outcome> {
         Ok(if refused.get() {
             super::journal::Outcome::Unchanged(json!({"refused_by_game_check": true}))
+        } else if let Some(b) = &before {
+            match super::landspec::running_abilities(&objs)
+                .and_then(|a| super::landspec::abilities_started(b, &a, &objs))
+            {
+                Some(v) => super::journal::Outcome::Reached(v),
+                None => super::journal::Outcome::Unknown,
+            }
         } else {
             super::journal::Outcome::Unobservable
         })
@@ -429,12 +444,12 @@ pub(super) fn trigger(
     };
     let receipt = actions.execute(id, &epoch, what, &mut settle, &mut dispatch)?;
     Ok(
-        json!({"receipt":receipt,"in_process":reply,"verification":"posted (the ability's running state is not read back yet)"}),
+        json!({"receipt":receipt,"in_process":reply,"verification":if before.is_some() { "the country's running abilities: a new entry for the order" } else { "posted (no running-ability read on this build, or an ability without a duration)" }}),
     )
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name": "hoi4_army_abilities", "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. With `trigger` (an ability key) and `leaders` (1..32 of our generals or field marshals by name, hoi4_commanders) it USES the ability: ONE army-card command for those leaders through the in-process module's ability family (HOI4_BACKEND=inprocess with ability opted in until S41-ABILITY; no mouse path, so without the family it is refused not_yet_built, nothing sent); request_id and lease_token are then required. A key outside common/abilities is invalid_arguments and a name outside our leaders unknown_leader, both before any post; the game's own check decides the rest (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply (refused_by_game_check, nothing posted). The ability's running state is not read back yet: the module's posted count is the verdict.", "inputSchema": {"type": "object", "properties": {"trigger": {"type": "string", "pattern": "^[A-Za-z0-9_]+$", "maxLength": 63}, "leaders": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 32}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "additionalProperties": false}})
+    json!({"name": "hoi4_army_abilities", "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. With `trigger` (an ability key) and `leaders` (1..32 of our generals or field marshals by name, hoi4_commanders) it USES the ability: ONE army-card command for those leaders through the in-process module's ability family (HOI4_BACKEND=inprocess with ability opted in until S41-ABILITY; no mouse path, so without the family it is refused not_yet_built, nothing sent); request_id and lease_token are then required. A key outside common/abilities is invalid_arguments and a name outside our leaders unknown_leader, both before any post; the game's own check decides the rest (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply (refused_by_game_check, nothing posted). Verified when the country's running abilities (the module's read of the list the game's own start appends to) show a new entry after the post; an ability without a duration, or a build without that read, ends Unconfirmed on the posted count.", "inputSchema": {"type": "object", "properties": {"trigger": {"type": "string", "pattern": "^[A-Za-z0-9_]+$", "maxLength": 63}, "leaders": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 32}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "additionalProperties": false}})
 }
 
 #[cfg(test)]

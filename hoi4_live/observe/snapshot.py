@@ -110,9 +110,11 @@ def _session(raw, ov):
             "clean_run": s.get("clean_run"),
             "test_marks": len(marks),
             "test_mark_tools": sorted({m.get("tool") for m in marks if isinstance(m, dict) and m.get("tool")}),
+            # LT-3: the loaded save is an edited copy (hoi4_save_edit): never clean campaign evidence
+            "edited_save": s.get("edited_save"),
         }
     return {"mode": ov.get("default_mode"), "rules": None, "session_known": False,
-            "clean_run": None, "test_marks": None, "test_mark_tools": []}
+            "clean_run": None, "test_marks": None, "test_mark_tools": [], "edited_save": None}
 
 
 def _politics(raw):
@@ -165,7 +167,7 @@ def _economy(raw):
     resources = {}
     # the trade law's export share (economy_detail min_export, the game's modifier): what the
     # production keeps is produced x (1 - share); what is available beyond that came in by trade.
-    # Checked on w163b (29 Nov 2026, limited_exports 0.25) for all seven resources: steel 500
+    # Checked on w163b (limited_exports 0.25) for all seven resources: steel 500
     # produced, 399 available = 375 kept + 24 imported (the 24 bought from Sweden in 1936),
     # tungsten 12 -> 49 = 9 + 40 (Sweden's 40), rubber 36 -> 27 = 27 + 0.
     share = num(deep(ed, "min_export"))

@@ -1,6 +1,6 @@
 # Status
 
-This page says what the current pre-release (1.5.0-beta.2, 4 December 2026; the latest stable release is 1.4.2, see
+This page says what the current release (1.5.0, 20 December 2026; the previous release is 1.4.2, see
 [Install](INSTALL.md)) does on each system, what has been tested live and what has not.
 
 ## Platforms
@@ -9,7 +9,7 @@ This page says what the current pre-release (1.5.0-beta.2, 4 December 2026; the 
 | --- | --- | --- | --- |
 | Runtime | Native runtime (reads the game's memory) | Python server (reads the screen) | Native runtime |
 | Tools | over 200 ([reference](TOOL_REFERENCE.md)) | 56 ([reference](tools.md)) | the same as macOS |
-| Game build | 1.20.1.0 (checksum 724a) exactly | no build check; last live run on 1.19.4.2 | 1.20.1.0 (layout table) |
+| Game build | 1.20.3.0 (build A7252CC4) exactly | no build check; last live run on 1.19.4.2; 1.20.3.0 unit-tested, not yet confirmed in a live check | 1.20.1.0 (layout table) |
 | Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | not yet |
 | `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
 | Mod testing (testing mode, the default) | a testing session with no plan: console, effects, events, trigger checks, screenshots, logs, every read tool | the full toolkit: launch with mods, console, events, trigger and focus checks, localisation sweep, `error.log`, saves | no (the test tools have never run on Linux) |

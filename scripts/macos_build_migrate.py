@@ -16,9 +16,14 @@ import re, struct, sys, json, pathlib, subprocess, collections
 
 BASE = 0x100000000
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from cross_platform_map import apply_external_relocations  # noqa: E402
+
+
 class MachO:
     def __init__(self, path):
-        self.data = pathlib.Path(path).read_bytes()
+        # the pointers as dyld writes them (1.20.3 open beta: classic external relocations, see cross_platform_map)
+        self.data, self.extrel_applied = apply_external_relocations(pathlib.Path(path).read_bytes())
         d = self.data
         magic, cputype, _, _, ncmds, _, _, _ = struct.unpack_from('<IiiIIIII', d, 0)
         assert magic == 0xfeedfacf, 'not a 64-bit Mach-O'

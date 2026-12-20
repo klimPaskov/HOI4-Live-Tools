@@ -1,0 +1,118 @@
+{
+ "reads": {
+  "hoi4_states": 216.8,
+  "hoi4_wars": 303.9,
+  "hoi4_supply": 350.4,
+  "hoi4_country_status": 238.2,
+  "hoi4_stockpile": 251.5,
+  "hoi4_economy_detail": 23.0,
+  "hoi4_resources": 168.0,
+  "hoi4_events": 224.6,
+  "hoi4_production_shortages": 2.2,
+  "hoi4_armies": 396.3,
+  "hoi4_research_extras": 2.0,
+  "hoi4_alerts": 4.4,
+  "hoi4_doctrines": 1.6,
+  "hoi4_commanders": 451.0,
+  "hoi4_war_stats": 215.3,
+  "hoi4_diplomacy_state": 222.6,
+  "hoi4_battles": 10.8,
+  "hoi4_air": 9.0,
+  "hoi4_air_regions": 22.0,
+  "hoi4_fleets": 225.0,
+  "hoi4_convoys": 0.8,
+  "hoi4_occupation": 52.8,
+  "hoi4_intelligence": 3.2,
+  "hoi4_mios": 13.5,
+  "hoi4_special_projects": 254.0,
+  "hoi4_division_templates": 1.0,
+  "hoi4_province_graph": 21.5,
+  "hoi4_designs": 166.4,
+  "hoi4_camera": 6112.0,
+  "hoi4_template_get": 54.3,
+  "hoi4_pockets": 421.0,
+  "hoi4_diplomacy_countries": 32.0,
+  "hoi4_diplomacy": 3061.0,
+  "hoi4_war_risk": 438.0,
+  "hoi4_research": 12.7
+ },
+ "orders": {
+  "hoi4_army_detach": [
+   2489,
+   2022,
+   4344
+  ],
+  "hoi4_army_move": [
+   4491,
+   2016
+  ],
+  "hoi4_army_group_create": [
+   1768
+  ],
+  "hoi4_army_plan": [
+   1274
+  ],
+  "hoi4_air_wing_create": [
+   4723,
+   2207,
+   2162,
+   11407
+  ],
+  "hoi4_fleet_mission": [
+   5818,
+   2946
+  ],
+  "hoi4_army_merge": [
+   2850,
+   2651
+  ],
+  "hoi4_air_rebase": [
+   2234,
+   10793
+  ],
+  "hoi4_air_mission": [
+   3180,
+   3117
+  ],
+  "hoi4_railway_build": [
+   2178
+  ],
+  "hoi4_mio_trait": [
+   4392,
+   44294
+  ],
+  "hoi4_army_commander": [
+   1846
+  ],
+  "hoi4_army_assign": [
+   2666
+  ],
+  "hoi4_diplomacy_act": [
+   6012,
+   6528
+  ],
+  "hoi4_event_choose": [
+   1617
+  ]
+ },
+ "overhead_ms": 201.8,
+ "unpause_s": 137.1,
+ "hour_ms_speed2": 575.6,
+ "stamps": [
+  [
+   1796975888957,
+   [
+    4,
+    2
+   ]
+  ],
+  [
+   1796976151417,
+   [
+    4,
+    21
+   ]
+  ]
+ ],
+ "source": "<work>/c9q-J2p-leg-v3 native.stderr [step]/[action], calls.jsonl"
+}

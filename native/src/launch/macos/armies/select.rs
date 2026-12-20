@@ -6,7 +6,7 @@
 //! The selection is read back from memory: a division of another army refuses the action before
 //! the army card is clicked, and wanted divisions the pick missed get one Shift+click round.
 //! Replaces the repeated box sweeps that showed the same selection several times and took
-//! 52.8 s for Eritrea (Italy test run s1, 9 Nov 2026).
+//! 52.8 s for Eritrea (Italy test run s1).
 use super::{membership, selected_divisions, selection_size, GAME};
 use crate::{
     error::{Error, Result},
@@ -35,7 +35,7 @@ pub(super) const AREA: Area = Area {
 };
 /// What a stack draws around its projected position: the unit model stands above it and the
 /// counters hang below it, one row per counter (first row 45-57 px below at the Find view's
-/// closest zoom over Sicily, live 9 Nov 2026; rows about 26 px). The box reaches MARGIN_X to the
+/// closest zoom over Sicily, live; rows about 26 px). The box reaches MARGIN_X to the
 /// sides of the outermost positions and covers every wanted stack's model and counter rows.
 const MARGIN_X: f64 = 50.0;
 const MODEL_RISE: f64 = 50.0;
@@ -51,25 +51,25 @@ const CLICK_CLEAR: f64 = 34.0;
 /// Highest camera the framing zooms out to. The game groups unit counters by camera distance
 /// (common/defines/00_graphics.lua, 1.19.4): from MAP_ICONS_GROUP_CAM_DISTANCE 90 nearby stacks
 /// begin to group, from MAP_ICONS_STATE_GROUP_CAM_DISTANCE 180 a state's units show as one
-/// counter at the state, from 350 several states' (live 9 Nov 2026: at height 369 Piedmont's ten
+/// counter at the state, from 350 several states' (live: at height 369 Piedmont's ten
 /// divisions showed as one counter beside Milan and the box around their provinces caught a
 /// fleet instead). Below 180 every counter stays at its own province.
 const MAX_HEIGHT: f64 = 160.0;
 /// A camera above this has passed into the state-level grouping and comes back in.
 const GROUP_STATE: f64 = 175.0;
 /// The first counter row hangs below a stack's unit position by a fixed distance on the map, so
-/// on screen by about this much over the camera height (live: 23 px at height 123 in Bale, 16 Nov
-/// 2026; 45-57 px at the closest Find zoom over Sicily, 9 Nov 2026). A click is sent to the
+/// on screen by about this much over the camera height (live: 23 px at height 123 in Bale;
+/// 45-57 px at the closest Find zoom over Sicily). A click is sent to the
 /// counter: at a far camera no unit model is drawn and the position itself is bare map, whose
-/// click selects the province (object 0x357f0a0, live 16 Nov 2026 in Bale and Wello).
+/// click selects the province (object 0x357f0a0, live in Bale and Wello).
 const COUNTER_NEAR: f64 = 12.5;
 const COUNTER_AT_HEIGHT: f64 = 1270.0;
-/// Counter rows are screen sized: the next row hangs this much lower (live 16 Nov 2026, height 50).
+/// Counter rows are screen sized: the next row hangs this much lower (live, height 50).
 const COUNTER_STEP: f64 = 24.0;
 /// Vertical shifts of the counter clicks, tried in turn until a click selects divisions.
 const CLICK_RETRY: [f64; 3] = [0.0, 10.0, -10.0];
 
-/// Where a stack's first counter row is drawn for a camera at `height` (live 16 Nov 2026: 38 px
+/// Where a stack's first counter row is drawn for a camera at `height` (live: 38 px
 /// at height 50 in Gondar, 23 px at height 123 in Bale).
 pub(super) fn counter_point(at: Point, height: f64) -> Point {
     let drop = (COUNTER_NEAR + COUNTER_AT_HEIGHT / height.max(1.0)).clamp(14.0, 60.0);
@@ -77,7 +77,7 @@ pub(super) fn counter_point(at: Point, height: f64) -> Point {
 }
 
 /// Every counter row of the stacks at `points` (a click selects one counter: an army's or the
-/// unassigned divisions' row, live 16 Nov 2026 in Gondar where a click on the army's row left the
+/// unassigned divisions' row, live in Gondar where a click on the army's row left the
 /// unassigned division out). Only stacks without divisions to avoid are clicked, so every row of
 /// such a stack may be taken.
 pub(super) fn counter_clicks(points: &[Point], stacks: &[Stack], height: f64) -> Vec<Point> {
@@ -182,7 +182,7 @@ pub(super) fn plan(stacks: &[Stack], area: Area) -> Plan {
             && top <= by1 + GUARD_Y
     };
     // One stack holding only wanted divisions is clicked, not boxed: a box's corner can press on
-    // a city or victory-point model beside it (e5-e7, 16 Nov 2026: the boxes around single stacks
+    // a city or victory-point model beside it (e5-e7: the boxes around single stacks
     // in Shewa and Wello, by Addis Ababa and Dessie, selected one map object of another type
     // both ways, 8 refusals a run), and a click on the stack takes the same divisions.
     if shown.len() == 1 && shown[0].others == 0 && !others.iter().any(threatens) {
@@ -399,7 +399,7 @@ fn project(
     super::read(process, |r, i| {
         let rows = standing(r, i)?;
         let mut by: BTreeMap<i32, Stack> = BTreeMap::new();
-        // counters: one per army, and one per unassigned division (group 0; live 16 Nov 2026,
+        // counters: one per army, and one per unassigned division (group 0; live,
         // two unassigned divisions in Gondar drew two counters)
         let mut groups: BTreeMap<i32, BTreeSet<u64>> = BTreeMap::new();
         let mut loose: BTreeMap<i32, usize> = BTreeMap::new();
@@ -429,7 +429,7 @@ fn project(
             .max(1);
             if let Some(&(x, z)) = positions.get(&p) {
                 // at the unit's own height: on high ground the model and its counters stand well
-                // above the flat-map projection (live 16 Nov 2026, Wello 7944 at height 16.9: the
+                // above the flat-map projection (live, Wello 7944 at height 16.9: the
                 // flat point fell ~90 px below the counter and the click took the province)
                 s.at = match heights.get(&p) {
                     Some(&y) => super::super::screenmap::to_screen_at(r, i, x, y, z)?,
@@ -558,7 +558,7 @@ pub(super) fn select(
         }
     }
     // A state larger than the screen at the highest framing leaves wanted stacks outside the
-    // area (shakedown 10 Nov 2026: Somaliland's southern stack sat 40 px below it and the
+    // area (shakedown: Somaliland's southern stack sat 40 px below it and the
     // selection was refused 40 times): pan towards them with the arrow keys, a few taps at most.
     for _ in 0..PAN_TAPS {
         let Some(key) = pan_key(&stacks, AREA) else {
@@ -598,7 +598,7 @@ pub(super) fn select(
             keys.drag(GAME, *from, *to)?;
             let now = rested_selection(process)?;
             // A press on another country's unit model (a border state's corner) starts no box
-            // and leaves the selection as it was (live 9 Nov 2026, Piedmont's corner on a French
+            // and leaves the selection as it was (live, Piedmont's corner on a French
             // division): the same box once more from the opposite corner.
             if now == before || now.as_ref().is_none_or(|ids| ids.is_empty()) {
                 keys.drag(GAME, *to, *from)?;
@@ -611,7 +611,7 @@ pub(super) fn select(
         }
         Pick::Clicks(points) => {
             // The counter's place is estimated (the unit model stands on the terrain mesh, not
-            // exactly at the unitstacks height: 0-12 px off, live 16 Nov 2026), and a counter row
+            // exactly at the unitstacks height: 0-12 px off, live), and a counter row
             // is ~19 px tall: a click that selected no division is tried once more a little lower,
             // then a little higher (a plain click replaces the province selection).
             let clicks = counter_clicks(points, &stacks, height);
@@ -745,7 +745,7 @@ mod tests {
     #[test]
     fn a_wanted_stack_below_the_area_pans_the_camera_down_and_none_when_all_are_inside() {
         use crate::platform::game_input::vk;
-        // Somaliland, shakedown 10 Nov 2026: the wanted stack at (544, 827) below the area
+        // Somaliland, shakedown: the wanted stack at (544, 827) below the area
         let stacks = vec![
             stack(1964, (986.0, 442.0), &[], 0),
             stack(2063, (544.0, 827.0), &["a", "b"], 0),

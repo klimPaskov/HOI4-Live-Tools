@@ -441,7 +441,7 @@ impl Env for Live {
             return Pause::Retry("no lease".into());
         };
         let mut control: MutexGuard<'_, Control> =
-            match daily_worker::input_state(&self.control, || {
+            match daily_worker::input_state_now(&self.control, || {
                 retained_input_check(&self.directory, &self.blocked, &self.retained)
             }) {
                 Ok(guard) => guard,
@@ -453,6 +453,11 @@ impl Env for Live {
             journal,
             actions,
         } = &mut *control;
+        // the clock journal is shared with the module's clock lane (its own short lock, taken after Control)
+        let Ok(mut journal) = journal.lock() else {
+            return Pause::Retry("clock journal lock poisoned".into());
+        };
+        let journal = &mut *journal;
         if let Some(receipt) = journal.receipt(id) {
             return Pause::Final {
                 text: format!("pause receipt exists ({:?}); not re-issued", receipt.status),
@@ -463,13 +468,19 @@ impl Env for Live {
             return classify(&e);
         }
         let epoch = guard.epoch.clone();
-        let mut backend = ClockBackend {
-            process: self.process.as_ref(),
-            keys: &self.keys,
-            guard,
-            authority,
-            token: &token,
-        };
+        // the module's pause when it serves (no key, no window), else the keys as before
+        let module =
+            super::super::module_clock_channel(&[(id.to_string(), Action::SetPaused(true))]);
+        let mut backend = super::super::ClockWriter::new(
+            ClockBackend {
+                process: self.process.as_ref(),
+                keys: &self.keys,
+                guard,
+                authority,
+                token: &token,
+            },
+            module,
+        );
         match journal.execute(
             id,
             &epoch,

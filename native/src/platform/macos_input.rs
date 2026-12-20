@@ -90,7 +90,7 @@ struct Window {
 }
 /// The window list for the identity check in `preflight`, reused for up to 150 ms: a key press
 /// or click sequence runs several preflights within a few frames, and each fresh list cost a
-/// round trip to the window server (about 10% of a map action, profiled 6 Nov 2026). The
+/// round trip to the window server (about 10% of a map action, profiled). The
 /// occlusion check at the click point still reads a fresh list on every click.
 fn windows_recent() -> Result<Vec<Window>> {
     use std::sync::Mutex;
@@ -403,7 +403,7 @@ fn click_sequence_checked(
     check()?;
     post(MOUSE_MOVED, point)?;
     // About two game frames each: the hover lands before the press, the press before the
-    // release (shortened from 60/50/40 ms for play speed, 6 Nov 2026).
+    // release (shortened from 60/50/40 ms for play speed).
     pause(std::time::Duration::from_millis(35));
     check()?;
     before_down()?;
@@ -421,35 +421,61 @@ fn click_sequence_checked(
 }
 
 /// A Dock that hides automatically stays shown while the pointer rests at its screen edge, and
-/// its display-sized window then covers every point of the game. When the Dock is what refuses
-/// the point: move the pointer (no button) to the middle of the game window, give the Dock up to
-/// 1.5 s to hide, move back to the target and check again. A Dock that stays keeps the refusal,
-/// so no click is ever sent while the Dock may take it.
+/// its display-sized window then covers every point of the game; a Notification Center banner
+/// leaves after a few seconds (see `mouse_occlusion::transient_cover`). When such a transient
+/// window is what refuses the point (or the Dock is shown): move the pointer (no button) to the
+/// middle of the game window, then look again every TRANSIENT_POLL for up to TRANSIENT_WAIT
+/// (about ten seconds): while the Dock is shown keep waiting; else move back to the target and
+/// check the point again. A window that stays keeps the refusal, and any other window's refusal
+/// ends the wait at once, so no click is ever sent while a foreign window may take it. bu193fd
+/// the 1.5-second wait of this check ran out while the Dock stayed revealed, and
+/// four event answers were refused within 15 real seconds.
 fn dock_retry(
     first: Result<()>,
     mut dock_shown: impl FnMut() -> Result<bool>,
     mut move_to: impl FnMut(Point) -> Result<()>,
     mut pause: impl FnMut(std::time::Duration),
     (rest, point): (Point, Point),
-    check: impl FnOnce() -> Result<()>,
+    mut check: impl FnMut() -> Result<()>,
 ) -> Result<()> {
     let Err(refused) = first else {
         return Ok(());
     };
-    if refused.code != "input_point_occluded" || !matches!(dock_shown(), Ok(true)) {
+    if refused.code != "input_point_occluded"
+        || !(crate::platform::mouse_occlusion::is_transient(&refused)
+            || matches!(dock_shown(), Ok(true)))
+    {
         return Err(refused);
     }
     move_to(rest)?;
-    for _ in 0..30 {
-        pause(std::time::Duration::from_millis(50));
-        if matches!(dock_shown(), Ok(false)) {
-            move_to(point)?;
-            pause(std::time::Duration::from_millis(35));
-            return check();
+    let polls = TRANSIENT_WAIT.as_millis() / TRANSIENT_POLL.as_millis();
+    for _ in 0..polls {
+        pause(TRANSIENT_POLL);
+        if matches!(dock_shown(), Ok(true)) {
+            continue;
+        }
+        move_to(point)?;
+        pause(std::time::Duration::from_millis(35));
+        match check() {
+            Ok(()) => return Ok(()),
+            Err(e) if crate::platform::mouse_occlusion::is_transient(&e) => move_to(rest)?,
+            Err(e) => return Err(e),
         }
     }
-    Err(refused)
+    Err(Error::new(
+        refused.code,
+        format!(
+            "{} (still covered after {} s of waiting; the click was not sent)",
+            refused.message,
+            TRANSIENT_WAIT.as_secs()
+        ),
+    ))
 }
+
+/// How long a click point covered by a transient window is waited out (see `dock_retry`).
+const TRANSIENT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often the covered point is looked at again while it is waited out.
+const TRANSIENT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// One pointer move with no button and no modifier.
 fn post_move(point: Point) -> Result<()> {
@@ -1015,7 +1041,7 @@ impl<'p> MacKeys<'p> {
             CFRelease(moved);
             ready?;
             // Zero pixels is a hover: no wheel event at all. A zero-delta wheel over the map
-            // closed the open game menu before the Save click (v65c frame bursts, 23 Nov 2026:
+            // closed the open game menu before the Save click (v65c frame bursts:
             // menu drawn at 0.50 s, gone at 0.82 s with the cursor still at the hover point).
             if pixels == 0 {
                 crate::phase::sleep(std::time::Duration::from_millis(120));
@@ -1101,7 +1127,7 @@ impl<'p> MacKeys<'p> {
     fn press_modified(&self, code: u16, modifier_key: u16, modifier_flags: u64) -> Result<()> {
         const FLAGS_CHANGED: u32 = 12;
         // A chord the system reserves never reaches the game and can stop it (Control+F2 put
-        // the app into menu tracking, bu4e 29 Nov 2026): refuse before any event.
+        // the app into menu tracking, bu4e): refuse before any event.
         if let Some(why) = key_hazards::reserved(code, modifier_flags, user_hotkeys()) {
             return Err(Error::new("input_reserved_chord", why));
         }
@@ -1145,7 +1171,7 @@ impl<'p> MacKeys<'p> {
             // Always release the modifier, even when the key failed.
             modifier(false)?;
             // Let the release reach the session state first: a plain key posted at once still
-            // carried Shift ("Veneto" was typed as "VE", live 9 Nov 2026).
+            // carried Shift ("Veneto" was typed as "VE", live).
             pause(40);
             result
         }
@@ -1235,7 +1261,7 @@ impl<'p> MacKeys<'p> {
         self.preflight()?;
         // A modifier left down in the session turns a plain key into a chord: Fn+Q opens Quick
         // Note and steals focus; Control+F2 moves the keyboard focus to the menu bar, the app's
-        // main thread then sits in menu tracking and the game clock stops (bu4e, 29 Nov 2026:
+        // main thread then sits in menu tracking and the game clock stops (bu4e:
         // the navy map-mode key). Release what is left down; refuse when it stays.
         release_stray_modifiers()?;
         for down in [true, false] {
@@ -1350,7 +1376,7 @@ impl MacKeys<'static> {
     /// Retain the exact opened process for the controller/worker lifetime.
     pub fn bind_owned(process: std::sync::Arc<dyn Process + Send + Sync>) -> Result<Self> {
         // A server started while another window is in front waits for the game to come to the
-        // front instead of exiting (gr6, 16 Nov 2026: the server exited at start with
+        // front instead of exiting (gr6: the server exited at start with
         // input_target_not_frontmost and the run needed a manual restart). Nothing is sent
         // while it waits; after two minutes the refusal stands.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -1441,6 +1467,103 @@ mod tests {
             );
             assert!(result.is_err());
         }
+    }
+    #[test]
+    fn a_transient_window_is_waited_out_about_ten_seconds_and_a_real_one_ends_the_wait() {
+        use std::cell::{Cell, RefCell};
+        let rest = Point { x: 960.0, y: 600.0 };
+        let point = Point {
+            x: 1043.0,
+            y: 474.0,
+        };
+        let banner = || {
+            Err(Error::new(
+                "input_point_occluded",
+                "Window 32 owned by PID 679 at level 23 covers the pointer target \
+                 (transient: a Notification Center banner; it leaves by itself)",
+            ))
+        };
+        // a banner over the point, no Dock: looked at again until it has gone, then the point
+        // passes; the pointer rests in the middle between the looks
+        let looks = Cell::new(0);
+        let moves = RefCell::new(Vec::new());
+        let result = dock_retry(
+            banner(),
+            || Ok(false),
+            |p| {
+                moves.borrow_mut().push((p.x, p.y));
+                Ok(())
+            },
+            |_| {},
+            (rest, point),
+            || {
+                looks.set(looks.get() + 1);
+                if looks.get() < 3 {
+                    banner()
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(looks.get(), 3);
+        assert_eq!(moves.borrow().last(), Some(&(1043.0, 474.0)));
+        // the Dock revealed for longer than the old 1.5 s (bu193fd): waited up to ten seconds
+        let waited = Cell::new(std::time::Duration::ZERO);
+        let mut shown = 0;
+        let result = dock_retry(
+            Err(Error::new(
+                "input_point_occluded",
+                "Window 11 owned by PID 440",
+            )),
+            || {
+                shown += 1;
+                Ok(shown <= 30)
+            },
+            |_| Ok(()),
+            |d| waited.set(waited.get() + d),
+            (rest, point),
+            || Ok(()),
+        );
+        assert!(result.is_ok());
+        assert!(waited.get() > std::time::Duration::from_secs(5));
+        // a banner that stays is refused after about ten seconds, the click never sent
+        let waited = Cell::new(std::time::Duration::ZERO);
+        let result = dock_retry(
+            banner(),
+            || Ok(false),
+            |_| Ok(()),
+            |d| waited.set(waited.get() + d),
+            (rest, point),
+            banner,
+        );
+        let e = result.unwrap_err();
+        assert_eq!(e.code, "input_point_occluded");
+        assert!(
+            e.message.contains("still covered after 10 s"),
+            "{}",
+            e.message
+        );
+        assert!(waited.get() >= std::time::Duration::from_secs(10));
+        assert!(waited.get() < std::time::Duration::from_secs(12));
+        // the banner gone but another application's window over the point: refused at once
+        let looks = Cell::new(0);
+        let result = dock_retry(
+            banner(),
+            || Ok(false),
+            |_| Ok(()),
+            |_| {},
+            (rest, point),
+            || {
+                looks.set(looks.get() + 1);
+                Err(Error::new(
+                    "input_point_occluded",
+                    "Window 3670 owned by PID 31316 at level 3 covers the pointer target",
+                ))
+            },
+        );
+        assert!(result.unwrap_err().message.contains("3670"));
+        assert_eq!(looks.get(), 1);
     }
     #[test]
     fn drag_cancellation_releases_at_last_point_and_sends_no_further_motion() {
@@ -1988,6 +2111,7 @@ impl GameInput for MacKeys<'_> {
         MacKeys::capture(self, game)
     }
     fn preflight(&self) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.preflight");
         MacKeys::preflight(self)
     }
@@ -1996,6 +2120,7 @@ impl GameInput for MacKeys<'_> {
         MacKeys::confirm_input_idle(self)
     }
     fn click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::click(self, game, x, y)
     }
@@ -2006,6 +2131,7 @@ impl GameInput for MacKeys<'_> {
         y: f64,
         before_down: &dyn Fn() -> Result<()>,
     ) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::click_checked(self, game, x, y, before_down)
     }
@@ -2014,6 +2140,7 @@ impl GameInput for MacKeys<'_> {
         MacKeys::confirm_cursor_at(self, game, x, y)
     }
     fn drag(&self, game: (u32, u32), from: (f64, f64), to: (f64, f64)) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::drag(self, game, from, to)
     }
@@ -2024,38 +2151,47 @@ impl GameInput for MacKeys<'_> {
         to: (f64, f64),
         before_down: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::drag_checked(self, game, from, to, before_down)
     }
     fn shift_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::shift_click(self, game, x, y)
     }
     fn ctrl_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::ctrl_click(self, game, x, y)
     }
     fn cmd_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::cmd_click(self, game, x, y)
     }
     fn right_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.click");
         MacKeys::right_click(self, game, x, y)
     }
     fn right_drag(&self, game: (u32, u32), from: (f64, f64), to: (f64, f64)) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::right_drag(self, game, from, to)
     }
     fn right_drag_path(&self, game: (u32, u32), points: &[(f64, f64)]) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::right_drag_path(self, game, points)
     }
     fn drag_path(&self, game: (u32, u32), points: &[(f64, f64)]) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.drag");
         MacKeys::drag_path(self, game, points)
     }
     fn scroll(&self, game: (u32, u32), at: (f64, f64), pixels: i32) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.scroll");
         MacKeys::scroll(self, game, at, pixels)
     }
@@ -2066,26 +2202,32 @@ impl GameInput for MacKeys<'_> {
         pixels: i32,
         count: u32,
     ) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.scroll");
         MacKeys::scroll_burst(self, game, at, pixels, count)
     }
     fn press_code(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_code(self, code)
     }
     fn press_shifted(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_shifted(self, code)
     }
     fn press_control(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_control(self, code)
     }
     fn press_option(&self, code: u16) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press_option(self, code)
     }
     fn press(&self, key: Key) -> Result<()> {
+        crate::image::refuse_ui()?;
         let _phase = crate::phase::enter("input.key");
         MacKeys::press(self, key)
     }

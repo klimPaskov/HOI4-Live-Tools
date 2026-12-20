@@ -24,6 +24,8 @@ then gives the most military factory-days over the plan's horizon, the civilian 
 game's own random targets of a focus are not modelled; each forecast lists what it left out.
 Stdlib only, Python 3.9+.
 """
+import copy
+import json
 import math
 import re
 from collections import defaultdict
@@ -167,8 +169,13 @@ def modifiers_of(game, world, tag, name):
 def industry(world, tag):
     st = world.states()
     own = world.owned_states(tag)
-    return sum(st[s]["buildings"].get("industrial_complex", 0) + st[s]["buildings"].get("arms_factory", 0)
-               for s in own)
+    civ = sum(st[s]["buildings"].get("industrial_complex", 0) for s in own)
+    mil = sum(st[s]["buildings"].get("arms_factory", 0) for s in own)
+    snap = getattr(world, "snapshot", None)
+    if snap and snap.get("tag") == tag:
+        from .start_snapshot import factory_total
+        civ, mil = factory_total(snap, "civilian", civ), factory_total(snap, "military", mil)
+    return civ + mil
 
 
 # ------------------------------------------------------------------------------------------- construction risk
@@ -457,6 +464,11 @@ class _Econ:
         self.own = set(w.owned_states(lint.tag))
         self.civ = sum(st[s]["buildings"].get("industrial_complex", 0) for s in self.own)
         self.mil = sum(st[s]["buildings"].get("arms_factory", 0) for s in self.own)
+        snap = getattr(w, "snapshot", None)
+        if snap:
+            from .start_snapshot import factory_total
+            self.civ = factory_total(snap, "civilian", self.civ)
+            self.mil = factory_total(snap, "military", self.mil)
         self.slots = {}
         for s in self.own:
             self._add_state(s)
@@ -899,6 +911,20 @@ def plan_switch(lint):
 
 
 def forecast(lint, tl, until=None, extra=(), marks=(), floors=None):
+    """Memoised per lint run: the key is every argument plus the plan's own content, so a plan changed under the
+    same Lint object (or a different timeline) never gets a stale forecast; a hit returns a private copy."""
+    try:
+        key = (id(tl), until, repr(extra), repr(sorted(marks)), repr(sorted((floors or {}).items())),
+               hash(json.dumps(lint.plan, sort_keys=True, default=str)))
+    except (TypeError, ValueError):
+        return _forecast(lint, tl, until, extra, marks, floors)
+    cache = lint.__dict__.setdefault("_forecast_memo", {})
+    if key not in cache:
+        cache[key] = (tl, _forecast(lint, tl, until, extra, marks, floors))  # tl kept: its id stays unique
+    return copy.deepcopy(cache[key][1])
+
+
+def _forecast(lint, tl, until=None, extra=(), marks=(), floors=None):
     """The plan's economy by arithmetic with the best switch date: {"switch", "war", "rows": [...], ...}.
     A plan that dates its own switch (plan_switch) is forecast on that date. Otherwise
     floors: {day: (civilian, military)} marks a switch should keep (the AI baseline): the switch that meets

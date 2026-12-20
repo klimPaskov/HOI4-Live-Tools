@@ -461,7 +461,7 @@ pub struct Verdict {
     pub ready: Truth,
     pub reasons: Vec<Reason>,
     /// Equipment the stockpile lacks now: Prepare still works and the preparation takes it as it
-    /// arrives (live 14 Nov 2026: prepared with 49 of 200 support equipment), so it delays the
+    /// arrives (live: prepared with 49 of 200 support equipment), so it delays the
     /// commencement rather than blocking the preparation.
     pub waits_for: Vec<Reason>,
     pub unknown_triggers: Vec<String>,

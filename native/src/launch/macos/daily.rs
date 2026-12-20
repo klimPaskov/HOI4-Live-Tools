@@ -500,7 +500,12 @@ impl Drop for Controller {
     }
 }
 fn foreign(control: &Control) -> bool {
-    control.journal.blocks_game(&control.guard.epoch.game) || control.actions.blocked()
+    // a poisoned clock-journal lock counts as unresolved
+    control
+        .journal
+        .lock()
+        .map_or(true, |j| j.blocks_game(&control.guard.epoch.game))
+        || control.actions.blocked()
 }
 fn retain_terminal(mut terminal: Terminal, blocked: &AtomicBool, retained: Result<()>) -> Terminal {
     if retained.is_err() {

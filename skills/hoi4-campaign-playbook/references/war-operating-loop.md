@@ -292,6 +292,9 @@ the player decides strategy:
   Wello, then only Wello's one province once Begemder fell, and the army stood stacked there). The counter-attack phase is entered by measurable conditions: a
   date, `casualty_ratio:<enemy>` (the attacker's losses over the defender's), the defender's own
   surrender progress, or a focus the chosen branch reaches.
+- A stretch of the border cut off from the rest (an exclave) is held by one army outside the group, and that army attacks from the war's first hour when its best segment's attack odds against the enemy expected there reach `front.attack_confidence`; the enemy's concentrated reserve counts once over the stretch, never once per segment (live: a 24-division exclave army judged short against 81 "next to it" when about 11 stood there held its line for eight war days).
+- Each army group goes for its own objective: the enemy state of most victory points still to take per hop of distance from the group's own border (a hop is the median distance between neighbouring enemy states), the largest group first, no two groups on one state; a group keeps its objective while the enemy holds points there, and a group's offensive carries one objective, never a list of states (the game refuses it). Live: every group went for the capital and the other victory-point states stood untaken when the war ran out.
+- An operation forms from the forces present: when none of the armies it names exists (another save's names, or the lane's own merges), its axes are drawn again from the armies on its enemies' borders with its objectives kept. An aborted war is fought again only on a changed cause: planning regained to the operation's ready level, a different axis, or a broken enemy line; until then the other wars are ranked without it. A pocket being closed is finished before a failing verdict ends the operation. Live: a computed war restarted seven and eleven times after one-day prepares at planning near 0, and the second enemy was never attacked.
 - `"stall_days": 8` (default): an ordered army that took no province of its target, or of any
   state its divisions stand in, for that long
   first has its plan stopped and planned again (`replans`, default 2 per target: it stands on its
@@ -335,9 +338,8 @@ the player decides strategy:
   leaves behind: an empty border state is walked into. A guard faces only enemy-held land that
   borders its post or lies within `guard_reach` (70 map units, about two states); a guard with
   no enemy beside it stands ready and draws its line the day a neighbour is at war with it.
-- An own state an enemy takes draws the nearest fighting army off its axis at once. A state the
-  enemy holds whole is retaken with a front, an offensive and an execute order without a planning
-  wait; only inside a state the enemy holds part of does the army go province by province.
+- An own state an enemy takes is answered at once by the own-soil step (section 5d), before
+  any axis or operation order.
 - The war step runs right after events (`"first": false` puts it back after construction): a
   game day passes in about 2.5 s at speed 3.
 - `"armies": {"states": [550, 559], "generals": [...], "consolidate": false}`: armies are made
@@ -488,6 +490,50 @@ that must cross it; strike across it quickly with few divisions and keep the res
 Garrisons for taken victory points and guards for one's own colonies behind an advance are open.
 Treat the numbers above as defaults to check, not tuned values.
 
+## 5d. Own soil: what the runner does and what the player decides
+
+Evidence for each line is named in brackets (W = the work folder of the macOS lane).
+
+- **Answered at once, by default.** A lost own state gets an order in the first tick that sees
+  it. The runner acts first and wakes the player with what it did; a duty never waits on a
+  reader. [W/c9/live/RESULTS.md, windows 17 (w17b); F28]
+- **One operation per lost group.** Adjacent lost states are one group and get one answer:
+  a strike sized from the enemy the game counts there (and from what the battle can take, plus
+  a reserve to rotate), not one army thrown in per tick. A group with no enemy counted gets
+  named detachments, never a whole army. [F26, F34, F43; w18b, w20b1]
+- **Force counts only if it can reach.** Divisions are counted for a strike only when the reach
+  read (or the province graph) says they can get there; each army keeps on its own front what
+  the enemy facing it needs (the holding rule), and gives the rest. [F36; w19b, w20b1]
+- **Each army attacks from its own side.** A strike stages on the provinces its own divisions
+  reach over our ground, never through the target. [F50; w24e1, w27e]
+- **Contain while you strike.** Every own state beside the lost ground keeps divisions standing
+  on its provinces that touch the enemy, as many as the enemy there can send. When the force is
+  short, spread one a state before any state gets a second, the most valuable first. [D15a, F49,
+  next 1b; w26e1, w28r1-r3: the empty neighbour was lost while the strike ran]
+- **Standing orders take divisions back.** An area defence re-assigns its army's divisions once
+  a game day, so a hold or a narrow front does not keep them. Strike and screen divisions come
+  first from armies without one; those from an area-defence army are detached into a temporary
+  army for that lost state and come home by a detach when it is ours again. [F55, F61, D17;
+  w27b, w27e]
+- **The operation owns its states.** While an own-soil operation runs, no other lane or plan
+  operation draws a front, an offensive or an area defence onto its states, and no army-wide order
+  reaches an army whose divisions strike. [F38, F40, F45, next 1a; w20b1, w24l1]
+- **Strike on.** When the target is ours again the same divisions go on to the next lost state of
+  the group in that tick. [F46, F51; w26l1]
+- **Ask for air, say why when none can come.** A strike borrows lower-priority wings over its
+  target and rebases a wing that is out of range. When no base reaches, that is one finding with
+  the nearest base and its distance, not a repeated order. [F44, L1; w24l1, w24e1]
+- **A position beyond restoring is one decision.** When everything the armies can give past what
+  their fronts keep cannot retake all lost groups, or a whole attack window retook nothing, the
+  force goes to the capital's group first, then the groups on the capital's land, and the rest
+  are held without small attacks. The player gets one wake with the numbers: states lost, enemy
+  counted, needed, can give, kept. The player decides then (more force, another front, peace),
+  not the runner again. [Item 4; W/c9/live/w24c: many small detachments, nothing retaken in ten
+  days]
+- **The player's part.** An own-soil wake says what was done and why. Override it only with
+  something the runner cannot see, such as a diplomatic way out, a new army from production or a
+  naval landing. Never re-issue the same order by hand.
+
 ## 6. Principles (any war)
 
 - **Take states, not only points.** A state is controlled by whoever holds its largest victory point, and
@@ -509,6 +555,19 @@ Treat the numbers above as defaults to check, not tuned values.
 - **Organisation decides attacks.** Attack with organisation above about 50% of the template's max; rest at about
   30%, resume at about 80%, then attack again all at once on the same axis. Continuous weak attacks lose. Under
   objective strikes a worn army turns to another objective instead of resting in front of the same one (5c).
+- **Size an attack on the enemy expected there, hold against the worst case.** The enemy's unseen reserve
+  can be in one place, not in every place: an attack on a stretch counts what is seen there plus that
+  stretch's share of the reserve, counted once across the front; only a hold assumes the whole reserve
+  could arrive. Charging the whole reserve against every stretch made every attack look hopeless and none
+  was funded.
+- **A battle is won over hours, not by the first line.** The divisions behind the battle width rotate in as
+  the first line loses organisation, and planning is worth far more than its attack bonus: over 1,078 battles
+  the beds read, the attacker's depth behind the width and its planning predicted who was winning much
+  better than the ratio of the first lines alone. Attack with a second line behind the first, from plans
+  near full planning; never judge an attack by the width-capped first line.
+- **An unreachable threshold must never mean no attack.** When no stretch reaches the attack confidence,
+  fund the best attack that is still worth more than it costs and record the shortfall (`no_attack_funded`
+  with its odds): a silent nothing looks like caution and loses the war's tempo.
 - **Exploit what the enemy lacks.** No air force: every fighter and CAS wing over the attack. No anti-tank: armour
   and fast divisions lead breakthroughs and pincers. Weak defence in open terrain: encircle there.
 - **Aim at victory points.** Capitulation comes from lost victory points; the capital and big cities end wars, so
@@ -552,3 +611,7 @@ Treat the numbers above as defaults to check, not tuned values.
 | CP14 | Stack only what the head feeds | The strike sends the whole army into one province: plan one small army per road, sized to the supply where the road ends, with a fed assembly province first in the path | Planning strike armies | FAIR |
 | CP15 | Few, long-lived orders | A decision costs 5-15 game days at speed 3, so a six-month war has room for about twenty; rules carry the rest; never re-issue an order that is working | All war play at speed 3 | FAIR |
 | CP16 | Regrouping rules off ordered armies | The overdrawn rule and command merges undo a grouping someone is ordering: the strike step switches them off for its armies; hand-ordered armies go in `war.reserve` by exact name | Hand orders beside the executor | FAIR |
+| CP17 | Line the whole cut-off stretch | A holder of a border stretch with no land link fronts every state of it, short or not; a front over part of it is drawn again over all (a one-province front left the rest open and the holder idle) | Every exclave or cut-off border | FAIR |
+| CP18 | React to the answer, not to "refused" | Not applied (nothing changed): post once more, then the next objective; diverged (something else stands): keep the army's own offensive if the read shows one, else draw again once; unknown: wait for the read, never re-post | Every offensive order | FAIR |
+| CP19 | The bigger war comes back | A war aborted earlier whose cause changed displaces a running war worth far less (`units.war_displace_ratio` of its border gain); a war never fought starts beside the running one when its gain per enemy division facing it is that many times higher | Several wars at once | FAIR |
+| CP20 | Start on the odds, not the clock | An operation leaves Prepare as soon as its attack odds at the current planning clear `units.front.attack_confidence` and its armies' structure has settled; it waits only while the odds projected to its latest date (`units.prepare_max_days`, default the whole planning lead) would clear the line, and is released as not viable (a `prepare_not_viable` row naming both odds) when they would not | Every planned war and every army offensive | FAIR |

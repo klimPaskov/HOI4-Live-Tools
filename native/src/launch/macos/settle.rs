@@ -66,6 +66,17 @@ pub(super) fn lines_added_exactly(added: i64, want: i64) -> Verdict {
     }
 }
 
+/// review 1210 S1-2: a command posted in process runs on the game's next frame. Until
+/// `inproc::IPC_SETTLE` has passed since the post, an unchanged read proves nothing: it is re-read
+/// (Unknown), never closed as not applied. Without a post (`posted` None) the outcome stands.
+pub(super) fn after_post(posted: Option<std::time::Instant>, out: Outcome) -> Outcome {
+    let early = posted.is_some_and(|t| t.elapsed() < super::inproc::IPC_SETTLE);
+    match out {
+        Outcome::Unchanged(_) if early => Outcome::Unknown,
+        o => o,
+    }
+}
+
 /// Battle-plan orders of one army. Only an order drawn by this action raises
 /// the count; executing plans consume orders on their own, so a fall is
 /// `Diverged` (the action may or may not have added one).
@@ -73,6 +84,18 @@ pub(super) fn order_growth(before: usize, now: usize) -> Verdict {
     if now > before {
         Verdict::Reached
     } else if now == before {
+        Verdict::Unchanged
+    } else {
+        Verdict::Diverged
+    }
+}
+
+/// Battle-plan orders by id (live F10): an id that was not there is a new order, even when it took the place of
+/// another (a front replacing an area defence keeps the count); the same ids are unchanged; fewer is diverged.
+pub(super) fn order_ids_growth(before: &[i32], now: &[i32]) -> Verdict {
+    if now.iter().any(|id| !before.contains(id)) {
+        Verdict::Reached
+    } else if now.len() == before.len() {
         Verdict::Unchanged
     } else {
         Verdict::Diverged
@@ -94,9 +117,26 @@ pub(super) fn locations(start: usize, now: usize) -> Verdict {
 /// timer started or entry gone, observed in the same attempt). Political
 /// power only rises on its own, so it cannot show "not taken" and is not
 /// compared for Unchanged beyond the fall that proves a spend.
-pub(super) fn decision(verified: bool, timer: bool, pp_before: i64, pp_now: i64) -> Verdict {
-    if verified || timer || pp_now < pp_before {
+///
+/// a fall of political power proves the take only when it is at least the decision's own script
+/// cost (`cost_raw`, in the raw units political power is read in, less 1 % for rounding): any other spend in the
+/// window (an advisor, a law, a second decision) would otherwise verify a decision the game never took. With the cost
+/// unknown a fall alone is Unknown (read again; Unconfirmed at the window's end), never Reached.
+pub(super) fn decision(
+    verified: bool,
+    timer: bool,
+    pp_before: i64,
+    pp_now: i64,
+    cost_raw: Option<i64>,
+) -> Verdict {
+    let fall = pp_before - pp_now;
+    if verified || timer {
         Verdict::Reached
+    } else if fall > 0 {
+        match cost_raw {
+            Some(c) if c > 0 && fall * 100 >= c * 99 => Verdict::Reached,
+            _ => Verdict::Unknown,
+        }
     } else {
         Verdict::Unchanged
     }
@@ -131,7 +171,7 @@ pub(super) fn focus_posted(
 
 /// Army identities taken from a `hoi4_armies`-shaped view. Movement, strength,
 /// states, commanders and plans are deliberately not captured: they drift.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Roster {
     names: BTreeSet<String>,
     /// Division id -> army name (None = unassigned).
@@ -144,6 +184,14 @@ fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
 impl Roster {
+    /// Army name -> its army group's name (None: in no group).
+    pub(super) fn parents(&self) -> &BTreeMap<String, Option<String>> {
+        &self.parent
+    }
+    /// The own army groups' names.
+    pub(super) fn group_names(&self) -> &BTreeSet<String> {
+        &self.groups
+    }
     pub(super) fn from_view(view: &Value) -> Self {
         let mut out = Self::default();
         for army in view["armies"].as_array().into_iter().flatten() {
@@ -187,7 +235,7 @@ impl Roster {
         }
         (out, pool)
     }
-    fn new_names<'a>(&'a self, before: &'a Roster) -> Vec<&'a String> {
+    pub(super) fn new_names<'a>(&'a self, before: &'a Roster) -> Vec<&'a String> {
         self.names.difference(&before.names).collect()
     }
     /// A division known to both snapshots now belongs to another army.
@@ -211,12 +259,45 @@ pub(super) fn army_create(before: &Roster, now: &Roster) -> Verdict {
     }
 }
 
+/// A new army of this order's own divisions (`pool`: the unassigned ids that stood in the state). The verdict
+/// reads only them: some of the pool in an army that was not there before and none of it in an army that was
+/// is `Reached`; the pool still of no army (or gone) is `Unchanged`, whatever other army appeared meanwhile
+/// (another order's new army in the same game hours is not this one's: the weakness `army_assign` had); a pool
+/// division in a standing army is `Diverged` (the game put it elsewhere).
+pub(super) fn army_create_own(before: &Roster, now: &Roster, pool: &[String]) -> Verdict {
+    let (mut joined, mut elsewhere) = (0usize, 0usize);
+    for d in pool
+        .iter()
+        .filter(|d| matches!(before.home.get(*d), Some(None)))
+    {
+        match now.home.get(d) {
+            Some(Some(a)) if !before.names.contains(a) => joined += 1,
+            Some(Some(_)) => elsewhere += 1,
+            _ => {}
+        }
+    }
+    if elsewhere > 0 {
+        Verdict::Diverged
+    } else if joined > 0 {
+        Verdict::Reached
+    } else {
+        Verdict::Unchanged
+    }
+}
+
 /// Adding unassigned divisions to the standing army `army` without a new army:
 /// the only changes allowed among divisions known to both snapshots are
 /// unassigned -> `army`, drawn from `pool` (the unassigned ids that stood in the
-/// state). `Reached` only for exactly `take` such moves; no change at all is
-/// `Unchanged`; a new army, a division leaving another army, a foreign id or a
-/// partial count is `Unknown` (never guessed).
+/// state). The verdict reads only what this order moves: the pool's divisions and
+/// the target army. Some of the pool in `army` and none of it elsewhere is
+/// `Reached`; the pool still of no army (or gone) is `Unchanged`; a pool division
+/// in another army, or a division of another army now in `army`, is `Diverged`
+/// (the game put them elsewhere); the target army gone with nothing moved is
+/// `Unchanged`. Changes elsewhere in the roster (a new army, a detach or merge of
+/// another order in the same game hours) never touch this order's verdict: a
+/// deferred verdict is read hours after the post, while the other structure orders
+/// of the war's opening run (recorded wars: the same assign Verified in one war,
+/// closed never_ran in the next because another army was made in between).
 pub(super) fn army_assign(
     before: &Roster,
     now: &Roster,
@@ -224,33 +305,39 @@ pub(super) fn army_assign(
     pool: &[String],
     take: usize,
 ) -> Verdict {
-    if !now.new_names(before).is_empty() || !now.names.contains(army) {
-        return Verdict::Unknown;
-    }
-    let changes: Vec<_> = now
-        .home
-        .iter()
-        .filter_map(|(d, to)| {
-            let was = before.home.get(d)?;
-            (was != to).then_some((d, was, to))
-        })
-        .collect();
-    if changes.is_empty() {
-        return Verdict::Unchanged;
-    }
-    let only_expected = changes
-        .iter()
-        .all(|(d, was, to)| was.is_none() && to.as_deref() == Some(army) && pool.contains(*d));
     // The right-click moves the whole box selection, i.e. every unassigned division of the
-    // pool, not only `take` of them (seen live 1 Nov 2026: 10 joined where 8 were planned);
+    // pool, not only `take` of them (seen live: 10 joined where 8 were planned);
     // the army cap is restored afterwards with hoi4_army_split.
     // A large state can need several folds: the box may hold only part of the pool when no
     // other army stands there (then only pool divisions can move). Any such fold is reached.
     let _ = take;
-    if only_expected {
+    let (mut joined, mut elsewhere) = (0usize, 0usize);
+    for d in pool
+        .iter()
+        .filter(|d| matches!(before.home.get(*d), Some(None)))
+    {
+        match now.home.get(d) {
+            Some(Some(a)) if a == army => joined += 1,
+            Some(Some(_)) => elsewhere += 1,
+            // still of no army, or no longer read (destroyed)
+            _ => {}
+        }
+    }
+    // a division that stood in another army before and now stands in the target (only a
+    // full roster before knows these; the journal's baseline keeps the pool alone)
+    let pulled = now.home.iter().any(|(d, to)| {
+        to.as_deref() == Some(army)
+            && before
+                .home
+                .get(d)
+                .is_some_and(|was| was.is_some() && was.as_deref() != Some(army))
+    });
+    if elsewhere > 0 || pulled {
+        Verdict::Diverged
+    } else if joined > 0 && now.names.contains(army) {
         Verdict::Reached
     } else {
-        Verdict::Unknown
+        Verdict::Unchanged
     }
 }
 
@@ -372,6 +459,25 @@ pub(super) fn group_create(before: &Roster, now: &Roster, armies: &[String]) -> 
     }
 }
 
+/// Armies into the existing army group `group`: every one of them now has it as parent.
+/// Unchanged only when none of them changed group.
+pub(super) fn group_join(before: &Roster, now: &Roster, armies: &[String], group: &str) -> Verdict {
+    if armies
+        .iter()
+        .all(|a| now.parent.get(a).and_then(|p| p.as_deref()) == Some(group))
+    {
+        return Verdict::Reached;
+    }
+    if armies
+        .iter()
+        .all(|a| now.parent.get(a) == before.parent.get(a))
+    {
+        Verdict::Unchanged
+    } else {
+        Verdict::Unknown
+    }
+}
+
 /// The two slots of one own research facility that `hoi4_special_project_assign`
 /// can write: the assigned scientist (character id) and the running project
 /// (template id). Everything else about the facility, the other facilities,
@@ -437,6 +543,51 @@ pub(super) fn special_recruit(owned_now: bool, offered_now: bool) -> Verdict {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_an_unchanged_read_right_after_an_in_process_post_is_not_yet_not_applied() {
+        use serde_json::json;
+        let now = std::time::Instant::now();
+        assert!(matches!(
+            after_post(Some(now), Outcome::Unchanged(json!({}))),
+            Outcome::Unknown
+        ));
+        assert!(matches!(
+            after_post(Some(now), Outcome::Reached(json!({}))),
+            Outcome::Reached(_)
+        ));
+        assert!(matches!(
+            after_post(None, Outcome::Unchanged(json!({}))),
+            Outcome::Unchanged(_)
+        ));
+        let old = now - super::super::inproc::IPC_SETTLE - std::time::Duration::from_millis(5);
+        assert!(matches!(
+            after_post(Some(old), Outcome::Unchanged(json!({}))),
+            Outcome::Unchanged(_)
+        ));
+    }
+
+    #[test]
+    fn a_front_that_takes_the_place_of_an_area_defence_is_a_new_order() {
+        // live F10 (l1l2 Armee Nord -> 763: one area defence before, one order after)
+        assert_eq!(
+            super::order_ids_growth(&[40], &[52]),
+            super::Verdict::Reached
+        );
+        assert_eq!(
+            super::order_ids_growth(&[40], &[40, 52]),
+            super::Verdict::Reached
+        );
+        assert_eq!(
+            super::order_ids_growth(&[40], &[40]),
+            super::Verdict::Unchanged
+        );
+        assert_eq!(
+            super::order_ids_growth(&[40, 41], &[40]),
+            super::Verdict::Diverged
+        );
+        assert_eq!(super::order_ids_growth(&[], &[]), super::Verdict::Unchanged);
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -565,6 +716,43 @@ mod tests {
     }
 
     #[test]
+    fn a_create_is_judged_on_its_own_divisions_while_another_order_makes_an_army() {
+        let before = view(&[("A", &["d1"], None)], &["u1", "u2", "w1"], &[]);
+        let pool: Vec<String> = ["u1", "u2"].map(String::from).to_vec();
+        // a concurrent create (another state's w1 into army W) while this order's pool still stands unassigned:
+        // never this order's army (the old identity-only read said Reached)
+        let other = view(
+            &[("A", &["d1"], None), ("W", &["w1"], None)],
+            &["u1", "u2"],
+            &[],
+        );
+        assert_eq!(
+            army_create(&before, &other),
+            Verdict::Reached,
+            "the weakness: any new army read as this one"
+        );
+        assert_eq!(army_create_own(&before, &other, &pool), Verdict::Unchanged);
+        // both creates ran: this order's pool in its own new army
+        let both = view(
+            &[
+                ("A", &["d1"], None),
+                ("W", &["w1"], None),
+                ("N", &["u1", "u2"], None),
+            ],
+            &[],
+            &[],
+        );
+        assert_eq!(army_create_own(&before, &both, &pool), Verdict::Reached);
+        // the pool went into a standing army: the game put it elsewhere
+        let into_a = view(&[("A", &["d1", "u1"], None)], &["u2", "w1"], &[]);
+        assert_eq!(army_create_own(&before, &into_a, &pool), Verdict::Diverged);
+        // from the journal's baseline (a later look): names and pool only
+        let (b, p) = Roster::from_baseline(&before.baseline(&pool));
+        assert_eq!(army_create_own(&b, &other, &p), Verdict::Unchanged);
+        assert_eq!(army_create_own(&b, &both, &p), Verdict::Reached);
+    }
+
+    #[test]
     fn assign_compares_only_the_moved_unassigned_divisions() {
         let before = view(
             &[("A", &["d1", "d2"], None), ("B", &["d3"], None)],
@@ -590,7 +778,8 @@ mod tests {
             army_assign(&before, &same, "A", &pool, 3),
             Verdict::Unchanged
         );
-        // a division taken out of B, a new army or a vanished target is never Reached
+        // a division taken out of B, the pool in a new army or in another army is never
+        // Reached: the game put them elsewhere (Diverged, a verdict, never "never ran")
         let stolen = view(
             &[("A", &["d1", "d2", "d3"], None), ("B", &[], None)],
             &["u1", "u2", "u3"],
@@ -598,7 +787,7 @@ mod tests {
         );
         assert_eq!(
             army_assign(&before, &stolen, "A", &pool, 1),
-            Verdict::Unknown
+            Verdict::Diverged
         );
         let fresh = view(
             &[
@@ -611,7 +800,7 @@ mod tests {
         );
         assert_eq!(
             army_assign(&before, &fresh, "A", &pool, 1),
-            Verdict::Unknown
+            Verdict::Diverged
         );
         let merged = view(
             &[("B", &["d1", "d2", "d3", "u1"], None)],
@@ -620,18 +809,69 @@ mod tests {
         );
         assert_eq!(
             army_assign(&before, &merged, "A", &pool, 1),
-            Verdict::Unknown
+            Verdict::Diverged
+        );
+        // the target gone with nothing of the pool moved: not applied
+        let gone = view(&[("B", &["d3"], None)], &["u1", "u2", "u3"], &[]);
+        assert_eq!(
+            army_assign(&before, &gone, "A", &pool, 1),
+            Verdict::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_deferred_assign_is_judged_on_its_pool_while_other_structure_orders_run() {
+        // the journal's baseline (names and pool only), read hours after the post: another
+        // order made Army C from other divisions and moved d3 from B to C meanwhile
+        let full = view(
+            &[("A", &["d1", "d2"], None), ("B", &["d3"], None)],
+            &["u1", "u2", "u3"],
+            &[],
+        );
+        let pool: Vec<String> = ["u1", "u2", "u3"].map(String::from).to_vec();
+        let (before, pool) = Roster::from_baseline(&{
+            let mut b = full.baseline(&pool);
+            b["army"] = serde_json::json!("A");
+            b
+        });
+        let now = view(
+            &[
+                ("A", &["d1", "d2", "u1", "u2", "u3"], None),
+                ("B", &[], None),
+                ("C", &["d3", "n1"], None),
+            ],
+            &[],
+            &[],
+        );
+        // was Unknown (a new army name anywhere), closed never_ran: one war's opening
+        // Verified, the next one's never_ran, on the same order
+        assert_eq!(army_assign(&before, &now, "A", &pool, 3), Verdict::Reached);
+        let untouched = view(
+            &[("A", &["d1", "d2"], None), ("C", &["d3"], None)],
+            &["u1", "u2", "u3"],
+            &[],
+        );
+        assert_eq!(
+            army_assign(&before, &untouched, "A", &pool, 3),
+            Verdict::Unchanged
         );
     }
 
     #[test]
     fn decision_political_power_income_is_drift() {
         // Income during the window raises PP; that alone is not "taken".
-        assert_eq!(decision(false, false, 100, 160), Verdict::Unchanged);
-        assert_eq!(decision(false, false, 100, 70), Verdict::Reached);
-        assert_eq!(decision(false, true, 100, 160), Verdict::Reached);
+        assert_eq!(
+            decision(false, false, 100, 160, Some(30)),
+            Verdict::Unchanged
+        );
+        assert_eq!(decision(false, false, 100, 70, Some(30)), Verdict::Reached);
+        assert_eq!(decision(false, true, 100, 160, None), Verdict::Reached);
         // Dispatch proved the take; later income must not turn it into NotApplied.
-        assert_eq!(decision(true, false, 100, 160), Verdict::Reached);
+        assert_eq!(decision(true, false, 100, 160, None), Verdict::Reached);
+        // C12: a smaller spend (an advisor of 10 hired in the window) is not this decision of 30
+        assert_eq!(decision(false, false, 100, 90, Some(30)), Verdict::Unknown);
+        // the cost unknown: a fall alone proves nothing
+        assert_eq!(decision(false, false, 100, 70, None), Verdict::Unknown);
     }
 
     #[test]
@@ -714,5 +954,31 @@ mod tests {
             &["AG"],
         );
         assert_eq!(group_create(&before, &half, &names), Verdict::Unknown);
+    }
+
+    #[test]
+    fn group_join_needs_every_army_under_the_named_group() {
+        let names = vec!["1st".to_string(), "2nd".to_string()];
+        let before = view(
+            &[("1st", &["d1"], None), ("2nd", &["d2"], Some("B"))],
+            &[],
+            &["AG", "B"],
+        );
+        assert_eq!(
+            group_join(&before, &before, &names, "AG"),
+            Verdict::Unchanged
+        );
+        let done = view(
+            &[("1st", &["d1"], Some("AG")), ("2nd", &["d2"], Some("AG"))],
+            &[],
+            &["AG", "B"],
+        );
+        assert_eq!(group_join(&before, &done, &names, "AG"), Verdict::Reached);
+        let half = view(
+            &[("1st", &["d1"], Some("AG")), ("2nd", &["d2"], Some("B"))],
+            &[],
+            &["AG", "B"],
+        );
+        assert_eq!(group_join(&before, &half, &names, "AG"), Verdict::Unknown);
     }
 }

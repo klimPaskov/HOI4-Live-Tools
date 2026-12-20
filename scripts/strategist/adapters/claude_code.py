@@ -26,7 +26,7 @@ def scoped_tools(tools, run_dir):
     planning model can never change the tools, skills or plans it is checked with; it reports gaps in
     RUN/tool-gaps.md instead. Other tools pass through unchanged."""
     # One Edit rule governs every file-writing tool (Write, Edit, MultiEdit, NotebookEdit); a bare
-    # Write would allow any path (checked live with the CLI, 9 Nov 2026).
+    # Write would allow any path (checked live with the CLI).
     root = os.path.abspath(run_dir).replace(os.sep, "/").lstrip("/")
     out, scoped = [], False
     for t in tools:

@@ -72,7 +72,7 @@ pub(super) struct Prov {
 
 /// The provinces of a `hoi4_province_graph` read (impassable borders left out).
 /// A fort level as the province graph writes it: the history's number, which the reader emits
-/// as a float (`10.0`); an integer reads the same. w155a (29 Nov 2026): every level read as an
+/// as a float (`10.0`); an integer reads the same. w155a: every level read as an
 /// integer only, so the Maginot's bunker 10 in Alsace (11502, 9559) weighed nothing: the
 /// armour's objective 28 read 'cost 6.7; 9575 forest, 11502 plains' and the group's battle at
 /// 9559 stood 7 days. Pure.
@@ -559,7 +559,7 @@ pub(super) fn line_provinces(g: &HashMap<i64, Prov>, line: &[i64]) -> Vec<i64> {
 /// holds no province of the line, none of ours, or no way from ours to the line (the caller keeps
 /// its own line then). Pure.
 ///
-/// Why (w92c, 28 Nov 2026): every plain offensive was a stroke between two state centres, read
+/// Why (w92c): every plain offensive was a stroke between two state centres, read
 /// back 1-4 provinces in the first enemy state; a front of 15-37 divisions converged on them,
 /// piled 21-31 to a province and stopped once they were reached.
 pub(super) fn far_edge(g: &HashMap<i64, Prov>, line: &[i64], ours: &[i64]) -> Vec<i64> {
@@ -970,6 +970,20 @@ mod tests {
         assert_eq!(line_provinces(&g, &[1, 2]), vec![5, 6, 7, 8, 9]);
         assert_eq!(line_provinces(&g, &[2]), vec![8, 9]);
         assert!(line_provinces(&g, &[77]).is_empty());
+    }
+
+    #[test]
+    fn c11n_a_strait_border_of_the_graph_read_is_a_way_in() {
+        // the Great Belt: Fyn 3325 (state 911) to Zealand 3260 (state 37, Copenhagen), listed by
+        // hoi4_province_graph as a neighbour with special kind sea (seat 300)
+        let read = json!({"provinces": [
+            {"province": 3325, "state_id": 911, "terrain": "plains", "borders": [
+                {"province": 3260, "special": [{"kind": "sea", "through": 2408, "rule": null}]}]},
+            {"province": 3260, "state_id": 37, "terrain": "urban", "borders": [
+                {"province": 3325, "special": [{"kind": "sea", "through": 2408, "rule": null}]}]}]});
+        let g = read_graph(&read);
+        assert_eq!(g[&3325].borders, vec![(3260, 0.0)]);
+        assert_eq!(g[&3260].borders, vec![(3325, 0.0)]);
     }
 
     #[test]

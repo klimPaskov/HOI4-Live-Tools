@@ -98,7 +98,7 @@ pub(crate) fn own_lines(r: &Reader<'_>, base: u64) -> Result<Vec<OwnLine>> {
         }
         let variant = r.u64(line + 0x88)?;
         let key = if variant != 0 && r.u64(variant)? == base + l.variant_vtable {
-            let kind = r.u64(variant + l.variant_type)?;
+            let kind = r.u64(variant + variant_type(r, l)?)?;
             if kind != 0 && r.u64(kind)? == base + l.equipment_type_vtable {
                 Some(r.string_bounded(kind + 0x10, 128)?)
             } else {
@@ -116,6 +116,18 @@ pub(crate) fn own_lines(r: &Reader<'_>, base: u64) -> Result<Vec<OwnLine>> {
         });
     }
     Ok(out)
+}
+/// The variant's equipment-type field for this build: on macOS through the build's field table (1.20.2 moved it
+/// to +0x3e8; JV1i naval lines read no equipment through the fixed +0x3e0), elsewhere the layout's own offset.
+pub(crate) fn variant_type(r: &Reader<'_>, l: &Layout) -> Result<u64> {
+    match r.string_abi() {
+        crate::memory::StringAbi::LibCxx => crate::xlayout::fld(
+            r.string_abi(),
+            &crate::xlayout::Class::new("CEquipmentVariant", 0x357d1b8),
+            l.variant_type,
+        ),
+        _ => Ok(l.variant_type),
+    }
 }
 pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {

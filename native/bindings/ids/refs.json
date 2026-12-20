@@ -1,0 +1,25 @@
+{
+ "schema": "hoi4-bindings-ids/1",
+ "group": "refs",
+ "what": "Shared routines the Windows build's authorisation checks call where the macOS and Linux builds use a typed resolver returning the object and a per-class owner getter: the runtime cast, the handle lookup and the shared control check.",
+ "bindings": [
+  {"id": "rt.dynamic_cast", "kind": "function", "formats": ["pe"],
+   "what": "the compiler runtime's dynamic cast (on macOS and Linux it is the imported ___dynamic_cast)",
+   "anchors": [{"kind": "string_ref", "text": "Bad dynamic_cast!"}],
+   "pins": [{"kind": "function_start"}, {"kind": "references_string_contains", "text": "no RTTI data"}],
+   "tools": ["command-refs"]},
+  {"id": "ref.lookup", "kind": "function", "formats": ["pe"],
+   "what": "handle to object lookup every typed check calls before the cast (returns the untyped object or null)",
+   "anchors": [{"kind": "common_callee", "functions": ["cmd.construction.move.resolver", "cmd.ability.trigger.resolver"], "filter": {"max_size": 256}}],
+   "pins": [{"kind": "function_start"}, {"kind": "max_size", "bytes": 256},
+            {"kind": "called_by", "function": "cmd.airwing.merge.resolver"},
+            {"kind": "co_called_with", "id": "ref.owner_check", "function": "cmd.CRemoveConstructionCommand.auth"}],
+   "tools": ["command-refs"]},
+  {"id": "ref.owner_check", "kind": "function", "formats": ["pe"],
+   "what": "shared check that the sending country controls a looked-up object (logs who controls it and for whom it acted); takes the place of the per-class owner getters",
+   "anchors": [{"kind": "string_ref", "text": ", acted for "}],
+   "pins": [{"kind": "function_start"}, {"kind": "references_string_contains", "text": " controls "},
+            {"kind": "references_string_contains", "text": "Current thread is forbidden to access gamestate"}],
+   "tools": ["command-refs"]}
+ ]
+}

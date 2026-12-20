@@ -35,7 +35,7 @@ def write_tools_md(path=None):
            "Generated from the server's registry (`python -m hoi4_live docs`). Coordinates are game client pixels; "
            "`lock` says whether the tool takes the shared desktop lock (`acting`: for the whole call, `self`: only "
            "for its acting part, `none`: read-only). Test-only tools are open in testing mode (the default); in a "
-           "campaign a test tool marks the run.", ""]
+           "campaign every test tool is refused (test_tool_not_in_campaign).", ""]
     for fam, title in FAMILIES:
         group = sorted([t for t in tools if t.family == fam], key=lambda t: t.name)
         if not group:

@@ -50,9 +50,26 @@ def as_tuple(date):
     return date_tuple(str(date or "").strip()) if date else None
 
 
+_DAY_CACHE = {}
+
+
 def day(date):
-    """Day number of a date in the game's calendar (365 days a year, no 29 February)."""
-    t = as_tuple(date)
+    """Day number of a date in the game's calendar (365 days a year, no 29 February). Memoised on the text of a
+    date (the lint asks for the same few thousand dates millions of times)."""
+    if isinstance(date, str):
+        try:
+            return _DAY_CACHE[date]
+        except KeyError:
+            pass
+        out = _day_of(as_tuple(date))
+        if len(_DAY_CACHE) > 20000:
+            _DAY_CACHE.clear()
+        _DAY_CACHE[date] = out
+        return out
+    return _day_of(as_tuple(date))
+
+
+def _day_of(t):
     if not t:
         return None
     y, m, d = t
@@ -106,6 +123,24 @@ def defines(game):
 
 def define(game, name, default=None):
     return defines(game).get(name, default)
+
+
+def define_table(game, name):
+    """The numbers of a table define (`NAME = { 1.00, 0.75, -- comment ... }`), the last file in load order
+    (mods override) that sets it; None when no file does."""
+
+    def load():
+        out = None
+        pat = re.compile(r"(?:^|[\s.])" + re.escape(name) + r"\s*=\s*\{([^}]*)\}", re.M)
+        for f in game.files("common/defines", ext=(".lua",)):
+            text = re.sub(r"--[^\n]*", "", read(f))
+            for m in pat.finditer(text):
+                nums = [float(x) for x in re.findall(r"-?[0-9]+(?:\.[0-9]+)?", m.group(1))]
+                if nums:
+                    out = nums
+        return out
+
+    return game.cached("derive:define_table:" + name, load)
 
 
 # --------------------------------------------------------------------------- localisation
@@ -244,7 +279,7 @@ def tech_days(game, tech):
 
 
 def focus_meta(game):
-    """{focus id: {"available": block or None, "cost": float, "tree": id}}."""
+    """{focus id: {"available": block or None, "bypass": block or None, "cost": float, "tree": id}}."""
 
     def load():
         out = {}
@@ -269,7 +304,9 @@ def focus_meta(game):
                         cost = float(consts.get(raw, raw) if isinstance(raw, str) else raw)
                     except (TypeError, ValueError):
                         cost = 1.0
+                    bp = get1(fv, "bypass")
                     out[fid] = {"available": av if isinstance(av, list) and av else None,
+                                "bypass": bp if isinstance(bp, list) and bp else None,
                                 "cost": cost, "tree": tid}
         return out
 

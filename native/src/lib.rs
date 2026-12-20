@@ -1,11 +1,32 @@
 pub mod actions;
+pub mod air_estimate;
 pub mod alarms;
+pub mod alert_ledger;
 pub mod analytics_bridge;
+pub mod answer_shapes;
+pub mod arg_check;
 pub mod autopilot;
 pub mod builds;
 pub mod calendar;
+pub(crate) mod call_ms;
+pub(crate) mod decision_facts;
+pub mod division_section;
 pub mod doctor;
 pub mod error;
+pub mod exec_air;
+pub mod exec_core;
+pub mod exec_economy;
+pub mod exec_enemy;
+pub mod exec_loop;
+pub mod exec_monitor;
+pub mod exec_pool;
+pub mod exec_refusal;
+pub mod exec_rules;
+pub mod exec_theatre;
+pub mod exec_value;
+// unit control and operations (c10): pure lanes over one picture per game hour
+pub mod exec_owner_lanes;
+pub mod exec_units;
 pub mod fair_guard;
 pub mod focus_rules;
 #[cfg(any(target_os = "linux", test))]
@@ -17,12 +38,17 @@ pub mod gui;
 mod gui_registry;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod gui_tree;
+pub mod image;
+pub mod image_route;
 pub mod input_lease;
 pub mod launch;
 pub mod learn;
+pub mod legibility;
 pub mod memory;
 pub mod operation_rules;
 pub mod own_focus;
+pub mod owners;
+pub mod ownership;
 pub(crate) mod pause_guard;
 pub(crate) mod phase;
 pub(crate) mod pick_value;
@@ -35,14 +61,20 @@ pub mod research;
 pub mod research_folders;
 pub mod research_ui;
 pub mod resident;
+pub mod save_edit;
 pub mod screenshot;
 pub(crate) mod script;
 pub mod session_mode;
+pub mod signals;
+pub mod sim;
+pub mod spectator;
 mod target_node;
 pub mod tech_tree;
 pub mod technology;
 pub mod test_tools;
 pub mod testplan;
+pub mod tick_cadence;
+pub mod visibility;
 pub mod watch;
 pub(crate) mod xlayout;
 
@@ -104,7 +136,10 @@ pub mod daily_governor;
 #[doc(hidden)]
 pub mod daily_observation;
 
+mod controller_queue;
 mod daily_worker;
+/// The input's day row (who waited for the shared input, what it carried).
+pub mod input_day;
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod daily_navigation;

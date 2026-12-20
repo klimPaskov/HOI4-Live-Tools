@@ -538,7 +538,7 @@ fn war_goal_choose(
         y0 + u.type_row.1 + u.type_row.2 * index as f64,
     );
     let chosen = |r: &Reader<'_>, i: u64| Ok(dialog_text(r, i, "wargoal_name")? != before);
-    // The first click right after the dialog opens was lost once (live 6 Nov 2026, Albania);
+    // The first click right after the dialog opens was lost once (live, Albania);
     // a second click on the same row picks the type (choosing a type changes nothing yet).
     if click_and_check(process, keys, at, "war goal type chosen", chosen).is_err() {
         crate::phase::sleep(std::time::Duration::from_millis(300));
@@ -781,9 +781,15 @@ pub(super) fn plan(
 /// The dispatch's own evidence after sending.
 pub(super) struct Proof {
     pub rows_changed: bool,
-    pub pp_spent: bool,
     pub relation: bool,
     pub dialog: Value,
+}
+
+/// c9 round 30: what counts as the dispatch's own proof. A political-power
+/// fall is not: a concurrent decision or other spend falls the same way and the
+/// action's own cost is not read.
+pub(super) fn proven(p: &Proof) -> bool {
+    p.rows_changed || p.relation
 }
 
 fn rows_differ(a: &[Row], b: &[Row]) -> bool {
@@ -819,7 +825,6 @@ pub(super) fn execute(
     let rect = row
         .rect
         .ok_or_else(|| Error::new("gui_target_unavailable", "Action row not on screen"))?;
-    let pp_before = super::decisions::political_power(process)?;
     let known_dialog = plan.spec.map(|s| s.dialog).unwrap_or(false);
     if !known_dialog {
         sent.set(true);
@@ -880,7 +885,7 @@ pub(super) fn execute(
                     // box at 145,120 with margins 13,13, the grid at 5,3, slots 202x29, so the
                     // first row's centre at 264,150; the send button, 123 wide, LOWER_LEFT at
                     // 350,-60, i.e. its corner at 350,300). The send button's rect is read
-                    // reliably where the dialog window's is not (fsw2, 17 Nov 2026).
+                    // reliably where the dialog window's is not (fsw2).
                     let (send, _) = settled(process, "send button", |r, i| {
                         dialog_button(r, i, "send_button")
                     })?;
@@ -960,7 +965,6 @@ pub(super) fn execute(
             }
         })?;
         let rows_changed = rows_differ(&rows_now, &before_rows);
-        let pp_spent = super::decisions::political_power(process)? < pp_before;
         let snap = read(process, |r, i| {
             super::diplomacy_state::snapshot(r, i, &plan.tag)
         })?;
@@ -970,11 +974,9 @@ pub(super) fn execute(
                 plan.spec.map(|s| s.effect),
                 Some(super::diplomacy_keys::Effect::RowsOnly)
             );
-        if relation || ((rows_changed || pp_spent) && !ai) || std::time::Instant::now() >= deadline
-        {
+        if relation || (rows_changed && !ai) || std::time::Instant::now() >= deadline {
             return Ok(Proof {
                 rows_changed,
-                pp_spent,
                 relation,
                 dialog: texts,
             });
@@ -1044,6 +1046,30 @@ pub(super) fn preview(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_political_power_fall_alone_is_no_proof() {
+        let p = |rows_changed, _pp_spent: bool, relation| super::Proof {
+            rows_changed,
+            relation,
+            dialog: serde_json::Value::Null,
+        };
+        assert!(!super::proven(&p(false, true, false)));
+        assert!(super::proven(&p(true, false, false)));
+        assert!(super::proven(&p(false, false, true)));
+        // a RowsOnly action without its own proof stays Unknown (never Verified)
+        let spec = super::super::diplomacy_keys::spec_of_key("send_volunteers");
+        let s = super::super::diplomacy_keys::Snapshot::default();
+        assert_eq!(
+            super::super::diplomacy_keys::verdict(
+                spec,
+                Some(&s),
+                &s,
+                super::proven(&p(false, true, false))
+            ),
+            super::super::settle::Verdict::Unknown
+        );
+    }
+
     use super::*;
     #[test]
     fn markup_is_removed_from_texts() {

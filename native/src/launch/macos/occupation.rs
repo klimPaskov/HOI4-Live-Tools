@@ -2,7 +2,7 @@
 //! Résistance), from the state objects in memory. Pure read: no input, no
 //! lease, no cursor, no pause.
 //!
-//! Provenance (macOS 1.19.4.1, found 5 Nov 2026 by static analysis of the
+//! Provenance (macOS 1.19.4.1, found by static analysis of the
 //! game's own state triggers and live reads on an Italy 1936-37 run):
 //! - `CState+0x258` is an embedded `CResistance` (vtable `+0x3518868`; its
 //!   `+0x8` points back to the state). Self checking: both are verified.

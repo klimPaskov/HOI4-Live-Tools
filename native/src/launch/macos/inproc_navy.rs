@@ -1,4 +1,4 @@
-//! The navy through the in-process module (engineer 85, family `navy`): the commands the navy view posts, each after
+//! The navy through the in-process module (family `navy`): the commands the navy view posts, each after
 //! the module's own checks (a live object of the command's class, owned by the player's country) and the game's own
 //! "can do":
 //! * `navy.mission`: the mission bar's button for the selected task forces (ONE command, the button's mission code);
@@ -75,7 +75,7 @@ pub(super) fn admiral_object(objs: &NavyObjects, name: &str) -> Option<u64> {
 fn post(ch: &mut Channel, req: Result<serde_json::Value>, what: &str) -> Routed {
     match req.and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

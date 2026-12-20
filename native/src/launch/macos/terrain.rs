@@ -468,6 +468,22 @@ pub(super) fn map_terrain(dir: &Path) -> Result<Arc<MapTerrain>> {
 }
 
 impl MapTerrain {
+    /// The land provinces across a strait from `id` (`adjacencies.csv` type `sea`, no canal rule,
+    /// both ends land): land units cross and attack there (seat 300). Sorted.
+    pub(super) fn straits(&self, id: i32) -> Vec<i32> {
+        let mut out: Vec<i32> = self
+            .special
+            .iter()
+            .filter(|((a, b), specs)| {
+                (*a == id || *b == id) && specs.iter().any(|s| s.kind == "sea" && s.rule.is_none())
+            })
+            .map(|((a, b), _)| if *a == id { *b } else { *a })
+            .filter(|o| self.terrain.contains_key(o) && self.terrain.contains_key(&id))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
     /// One province: terrain with its combat numbers, coast, starting forts.
     pub(super) fn province(&self, id: i32) -> Value {
         let kind = self.terrain.get(&id);

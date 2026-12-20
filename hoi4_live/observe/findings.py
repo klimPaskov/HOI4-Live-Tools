@@ -71,8 +71,8 @@ def from_omissions(snap):
             text += " (the rule's note contradicts the read)"
         sev = "high" if (days or 0) >= 14 else "medium"
         if o.get("left_by_plan"):
-            # the plan decided to wait, with its reason: the owner sees the choice, not "idle"
-            # (owner, 29 Nov 2026: "not started yet" is never a fault by itself)
+            # the plan decided to wait, with its reason: the reader sees the choice, not "idle";
+            # "not started yet" is never a fault by itself
             text = f"held by the plan: {text}"
             sev = "low"
         out.append(F(o.get("item") or "omission", sev, text, owner="server omissions",
@@ -167,14 +167,14 @@ def political_power(snap, prev, have):
     back = lookback(snap, prev, 14)
     was = g(back, "politics", "political_power") if back is not None else None
     gain = None if was is None else pp - was
-    if gain is not None and gain <= 0:
-        return []  # being spent
+    # a fall over two weeks is no proof the power is used (one pick bought, the next still open and
+    # affordable); only a read of power below every affordable price, or the game's mark gone, closes it
     saving = pol.get("saving_for")
     if saving and (saving.get("cost") or 0) > pp:
         return []  # a costlier pick is being saved for
     what = (", ".join(f"{a.get('name')} ({a.get('cost')})" for a in affordable[:3]) if affordable
             else "the game marks " + " and ".join(marked))
-    trend = f", +{gain:.0f} in 14 days" if gain else ""
+    trend = f", {gain:+.0f} in 14 days" if gain else ""
     return [F("political_power_unspent", "medium",
               f"political power {pp:.0f} banked{trend} while something is affordable ({what}) and no "
               f"costlier pick is being saved for: unspent power buys nothing",
@@ -183,7 +183,7 @@ def political_power(snap, prev, have):
 
 # The doctrine finding is the game's own: its doctrines_available alert (issue doctrine_affordable)
 # and the executor's omission row. A price compared here would be the files' base cost, before the
-# modifiers the game applies (owner, 27 Nov 2026: no cost judged in code).
+# modifiers the game applies (no cost is judged in code).
 
 
 # --- force distribution --------------------------------------------------------
@@ -257,7 +257,7 @@ def land(snap, prev):
                          f"free marshal", subject=grp.get("group"), armies=len(armies), limit=cap))
     at_war = g(snap, "wars", "at_war")
     # an operation prepared and waiting for its declaration: an army without an order then is a
-    # fault before the war, not a peacetime note (p129a, 28 Nov 2026: Army 1 with 24 divisions over
+    # fault before the war, not a peacetime note (p129a: Army 1 with 24 divisions over
     # 12 states and Armee West Süd with 14 stood without an order through the declaration on Poland)
     ops = g(snap, "executor", "operations", default={}) or {}
     declaring = sorted(name for name, o in ops.items() if isinstance(o, dict)
@@ -325,7 +325,7 @@ def land(snap, prev):
             elif at_war:
                 _idle_arrows(out, a["army"], o)
         # an army with an order of its own inside a group whose front is drawn takes no part in it
-        # (t1939n, 27 Nov 2026: Armee Süd, 15 divisions, on an area defence in Army Group 2)
+        # (t1939n: Armee Süd, 15 divisions, on an area defence in Army Group 2)
         if at_war and orders and a.get("group") and group_orders.get(a.get("group")) and \
                 not any(o.get("offensives") for o in orders) and \
                 any(o.get("kind") == "front" for o in group_orders[a["group"]]):
@@ -452,6 +452,18 @@ def wars(snap, prev):
                     out.append(F("victory_points_flat", "medium",
                                  f"victory points of {tag} we hold: {held:.0f}/{total:.0f}, no gain in 14 days",
                                  subject=tag, held=held, total=total))
+    # the one "are we winning" number per war (hoi4_live/analytics/war_value.py): below 0 the war is being lost
+    from ..analytics import war_value
+    try:
+        rows = war_value.rows(snap)
+    except (TypeError, ValueError, KeyError):
+        rows = []
+    for r in rows:
+        lose = war_value.losing(r)
+        if lose:
+            worst = sorted((v, k) for k, v in (r.get("components") or {}).items() if v < 0)[:3]
+            out.append(F("war_losing", "high", lose[1], subject=r["war"], value=lose[0],
+                         worst=", ".join(f"{k} {v:+.2f}" for v, k in worst)))
     return out
 
 
@@ -483,7 +495,7 @@ def supply_and_stock(snap):
         net = e.get("net_per_day")
         made = e.get("produced_per_day") or 0
         if short > 0 and (net or 0) <= 0 and not e.get("stockpile"):
-            # what the lines make, not an unread net shown as zero (t1939n, 27 Nov 2026: "+0.0/day"
+            # what the lines make, not an unread net shown as zero (t1939n: "+0.0/day"
             # for support equipment whose line of 3 factories made 4.25 a day)
             if made > 0:
                 how = (f"its {e.get('production_lines') or 'its'} line(s) make {made:.1f}/day "
@@ -616,8 +628,8 @@ def attacking_exhausted(snap):
     """ATTACKING EXHAUSTED (war engineer 146): most of our attacks are battles the game marks lost
     while our attackers stand at less organisation than the defenders (compared with each other, no
     bare number), or the executor names an attacker worn out and losing that may not rest. Said
-    before the days are lost: w129a (28 Nov 2026) attacked France for 45 days at organisation 26-36
-    against 60-69 in Belgium, 4-7 of every 6-11 attacks marked lost, 0.5 French losses per German."""
+    before the days are lost: attacks at half the defenders' organisation, most marked lost, can run
+    for weeks with fewer enemy losses than ours."""
     out = []
     b = snap.get("battles") or {}
     attacks = [x for x in (b.get("list") or []) if x.get("we") == "attacker"] if b.get("readable") else []

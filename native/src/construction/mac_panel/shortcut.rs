@@ -267,7 +267,7 @@ pub(super) fn observe_key(
             "Keyboard handler must use the same own GUI singleton",
         ));
     }
-    let graphics = r.u64(gui + 0x98)?;
+    let graphics = r.u64(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x98)?)?;
     exact(r, base, graphics, 0x35e5b58)?;
     if r.u64(button + 0xd8)? != graphics {
         return Err(invalid("Keyboard button graphics owner differs"));
@@ -290,12 +290,15 @@ pub(super) fn observe_key(
         named_parent,
         sources: Vec::new(),
         prefix: Vec::new(),
-        focused: [r.u64(gui + 0x138)?, r.u64(gui + 0x210)?],
+        focused: [
+            r.u64(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x138)?)?,
+            r.u64(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x210)?)?,
+        ],
         gui_flags: [
-            r.byte(gui + 0x10)?,
-            r.byte(gui + 0x11)?,
-            r.byte(gui + 0x12)?,
-            r.byte(gui + 0x130)?,
+            r.byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x10)?)?,
+            r.byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x11)?)?,
+            r.byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x12)?)?,
+            r.byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x130)?)?,
         ],
         reason: key.ready(),
     };
@@ -310,10 +313,16 @@ pub(super) fn observe_key(
     // The keyboard cache retains allocation after UI teardown. Bound active
     // membership separately; spare slots are never read or interpreted. The
     // complete header remains witnessed under Reader's 20,000-capacity limit.
-    out.sources = array(r, graphics + 0x68, 8, 4096, 20_000)?
-        .chunks_exact(8)
-        .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
-        .collect();
+    out.sources = array(
+        r,
+        graphics + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x68)?,
+        8,
+        4096,
+        20_000,
+    )?
+    .chunks_exact(8)
+    .map(|v| u64::from_le_bytes(v.try_into().unwrap()))
+    .collect();
     if original.is_some_and(|before| before.key != key || before.sources != out.sources) {
         return Err(invalid(
             "Original keyboard source membership changed before payload",

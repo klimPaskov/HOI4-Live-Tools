@@ -51,6 +51,11 @@ pub trait Process: ReadMemory {
     fn check_alive(&self) -> Result<()> {
         self.check()
     }
+    /// A local image of the game's memory (crate::image::ImageProcess): the same bytes again on a
+    /// retry, so a torn read is not retried on it.
+    fn is_image(&self) -> bool {
+        false
+    }
 }
 // Share one opened native handle between the stdio reader and its owned worker.
 // Delegation preserves batching, ABI and freshness checks; Arc grants no access.
@@ -60,6 +65,9 @@ impl<T: Process + ?Sized> ReadMemory for std::sync::Arc<T> {
     }
     fn read_many(&self, requests: &[(u64, usize)]) -> Result<Vec<Vec<u8>>> {
         (**self).read_many(requests)
+    }
+    fn read_chunks(&self, requests: &[(u64, usize)]) -> Vec<Option<Vec<u8>>> {
+        (**self).read_chunks(requests)
     }
     fn string_abi(&self) -> crate::memory::StringAbi {
         (**self).string_abi()
@@ -80,6 +88,9 @@ impl<T: Process + ?Sized> Process for std::sync::Arc<T> {
     }
     fn check_alive(&self) -> Result<()> {
         (**self).check_alive()
+    }
+    fn is_image(&self) -> bool {
+        (**self).is_image()
     }
 }
 

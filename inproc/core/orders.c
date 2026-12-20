@@ -105,6 +105,29 @@ int scan_orders_facts(const scan_image *im, orders_facts *f) {
     if (scan_command_factory(im, "COrderNewFrontCommand", &fac, &cvt, &tid) && scan_q(im, cvt.value + 0x58, &exec) && in_text(im, exec)) {
         if (find_in(im, exec, 0x400, "41 0f b6 46 6d 88 81 D 41 0f b6 46 6e 88 81 D", c, 8, &n) >= 0) { f->blitz_off = c[0]; f->withdraw_off = c[1]; }
         if (find_in(im, exec, 0x400, "48 8b 45 ?? 48 89 81 D", c, 8, &n) >= 0) f->drawer_off = c[0];
+        /* 6b. the line builder (the execution's call right after it keeps the provinces and the parent) and its
+         *     choice of the front it draws from (the byte, the parts flag, the parts list read with the parent's own
+         *     group); then the front tool's "the order this part belongs to" (+id read, looked up in the same group) */
+        long q = find_in(im, exec, 0x100, "0f 94 c1 48 8d b5 D 48 89 bd D 48 89 95 D e8 D", c, 8, &n);
+        if (q >= 0) {
+            uint64_t bld = rel_target(exec + (uint64_t)q + 25, c[3]);
+            uint32_t c2[8]; unsigned n2 = 0;
+            if (in_text(im, bld) &&
+                find_in(im, bld, 0x200, "41 80 bc 24 D 00 75 ?? 45 84 ed 74 ?? 41 80 bc 24 D 00 0f 84 D 41 83 bc 24 D 00 0f 8e D", c2, 8, &n2) >= 0 &&
+                n2 == 1) {
+                uint32_t c3[8]; unsigned n3 = 0;
+                if (find_in(im, bld, 0x200, "49 8b 7c 24 B 49 8b 84 24 D 8b 34 98", c3, 8, &n3) >= 0 && n3 == 1 && c3[0] == f->owner_off &&
+                    c2[3] == c3[1] + 0xc) {
+                    f->nf_builder = bld; f->nf_own_line_off = c2[0]; f->nf_parts_off = c2[1]; f->nf_parts_list_off = c3[1];
+                    /* the part's owner order: a small function near the builder, id at +X, the group at +owner, a tail jump
+                     * to the group's own lookup */
+                    uint32_t c4[8]; unsigned n4 = 0;
+                    long r4 = find_in(im, bld - 0x800, 0x800, "55 48 89 e5 8b b7 D 85 f6 74 ?? 48 8b 7f B 5d e9 D", c4, 8, &n4);
+                    if (r4 >= 0 && n4 == 1 && c4[1] == f->owner_off && rel_target(bld - 0x800 + (uint64_t)r4 + 20, c4[2]) == f->lookup_fn)
+                        f->nf_part_of_off = c4[0];
+                }
+            }
+        }
     }
     /* 7. engineer 89: the front tool's loop over the parent order's divisions (list entry -> its getter -> the
      *    division; the alive byte; then the children's lists compared with division + SUB). One site expected. */
@@ -141,16 +164,18 @@ const char *orders_facts_json(const orders_facts *f, char *buf, size_t n) {
     snprintf(buf, n,
              "{\"ok\":%s,\"vt_order\":\"0x%llx\",\"lookup\":\"0x%llx\",\"kind\":%u,\"owner\":%u,\"id\":%u,\"exec\":%u,"
              "\"lists\":[%u,%u,%u],\"children\":[%u,%u],\"provinces\":%u,\"divisions\":%u,\"blitz\":%u,\"withdraw\":%u,"
-             "\"drawer\":%u,\"lock\":%u,\"div_get_slot\":%u,\"div_alive\":%u,\"div_sub\":%u}",
+             "\"drawer\":%u,\"lock\":%u,\"div_get_slot\":%u,\"div_alive\":%u,\"div_sub\":%u,"
+             "\"line_builder\":\"0x%llx\",\"own_line\":%u,\"parts\":%u,\"parts_list\":%u,\"part_of\":%u}",
              f->ok ? "true" : "false", (unsigned long long)f->vt_order, (unsigned long long)f->lookup_fn, f->kind_off,
              f->owner_off, f->id_off, f->exec_off, f->list_off[0], f->list_off[1], f->list_off[2], f->child_off[0],
              f->child_off[1], f->provs_off, f->divs_off, f->blitz_off, f->withdraw_off, f->drawer_off, f->lock_off,
-             f->div_get_slot, f->div_alive_off, f->div_sub_off);
+             f->div_get_slot, f->div_alive_off, f->div_sub_off, (unsigned long long)f->nf_builder, f->nf_own_line_off,
+             f->nf_parts_off, f->nf_parts_list_off, f->nf_part_of_off);
     return buf;
 }
 
 /* ---- the pure reader ---- */
-typedef struct { char *out; size_t n, at; int trunc; } wbuf;
+typedef struct { char *out; size_t n, at; int trunc, capped; } wbuf; /* capped: review 1210 S3-2, a read cap was hit */
 static void w(wbuf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #include <stdarg.h>
 static void w(wbuf *b, const char *fmt, ...) {
@@ -178,13 +203,16 @@ static int node_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
       (unsigned long long)o, kind, id, ex ? "true" : "false", bl ? "true" : "false", wd ? "true" : "false", lock ? "true" : "false",
       (unsigned long long)drawer);
     if (!arr(rd, o, f->provs_off, f->provs_cnt, &data, &size)) return -1;
+    if (size > 4096) b->capped = 1;
     for (int32_t i = 0; i < size && i < 4096; i++) { int32_t pv = 0; if (!rd(data + 4 * (uint64_t)i, &pv, 4)) return -1; w(b, "%s%d", i ? "," : "", pv); }
     if (!arr(rd, o, f->divs_off, f->divs_cnt, &data, &size)) return -1;
     w(b, "],\"divisions\":%d,\"division_ptrs\":[", size);
-    for (int32_t i = 0; i < size && i < 256; i++) { uint64_t d = 0; if (!rd(data + 8 * (uint64_t)i, &d, 8)) return -1; w(b, "%s\"0x%llx\"", i ? "," : "", (unsigned long long)d); }
+    if (size > 1024) b->capped = 1;
+    for (int32_t i = 0; i < size && i < 1024; i++) { uint64_t d = 0; if (!rd(data + 8 * (uint64_t)i, &d, 8)) return -1; w(b, "%s\"0x%llx\"", i ? "," : "", (unsigned long long)d); }
     for (int l = 0; l < 2; l++) {
         w(b, "],\"%s\":[", l ? "target_copies" : "children");
         if (!arr(rd, o, f->child_off[l], f->child_cnt[l], &data, &size)) return -1;
+        if (size > 32 || (depth >= 4 && size > 0)) b->capped = 1;
         for (int32_t i = 0; depth < 4 && i < size && i < 32; i++) {
             uint64_t ch = 0;
             if (!rd(data + 8 * (uint64_t)i, &ch, 8)) return -1;
@@ -200,7 +228,7 @@ static int node_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
 
 int orders_tree_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t group, char *out, size_t n) {
     static const char *const names[3] = {"top", "fallback", "area"};
-    wbuf b = {out, n, 0, 0};
+    wbuf b = {out, n, 0, 0, 0};
     int total = 0;
     if (!f->ok || n < 64) return -1;
     out[0] = 0;
@@ -209,6 +237,7 @@ int orders_tree_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
         uint64_t data = 0; int32_t size = 0;
         if (!arr(rd, group, f->list_off[l], f->list_cnt[l], &data, &size)) return -1;
         w(&b, "%s{\"list\":\"%s\",\"orders\":[", l ? "," : "", names[l]);
+        if (size > 64) b.capped = 1;
         for (int32_t i = 0; i < size && i < 64; i++) {
             uint64_t o = 0;
             if (!rd(data + 8 * (uint64_t)i, &o, 8)) return -1;
@@ -222,7 +251,10 @@ int orders_tree_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
     w(&b, "]");
     int trunc = b.trunc;
     if (trunc) { b.trunc = 0; b.at = 0; w(&b, "\"group\":\"0x%llx\",\"lists\":[]", (unsigned long long)group); }
-    w(&b, ",\"orders_read\":%d,\"truncated\":%s", total, trunc ? "true" : "false");
+    /* review 1210 S3-2: a cap hit (provinces 4096, divisions 1024, children 32 / depth 4, lists 64) is a truncated tree
+     * too: the reader's caller refuses it rather than treating a part as the whole */
+    w(&b, ",\"orders_read\":%d,\"truncated\":%s,\"capped\":%s", total, trunc || b.capped ? "true" : "false",
+      b.capped ? "true" : "false");
     return total;
 }
 
@@ -386,7 +418,7 @@ static int section_ok(const fronts_facts *f, orders_rd rd, uint64_t vt_section, 
 }
 
 int fronts_json(const fronts_facts *f, orders_rd rd, uint64_t vt_front, uint64_t vt_section, uint64_t theatre, char *out, size_t n) {
-    wbuf b = {out, n, 0, 0};
+    wbuf b = {out, n, 0, 0, 0};
     uint64_t fd = 0; int32_t fn = 0;
     if (!f->ok || n < 64 || !arr(rd, theatre, f->theatre_fronts_off, f->theatre_fronts_cnt, &fd, &fn)) return -1;
     out[0] = 0;
@@ -460,16 +492,56 @@ int32_t orders_holder(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t
     }
     return 0;
 }
-/* the top-list order of `group` bound to (front handle, section): its id, 0 when none */
+/* review 1210 S1-1: the ids of the group's top orders (up to max), -1 when the list is unreadable */
+int orders_top_ids(const orders_facts *of, orders_rd rd, uint64_t vt, uint64_t group, int32_t *ids, int max) {
+    uint64_t data = 0; int32_t size = 0; int n = 0;
+    if (!arr(rd, group, of->list_off[0], of->list_cnt[0], &data, &size) || size > max) return -1;
+    for (int32_t i = 0; i < size; i++) {
+        uint64_t o = 0, v = 0; int32_t id = 0;
+        if (!rd(data + 8 * (uint64_t)i, &o, 8) || !rd(o, &v, 8) || v != vt || !rd(o + of->id_off, &id, 4)) return -1;
+        ids[n++] = id;
+    }
+    return n;
+}
+/* the top-list order of `group` bound to (front handle, section) whose id is not among `old` (the ids before the post):
+ * its id, 0 when none (review 1210 S1-1: a root that stood there before is no proof) */
 int32_t orders_root_on(const orders_facts *of, const fronts_facts *ff, orders_rd rd, uint64_t vt, uint64_t group, uint64_t front_handle,
-                       int32_t section) {
+                       int32_t section, const int32_t *old, int nold) {
     uint64_t data = 0; int32_t size = 0;
     if (!arr(rd, group, of->list_off[0], of->list_cnt[0], &data, &size)) return 0;
     for (int32_t i = 0; i < size && i < 64; i++) {
         uint64_t o = 0, v = 0, h = 0; int32_t s = 0, id = 0;
         if (rd(data + 8 * (uint64_t)i, &o, 8) && rd(o, &v, 8) && v == vt && rd(o + ff->root_front_off, &h, 8) && h == front_handle &&
-            rd(o + ff->root_section_off, &s, 4) && s == section && rd(o + of->id_off, &id, 4))
-            return id;
+            rd(o + ff->root_section_off, &s, 4) && s == section && rd(o + of->id_off, &id, 4)) {
+            int seen = 0;
+            for (int k = 0; k < nold; k++) seen |= old[k] == id;
+            if (!seen) return id;
+        }
     }
     return 0;
+}
+
+int orders_line_source(const orders_facts *f, orders_rd rd, uint64_t o, int (*in_group)(void *ctx, int32_t id), void *ctx,
+                       char *line, size_t n, char *why, size_t wn) {
+    uint8_t own = 0, parts = 0; uint64_t data = 0; int32_t cnt = 0, part_of = 0;
+    if (!f->nf_builder || !f->nf_parts_list_off) { snprintf(line, n, ",\"line_source\":\"unknown on this build\""); return 1; }
+    if (!rd(o + f->nf_own_line_off, &own, 1) || !rd(o + f->nf_parts_off, &parts, 1) || !rd(o + f->nf_parts_list_off, &data, 8) ||
+        !rd(o + f->nf_parts_list_off + 0xc, &cnt, 4) || cnt < 0 || cnt > 4096)
+        return -1;
+    if (f->nf_part_of_off) rd(o + f->nf_part_of_off, &part_of, 4);
+    int found = 0, first = 0;
+    if (!own && parts)
+        for (int32_t i = 0; i < cnt && i < 64; i++) {
+            int32_t id = 0;
+            if (!rd(data + 4 * (uint64_t)i, &id, 4) || id <= 0) continue;
+            if (in_group(ctx, id) && !found++) first = id;
+        }
+    snprintf(line, n, ",\"line_source\":{\"by_theatre\":%s,\"from_parts\":%s,\"parts\":%d,\"parts_in_group\":%d,\"first_part\":%d,\"part_of\":%d}",
+             own ? "true" : "false", !own && parts ? "true" : "false", cnt, found, first, part_of);
+    if (!own && parts && !found) {
+        snprintf(why, wn, "group_front_divided: the parent front is divided into %d parts, none in this group's own plan; the game would take the "
+                 "order and create nothing: draw the group's own undivided front first", cnt);
+        return 0;
+    }
+    return 1;
 }

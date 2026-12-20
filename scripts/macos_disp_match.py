@@ -7,9 +7,13 @@ by its instruction stream with all numbers removed; functions whose fingerprint
 is unique in both builds are paired, and each target displacement found in an
 old function is paired with the displacement at the same position in the new
 one. Optional context words (e.g. another displacement that must appear in the
-same function) narrow a vote to one class. Static evidence only.
+same function) narrow a vote to one class. --reg OLD:NEW,... narrows it further to
+a base register: a target counts only when read through a register that, in the
+same paired function, reads a class field known to move OLD -> NEW (the register
+then holds that class; a common offset of another class does not vote).
+Static evidence only.
 
-usage: macos_disp_match.py OLD_BIN OLD_ASM NEW_BIN NEW_ASM 0x7b5 0x18f0 ... [--with 0x9b9]
+usage: macos_disp_match.py OLD_BIN OLD_ASM NEW_BIN NEW_ASM 0x7b5 0x18f0 ... [--with 0x9b9] [--reg 0x670:0x688]
 """
 import bisect
 import collections
@@ -67,6 +71,11 @@ def disps(insns):
 def main():
     args = sys.argv[1:]
     context = set()
+    reg_ctx = set()
+    if '--reg' in args:
+        i = args.index('--reg')
+        reg_ctx = {tuple(int(v, 16) for v in p.split(':')) for p in args[i+1].split(',')}; del args[i:i+2]
+        context |= {o for o, _ in reg_ctx}
     if '--with' in args:
         i = args.index('--with'); context = {int(x, 16) for x in args[i+1].split(',')}; del args[i:i+2]
     func = None
@@ -98,9 +107,10 @@ def main():
         if old_fp[fp] != 1 or new_fp[fp] != 1 or fp not in new_keep:
             continue
         (os_, od), (ns, nd) = olds[0], new_keep[fp][0]
+        proven = {r for ro, rn in zip(od, nd) for (r, x), (r2, y) in zip(ro, rn) if r == r2 and (x, y) in reg_ctx}
         for ro, rn in zip(od, nd):
-            for (_, x), (_, y) in zip(ro, rn):
-                if x in targets:
+            for (r, x), (_, y) in zip(ro, rn):
+                if x in targets and (not reg_ctx or r in proven):
                     votes[x][y] += 1
                     where[x].append((os_, ns))
     for t in sorted(targets):
@@ -143,18 +153,51 @@ def fuzzy(ob, oa, nb, na, addrs, targets=None):
         print(f'{a:#x} in {o:#x} -> {best:#x} ratio {sm.ratio():.2f}', moved)
 
 
-def show(ob, oa, nb, na, func):
-    """Pair each named old function with its unique-fingerprint new twin and list moved displacements."""
-    olds = {s: i for s, i in functions(ob, oa) if s in func}
-    fps = {fingerprint(i): s for s, i in olds.items()}
-    for s, insns in functions(nb, na):
+def moved_disps(old_insns, new_insns):
+    return sorted({(x, y) for ro, rn in zip(disps(old_insns), disps(new_insns)) for (_, x), (_, y) in zip(ro, rn)
+                   if x != y})
+
+
+def pair_named(old_funcs, new_funcs, func):
+    """{old start: (verdict, new start or None, moved displacements, candidates)} for each named old function.
+    A twin is paired only when its fingerprint is unique in BOTH builds ('unique'). A shape shared by several functions
+    pairs only when exactly one candidate reads every displacement unchanged ('exact'); otherwise 'ambiguous' (no twin
+    is named: the first candidate of a shared shape is often another function, e.g. a helper of another list class)."""
+    ofp = collections.Counter(fingerprint(i) for _, i in old_funcs)
+    olds = {s: i for s, i in old_funcs if s in func}
+    cand = collections.defaultdict(list)
+    want = {fingerprint(i) for i in olds.values()}
+    for s, insns in new_funcs:
         fp = fingerprint(insns)
-        if fp in fps:
-            o = fps.pop(fp)
-            moved = sorted({(x, y) for ro, rn in zip(disps(olds[o]), disps(insns)) for (_, x), (_, y) in zip(ro, rn) if x != y})
-            print(f'{o:#x} -> {s:#x}', [(hex(x), hex(y)) for x, y in moved])
-    for fp, o in fps.items():
-        print(f'{o:#x} -> no identical-shape twin')
+        if fp in want:
+            cand[fp].append((s, insns))
+    out = {}
+    for o, insns in sorted(olds.items()):
+        fp = fingerprint(insns)
+        cs = cand.get(fp, [])
+        if not cs:
+            out[o] = ('none', None, [], 0)
+        elif len(cs) == 1 and ofp[fp] == 1:
+            out[o] = ('unique', cs[0][0], moved_disps(insns, cs[0][1]), 1)
+        else:
+            exact = [s for s, i in cs if not moved_disps(insns, i)]
+            if len(exact) == 1:
+                out[o] = ('exact', exact[0], [], len(cs))
+            else:
+                out[o] = ('ambiguous', None, [], len(cs))
+    return out
+
+
+def show(ob, oa, nb, na, func):
+    """Pair each named old function with its new twin (see pair_named) and list moved displacements."""
+    for o, (verdict, s, moved, n) in pair_named(list(functions(ob, oa)), list(functions(nb, na)), func).items():
+        if verdict == 'none':
+            print(f'{o:#x} -> no identical-shape twin')
+        elif verdict == 'ambiguous':
+            print(f'{o:#x} -> ambiguous: {n} new functions share its shape and none (or several) read it unchanged')
+        else:
+            note = '' if verdict == 'unique' else f' (one of {n} same-shape functions reads it unchanged)'
+            print(f'{o:#x} -> {s:#x}{note}', [(hex(x), hex(y)) for x, y in moved])
 
 
 if __name__ == '__main__':

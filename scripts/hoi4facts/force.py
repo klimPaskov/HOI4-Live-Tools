@@ -260,9 +260,27 @@ def unit_cost(lint, key):
 
 # ---------------------------------------------------------------------------------------------- enemies
 def enemy_aggregate(lint, tag):
-    """Start-OOB aggregate of one country: divisions, front-line width, tank battalions, planes by kind,
-    surface ships and their hull cost. FAIR: aggregates only, as dossier §3 shows them."""
-    cache = lint.__dict__.setdefault("_enemy_agg", {})
+    """Aggregate of one country: divisions, front-line width, tank battalions, planes by kind, surface ships and
+    their hull cost. At a scenario start: its start order of battle (the install's history). In a plan that starts
+    from a save (a start snapshot) another country's strength is only what the player sees: the snapshot's
+    `enemies` read (start_snapshot.enemy_view), never the scenario's numbers; the source is in facts.enemy_strength."""
+    snap = getattr(lint, "snapshot", None)
+    if snap and tag != lint.tag:
+        cache = lint.__dict__.setdefault("_enemy_agg", {})
+        if tag not in cache:
+            from . import start_snapshot
+            cache[tag] = start_snapshot.enemy_view(lint, tag, _oob_aggregate(lint, tag, cached=False))
+        return cache[tag]
+    out = _oob_aggregate(lint, tag)
+    if hasattr(lint, "facts") and tag != lint.tag:
+        lint.facts.setdefault("enemy_strength", {}).setdefault(tag, {
+            "source": "scenario start: the install's history order of battle", "divisions": out["divisions"]})
+    return out
+
+
+def _oob_aggregate(lint, tag, cached=True):
+    """The aggregate of a country's world order of battle (the scenario's for another country)."""
+    cache = lint.__dict__.setdefault("_enemy_agg" if cached else "_oob_agg", {})
     if tag in cache:
         return cache[tag]
     g = lint.game
@@ -306,7 +324,9 @@ def side_aggregate(lint, tags):
     planes = Counter()
     for r in rows:
         planes.update(r["planes"])
+    sources = sorted({r["source"] for r in rows if r.get("source")})
     return {"tags": list(tags), "divisions": sum(r["divisions"] for r in rows),
+            **({"source": "; ".join(sources)} if sources else {}),
             "width": round(sum(r["width"] for r in rows), 1),
             "tank_battalions": sum(r["tank_battalions"] for r in rows), "planes": dict(planes),
             "surface": sum(r["surface"] for r in rows), "surface_ic": round(sum(r["surface_ic"] for r in rows)),
@@ -321,7 +341,7 @@ def grown(lint, side, day, grow=None):
     out = dict(side)
     out.update(divisions_est=side["divisions"], width_est=side["width"],
                tank_battalions_est=side["tank_battalions"],
-               growth_why="start order of battle (no growth: the game's AI is no yardstick)")
+               growth_why=side.get("source") or "start order of battle (no growth: the game's AI is no yardstick)")
     return out
 
 
@@ -382,6 +402,10 @@ def capitulation_days(lint):
             m = _CAP.match(a)
             if m:
                 out[m.group(1)] = min(out.get(m.group(1), d), d)
+    snap = getattr(lint, "snapshot", None)
+    if snap:
+        from .start_snapshot import capitulation_days as snap_caps
+        snap_caps(snap, derive.day(lint.start), out)
     return out
 
 
@@ -426,11 +450,29 @@ def plan_wars(lint, tl):
     wars = []
     posture = (lint.war or {}).get("posture")
     at_start = w.at_war_with(tag) if tag else []
+    later = set()
+    if at_start and getattr(lint, "snapshot", None):
+        # a save's running war: an enemy that force_design.wars attacks from a later day is fought as that
+        # offensive war from its start (the war below), not as part of the standing war on the start day
+        fd0 = lint.plan.get("force_design") if isinstance(lint.plan.get("force_design"), dict) else {}
+        later = {t for x in fd0.get("wars") or [] if isinstance(x, dict) and x.get("kind", "offensive") == "offensive"
+                 and isinstance(x.get("start"), str) and (derive.day(x["start"]) or 0) > (start or 0)
+                 for t in x.get("enemies") or [] if isinstance(t, str)}
+        at_start = [t for t in at_start if t not in later]
+    standing = "defensive" if posture == "defend" else "offensive"
+    if at_start and getattr(lint, "snapshot", None):
+        # the standing war takes the kind force_design.wars gives its enemies (a running war the plan only holds)
+        fd0 = lint.plan.get("force_design") if isinstance(lint.plan.get("force_design"), dict) else {}
+        kinds = {x.get("kind", "offensive") for x in fd0.get("wars") or [] if isinstance(x, dict)
+                 and set(x.get("enemies") or []) & set(at_start)}
+        if kinds == {"defensive"}:
+            standing = "defensive"
     if at_start:
         wars.append({"start": start, "targets": list(at_start), "joiners": set(), "source": ["at war at the start"],
-                     "gone": set(), "kind": "defensive" if posture == "defend" else "offensive"})
+                     "gone": set(), "kind": standing})
     declared = {t for gr in groups.values() for t in gr["targets"]} | set(at_start)
-    expected = [t for t in (lint.war or {}).get("enemies") or [] if isinstance(t, str) and t not in declared]
+    expected = [t for t in (lint.war or {}).get("enemies") or [] if isinstance(t, str) and t not in declared
+                and t not in later]
     if expected:
         wars.append({"start": tl.war_day, "targets": expected, "joiners": set(), "source": ["war.enemies (the enemy "
                      "declares)"], "gone": set(), "kind": "defensive"})
@@ -681,6 +723,12 @@ def air_rows(lint, war, front, out_mil, axes, breakthrough, days=None):
     want = -(-int(FIGHTER_RATIO * fighters * 10) // 10)
     f_cost, how = kind_cost(lint, "fighter")
     cap = int(budget // f_cost) if f_cost else 0
+    held = 0
+    if getattr(lint, "snapshot", None):
+        # a save's start: the fighters it already flies count, not only those the output pays from the start day
+        held = sum(int(a.get("amount") or 0) for a in lint.world.oob(lint.tag)["air"]
+                   if plane_kind(g, a.get("type")) in ("fighter", "heavy_fighter"))
+        cap += held
     planes = min(want, cap) if want else 0
     superiority = bool(want) and planes >= want
     spent = planes * (f_cost or 0.0)
@@ -689,8 +737,8 @@ def air_rows(lint, war, front, out_mil, axes, breakthrough, days=None):
     if want and not f_cost:
         why += "; the country has no fighter equipment, no variant and no line: no air contest"
     elif want and not superiority:
-        why += (f"; {AIR_SHARE:.0%} of the {round(out_mil or 0)} IC its military factories make by then pays {cap} "
-                f"at {f_cost} IC" + (f": {want} win it, so the plan raises the air share or the output "
+        why += (f"; {AIR_SHARE:.0%} of the {round(out_mil or 0)} IC its military factories make by then pays "
+                f"{cap - held} at {f_cost} IC" + (f" beside the {held} fighters it flies at the start" if held else "") + (f": {want} win it, so the plan raises the air share or the output "
                                      "(force.decisive)" if cap >= MIN_PLANES else
                                      f": {want} win it; raise the air share or the output (force.decisive)"))
     rows.append({"role": "fighters", "planes": planes, "want": want, "required": planes >= MIN_PLANES,

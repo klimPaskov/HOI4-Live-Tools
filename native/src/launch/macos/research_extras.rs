@@ -20,9 +20,13 @@
 //! * `+0xb8` array of `CIdeaResearchBonus` (`+0x10` category string, `+0x30`
 //!   bonus raw/100000, `+0x38` the idea). CHECKED live (armor 0.1 from the
 //!   Daimler-Benz designer idea, as its script says).
-//! * `+0x118` array of `NFactions::CTechnologySharingFaction` (`+0x48` the
-//!   `CFaction`, whose name string is at `+0x18`). The faction name is
-//!   CHECKED live ("Axis"); the sharing bonus fields are not read.
+//! * `+0x118` array of the country's technology-sharing memberships: a
+//!   `NFactions::CTechnologySharingFaction` (`+0x48` the `CFaction`, whose
+//!   name string is at `+0x18`; the faction name is CHECKED live, "Axis") or
+//!   a scripted `CTechnologySharingGroup` (a `technology_sharing` group of
+//!   the game files, for example the one Britain starts in on 1 January
+//!   1936 and China in August 1939). A group is counted; its fields are not
+//!   mapped, so its name is not read. The sharing bonus fields are not read.
 use super::{
     mgmt::{self, FIXED_SCALE},
     ui::read,
@@ -42,6 +46,7 @@ const BONUS_TYPE: &str = "20CLimitedUseTechBonus";
 const REDUCTION_TYPE: &str = "28CLimitedUseTechCostReduction";
 const IDEA_BONUS_TYPE: &str = "18CIdeaResearchBonus";
 const SHARING_TYPE: &str = "N9NFactions25CTechnologySharingFactionE";
+const SHARING_GROUP_TYPE: &str = "23CTechnologySharingGroup";
 const ARRAY_LIMIT: usize = 64;
 const CATEGORY_LIMIT: usize = 32;
 /// Owners of the fields read below (macOS 1.19.4.1 RTTI names; vtables not
@@ -80,33 +85,114 @@ pub(super) struct Extras {
     pub reductions: Vec<CostReduction>,
     pub idea_bonuses: Vec<IdeaBonus>,
     pub sharing: Vec<String>,
+    /// Scripted technology-sharing groups the country is in (fields not mapped: counted only).
+    pub sharing_groups: usize,
+    /// The sources that could not be read this time (answered empty), each with its error.
+    pub failures: Vec<ExtrasFailure>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ExtrasFailure {
+    pub source: &'static str,
+    pub code: &'static str,
+    pub message: String,
 }
 
 fn pointers(r: &Reader<'_>, array: u64, mangled: &str) -> Result<Vec<u64>> {
+    let items = typed_pointers(r, array, &[mangled])?;
+    Ok(items.into_iter().map(|(item, _)| item).collect())
+}
+
+/// The entries of a bounded array, each an instance of one of `classes` (its exact mangled name), with the index
+/// of the class it is. An entry of any other class, or a stale pointer, refuses the whole array.
+fn typed_pointers(r: &Reader<'_>, array: u64, classes: &[&str]) -> Result<Vec<(u64, usize)>> {
     let items = r.pointer_array(array)?;
     if items.len() > ARRAY_LIMIT {
         return Err(Error::new("invalid_array", "Implausible technology array"));
     }
-    for item in &items {
-        if !mgmt::is_pointer(*item) {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if !mgmt::is_pointer(item) {
             return Err(Error::new("invalid_pointer", "Stale technology entry"));
         }
-        mgmt::expect_type(r, *item, mangled)?;
+        let found = mgmt::type_name(r, item)?;
+        let Some(kind) = classes.iter().position(|c| *c == found) else {
+            return Err(Error::new(
+                "invalid_type",
+                format!("Expected one of {}, found {found}", classes.join(", ")),
+            ));
+        };
+        out.push((item, kind));
     }
-    Ok(items)
+    Ok(out)
 }
 
+/// The own research extras below a technology status. Each source (bonuses, cost reductions, idea bonuses, sharing)
+/// is read on its own: one that fails is answered empty and named in `failures` (source, code, message) while the
+/// others are kept, so one unmapped object never hides the rest. A status that is not a technology status refuses.
 pub(super) fn read_extras(r: &Reader<'_>, status: u64) -> Result<Extras> {
     mgmt::expect_type(r, status, STATUS_TYPE)?;
-    let abi = r.string_abi();
-    let f = |class: &xlayout::Class, offset: u64| fld(abi, class, offset);
-    // Fixed-size heads are read once; their length covers the last field read.
-    let span = |offsets: &[u64]| offsets.iter().max().map_or(8, |o| *o as usize + 8);
-    let (uses, bonus, instance) = (f(&BONUS, 8)?, f(&BONUS, 0x68)?, f(&BONUS, 0x28)?);
+    let mut failures = Vec::new();
+    let mut part = |source: &'static str, read: Result<()>| match read {
+        Ok(()) => true,
+        Err(e) => {
+            failures.push(ExtrasFailure {
+                source,
+                code: e.code,
+                message: e.message,
+            });
+            false
+        }
+    };
     let mut bonuses = Vec::new();
-    for b in pointers(r, status + f(&STATUS, 0xe8)?, BONUS_TYPE)? {
+    if !part("tech_bonuses", read_bonuses(r, status, &mut bonuses)) {
+        bonuses.clear();
+    }
+    let mut reductions = Vec::new();
+    if !part(
+        "tech_cost_reductions",
+        read_reductions(r, status, &mut reductions),
+    ) {
+        reductions.clear();
+    }
+    let mut idea_bonuses = Vec::new();
+    if !part(
+        "idea_research_bonuses",
+        read_idea_bonuses(r, status, &mut idea_bonuses),
+    ) {
+        idea_bonuses.clear();
+    }
+    let (mut sharing, mut sharing_groups) = (Vec::new(), 0);
+    if !part(
+        "tech_sharing",
+        read_sharing(r, status, &mut sharing, &mut sharing_groups),
+    ) {
+        sharing.clear();
+        sharing_groups = 0;
+    }
+    Ok(Extras {
+        bonuses,
+        reductions,
+        idea_bonuses,
+        sharing,
+        sharing_groups,
+        failures,
+    })
+}
+
+fn f(r: &Reader<'_>, class: &xlayout::Class, offset: u64) -> Result<u64> {
+    fld(r.string_abi(), class, offset)
+}
+
+/// Fixed-size heads are read once; their length covers the last field read.
+fn span(offsets: &[u64]) -> usize {
+    offsets.iter().max().map_or(8, |o| *o as usize + 8)
+}
+
+fn read_bonuses(r: &Reader<'_>, status: u64, bonuses: &mut Vec<TechBonus>) -> Result<()> {
+    let (uses, bonus, instance) = (f(r, &BONUS, 8)?, f(r, &BONUS, 0x68)?, f(r, &BONUS, 0x28)?);
+    for b in pointers(r, status + f(r, &STATUS, 0xe8)?, BONUS_TYPE)? {
         let head = r.read(b, span(&[uses, bonus, instance]))?;
-        let categories = r.pointer_array(b + f(&BONUS, 0x48)?)?;
+        let categories = r.pointer_array(b + f(r, &BONUS, 0x48)?)?;
         if categories.len() > CATEGORY_LIMIT {
             return Err(Error::new("invalid_array", "Implausible bonus categories"));
         }
@@ -119,50 +205,64 @@ pub(super) fn read_extras(r: &Reader<'_>, status: u64) -> Result<Extras> {
             }
         }
         bonuses.push(TechBonus {
-            name: mgmt::text(r, b + f(&BONUS, 0x10)?, 128)?.unwrap_or_default(),
+            name: mgmt::text(r, b + f(r, &BONUS, 0x10)?, 128)?.unwrap_or_default(),
             uses_left: mgmt::i32_at(&head, uses as usize),
             bonus: mgmt::i64_at(&head, bonus as usize) as f64 / FIXED_SCALE,
             categories: names,
             instance: mgmt::i32_at(&head, instance as usize),
         });
     }
-    let mut reductions = Vec::new();
-    let (reduction, uses) = (f(&REDUCTION, 8)?, f(&REDUCTION, 0x28)?);
-    for c in pointers(r, status + f(&STATUS, 0x100)?, REDUCTION_TYPE)? {
+    Ok(())
+}
+
+fn read_reductions(r: &Reader<'_>, status: u64, reductions: &mut Vec<CostReduction>) -> Result<()> {
+    let (reduction, uses) = (f(r, &REDUCTION, 8)?, f(r, &REDUCTION, 0x28)?);
+    for c in pointers(r, status + f(r, &STATUS, 0x100)?, REDUCTION_TYPE)? {
         let head = r.read(c, span(&[reduction, uses]))?;
         reductions.push(CostReduction {
-            name: mgmt::text(r, c + f(&REDUCTION, 0x30)?, 128)?.unwrap_or_default(),
+            name: mgmt::text(r, c + f(r, &REDUCTION, 0x30)?, 128)?.unwrap_or_default(),
             uses_left: mgmt::i32_at(&head, uses as usize),
             reduction: mgmt::i64_at(&head, reduction as usize) as f64 / FIXED_SCALE,
         });
     }
-    let mut idea_bonuses = Vec::new();
-    let (bonus, idea_at) = (f(&IDEA_BONUS, 0x30)?, f(&IDEA_BONUS, 0x38)?);
-    for i in pointers(r, status + f(&STATUS, 0xb8)?, IDEA_BONUS_TYPE)? {
+    Ok(())
+}
+
+fn read_idea_bonuses(r: &Reader<'_>, status: u64, idea_bonuses: &mut Vec<IdeaBonus>) -> Result<()> {
+    let (bonus, idea_at) = (f(r, &IDEA_BONUS, 0x30)?, f(r, &IDEA_BONUS, 0x38)?);
+    for i in pointers(r, status + f(r, &STATUS, 0xb8)?, IDEA_BONUS_TYPE)? {
         let head = r.read(i, span(&[bonus, idea_at]))?;
         let idea_ptr = mgmt::u64_at(&head, idea_at as usize);
         let idea = if mgmt::is_pointer(idea_ptr) {
-            mgmt::text(r, idea_ptr + f(&IDEA, 0x18)?, 128)?.unwrap_or_default()
+            mgmt::text(r, idea_ptr + f(r, &IDEA, 0x18)?, 128)?.unwrap_or_default()
         } else {
             String::new()
         };
         idea_bonuses.push(IdeaBonus {
             idea,
-            category: mgmt::text(r, i + f(&IDEA_BONUS, 0x10)?, 64)?.unwrap_or_default(),
+            category: mgmt::text(r, i + f(r, &IDEA_BONUS, 0x10)?, 64)?.unwrap_or_default(),
             bonus: mgmt::i64_at(&head, bonus as usize) as f64 / FIXED_SCALE,
         });
     }
-    let mut sharing = Vec::new();
-    for s in pointers(r, status + f(&STATUS, 0x118)?, SHARING_TYPE)? {
-        let faction = mgmt::pointer(r, s + f(&SHARING, 0x48)?)?;
-        sharing.push(mgmt::text(r, faction + f(&FACTION, 0x18)?, 64)?.unwrap_or_default());
+    Ok(())
+}
+
+fn read_sharing(
+    r: &Reader<'_>,
+    status: u64,
+    sharing: &mut Vec<String>,
+    groups: &mut usize,
+) -> Result<()> {
+    let memberships = [SHARING_TYPE, SHARING_GROUP_TYPE];
+    for (s, kind) in typed_pointers(r, status + f(r, &STATUS, 0x118)?, &memberships)? {
+        if kind == 1 {
+            *groups += 1;
+            continue;
+        }
+        let faction = mgmt::pointer(r, s + f(r, &SHARING, 0x48)?)?;
+        sharing.push(mgmt::text(r, faction + f(r, &FACTION, 0x18)?, 64)?.unwrap_or_default());
     }
-    Ok(Extras {
-        bonuses,
-        reductions,
-        idea_bonuses,
-        sharing,
-    })
+    Ok(())
 }
 
 fn snapshot(r: &Reader<'_>, image: u64) -> Result<Extras> {
@@ -210,11 +310,19 @@ pub(super) fn assemble(e: &Extras) -> Value {
         .map(|i| json!({"idea": i.idea, "category": i.category, "bonus": mgmt::round(i.bonus, 4)}))
         .collect();
     let live = e.bonuses.iter().filter(|b| b.uses_left > 0).count();
+    let read = |source: &str| !e.failures.iter().any(|f| f.source == source);
+    let unavailable: Vec<Value> = e
+        .failures
+        .iter()
+        .map(|f| json!({"source": f.source, "code": f.code, "message": f.message}))
+        .collect();
     json!({
-        "tech_bonuses": {"entries": bonuses, "usable": live, "validated": true},
-        "tech_cost_reductions": {"entries": reductions, "validated": true},
-        "idea_research_bonuses": {"entries": ideas, "validated": true},
-        "tech_sharing": {"factions": e.sharing, "validated": true, "bonus_values_read": false},
+        "tech_bonuses": {"entries": bonuses, "usable": live, "validated": read("tech_bonuses")},
+        "tech_cost_reductions": {"entries": reductions, "validated": read("tech_cost_reductions")},
+        "idea_research_bonuses": {"entries": ideas, "validated": read("idea_research_bonuses")},
+        "tech_sharing": {"factions": e.sharing, "groups": e.sharing_groups, "group_names_read": false,
+            "validated": read("tech_sharing"), "bonus_values_read": false},
+        "unavailable": unavailable,
         "not_read": {
             "ahead_of_time_penalty": "computed by the game per technology; not stored as a readable field",
             "licenses": "licensed-production relations are not mapped on macOS yet",
@@ -247,7 +355,7 @@ pub(super) fn research_extras(process: &dyn Process) -> Result<Value> {
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":"hoi4_research_extras","description":"Own research bonuses that the research panel only shows as tooltips, read from game memory (no input, no lease, never pauses): limited-use technology bonuses ('free research bonus': name, uses left, bonus as a fraction, categories), limited-use cost reductions, idea research bonuses, and technology-sharing faction membership. The ahead-of-time penalty, licenses and scientist rosters are not mapped (see the not_read block; scientists belong to hoi4_special_projects). Validated live against the focus and idea scripts of the owned game.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
+    json!({"name":"hoi4_research_extras","description":"Own research bonuses that the research panel only shows as tooltips, read from game memory (no input, no lease, never pauses): limited-use technology bonuses ('free research bonus': name, uses left, bonus as a fraction, categories), limited-use cost reductions, idea research bonuses, and technology-sharing membership (faction names; scripted sharing groups counted). The ahead-of-time penalty, licenses and scientist rosters are not mapped (see the not_read block; scientists belong to hoi4_special_projects). Validated live against the focus and idea scripts of the owned game.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
 }
 
 #[cfg(test)]
@@ -353,25 +461,88 @@ mod tests {
     }
 
     #[test]
-    fn wrong_object_types_and_stale_entries_are_errors() {
+    fn a_wrong_or_stale_entry_fails_only_its_own_source_and_is_named() {
         let m = build();
-        // Entry of the wrong class.
+        // Entry of the wrong class: the bonuses are unavailable and named, the other sources are read.
         object(&m, 0x121000, REDUCTION_TYPE, 2);
         let r = Reader::new(&m);
-        assert_eq!(read_extras(&r, 0x100000).unwrap_err().code, "invalid_type");
-        // Status that is not a technology status.
+        let e = read_extras(&r, 0x100000).unwrap();
+        assert!(e.bonuses.is_empty());
+        assert_eq!(e.failures.len(), 1);
+        assert_eq!(
+            (e.failures[0].source, e.failures[0].code),
+            ("tech_bonuses", "invalid_type")
+        );
+        assert_eq!(e.reductions.len(), 1);
+        assert_eq!(e.sharing, ["Axis"]);
+        let v = assemble(&e);
+        assert_eq!(v["tech_bonuses"]["validated"], json!(false));
+        assert_eq!(v["tech_cost_reductions"]["validated"], json!(true));
+        assert_eq!(v["unavailable"][0]["source"], json!("tech_bonuses"));
+        assert!(v["unavailable"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(REDUCTION_TYPE));
+        // Status that is not a technology status refuses the whole read.
         let m = build();
         object(&m, 0x100000, "8CCountry", 5);
         let r = Reader::new(&m);
         assert_eq!(read_extras(&r, 0x100000).unwrap_err().code, "invalid_type");
-        // A null pointer inside an array is stale.
+        // A null pointer inside an array is stale: that source only.
         let m = build();
         m.q(0x110008, 0);
         let r = Reader::new(&m);
+        let e = read_extras(&r, 0x100000).unwrap();
         assert_eq!(
-            read_extras(&r, 0x100000).unwrap_err().code,
-            "invalid_pointer"
+            (e.failures[0].source, e.failures[0].code),
+            ("tech_bonuses", "invalid_pointer")
         );
+        assert!(e.failures.iter().all(|f| f.source == "tech_bonuses"));
+    }
+
+    #[test]
+    fn a_country_in_a_scripted_sharing_group_reads_its_extras() {
+        // a country that starts in a technology_sharing group of the game files and no faction
+        let m = build();
+        object(&m, 0x170000, SHARING_GROUP_TYPE, 6);
+        let r = Reader::new(&m);
+        let e = read_extras(&r, 0x100000).unwrap();
+        assert!(e.sharing.is_empty() && e.failures.is_empty());
+        assert_eq!(e.sharing_groups, 1);
+        assert_eq!(e.bonuses.len(), 2, "the other lists are read as before");
+        let v = assemble(&e);
+        assert_eq!(v["tech_sharing"]["groups"], json!(1));
+        assert_eq!(v["tech_sharing"]["group_names_read"], json!(false));
+    }
+
+    #[test]
+    fn a_faction_member_that_is_also_in_sharing_groups_names_its_faction_and_counts_the_groups() {
+        let m = build();
+        m.alloc(0x171000, 0x100);
+        m.alloc(0x172000, 0x100);
+        m.alloc(0x112000, 0x100);
+        array(&m, 0x100118, 0x112000, &[0x171000, 0x170000, 0x172000]);
+        object(&m, 0x171000, SHARING_GROUP_TYPE, 6);
+        object(&m, 0x172000, SHARING_GROUP_TYPE, 6);
+        let r = Reader::new(&m);
+        let e = read_extras(&r, 0x100000).unwrap();
+        assert_eq!(e.sharing, ["Axis"]);
+        assert_eq!(e.sharing_groups, 2);
+    }
+
+    #[test]
+    fn a_sharing_entry_of_another_class_is_still_refused_with_both_accepted_names() {
+        let m = build();
+        object(&m, 0x170000, IDEA_BONUS_TYPE, 3);
+        let r = Reader::new(&m);
+        let e = read_extras(&r, 0x100000).unwrap();
+        let f = &e.failures[0];
+        assert_eq!(
+            (e.failures.len(), f.source, f.code),
+            (1, "tech_sharing", "invalid_type")
+        );
+        assert!(f.message.contains(SHARING_TYPE) && f.message.contains(SHARING_GROUP_TYPE));
+        assert_eq!(e.bonuses.len(), 2, "the other sources are kept");
     }
 
     #[test]

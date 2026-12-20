@@ -15,9 +15,11 @@ import re
 import time
 import zlib
 
-from .. import gamehour, registry as registry_mod, store
+from .. import gamehour, registry as registry_mod, store, war_value
+from . import saves
 
 IMPORTER = "live_run_v1"
+TAG_RE = re.compile(r"^[A-Z][A-Z0-9]{2}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 MACHO_UUID_RE = UUID_RE
 JOIN_MAX_S = 5.0
@@ -32,6 +34,9 @@ EVENT_LOGS = (
     ("issues.jsonl", "issues"),
     ("escalations.jsonl", "escalations"),
     ("issue_outcomes.jsonl", "issue_outcomes"),
+    ("war_value.jsonl", "war_value"),
+    ("planner/journal.jsonl", "planner"),   # the planner's and strategist's updates: triggers, models, summaries
+    ("stage/journal.jsonl", "stage"),       # the stage writer: proposed, refused, handed in, applied
 )
 
 
@@ -118,11 +123,23 @@ def _entity_key(kind, key, player):
     return "%s:%s" % (kind, key)
 
 
-def extract_snapshot(doc, mapping, player):
-    """One registry mapping applied to one snapshot -> (list of (entity_key, value), nulls)."""
+def extract_snapshot(doc, mapping, player, ctx=None):
+    """One registry mapping applied to one snapshot -> (list of (entity_key, value), nulls). `ctx` carries what a
+    derived value needs across snapshots in date order (op war_value: the plan and the last value per war)."""
     if "each" not in mapping:
         raw = _get(doc, mapping["path"])
         op = mapping.get("op", "value")
+        if op == "war_value":
+            ctx = ctx if ctx is not None else {}
+            prev = ctx.setdefault("war_value_prev", {})
+            out, nulls = [], 0
+            for r in war_value.rows(doc, ctx.get("plan"), prev=prev):
+                if r["value"] is None:
+                    nulls += 1
+                    continue
+                prev[r["war"]] = r["value"]
+                out.append(("war:%s" % r["war"], float(r["value"])))
+            return out, nulls
         if op == "len":
             value = float(len(raw)) if isinstance(raw, (list, dict)) else None
         elif op == "sum_values":
@@ -264,6 +281,13 @@ def event_fields(log, rec):
         return "issue.%s" % rec.get("event"), _hour_or_none(rec.get("date")), _num(rec.get("t"))
     if log == "escalations":
         return "escalation", _hour_or_none(rec.get("date")), None
+    if log == "war_value":
+        return "war_value.%s" % rec.get("war"), _hour_or_none(rec.get("date")), None
+    if log == "planner":
+        return ("planner.%s" % ("escalated" if rec.get("escalated") else "update"), _hour_or_none(rec.get("date")),
+                None)
+    if log == "stage":
+        return "stage.%s" % rec.get("event"), None, _num(rec.get("t"))
     if log == "issue_outcomes":
         h = rec.get("hour")
         return ("issue_outcome.%s" % rec.get("outcome"),
@@ -356,14 +380,55 @@ class _Timelines(object):
         return None
 
 
-def _player_tag(spec, snapshots):
+RUNTIME_BINARY = "hoi4-live-native"
+CLOCK_JOIN_S = 120.0
+RUNTIME_RECORD = "runtime.json"
+
+
+def _origin_save(run_dir):
+    """The save the run started from: the launch record (runtime.json "origin_save", written by the launcher
+    before the game starts; review 1210 finding 5), else userdata/continue_game.json read after the run, which
+    names the LAST save once the game has saved ("from" says which). file, sha256, bytes, edited, from. None
+    when neither names a save."""
+    try:
+        rec = _read_json(os.path.join(run_dir, RUNTIME_RECORD))
+    except (ValueError, OSError):
+        rec = None
+    o = rec.get("origin_save") if isinstance(rec, dict) else None
+    if isinstance(o, dict) and isinstance(o.get("file"), str) and isinstance(o.get("sha256"), str):
+        name = o["file"]
+        edited = bool(o.get("edited")) or name.startswith(saves.EDIT_PREFIX)
+        return {"file": name, "sha256": o["sha256"], "bytes": o.get("bytes"), "edited": edited,
+                "from": "runtime.json"}
+    try:
+        cont = _read_json(os.path.join(run_dir, "userdata", "continue_game.json"))
+    except (ValueError, OSError):
+        return None
+    name = cont.get("filename") if isinstance(cont, dict) else None
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name:
+        return None
+    path = os.path.join(run_dir, "userdata", "save games", name)
+    if not os.path.isfile(path):
+        return None
+    sha, size = _sha_file(path)
+    return {"file": name, "sha256": sha, "bytes": size, "edited": saves.edit_mark(path) is not None,
+            "from": "continue_game.json after the run"}
+
+
+def _player_tag(spec, snapshots, run_dir=None):
+    """The player's tag: run_spec.json, else the snapshots, else the broker's input.json (a run driven without the
+    watcher has no snapshots and no run_spec)."""
     tag = spec.get("tag") if isinstance(spec, dict) else None
     if isinstance(tag, str) and tag:
         return tag
     for _p, doc, _b in snapshots:
         if isinstance(doc.get("player"), str):
             return doc["player"]
-    raise ImportError_("no player tag in run_spec.json or the snapshots")
+    if run_dir:
+        inp = _read_json(os.path.join(run_dir, "input.json")) or {}
+        if isinstance(inp.get("player"), str) and TAG_RE.match(inp["player"]):
+            return inp["player"]
+    raise ImportError_("no player tag in run_spec.json, the snapshots or input.json")
 
 
 def _playthrough(run_dir):
@@ -429,9 +494,17 @@ def import_run(conn, run_dir, label=None, registry=None):
             continue
         snapshots.append((path, doc, data, h))
     snapshots.sort(key=lambda s: (s[3], os.path.basename(s[0])))
-    player = _player_tag(spec, [(p, d, b) for p, d, b, _h in snapshots])
-    clean = bool(snapshots) and all(d.get("clean_run") is True and d.get("test_marks") == 0
-                                    for _p, d, _b, _h in snapshots)
+    player = _player_tag(spec, [(p, d, b) for p, d, b, _h in snapshots], run_dir)
+    # LT-3: a run that loaded an edited save (hoi4_save_edit) is never clean, whatever a snapshot says
+    edited = sorted({d.get("edited_save") for _p, d, _b, _h in snapshots if d.get("edited_save")}
+                    | set(saves.edited_marks(run_dir)))
+    origin = _origin_save(run_dir)
+    if origin and origin.get("edited"):
+        edited = sorted(set(edited) | {origin["file"]})
+    # review 1210 findings 1, 2: any run mark (a test tool in a campaign, time in testing, an edit) is unclean
+    run_marks = saves.run_marks(run_dir)
+    clean = bool(snapshots) and not edited and not run_marks and all(d.get("clean_run") is True and d.get("test_marks") == 0
+                                                   for _p, d, _b, _h in snapshots)
 
     # clock
     clock_path = os.path.join(run_dir, "clock.jsonl")
@@ -451,7 +524,7 @@ def import_run(conn, run_dir, label=None, registry=None):
               "points": 0, "events": {}, "events_total": 0, "event_lines_unparsed": 0,
               "bodies": {"used": 0, "skipped": {}}, "hour_replacements": 0, "join_over_1s": [],
               "timelines": len(timelines.items), "snapshots": len(snapshots), "bad_snapshots": bad_snapshots,
-              "clean": clean, "status": "complete" if closed else "incomplete"}
+              "clean": clean, "edited_saves": edited, "run_marks": run_marks, "call_errors": {}, "status": "complete" if closed else "incomplete"}
     mstats = report["metrics"]
 
     def stat(mid):
@@ -473,7 +546,8 @@ def import_run(conn, run_dir, label=None, registry=None):
         sess_row = conn.execute(
             "INSERT INTO session(campaign_id, build_id, run_name, game_pid, game_start_ticks, origin_save_sha256, "
             "status, clean, first_hour, last_hour, imported_utc, importer) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (camp_row, build_row, run_name, pid, start_ticks, None, report["status"], 1 if clean else 0,
+            (camp_row, build_row, run_name, pid, start_ticks, origin["sha256"] if origin else None,
+             report["status"], 1 if clean else 0,
              None, None, time.time(), IMPORTER)).lastrowid
 
         tl_ids = []
@@ -487,6 +561,27 @@ def import_run(conn, run_dir, label=None, registry=None):
         def add_source(kind, rel, sha, size):
             return conn.execute("INSERT INTO source(session_id, kind, path, sha256, bytes) VALUES(?,?,?,?,?)",
                                 (sess_row, kind, rel, sha, size)).lastrowid
+
+        # what the run started from and what ran it: the loaded save and the runtime binary
+        if origin:
+            add_source("origin_save", "origin:" + origin["file"], origin["sha256"], origin["bytes"])
+            report["origin_save"] = {k: origin[k] for k in ("file", "sha256", "bytes", "edited", "from")}
+        runtime = os.path.join(run_dir, RUNTIME_BINARY)
+        if os.path.isfile(runtime):
+            rsha, rsize = _sha_file(runtime)
+            add_source("runtime", RUNTIME_BINARY, rsha, rsize)
+            report["runtime_sha256"] = rsha
+        # the launcher's record of the binary BEFORE it re-signed its copy: {"name", "sha256"} in runtime.json
+        rec = None
+        try:
+            rec = _read_json(os.path.join(run_dir, RUNTIME_RECORD))
+        except (ValueError, OSError):
+            rec = None
+        if isinstance(rec, dict) and isinstance(rec.get("name"), str) and isinstance(rec.get("sha256"), str) \
+                and re.match(r"^[0-9a-f]{64}$", rec["sha256"]):
+            add_source("runtime_unsigned", "bins/" + os.path.basename(rec["name"]), rec["sha256"],
+                       int(rec["bytes"]) if isinstance(rec.get("bytes"), int) else 0)
+            report["runtime_name"] = os.path.basename(rec["name"])
 
         metric_ids = {}
 
@@ -520,11 +615,12 @@ def import_run(conn, run_dir, label=None, registry=None):
             snap_src[i] = add_source("snapshot", rel, sha, len(data))
         set_sha = hashlib.sha256("\n".join(snap_hashes).encode("ascii")).hexdigest()
         set_src = add_source("snapshot_set", SNAPSHOT_SOURCE, set_sha, sum(len(s[2]) for s in snapshots))
+        snap_ctx = {"plan": _read_json(os.path.join(run_dir, "plan.json")) or {}}
         for i, (path, doc, data, h) in enumerate(snapshots):
             tl_index = assign[("snap", i)]
             for mid, mapping in snap_maps.items():
                 q = store.Q_ESTIMATE if reg[mid]["status"] == "estimated" else 0
-                vals, nulls = extract_snapshot(doc, mapping, player)
+                vals, nulls = extract_snapshot(doc, mapping, player, snap_ctx)
                 st = stat(mid)
                 st["nulls"] += nulls
                 for ent_key, value in vals:
@@ -628,6 +724,76 @@ def import_run(conn, run_dir, label=None, registry=None):
                              "VALUES(?,?,?,?,?,?,?)", rows)
             report["events_total"] += len(rows)
             report.setdefault("event_logs", {})[fname] = len(rows)
+
+        # the clock from the calls themselves (runs without clock.jsonl): every answer that carries the game date
+        # (date.raw) is a clock.sample (hour, utc, paused, speed); every hoi4_time call with "paused" is a
+        # clock.pause_set (utc, value). Then each action event without an hour takes the hour of the last sample
+        # at or before it (within CLOCK_JOIN_S), marked hour_from "clock.sample".
+        samples = []
+        if os.path.exists(calls_path):
+            src = None
+            rows = []
+            for ln, rec in _jsonl(calls_path):
+                if not isinstance(rec, dict) or rec.get("isError") is True:
+                    continue
+                utc = _num(rec.get("utc"))
+                if utc is None:
+                    continue
+                args = rec.get("args") if isinstance(rec.get("args"), dict) else {}
+                body = rec.get("body") if isinstance(rec.get("body"), dict) else {}
+                dt = body.get("date")
+                raw = dt.get("raw") if isinstance(dt, dict) else None
+                if isinstance(raw, int) and not isinstance(raw, bool):
+                    samples.append((utc, raw))
+                    detail = {"tool": rec.get("tool"), "paused": body.get("paused"), "speed": body.get("speed"),
+                              "line": ln}
+                    rows.append((raw, utc, "clock.sample", "%s %s" % (rec.get("tool"), raw), detail))
+                if rec.get("tool") == "hoi4_time" and isinstance(args.get("paused"), bool):
+                    rows.append((None, utc, "clock.pause_set", "paused" if args["paused"] else "running",
+                                 {"paused": args["paused"], "source": rec.get("source"), "line": ln}))
+            if rows:
+                src = add_source("tool_log_clock", "calls.jsonl#clock", *_sha_file(calls_path))
+                conn.executemany(
+                    "INSERT INTO event(timeline_id, source_id, hour, utc, kind, summary, detail) VALUES(?,?,?,?,?,?,?)",
+                    [(None, src, h, u, k, sm, json.dumps(d, separators=(",", ":"))) for h, u, k, sm, d in rows])
+                report["events_total"] += len(rows)
+                report["clock_samples"] = len(samples)
+        if samples:
+            samples.sort()
+            su = [u for u, _h in samples]
+            todo = conn.execute(
+                "SELECT e.id, e.utc FROM event e JOIN source s ON s.id=e.source_id WHERE s.session_id=? AND "
+                "e.hour IS NULL AND e.utc IS NOT NULL AND e.kind LIKE 'action.%'", (sess_row,)).fetchall()
+            joined = 0
+            for eid, utc in todo:
+                j = bisect.bisect_right(su, utc) - 1
+                if j >= 0 and utc - su[j] <= CLOCK_JOIN_S:
+                    conn.execute("UPDATE event SET hour=?, detail=json_set(detail, '$.hour_from', 'clock.sample') "
+                                 "WHERE id=?", (samples[j][1], eid))
+                    joined += 1
+            report["action_hours_from_clock"] = joined
+
+        # refused or failed tool calls (calls.jsonl isError rows): kind call.error, summary "tool code"
+        if os.path.exists(calls_path):
+            src = None
+            rows = []
+            for ln, rec in _jsonl(calls_path):
+                if not isinstance(rec, dict) or rec.get("isError") is not True:
+                    continue
+                body = rec.get("body")
+                err = body.get("error") if isinstance(body, dict) else None
+                code = err.get("code") if isinstance(err, dict) else None
+                code = code if isinstance(code, str) and code else "unknown"
+                if src is None:
+                    src = add_source("tool_log_errors", "calls.jsonl#errors", *_sha_file(calls_path))
+                utc = _num(rec.get("utc"))
+                rows.append((None, src, None, utc, "call.error", "%s %s" % (rec.get("tool"), code),
+                             json.dumps({"tool": rec.get("tool"), "code": code, "source": rec.get("source"),
+                                         "line": ln}, separators=(",", ":"))))
+                report["call_errors"][code] = report["call_errors"].get(code, 0) + 1
+            conn.executemany("INSERT INTO event(timeline_id, source_id, hour, utc, kind, summary, detail) "
+                             "VALUES(?,?,?,?,?,?,?)", rows)
+            report["events_total"] += len(rows)
 
         all_hours = [h for rows in buffers.values() for h in rows]
         first = min(all_hours) if all_hours else None

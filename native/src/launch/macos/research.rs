@@ -304,7 +304,7 @@ pub(super) fn assignments(process: &dyn Process) -> Result<Assignments> {
 /// The slot a research start without `slot` uses: the slot already holding the technology (a
 /// retry settles there), else the first empty one; every slot busy is refused with the slots
 /// listed (a switch needs a named slot and replace:true). Players left `slot` out 62 times in the
-/// runs of 11-19 Nov; pure.
+/// runs; pure.
 pub(super) fn default_slot(before: &Assignments, key: &str) -> Result<usize> {
     if let Some(i) = before.slots.iter().position(|s| s.as_deref() == Some(key)) {
         return Ok(i);
@@ -466,7 +466,7 @@ fn start_inner(process: &dyn Process, keys: &dyn GameInput, key: &str, slot: usi
         ));
     }
     // A folder wider than the screen puts some tiles left or right of the client area (BBA air
-    // folder: range_improvements at folder x -2, live 17 Nov 2026); the tree has no horizontal
+    // folder: range_improvements at folder x -2, live); the tree has no horizontal
     // glide yet, and a click there is refused by the input layer after the tree was opened.
     if tile.x < 0 || tile.x + tile.w > GAME.0 as i32 {
         dismiss(process, keys, |r, i| Ok(!open(r, i, ui(r)?.tree_view)?));
@@ -514,7 +514,7 @@ fn start_inner(process: &dyn Process, keys: &dyn GameInput, key: &str, slot: usi
     if was_busy {
         // Switching a busy slot asks "Are you sure you want to research X instead of Y with
         // N% progress?"; OK accepts it (Return, the dialog's default button). Seen live
-        // 5 November 2026. Return is retried: an event or tooltip can take the first one.
+        // Return is retried: an event or tooltip can take the first one.
         for _ in 0..3 {
             crate::phase::sleep(std::time::Duration::from_millis(700));
             if read(process, started)? {

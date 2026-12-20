@@ -18,7 +18,7 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
   # The macOS game build the released macOS runtime reads (see docs/GAME_VERSIONS.md): the runtime is generated from
   # the canonical sources and this migration map.
-  MACOS_MAP: native/layouts/migrations/macos-DFA875A5-to-B8BF4554.json
+  MACOS_MAP: native/layouts/migrations/macos-DFA875A5-to-A7252CC4.json
 jobs:
   python:
     runs-on: ubuntu-latest
@@ -66,6 +66,8 @@ jobs:
             --report "$RUNNER_TEMP/variant-report.json"
           python3 scripts/macos_build_variant.py "$MACOS_MAP" --verify "$RUNNER_TEMP/variant"
           cargo build --manifest-path "$RUNNER_TEMP/variant/native/Cargo.toml" --locked --release --bin hoi4-live-native
+          # the built runtime must read the map's target build (a stale or raced build reads another one)
+          python3 scripts/macos_build_variant.py "$MACOS_MAP" --verify-binary "$RUNNER_TEMP/variant/native/target/release/hoi4-live-native"
           echo "BIN=$RUNNER_TEMP/variant/native/target/release/hoi4-live-native" >> "$GITHUB_ENV"
       - if: runner.os == 'macOS'
         name: Ad-hoc sign with the debugger entitlement

@@ -1,4 +1,4 @@
-//! The faction's intelligence slots and joint research through the in-process module (engineer 136, family
+//! The faction's intelligence slots and joint research through the in-process module (family
 //! `faction2`), each the command the faction view posts, checked by the game's own "can do" before it is posted:
 //! * `faction2.intel_slot`: NFactions::CUpdateIntelligenceAdvisorSlotCommand(own tag, our political advisor, slot):
 //!   put one of our political advisors into a slot of the faction's intelligence (spymaster, head of cryptology, head
@@ -199,7 +199,7 @@ fn integer(args: &Map<String, Value>, key: &str) -> Result<i64> {
 fn post(ch: &mut Channel, req: Value, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

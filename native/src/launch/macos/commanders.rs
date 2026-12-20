@@ -273,7 +273,7 @@ fn trigger_list(block: &[crate::script::Entry]) -> Vec<Value> {
 /// character id (common/characters of the running game, mods included). A leader whose role is
 /// not visible stays in the country's leader list, and an assignment by command reads back
 /// verified, but the game takes him off the army again: Armee Pommern was given Hoth, Rommel,
-/// Manteuffel, Hausser and Dietrich in turn (g92b, 27 Nov 2026), each hidden until a focus. A
+/// Manteuffel, Hausser and Dietrich in turn (g92b), each hidden until a focus. A
 /// character with a role that has no `visible` trigger is absent (always visible). Pure.
 pub(super) fn visible_whens(entries: &[crate::script::Entry]) -> BTreeMap<String, Value> {
     use crate::script::{Block, Val};
@@ -306,6 +306,70 @@ pub(super) fn visible_whens(entries: &[crate::script::Entry]) -> BTreeMap<String
         }
     }
     out
+}
+
+/// The base values of each character's army-leader role (common/characters of the running game,
+/// mods included), by character id: skill, attack, defense, planning, logistics and traits as the
+/// roster gives them. The field-marshal role is preferred where a character has both. Pure.
+pub(super) fn base_stats(entries: &[crate::script::Entry]) -> BTreeMap<String, Value> {
+    use crate::script::Block;
+    let mut out = BTreeMap::new();
+    for top in entries.iter().filter(|e| e.key == "characters") {
+        for character in top.val.block() {
+            let Some(role) = ["field_marshal", "corps_commander"]
+                .iter()
+                .find_map(|r| character.val.block().find_val(r))
+                .map(|v| v.block())
+            else {
+                continue;
+            };
+            let Some(skill) = role.number("skill") else {
+                continue;
+            };
+            let n = |k: &str| role.number(k).map(|v| v as i64);
+            out.insert(
+                character.key.clone(),
+                json!({"skill": skill as i64, "attack": n("attack_skill"),
+                    "defense": n("defense_skill"), "planning": n("planning_skill"),
+                    "logistics": n("logistics_skill"), "traits": role.words("traits")}),
+            );
+        }
+    }
+    out
+}
+
+/// (pr193b, a 1938 save: every unassigned general read skill, traits and the rest
+/// null, so the command step could not tell Guderian from anyone): a row whose character
+/// template did not read takes the base values of its role from the game's files, marked
+/// `stats_source: "files"` (levels gained in the campaign are not in either). Pure.
+pub(super) fn fill_base_stats(rows: &mut [Value], catalog: &BTreeMap<String, Value>) {
+    for row in rows {
+        if !row["skill"].is_null() {
+            continue;
+        }
+        let Some(base) = row["id"].as_str().and_then(|id| catalog.get(id)) else {
+            continue;
+        };
+        for k in [
+            "skill",
+            "attack",
+            "defense",
+            "planning",
+            "logistics",
+            "traits",
+        ] {
+            row[k] = base[k].clone();
+        }
+        row["stats_source"] = json!("files");
+    }
+}
+
+/// [`base_stats`] of the running game, read once per install.
+fn stats_catalog(process: &dyn Process) -> Option<std::sync::Arc<BTreeMap<String, Value>>> {
+    let dir = super::mgmt::game_dir(process).ok()?;
+    Some(crate::script::cached(&dir, "leader_base_stats", |d| {
+        base_stats(&crate::script::parse_dir(&d.join("common/characters")))
+    }))
 }
 
 /// [`visible_whens`] of the running game, read once per install.
@@ -482,7 +546,7 @@ fn name_words(name: &str) -> Vec<String> {
 /// Two or more at one step refuse as ambiguous; none refuses with the closest names. A roster
 /// with no names passes the asked text on unchanged (the mouse path reads the list itself).
 /// The player's "Kesselring" was refused unknown_commander although "Albert Kesselring" was
-/// listed free (g92a, 27 Nov 2026); pure.
+/// listed free (g92a); pure.
 pub(super) fn resolve_name(
     asked: &str,
     names: &[String],
@@ -592,6 +656,9 @@ pub(super) fn list(process: &dyn Process) -> Result<Value> {
     if let Some(catalog) = visible_catalog(process) {
         mark_visibility(&mut rows, &catalog);
     }
+    if let Some(catalog) = stats_catalog(process) {
+        fill_base_stats(&mut rows, &catalog);
+    }
     let (commanders, not_assignable): (Vec<Value>, Vec<Value>) = rows
         .into_iter()
         .partition(|c| !list_open || c["listed_in_panel_or_assigned"] == json!(true));
@@ -644,7 +711,7 @@ pub(super) fn tool() -> Value {
 mod tests {
     use super::*;
 
-    /// g92a (27 Nov 2026): the player's "Kesselring" was refused unknown_commander while "Albert
+    /// g92a: the player's "Kesselring" was refused unknown_commander while "Albert
     /// Kesselring" was listed free. A listed commander's surname, folded name or id resolves.
     #[test]
     fn a_listed_commanders_surname_folded_name_or_id_resolves_to_his_full_name() {
@@ -865,6 +932,44 @@ mod tests {
         mark_visibility(&mut rows, &cat);
         assert!(rows[0]["visible_when"].is_object());
         assert!(rows[1].get("visible_when").is_none());
+    }
+    #[test]
+    fn unread_templates_take_their_base_values_from_the_character_files() {
+        let text = r#"characters = {
+            GER_heinz_guderian = { name = GER_heinz_guderian
+                advisor = { slot = theorist traits = { blitzkrieg_theorist } }
+                corps_commander = { visible = { has_completed_focus = GER_adopt_new_panzer_doctrine }
+                    traits = { brilliant_strategist career_officer armor_officer trickster panzer_leader }
+                    skill = 4 attack_skill = 3 defense_skill = 4 planning_skill = 3 logistics_skill = 3 } }
+            GER_gerd_von_rundstedt = { field_marshal = { traits = { old_guard } skill = 4 attack_skill = 3
+                defense_skill = 3 planning_skill = 4 logistics_skill = 3 } }
+            GER_adviser = { advisor = { slot = political_advisor } }
+        }"#;
+        let cat = base_stats(&crate::script::parse(text));
+        assert_eq!(cat["GER_heinz_guderian"]["skill"], json!(4));
+        assert_eq!(cat["GER_heinz_guderian"]["defense"], json!(4));
+        assert_eq!(
+            cat["GER_heinz_guderian"]["traits"],
+            json!([
+                "brilliant_strategist",
+                "career_officer",
+                "armor_officer",
+                "trickster",
+                "panzer_leader"
+            ])
+        );
+        assert_eq!(cat["GER_gerd_von_rundstedt"]["planning"], json!(4));
+        assert!(!cat.contains_key("GER_adviser"));
+        // pr193b 1938.09.01: Guderian's row read with every stat null; a read row is kept as read
+        let mut rows = vec![
+            json!({"name": "Heinz Guderian", "id": "GER_heinz_guderian", "skill": null, "traits": null}),
+            json!({"name": "Gerd von Rundstedt", "id": "GER_gerd_von_rundstedt", "skill": 5, "traits": ["x"]}),
+        ];
+        fill_base_stats(&mut rows, &cat);
+        assert_eq!(rows[0]["skill"], json!(4));
+        assert_eq!(rows[0]["stats_source"], json!("files"));
+        assert_eq!(rows[1]["skill"], json!(5));
+        assert!(rows[1].get("stats_source").is_none());
     }
     #[test]
     fn stale_rows_are_marked_and_not_available() {

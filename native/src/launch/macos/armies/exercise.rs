@@ -11,7 +11,7 @@
 //!
 //! Both clicks open the game's generic confirmation ("Start Exercise" / "Stop Exercise",
 //! CONFIRM_START_TRAINING / CONFIRM_STOP_TRAINING): its accept button is clicked, or nothing
-//! starts (ex1-ex3, 16 Nov 2026: the click landed, the card never showed the marker).
+//! starts (ex1-ex3: the click landed, the card never showed the marker).
 //!
 //! Readback: the card's `training_marker` (tooltip UNITS_VIEW_EXERCISING) is shown while the army
 //! exercises, and `icn_exercise_stop_at_max` while it stops at the maximum. The card is read, not
@@ -80,6 +80,65 @@ pub(in super::super) fn reached(now: Shown, on: bool, stop_at_max: bool) -> bool
     now.exercising && (!stop_at_max || now.stop_at_max)
 }
 
+/// How long a card that does not yet show the order is read again before the receipt closes: the
+/// order runs on the game's thread after the post (bu193fa/fb: the first read came
+/// 30-50 ms after the post and closed half the orders NotApplied). Inside the journal's 3 s
+/// settlement window.
+pub(in super::super) const RUN_WAIT: Duration = Duration::from_millis(1_500);
+
+/// What one settlement read of an exercise order says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Receipt {
+    Reached,
+    Diverged,
+    Unchanged,
+    /// not there yet and RUN_WAIT not over: read again
+    ReadAgain,
+}
+
+/// The receipt of an exercise order from one read: `done` armies of `total` show the asked state
+/// (`before` did before the order). Every army there closes Verified at once; otherwise the read
+/// waits RUN_WAIT (the order may not have run yet), then a partial change is Diverged and none is
+/// NotApplied. A `retry` of a journaled order closes on the read (Diverged, as before), and so
+/// does an order the game refused for every army (`all_refused`: nothing will run).
+pub(in super::super) fn receipt(
+    done: usize,
+    total: usize,
+    before: usize,
+    retry: bool,
+    all_refused: bool,
+    since_first_read: Duration,
+) -> Receipt {
+    if done == total {
+        return Receipt::Reached;
+    }
+    if !retry && !all_refused && since_first_read < RUN_WAIT {
+        return Receipt::ReadAgain;
+    }
+    if done > before || retry {
+        Receipt::Diverged
+    } else {
+        Receipt::Unchanged
+    }
+}
+
+/// The armies of `names` whose every division the army read (hoi4_armies) shows at the training maximum
+/// (`experience.at_training_max`): a start gains them nothing and the game takes it without effect. An army the
+/// read lacks or whose experience is unread is not named (the card's read-back judges it). Pure.
+pub(in super::super) fn at_training_max(read: &Value, names: &[String]) -> Vec<String> {
+    let rows = read["armies"].as_array();
+    names
+        .iter()
+        .filter(|n| {
+            rows.into_iter().flatten().any(|a| {
+                a["army"].as_str() == Some(n.as_str())
+                    && a["experience"]["at_training_max"].as_bool() == Some(true)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// The bar's exercise button (the plain one, or the animated one while exercising).
 fn bar_button(r: &Reader<'_>, image: u64) -> Result<Option<(gui_tree::Rect, bool)>> {
     let Some(view) = kit::find_view(r, image, BATTLE_PLAN_TOOLS)? else {
@@ -140,7 +199,7 @@ pub(in super::super) fn confirm_is_exercise(title: &str) -> bool {
     t.contains("exercise") || t.contains("training")
 }
 /// Start (`on`) or stop exercises of `army` and wait for its card to say so. A start with
-/// `stop_at_max` uses the bar's Shift+click; when that opens nothing (gp1, 16 Nov 2026: neither
+/// `stop_at_max` uses the bar's Shift+click; when that opens nothing (gp1: neither
 /// Shift+click nor Shift+K started an exercise or showed a dialog, the plain click did) the army
 /// is started with the plain click and `Ok(true)` says the stop at the maximum is not set (the
 /// exercise then runs until it is stopped). An army already in the asked state is left alone.
@@ -267,6 +326,42 @@ mod tests {
         assert!(!reached(s(false, false), true, false));
         assert!(reached(s(false, false), false, false));
         assert!(!reached(s(true, true), false, true));
+    }
+
+    #[test]
+    fn an_order_not_yet_run_is_read_again_before_its_receipt_closes() {
+        let ms = Duration::from_millis;
+        // bu193fa 1938.12.01: 5 armies posted, the first read 40 ms later shows none exercising;
+        // it is no longer closed NotApplied on that read
+        assert_eq!(receipt(0, 5, 0, false, false, ms(40)), Receipt::ReadAgain);
+        assert_eq!(receipt(2, 5, 0, false, false, ms(400)), Receipt::ReadAgain);
+        // the order ran: Verified as soon as every card shows it
+        assert_eq!(receipt(5, 5, 0, false, false, ms(40)), Receipt::Reached);
+        assert_eq!(receipt(5, 5, 0, false, false, ms(900)), Receipt::Reached);
+        // after the wait: nothing moved is NotApplied, a part is Diverged
+        assert_eq!(receipt(0, 5, 0, false, false, RUN_WAIT), Receipt::Unchanged);
+        assert_eq!(receipt(3, 5, 0, false, false, ms(2_000)), Receipt::Diverged);
+        // the game refused every army: nothing will run, the first read decides
+        assert_eq!(receipt(0, 5, 0, false, true, ms(10)), Receipt::Unchanged);
+        // a retry of a journaled order closes on its read, as before
+        assert_eq!(receipt(0, 5, 0, true, false, ms(10)), Receipt::Diverged);
+        // the wait fits the journal's settlement window (3 s)
+        assert!(RUN_WAIT < Duration::from_millis(3_000));
+    }
+
+    #[test]
+    fn an_army_at_the_training_maximum_is_named_not_ordered() {
+        // the stream run's read at the NotApplied order (1937.02.17): Army 2 13 of 13 regular, Army 3 below
+        let read = json!({"armies": [
+            {"army": "Army 2", "experience": {"at_training_max": true, "levels": {"regular": 13}}},
+            {"army": "Army 3", "experience": {"at_training_max": false}},
+            {"army": "Army 4", "experience": {"unavailable": "no defines"}}]});
+        let names: Vec<String> = ["Army 2", "Army 3", "Army 4", "Army 9"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(at_training_max(&read, &names), vec!["Army 2".to_string()]);
+        assert!(at_training_max(&json!({}), &names).is_empty());
     }
 
     #[test]

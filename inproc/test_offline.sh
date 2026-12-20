@@ -11,6 +11,8 @@ NEW=${1:-$HOI4_VERSIONS/1.19.4.1-f584/hoi4.bin}
 OLD=${2:-$HOI4_VERSIONS/1.19.3-c01a/hoi4.bin}
 V120=${3:-$HOI4_V120}
 V1201=${4:-$HOI4_V1201} # engineer 131: the 1.20.1.0 macOS executable (optional; its code sits at the 1.20.0.0 addresses)
+V1202=${5:-$HOI4_V1202} # 1.20.2.0 1ca0 (AA9181B3): code moved; the 1.20.1 expectations with each moved address
+V1203=${6:-$HOI4_V1203} # 1.20.3.0 e297 open beta (A7252CC4): code moved again; the 1.20.2 expectations with each moved address
 [ -f "$NEW" ] && [ -f "$OLD" ] || { echo "usage: test_offline.sh EXE_1_19_4_1 EXE_1_19_3 [EXE_1_20_0_0] (or set HOI4_VERSIONS)"; exit 2; }
 S1=(auth_slot=0x98 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10372b040 forbid_desc=0x103715808)
 # stage 2 (hand-found in the 1.19.4.1 disassembly, 23 Nov e68): 5 command types on; the UI's validity slot; Post's
@@ -26,6 +28,10 @@ S2=(valid_slot=0x50 exec_flag=0x624 player_tag=0x4d8 line_factories=0xe8 region_
 # (engineer 79, 24 Nov: holds = the area-defence order as the battle-plan map tool's state click posts it,
 #  CEditAreaDefenseStateCommand by the tool's own constructor (1.20 0x10094a330, UI 0x1025b7f80); the area kind, the order's
 #  state list +0xe0/+0xec and settings +0xf8 from the click's own execution; hand-checked in both disassemblies)
+# (bridge c9 slice 4, 9 Dec: the own armies read: the code-scanned facts resolve the same on 1.19.4.1 and 1.20.x; only
+#  1.20.0.0 and 1.20.1.0 have a verified layout for the rest, so 1.19.4.1 stays off (army_ok=0, fail closed))
+# (bridge c9 slice 2, 9 Dec: picks.focus needs the focus facts: the start button's rules and the reason the game gives,
+#  each from the code that decides (the research notes); the same offsets on 1.19.4.1 and 1.20.x)
 # (engineer 76, 24 Nov: events = the answer of an open event, CSelectEventOptionCommand built by the event window's own
 #  constructor; the window's fields from its option click, the option test from its per-frame update (a CEventWindow
 #  virtual), the pending-event records from the answer's authorisation slot; hand-checked in both disassemblies: 1.20 click
@@ -91,18 +97,19 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      order_provs_off=0x70 order_divs_off=0x1e0 order_children_off=0x1c8 group_lists_off=0x98
      order_div_get_slot=0x28 order_div_alive=0xc order_div_sub=0xb8
      on:orders2.new_root=1 on:orders2.assign=1 on:orders2.unassign=1 on:orders2.fallback=1 on:orders2.edit_root=1
-     on:orders2.invasion_target=1 on:orders2.paradrop_target=1 on:orders2.paradrop_source=1 on:orders2.spearhead=1 type:orders2.new_root=13096
+     on:orders2.invasion_target=1 on:orders2.paradrop_target=1 on:orders2.paradrop_source=1 on:orders2.invasion_source=1 on:orders2.spearhead=1 type:orders2.new_root=13096
      type:orders2.assign=12350 type:orders2.unassign=12365 type:orders2.fallback=13271 type:orders2.edit_root=13097
-     type:orders2.invasion_target=12661 type:orders2.paradrop_target=12730 type:orders2.paradrop_source=12729 type:orders2.spearhead=13095
+     type:orders2.invasion_target=12661 type:orders2.paradrop_target=12730 type:orders2.paradrop_source=12729 type:orders2.invasion_source=12643 type:orders2.spearhead=13095
      fronts_ok=1 group_parent_off=0x40 theatre_fronts_off=0x50 front_sections_off=0x58 section_provs_off=0x30 province_id_off=0x9c
      root_front_off=0x228 root_range_off=0x238 alloc_slot=0x10 unit_group_off=0xc0 unit_hint=0x10
      on:units.new_army=1 on:units.transfer=1 on:units.leader=1 on:units.rename=1 on:units.army_group_new=1
      on:units.to_army_group=1 on:units.from_army_group=1 on:units.delete_group=1 type:units.new_army=11983 type:units.transfer=12350
      type:units.leader=12369 type:units.rename=13563 type:units.army_group_new=14433 type:units.to_army_group=14470
      type:units.from_army_group=14471 type:units.delete_group=12366 unit_theatre_off=0x298 group_parent_ptr_off=0x1b0
-     on:picks.focus=1 type:picks.focus=13245
+     on:picks.focus=1 type:picks.focus=13245 focus_ok=1 focus_offs=0x13010f811080188 focus_groups=0x4e004ec04f80504
+     focus_done=0x5800646810 focus_cap=0x52c0d300310
      on:events.answer=1 type:events.answer=10645 events_ok=1 win_event_off=0x60 win_open_off=0x330 win_flag_off=0xff4
-     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 on:decisions.take=1 type:decisions.take=14345
+     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 pend_from_off=0x18 win_recipient_off=0x78 on:decisions.take=1 type:decisions.take=14345 on:advisors.add=1 type:advisors.add=19564 on:advisors.replace=1 type:advisors.replace=19563
      on:diplomacy.guarantee=1 on:diplomacy.military_access=1 on:diplomacy.offer_military_access=1 on:diplomacy.non_aggression=1
      on:diplomacy.improve_relations=1 on:diplomacy.declare_war=1 type:diplomacy.declare_war=10545 diplo_ok=1 diplo_war_ok=1
      diplo_date_off=0x428 diplo_act_date_off=0x40 wg_holder_off=0xd30 wg_list_off=0x68 wg_count_off=0x74 wg_target_off=0x3c
@@ -140,21 +147,89 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      type:projects.attach=16398 conf:projects.attach=0x7f on:projects.unattach=1 type:projects.unattach=16399
      conf:projects.unattach=0x7f on:move.division=1 type:move.division=10402 act_offs:move.division=0xc18243050
      on:railway.build=1 type:railway.build=19705 conf:railway.build=0x7f)
-S2_1194=(stage2_on=95 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e1f60 diplo_accept_fn=0x100f8aaf0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x103476d30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x103476ea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x103476ca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed5ba0 ctor:construction.add=0x1001f9740 ctor:politics.add=0x1002059f0 ctor:politics.replace=0x1002096b0 ctor:research.start=0x1001fff00 ctor:holds.area_defense=0x100949320 diplo_make_cmd=0x100f80940 diplo_country_of=0x101277b90 diplo_date_vt=0x103503020 ctor:diplomacy.guarantee=0x100f99c60 ctor:diplomacy.declare_war=0x100f8bce0 ctor:events.answer=0x1005ecc00 events_vt_window=0x1035e5c40 events_avail=0x1005f4230 ctor:units.new_army=0x1009287a0 ctor:units.leader=0x100946ae0 ctor:units.rename=0x100926280 ctor:units.army_group_new=0x100929ed0 ctor:units.to_army_group=0x10092b5f0 ctor:units.from_army_group=0x10092c110 orders_vt=0x103512bf0 orders_lookup=0x10095a510 ctor:orders.set_path=0x1009355a0 ctor:orders.new_front=0x100940c60 ctor:production2.add_line=0x1001eef30 ctor:airwing.merge=0x100a24a70 ctor:airwing.disband=0x100a27100 ctor:airwing.attach=0x100a28940
+S2_1194=(focus_can_start=0x1013f5b00 army_ok=0 army_scan=0x4180420013800c0 army_max=0x2700268 army_vt=0x1034ace60 army_group_vt=0x103516c40 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e1f60 diplo_accept_fn=0x100f8aaf0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x103476d30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x103476ea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x103476ca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed5ba0 ctor:construction.add=0x1001f9740 ctor:politics.add=0x1002059f0 ctor:politics.replace=0x1002096b0 ctor:research.start=0x1001fff00 ctor:holds.area_defense=0x100949320 diplo_make_cmd=0x100f80940 diplo_country_of=0x101277b90 diplo_date_vt=0x103503020 ctor:diplomacy.guarantee=0x100f99c60 ctor:diplomacy.declare_war=0x100f8bce0 ctor:events.answer=0x1005ecc00 events_vt_window=0x1035e5c40 events_avail=0x1005f4230 ctor:units.new_army=0x1009287a0 ctor:units.leader=0x100946ae0 ctor:units.rename=0x100926280 ctor:units.army_group_new=0x100929ed0 ctor:units.to_army_group=0x10092b5f0 ctor:units.from_army_group=0x10092c110 orders_vt=0x103512bf0 orders_lookup=0x10095a510 ctor:orders.set_path=0x1009355a0 ctor:orders.new_front=0x100940c60 ctor:production2.add_line=0x1001eef30 ctor:airwing.merge=0x100a24a70 ctor:airwing.disband=0x100a27100 ctor:airwing.attach=0x100a28940
          ctor:airwing.detach=0x100a293b0 ti_orders_group=0x103516d08 ctor:move.division=0x100b2dc30 act_ctor:move.division=0x100b2b440)
-S2_120=(stage2_on=95 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e5490 diplo_accept_fn=0x100f8ddc0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x10347ad30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x10347aea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x10347aca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed8bf0 train_can=0x1014876a0 ctor:construction.add=0x1001f9e80 build_ref_vt=0x1035341c0 ctor:politics.add=0x100206130 ctor:politics.replace=0x100209df0 ctor:research.start=0x100200640 ctor:holds.area_defense=0x10094a330 diplo_make_cmd=0x100f83c10 diplo_country_of=0x10127b0c0 diplo_date_vt=0x1035074c0 ctor:diplomacy.guarantee=0x100f9cf30 ctor:diplomacy.declare_war=0x100f8efb0 ctor:events.answer=0x1005ed6d0 events_vt_window=0x1035ead60 events_avail=0x1005f4d00 ctor:units.new_army=0x1009297b0 ctor:units.leader=0x100947af0 ctor:units.rename=0x100927290 ctor:units.army_group_new=0x10092aee0 ctor:units.to_army_group=0x10092c600 ctor:units.from_army_group=0x10092d120 orders_vt=0x1035173b8 orders_lookup=0x10095b520 ctor:orders.set_path=0x1009365b0 ctor:orders.new_front=0x100941c70 ctor:production2.add_line=0x1001ef670 ctor:airwing.merge=0x100a25a80 ctor:airwing.disband=0x100a28110 ctor:airwing.attach=0x100a29950
+S2_120=(focus_can_start=0x1013f8530 army_ok=1 army_scan=0x4180420013800c0 army_max=0x2700268 army_vt=0x1034b0eb0 army_group_vt=0x10351b5e8 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e5490 diplo_accept_fn=0x100f8ddc0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x10347ad30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x10347aea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x10347aca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed8bf0 train_can=0x1014876a0 ctor:construction.add=0x1001f9e80 build_ref_vt=0x1035341c0 ctor:politics.add=0x100206130 ctor:politics.replace=0x100209df0 ctor:research.start=0x100200640 ctor:holds.area_defense=0x10094a330 diplo_make_cmd=0x100f83c10 diplo_country_of=0x10127b0c0 diplo_date_vt=0x1035074c0 ctor:diplomacy.guarantee=0x100f9cf30 ctor:diplomacy.declare_war=0x100f8efb0 ctor:events.answer=0x1005ed6d0 events_vt_window=0x1035ead60 events_avail=0x1005f4d00 ctor:units.new_army=0x1009297b0 ctor:units.leader=0x100947af0 ctor:units.rename=0x100927290 ctor:units.army_group_new=0x10092aee0 ctor:units.to_army_group=0x10092c600 ctor:units.from_army_group=0x10092d120 orders_vt=0x1035173b8 orders_lookup=0x10095b520 ctor:orders.set_path=0x1009365b0 ctor:orders.new_front=0x100941c70 ctor:production2.add_line=0x1001ef670 ctor:airwing.merge=0x100a25a80 ctor:airwing.disband=0x100a28110 ctor:airwing.attach=0x100a29950
         ctor:airwing.detach=0x100a2a3c0 ti_orders_group=0x10351b6b0 ctor:move.division=0x100b2ed60 act_ctor:move.division=0x100b2c570)
+# Seat blocks (CONVENTIONS.md, anchors): each seat adds ONLY directly under its own anchor line: its history comment,
+# its S2N keys, its per-build keys and its stage-2 row count. S2_ON counts the rows that come on before the seats.
+S2_ON=96  # F93: orders2.invasion_source
+# ---- seat T
+# (seat T, 10 Dec: raids.risk / raids.auto_launch / raids.auto_complete = the raid instance commands CSetRaidRiskLevelCommand,
+#  CSetRaidAutoLaunchOption, CSetRaidAutoComplete (0x30: instance handle +0x24 / 0x4aef, one scalar +0x2c: 0x4afc / 0x286c
+#  default 3 / 0x2888), read from the 1.20.1.0 serializers and "can do"; stage2_on 95 -> 98)
+# (seat T, 10 Dec: the typed family: cohesion, line_convert, fleet_home, raid_priority, ground_crews, each read-back the
+#  field its own execution stores (core/typed.c); stage2_on 98 -> 103)
+S2_ON=$((S2_ON + 8))
+S2N+=(on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids.risk=16602 type:raids.auto_launch=19526 type:raids.auto_complete=19195 raids_ok=1 raids_inst=0x38004000340030 raids_prio=0x60 typed_rb:typed.cohesion=0x401a0 typed_rb:typed.line_convert=0x100ec crews=0x2b402a8 on:typed.cohesion=1 on:typed.line_convert=1 on:typed.fleet_home=1 on:typed.raid_priority=1 on:typed.ground_crews=1 type:typed.cohesion=12189 type:typed.line_convert=14301 type:typed.fleet_home=16738 type:typed.raid_priority=16737 type:typed.ground_crews=14785)
+# ---- seat T3
+# (seat T3, 10 Dec: typed_land.redeploy = CStrategicRedeploymentCommand (0x48: its unit action +0x28 with the division's
+#  handle +0x34, the province +0x3c, flag +0x40, kind +0x44; the serializer read through its forwarding jump);
+#  typed_land.railgun_order / railgun_assign = CRailwayGunManualOrderCommand / CAssignRailwayGunToOrdersGroup (0x48: the
+#  guns +0x28 count +0x34, the province +0x40 / the army's handle +0x40; the assignment's serializer takes both as
+#  arguments); the running abilities: the country's list +0x1318 / count +0x1324, entries 0x58 (from the trigger's
+#  execution through its per-leader start); +3 rows)
+S2_ON=$((S2_ON + 3))
+S2N+=(on:typed_land.redeploy=1 type:typed_land.redeploy=13753 conf:typed_land.redeploy=0x7f
+     on:typed_land.railgun_order=1 type:typed_land.railgun_order=19872 on:typed_land.railgun_assign=1 type:typed_land.railgun_assign=19870)
+S2_1194+=(land_abilities=0x13241318 land_null=0x103717d20)  # the null tactic at the database - 8 as on 1.20
+S2_120+=(land_abilities=0x13241318 land_null=0x10371cea0)
+# (seat T3, 10 Dec: typed_land = CSetScorchedStateCommand (0x38: tag +0x24, the state by pointer +0x28, on +0x30),
+#  CSetPreferredTacticCommand (0x30: tag +0x24 as 0x2a02, the tactic by pointer +0x28), CSetArmyLeaderPreferredTacticCommand
+#  (0x38: leader +0x24, tactic +0x30); read-backs: the country's scorched list +0x1338/+0x1344, its tactic +0x1330, a
+#  general's +0xed8, a tactic's name +0x10; the tactic database through the reader (1.19.4.1: not that shape, off);
+#  stage2_on 103 -> 106)
+S2_ON=$((S2_ON + 3))
+S2N+=(on:typed_land.scorched=1 type:typed_land.scorched=19918 on:typed_land.tactic=1 type:typed_land.tactic=19911
+     on:typed_land.leader_tactic=1 type:typed_land.leader_tactic=19927 land_offs=0x133813300ed80010)
+S2_1194+=(land_ok=0x1111 land_db=0x103717d28)  # the reader at the auth slot + 0x18 (0xb0 on 1.19.4.1) resolves the tactic database here too
+S2_120+=(land_ok=0x1111 land_db=0x10371cea8)
+# ---- seat T2
+# (seat T2, 10 Dec: the typed_navair family: engagement, underway, auto_reinforce (task forces), day_night, aggressiveness
+#  (air wings); each read-back the field its own execution stores, directly, clamped or through the object's setter
+#  (core/navair.c); stage2_on 103 -> 108; auto_home (fleets) 109; wing_priority 110; reserve (a fleet) 111)
+S2_ON=$((S2_ON + 8))
+S2N+=(on:typed_navair.engagement=1 type:typed_navair.engagement=13357 navair_rb:typed_navair.engagement=0x4038c on:typed_navair.underway=1 type:typed_navair.underway=16467 navair_rb:typed_navair.underway=0x10460 on:typed_navair.auto_reinforce=1 type:typed_navair.auto_reinforce=15170 navair_rb:typed_navair.auto_reinforce=0x104ef on:typed_navair.day_night=1 type:typed_navair.day_night=12246 navair_rb:typed_navair.day_night=0x100a0 on:typed_navair.aggressiveness=1 type:typed_navair.aggressiveness=13637 navair_rb:typed_navair.aggressiveness=0x400a4 on:typed_navair.auto_home=1 type:typed_navair.auto_home=10417 navair_rb:typed_navair.auto_home=0x100f4 on:typed_navair.wing_priority=1 type:typed_navair.wing_priority=12615 navair_rb:typed_navair.wing_priority=0x40024 on:typed_navair.reserve=1 type:typed_navair.reserve=15172)
+# ---- end of the seat blocks
+# ---- command rows: every G_SPEC row of the present family files (core/g_*.inc) is on, on every build checked here
+for g in core/g_*.inc(N); do S2_ON=$((S2_ON + $(grep -c '^G_SPEC' $g))); done
+S2_1194+=(stage2_on=$S2_ON)
+S2_120+=(stage2_on=$S2_ON)
+# bridge c9 F73 (10 Dec): the intelligence ledger's army-count getter, its intel level and tag-index helper (hand-found in
+# the 1.20.1 disassembly: ledger 0x10209b080 -> 0x10023a400 -> 0x10127b7e0 x2, 0x100238820 kind 1; the same shape on all)
+# naval dominance: the region tooltip's own functions (1.20.1 0x1025f14c0 calls own 0x1025f1ac0, enemy 0x1025f1bd0, the
+# country record 0x1025f1380 before the "NAVAL_DOMINANCE_CURRENT_VALUE" formatter 0x1025ee9b0)
+IN_1194=(intel_army=0x100239cc0 intel_level=0x1002380e0 intel_tag_index=0x1012782b0 dom_own=0x1025eea40 dom_enemy=0x1025eeb50 dom_lookup=0x1025ee300 sur_progress=0x10123c370 sur_limit=0x1012604b0)
+IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7e0 dom_own=0x1025f1ac0 dom_enemy=0x1025f1bd0 dom_lookup=0x1025f1380 sur_progress=0x10123f8a0 sur_limit=0x1012639e0)
+# the pause toggle's gate and the game's start step (core/clock.c): the toggle first asks a predicate on its idler member
+# (1.20.2 +0x670 -> 0x102260960, hand-read) whose first test is the game state's "session started" byte +0x9b9 (set by
+# 0x1006e91a0, which the start-game command's execute 0x100624060 reaches through the idler's start slot +0x2a8); the
+# gate's global is the speed command's game-state global on every build
+# the clock controls (core/clock.c): the idler's pause toggle (the virtual the pause key and the top bar call; in the
+# disassembly 1.20.2 0x1007bf560, 1.20.3 0x1007c4170) with its pause byte, and the byte the hour clock checks before
+# posting an hour (clock_fn per build below)
+# the decisions read (core/decisions.c; 1.20.2 hand-read: the select-decision can-do 0x100217d30 calls the availability
+# 0x1013b9280 ("is_available") and the status getter country+0xd48; FindInArray<CDecision> 0x1013cefc0 reads +0x28/+0x34;
+# the status writer 0x1013c5cd0 tests +0x4c then saves the lists +0x58, +0x70; the cooldown writer 0x1013c07c0 key +0x108)
+# the panel's filter (1.20.2 hand-read): the availability function is the decision's `available` trigger ("is_available"
+# scope, decision +0x150) after its category's, NOT `allowed`; `allowed` is the country's status list +0x10 (getter
+# 0x1013cc0a0) that the command's authorisation slot +0xa8 (0x100217ee0, "decision X is not allowed for TAG") and the panel
+# (alert 0x1021161a0) walk; `visible` = "should_show" 0x1013b9470 (category +0xe0, decision +0x1f0) through the tag wrapper
+# 0x1013b74a0. Builds before 1.20.2 have no such authorisation check (1.20.1 slot +0xa0 = the generic check only), so the
+# list is not found there and the read refuses (dec_db=0): the panel route serves those builds.
+DEC=(dec_arr=0x28 dec_status=0xd48 dec_taken=0x40 dec_list0=0x58 dec_list1=0x70 dec_key=0x108 dec_item=0x8 dec_cooldown=0x10)
+CLK=(pause_slot=0x260 pause_byte=0x679 update_byte=0x480)
 fail=0
 echo "== 1.19.4.1 f584 ($NEW)"
 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
   research_factory=0x10022bb70 research_vtable=0x1034b7fa8 research_type_id=0x2f70 \
-  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $S1 $S2 $S2N $S2_1194 | grep -E "^expect|resolved" || fail=1
+  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $CLK $S1 $S2 $S2N $S2_1194 $IN_1194 dec_db=0 dec_allowed=0 dec_visible=0 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "== 1.19.3 c01a ($OLD): same scans, different addresses; no field table (reads off by design)"
 ./build/scan_file $OLD command_post=0x1026d57a0 queue_root=0x1035196c0 queue_slot=0x90 \
   research_factory=0x100218c50 research_vtable=0x1032ba448 research_type_id=0x2f70 \
-  gamestate_vtable=0x103306260 idler_vtable=0x103308f90 fields=0 auth_slot=0 speed_type_id=0 forbid_desc=0x103505990 stage2_on=0 \
-  | grep -E "^expect|resolved" || fail=1
+  gamestate_vtable=0x103306260 idler_vtable=0x103308f90 fields=0 auth_slot=0 speed_type_id=0 forbid_desc=0x103505990 stage2_on=0 pause_slot=0x258 pause_byte=0x679 update_byte=0 \
+  intel_army=0x100226a40 intel_level=0x100224e60 intel_tag_index=0x1011d76d0 dom_own=0x102477030 dom_enemy=0x102477140 dom_lookup=0x1024768f0 sur_progress=0x10119ba30 sur_limit=0x1011bf800 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "   (1.19.3's Post has no authorisation step: post_layout and speed_command stay OFF there, by design)"
 if [ -f "$V120" ]; then
@@ -162,7 +237,7 @@ if [ -f "$V120" ]; then
   ./build/scan_file $V120 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $S2 $S2N $S2_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 dec_db=0 dec_allowed=0 dec_visible=0 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 if [ -f "$V1201" ]; then
@@ -170,22 +245,85 @@ if [ -f "$V1201" ]; then
   ./build/scan_file $V1201 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $S2 $S2N $S2_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $CLK clock_fn=0x1006fe6e0 $S2 $S2N $S2_120 $IN_120 dec_db=0 dec_allowed=0 dec_visible=0 | grep -E "^expect|resolved" || fail=1
+  [ ${pipestatus[1]} = 0 ] || fail=1
+fi
+
+if [ -f "$V1202" ]; then
+  # 1.20.2.0: the code moved and one vtable slot was inserted before the authorisation slot (0xa0 -> 0xa8). Every
+  # address below was checked against the 1.20.1 value by the binding ids pinned on both builds, aligned code
+  # (scripts/macos_resolve.py), the vtable's class or the call sites (docs/HOI4_1_20_2_UPDATE.md)
+  MOVED_1202=(0x1013f8530:0x1013fe0b0 0x1034b0eb0:0x1034b8f00 0x10351b5e8:0x1035240f0 0x1011e5490:0x1011eae20 0x100f8ddc0:0x100f93080 0x10347ad30:0x103482d30 0x10347aea8:0x103482ea8 0x10347aca8:0x103482ca8 0x101ed8bf0:0x101edeeb0 0x1014876a0:0x10148d290 0x1001f9e80:0x1001fb460 0x1035341c0:0x10353d028 0x100206130:0x100207710 0x100209df0:0x10020b8a0 0x100200640:0x100201c20 0x10094a330:0x10094d800 0x100f83c10:0x100f88ed0 0x10127b0c0:0x101280a90 0x1035074c0:0x10350fac0 0x100f9cf30:0x100fa21f0 0x100f8efb0:0x100f94270 0x1005ed6d0:0x1005f0c80 0x1035ead60:0x1035f3f00 0x1005f4d00:0x1005f82b0 0x1009297b0:0x10092cc80 0x100947af0:0x10094afc0 0x100927290:0x10092a760 0x10092aee0:0x10092e3b0 0x10092c600:0x10092fad0 0x10092d120:0x1009305f0 0x1035173b8:0x10351fce0 0x10095b520:0x10095e9f0 0x1009365b0:0x100939a80 0x100941c70:0x100945140 0x1001ef670:0x1001f0c50 0x100a25a80:0x100a28f10 0x100a28110:0x100a2b5a0 0x100a29950:0x100a2cde0 0x100a2a3c0:0x100a2d850 0x10351b6b0:0x1035241b8 0x100b2ed60:0x100b323f0 0x100b2c570:0x100b2fc00 0x10371cea8:0x1037260a8 0x10371cea0:0x1037260a0 0x10023a400:0x10023c2f0 0x100238820:0x10023a710 0x10127b7e0:0x1012811b0 0x1025f1ac0:0x1025f7fe0 0x1025f1bd0:0x1025f80f0 0x1025f1380:0x1025f78a0 0x10123f8a0:0x101245270 0x1012639e0:0x1012693b0)
+  E1202=($S2_120 $IN_120)
+  for p in $MOVED_1202; do E1202=(${E1202/%${p%%:*}/${p##*:}}); done  # each value ends its name=value element
+  echo "== 1.20.2.0 macOS ($V1202): every scan, the moved addresses, the auth slot +0xa8"
+  ./build/scan_file $V1202 command_post=0x1028571b0 queue_root=0x1037393c0 queue_slot=0x90 research_factory=0x10022e1a0 \
+    research_vtable=0x1034c4358 research_type_id=0x2f70 gamestate_vtable=0x103510f88 idler_vtable=0x1035154c8 fields=1 \
+    auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x103739440 \
+    forbid_desc=0x103723b88 $CLK clock_fn=0x100701d10 start_byte=0x9b9 gate_holder=0x670 gate_fn=0x102260960 \
+    gate_gs_global=0x103739440 start_step=0x100624060 gate_m0=0x218 gate_m1=0x180 gate_m2=0x248 \
+    $S2 $S2N $E1202 $DEC dec_db=0x103714bf0 dec_available=0x1013b9280 dec_allowed=0x10 dec_visible=0x1013b74a0 | grep -E "^expect|resolved" || fail=1
+  [ ${pipestatus[1]} = 0 ] || fail=1
+fi
+
+if [ -f "$V1203" ] && [ -f "$V1202" ]; then
+  # 1.20.3.0 open beta: a new linker layout (classic external relocations, which the scan applies) and moved code; the
+  # authorisation slot stays +0xa8. Every address below was checked against the 1.20.2 value by the binding ids pinned
+  # on both builds, aligned code (scripts/macos_resolve.py, all 'high') or one whole-body match at a function start.
+  # The pause gate's window members (+0x218, +0x180, +0x248) are as on 1.20.2: the gate predicate's twin
+  # (scripts/macos_disp_match.py --func 0x102260960 -> 0x10226ff00, its only moved displacement idler +0x8c8 -> +0x8e0)
+  MOVED_1203=(0x100a2b5a0:0x100a30e60 0x103723b88:0x103878788 0x1013fe0b0:0x101400400 0x1034b8f00:0x103601ab0 0x1035240f0:0x10366cbd8 0x1011eae20:0x1011ed170 0x100f93080:0x100f960b0 0x103482d30:0x1035d7528 0x103482ea8:0x1035d76a0 0x103482ca8:0x1035d74a0 0x101edeeb0:0x101eeeac0 0x10148d290:0x10148f560 0x1001fb460:0x1001fc950 0x10353d028:0x103685700 0x100207710:0x100208b60 0x10020b8a0:0x10020cc30 0x100201c20:0x1002030a0 0x10094d800:0x100953090 0x100f88ed0:0x100f8bf00 0x101280a90:0x101282dd0 0x10350fac0:0x1036585c0 0x100fa21f0:0x100fa5220 0x100f94270:0x100f972a0 0x1005f0c80:0x1005f1a10 0x1035f3f00:0x10373c970 0x1005f82b0:0x1005f9040 0x10092cc80:0x100932530 0x10094afc0:0x100950870 0x10092a760:0x100930010 0x10092e3b0:0x100933c60 0x10092fad0:0x100935380 0x1009305f0:0x100935ea0 0x10351fce0:0x1036687c8 0x10095e9f0:0x100964280 0x100939a80:0x10093f330 0x100945140:0x10094a9f0 0x1001f0c50:0x1001f21a0 0x100a28f10:0x100a2e7d0 0x100a2cde0:0x100a326a0 0x100a2d850:0x100a33110 0x1035241b8:0x10366cca0 0x100b323f0:0x100b37b40 0x100b2fc00:0x100b35350 0x1037260a8:0x10387ad68 0x1037260a0:0x10387ad60 0x10023c2f0:0x10023d530 0x10023a710:0x10023b950 0x1012811b0:0x1012834f0 0x1025f7fe0:0x102608180 0x1025f80f0:0x102608290 0x1025f78a0:0x102607a40 0x101245270:0x101247590 0x1012693b0:0x10126b6f0)
+  E1203=($E1202)
+  for p in $MOVED_1203; do E1203=(${E1203/%${p%%:*}/${p##*:}}); done
+  echo "== 1.20.3.0 macOS open beta ($V1203): every scan, the moved addresses, the auth slot +0xa8"
+  ./build/scan_file $V1203 command_post=0x102866db0 queue_root=0x10388e070 queue_slot=0x90 research_factory=0x10022f3e0 \
+    research_vtable=0x10360cf08 research_type_id=0x2f70 gamestate_vtable=0x103659aa0 idler_vtable=0x10365dfe0 fields=1 \
+    auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10388e0f8 \
+    forbid_desc=0x103878788 pause_slot=0x260 pause_byte=0x691 pause_table=0x691 update_byte=0x480 clock_fn=0x100706bf0 \
+    start_byte=0x9b9 gate_holder=0x688 gate_fn=0x10226ff00 gate_gs_global=0x10388e0f8 start_step=0x100624df0 \
+    gate_m0=0x218 gate_m1=0x180 gate_m2=0x248 \
+    $S2 $S2N $E1203 $DEC dec_db=0x1038685b0 dec_available=0x1013bb5d0 dec_allowed=0x10 dec_visible=0x1013b97f0 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 
 echo "== battle-plan order reader (engineer 73) on a structure laid out with each build's scanned facts"
 ./build/orders_test $NEW | grep -E "FAIL|ALL PASS" || fail=1
+echo "== NewFront's line builder and the parent fields it reads, pinned per build (offensives under an army group)"
+for X in "$NEW=0x100902bd0" "$V120=0x100903be0" "$V1201=0x100903be0" "$V1202=0x1009070b0" "$V1203=0x10090c940"; do
+  E=${X%%=*}; [ -n "$E" ] && [ -f "$E" ] || continue
+  got=$(./build/scan_file $E 2>/dev/null | grep -o '"line_builder":"[^}]*')
+  want="\"line_builder\":\"${X##*=}\",\"own_line\":616,\"parts\":617,\"parts_list\":624,\"part_of\":620"
+  [ "$got" = "$want" ] && echo "line builder ${X##*=}: ok" || { echo "FAIL line builder on $E: $got"; fail=1; }
+done
+echo "== no store into game memory but the one named exception (review 1210 S2-5, docs/dev/BRIDGE_WRITE_EXCEPTION.md)"
+python3 tools/no_game_writes.py macos core || fail=1
+python3 tools/hello_fields.py || fail=1
+# F92: the field-built families reach their rule in the post; every seat hello block writes at the end of the text
+python3 tools/post_rules.py | grep -E "FAIL|POST RULES" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 if [ -f "$V120" ]; then ./build/orders_test $V120 | grep -E "FAIL|ALL PASS" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1; fi
+echo "== the own armies reader and its change tracker (bridge c9 slice 4) on a synthetic image"
+./build/armies_test | grep -E "FAIL|ALL PASS" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
+./build/capture_test | grep -E "FAIL|bench|ALL PASS" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1 # c10 seat H: the coherent image capture
+echo "== the national focus readers (bridge c9 slice 2) on a synthetic image laid out with the scanned facts"
+./build/focus_test | grep -E "FAIL|ALL PASS" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
+echo "== the typed_land read-back finders (seat T3) on synthetic code"
+./build/landspec_test | grep -E "FAIL|LANDSPEC ALL PASS" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
 echo "== the organisations reader (engineer 84) on a synthetic image laid out with the scanned facts"
 ./build/mio_test | grep -E "FAIL|ALL PASS" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
+echo "== the own raid reader (seat T) on a synthetic image laid out with the scanned facts"
+./build/raids_test | grep -E "FAIL|ALL PASS"; [ ${pipestatus[1]} = 0 ] || fail=1
+./build/typed_test | grep -E "FAIL|ALL PASS"; [ ${pipestatus[1]} = 0 ] || fail=1
+./build/navair_test | grep -E "FAIL|ALL PASS"; [ ${pipestatus[1]} = 0 ] || fail=1 # seat T2
 
 echo "== 1.19.4.1 through the PROCESS view (segments laid out at a nonzero slide, as dyld maps them)"
 SCAN_AS_PROCESS=1 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
   research_factory=0x10022bb70 research_vtable=0x1034b7fa8 research_type_id=0x2f70 \
-  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $S1 $S2 $S2N $S2_1194 2>&1 | grep -E "^expect|resolved|process view" || fail=1
+  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $CLK $S1 $S2 $S2N $S2_1194 2>&1 | grep -E "^expect|resolved|process view" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 
 echo "== load test: stand-in host, not the game"
@@ -203,8 +341,39 @@ echo "== load test: another program name (module must stay silent)"
 cp build/fake_host $T/other; HOI4_INPROC_LOG=$T/other.log DYLD_INSERT_LIBRARIES=$PWD/build/libhoi4live_inproc.dylib $T/other 0 >/dev/null
 [ -e $T/other.log ] && { echo "FAIL: module acted in a non-game process"; fail=1; } || echo "silent: ok"
 rm -rf $T
+echo "== the module's own build gate (bridge c9): a wrong identity refuses every post even when the scans resolve"
+for X in "$V1201" "$V120" "$NEW"; do [ -f "$X" ] && { ./build/gate_test "$X" | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1; break; }; done
+./build/gate_test | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
+# ---- command rows
+echo "== the command-row argument rules (core/gcmds.c)"
+./build/gcmd_test | grep -E "FAIL|GRANGE" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
+# ---- test-bed save load
+echo "== the test-bed save load (core/testload.c): the game's own in-session load found on every build checked here"
+TL=()
+[ -f "$NEW" ] && TL+=("$NEW=0x1006ce2f0")
+[ -n "$V120" ] && [ -f "$V120" ] && TL+=("$V120=0x1006cee90")
+[ -n "$V1201" ] && [ -f "$V1201" ] && TL+=("$V1201=0x1006cee90")
+[ -n "$V1202" ] && [ -f "$V1202" ] && TL+=("$V1202=0x1006d24c0")
+[ -n "$V1203" ] && [ -f "$V1203" ] && TL+=("$V1203=0x1006d73a0")
+./build/testload_test $TL | grep -E "FAIL|TESTLOAD" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
+# ---- order readiness
+echo "== the order readiness check (core/oready.c): the game's own check found on every build checked here"
+OR=()
+[ -f "$NEW" ] && OR+=("$NEW=0x1008fbc30")
+[ -n "$V120" ] && [ -f "$V120" ] && OR+=("$V120=0x1008fcc40")
+[ -n "$V1201" ] && [ -f "$V1201" ] && OR+=("$V1201=0x1008fcc40")
+[ -n "$V1202" ] && [ -f "$V1202" ] && OR+=("$V1202=0x100900110")
+[ -n "$V1203" ] && [ -f "$V1203" ] && OR+=("$V1203=0x1009059a0")
+./build/oready_test $OR | grep -E "FAIL|OREADY" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
 echo "== the channel and the posting policy against a mock game (stage 1)"
 python3 -I tools/ipc_test.py build | grep -E "FAIL|ALL PASS|FAILED" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
+echo "== the hourly reads in one main-thread job (core/mainjob.c), against a stand-in main thread"
+./build/mainjob_test | grep -E "FAIL|MAINJOB|serial" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "== main-thread queue inside an SDL-style Cocoa event pump (the route the module uses to reach the UI's thread)"
 ./build/pump_host || fail=1

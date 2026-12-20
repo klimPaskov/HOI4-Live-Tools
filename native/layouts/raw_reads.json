@@ -1,0 +1,3022 @@
+{
+ "about": "Reviewed raw struct offsets the macOS runtime reads as <expr> + <literal or constant> (scripts/macos_build_variant.py raw_offset_reads). A read not listed here fails --check; a listed read with a class fails when the build table moves its key; an entry the sources no longer hold fails too. Prefer the table (xlayout::fld / mac_field) to a new entry.",
+ "reads": [
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "find",
+   "offset": "0xd58",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "find",
+   "offset": "0xd68",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "find",
+   "offset": "0xda8",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "find",
+   "offset": "0xdb0",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "object",
+   "offset": "0x698",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "root",
+   "offset": "0x1390",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "root",
+   "offset": "0x13d8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "root",
+   "offset": "0x95",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "row",
+   "offset": "0x468",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "state",
+   "offset": "0x20",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "template",
+   "offset": "0x120",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find.rs",
+   "base": "template",
+   "offset": "0x124",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "application",
+   "offset": "0x300",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "application",
+   "offset": "0x308",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "application",
+   "offset": "0x38",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "base + 0x35089d8",
+   "offset": "0x20",
+   "reason": "a vtable slot of an image vtable (the vtable is an image literal the variant rewrites; the slot index follows the class)"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "base + 0x36b6490",
+   "offset": "0x20",
+   "reason": "a vtable slot of an image vtable (the vtable is an image literal the variant rewrites; the slot index follows the class)"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "pump",
+   "offset": "0x44",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "receiver",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "receiver",
+   "offset": "0x14",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "receiver",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "receiver",
+   "offset": "0x64",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "receiver",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "sentinel",
+   "offset": "0x2c",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/characters.rs",
+   "base": "sentinel",
+   "offset": "4",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "app",
+   "offset": "0x300",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "app",
+   "offset": "0x308",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "app",
+   "offset": "0x38",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "base + 0x35089d8",
+   "offset": "0x20",
+   "reason": "a vtable slot of an image vtable (the vtable is an image literal the variant rewrites; the slot index follows the class)"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "base + 0x36b6490",
+   "offset": "0x20",
+   "reason": "a vtable slot of an image vtable (the vtable is an image literal the variant rewrites; the slot index follows the class)"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0x58",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0x70",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0x78",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0x80",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0x88",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0x8c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0x90",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "button",
+   "offset": "0xc8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "career",
+   "offset": "0x23a0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "career",
+   "offset": "0x23a8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "career",
+   "offset": "0x23b0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "find",
+   "offset": "0xd50",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "find",
+   "offset": "0xd58",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "function",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "function",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "function",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "glue",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "gs",
+   "offset": "0x9b9",
+   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCurrentGameState"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "hidden_find",
+   "offset": "0x88",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "lobby",
+   "offset": "0x38",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "lobby",
+   "offset": "0x40",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "lobby",
+   "offset": "0x48",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "manager",
+   "offset": "0x190",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "manager",
+   "offset": "0x218",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "manager",
+   "offset": "0x228",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "manager",
+   "offset": "0x248",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "manager",
+   "offset": "0x3c0",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "map",
+   "offset": "0x2608",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "map",
+   "offset": "0x2610",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "map",
+   "offset": "0x2730",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "map",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "menu",
+   "offset": "0x2a28",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "menu",
+   "offset": "0x2a30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "menu",
+   "offset": "0x2a38",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "menu",
+   "offset": "0x2a50",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "node",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "node",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "node",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "p",
+   "offset": "0x1390",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "p",
+   "offset": "0x13d8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "p",
+   "offset": "0x88",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "p",
+   "offset": "0x95",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "parent",
+   "offset": "0xe50",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "receiver",
+   "offset": "0x64",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "root",
+   "offset": "0x88",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "settings",
+   "offset": "0x28",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/button.rs",
+   "base": "settings",
+   "offset": "0x7e0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0x180",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0x1d9",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0x50",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0x58",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0x65",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0x9c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0xc8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0xd4",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0xd8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "button",
+   "offset": "0xe0",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "parent",
+   "offset": "0x128",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "root",
+   "offset": "0x1358",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "sprite",
+   "offset": "0x108",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "sprite",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/opener/geometry.rs",
+   "base": "sprite",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "b.country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "b.find",
+   "offset": "0xd50",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "b.manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "b.manager",
+   "offset": "0x190",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "find",
+   "offset": "0xd50",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "find",
+   "offset": "0xd58",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "manager",
+   "offset": "0x190",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "state.state",
+   "offset": "0x20",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "state.template",
+   "offset": "0x120",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find/retained.rs",
+   "base": "state.template",
+   "offset": "0x124",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "*parent",
+   "offset": "0xe50",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "edit_box",
+   "offset": "0x180",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "edit_box",
+   "offset": "0x239",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "edit_box",
+   "offset": "0x58",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "edit_box",
+   "offset": "0x64",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "find",
+   "offset": "0xd60",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "registry",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "registry",
+   "offset": "0x210",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "root",
+   "offset": "0x95",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "self.edit_box",
+   "offset": "0x180",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_find_focus.rs",
+   "base": "self.edit_box",
+   "offset": "0x58",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "bitmap_object",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "bitmap_object",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "camera",
+   "offset": "0x110",
+   "reason": "idler.camera field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.camera"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "camera",
+   "offset": "0x190",
+   "reason": "idler.camera field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.camera"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "camera",
+   "offset": "0x670",
+   "reason": "idler.camera field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.camera"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "camera",
+   "offset": "0x6f8",
+   "reason": "idler.camera field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.camera"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "camera",
+   "offset": "0xd0",
+   "reason": "idler.camera field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.camera"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "data",
+   "offset": "0x130",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "data",
+   "offset": "0x208",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "data",
+   "offset": "0x40",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "data",
+   "offset": "0x7d0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "definition",
+   "offset": "0xbc",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "definition",
+   "offset": "0xca",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "gs",
+   "offset": "0x278",
+   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCurrentGameState"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "gs",
+   "offset": "0x290",
+   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCurrentGameState"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "height_object",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "height_object",
+   "offset": "0x1c",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "height_object",
+   "offset": "0x28",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "height_object",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "map",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "map",
+   "offset": "0x20",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "map",
+   "offset": "0x28",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "map",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "mode_object",
+   "offset": "0x48",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "province",
+   "offset": "0x188",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "province",
+   "offset": "0x9c",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "province",
+   "offset": "0xb8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "province",
+   "offset": "0xc0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "resource",
+   "offset": "0x300",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "resource",
+   "offset": "0x308",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "resource",
+   "offset": "0x310",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "state",
+   "offset": "0x40",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "state",
+   "offset": "0xc0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_map_point.rs",
+   "base": "state",
+   "offset": "0xc4",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x58",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x65",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x70",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x78",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x80",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x88",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x8c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x90",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0x9c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "button",
+   "offset": "0xc8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "function",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "function",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "function",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "glue",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "link",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "link",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "link",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "manager",
+   "offset": "0x150",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "manager",
+   "offset": "0x188",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "manager",
+   "offset": "0x3a8",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "manager",
+   "offset": "0x3c0",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "object",
+   "offset": "0x1390",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "object",
+   "offset": "0x13d8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "object",
+   "offset": "0x95",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "topbar",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "topbar",
+   "offset": "0x40",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "topbar",
+   "offset": "0x58",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "topbar",
+   "offset": "0x60",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "topbar",
+   "offset": "0x68",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "topbar",
+   "offset": "0x88",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "topbar",
+   "offset": "0x8c38",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "view",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "view",
+   "offset": "0x488",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel.rs",
+   "base": "view",
+   "offset": "0x490",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "application",
+   "offset": "0x300",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "application",
+   "offset": "0x308",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "application",
+   "offset": "0x38",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "at",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "base + 0x35089d8",
+   "offset": "0x20",
+   "reason": "a vtable slot of an image vtable (the vtable is an image literal the variant rewrites; the slot index follows the class)"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "base + 0x36b6490",
+   "offset": "0x20",
+   "reason": "a vtable slot of an image vtable (the vtable is an image literal the variant rewrites; the slot index follows the class)"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0x58",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0x70",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0x78",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0x80",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0x88",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0x8c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0x90",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "button",
+   "offset": "0xc8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "career",
+   "offset": "0x23a0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "career",
+   "offset": "0x23a8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "career",
+   "offset": "0x23b0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "find",
+   "offset": "0xd50",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "find",
+   "offset": "0xd58",
+   "reason": "CFindView field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CFindView"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "function",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "function",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "function",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "glue",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x150",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x190",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x218",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x3a8",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x3b1",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x3b2",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0x3c0",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "manager",
+   "offset": "0xb4",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "menu",
+   "offset": "0x2a28",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "menu",
+   "offset": "0x2a30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "menu",
+   "offset": "0x2a38",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "menu",
+   "offset": "0x2a50",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "node",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "node",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "node",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "object",
+   "offset": "0x490",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "object",
+   "offset": "0x498",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "object",
+   "offset": "0x499",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "panel.object",
+   "offset": "0xe50",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "pump",
+   "offset": "0x44",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "receiver",
+   "offset": "0x64",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "root",
+   "offset": "0x88",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "singleton",
+   "offset": "0x411",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "view",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "view",
+   "offset": "0x488",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/cancel.rs",
+   "base": "view",
+   "offset": "0x490",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/routing.rs",
+   "base": "button",
+   "offset": "0x180",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/routing.rs",
+   "base": "button",
+   "offset": "0x1d9",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/routing.rs",
+   "base": "button",
+   "offset": "0x64",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/routing.rs",
+   "base": "button",
+   "offset": "0xd8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/routing.rs",
+   "base": "button",
+   "offset": "0xe0",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/routing.rs",
+   "base": "renderer",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "button",
+   "offset": "0xa8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "button",
+   "offset": "0xd8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "button",
+   "offset": "0xe0",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "container",
+   "offset": "0x1358",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "parent",
+   "offset": "0x128",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "renderer",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "source",
+   "offset": "0x108",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "source",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0x180",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0x1d9",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0x58",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0x64",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0x9c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0xc8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0xd0",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut.rs",
+   "base": "target",
+   "offset": "0xd4",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "button",
+   "offset": "0x180",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "button",
+   "offset": "0x58",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "button",
+   "offset": "0xd8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "button",
+   "offset": "0xe0",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "container",
+   "offset": "0x1358",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "container",
+   "offset": "0x88",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "renderer",
+   "offset": "0x108",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_panel/shortcut/escape.rs",
+   "base": "renderer",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_scene_scope.rs",
+   "base": "country",
+   "offset": "0x238",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_scene_scope.rs",
+   "base": "country",
+   "offset": "0x250",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_scene_scope.rs",
+   "base": "country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_scene_scope.rs",
+   "base": "entry.object",
+   "offset": "0x1d8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_scene_scope.rs",
+   "base": "entry.object",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_scene_scope.rs",
+   "base": "fleet",
+   "offset": "0xb0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_scene_scope.rs",
+   "base": "gs",
+   "offset": "0x5e0",
+   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCurrentGameState"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "button",
+   "offset": "0x58",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "button",
+   "offset": "0x65",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "button",
+   "offset": "0x9c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "catalog.database",
+   "offset": "0x3a8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "frame",
+   "offset": "0x95",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "grid",
+   "offset": "0x190",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "grid",
+   "offset": "0x58",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "item",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "item",
+   "offset": "0x20",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "manager",
+   "offset": "0x150",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "manager",
+   "offset": "0x3b8",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "manager",
+   "offset": "0x3c0",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "object",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "object",
+   "offset": "0x488",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "object",
+   "offset": "0x490",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "object",
+   "offset": "0x88",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "out.root",
+   "offset": "0x1390",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "out.root",
+   "offset": "0x13d8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "out.root",
+   "offset": "0x95",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "panel.object",
+   "offset": "0x4d0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui.rs",
+   "base": "parent",
+   "offset": "0xe50",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0x70",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0x78",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0x80",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0x88",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0x8c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0x90",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0xc8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "button",
+   "offset": "0xd4",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "function",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "function",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "function",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "glue",
+   "offset": "0x30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "node",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "node",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_ui/callback.rs",
+   "base": "node",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "ancestor",
+   "offset": "0x1390",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "ancestor",
+   "offset": "0x13d8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "ancestor",
+   "offset": "0x95",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "ancestors[3]",
+   "offset": "0x1358",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0x180",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0x1d9",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0x65",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0x9c",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0xc8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0xd4",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0xd8",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "button",
+   "offset": "0xe0",
+   "reason": "gui.button field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "gui.button"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "manager",
+   "offset": "0x3a8",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "parent",
+   "offset": "0x128",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "renderer",
+   "offset": "0x108",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/geometry.rs",
+   "base": "renderer",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/selection_state.rs",
+   "base": "b.catalog.database",
+   "offset": "0x40",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/selection_state.rs",
+   "base": "b.country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_ui/selection_state.rs",
+   "base": "b.manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/construction/mac_ui/selection_state.rs",
+   "base": "b.production",
+   "offset": "0x70",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/construction/mac_ui/selection_state.rs",
+   "base": "country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/construction/mac_ui/selection_state.rs",
+   "base": "manager",
+   "offset": "0x180",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "*slot",
+   "offset": "0x10",
+   "reason": "research slot: +0x10 its technology status, +0x18 its technology; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "*slot",
+   "offset": "0x18",
+   "reason": "research slot: +0x10 its technology status, +0x18 its technology; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "country",
+   "offset": "0x10",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "current",
+   "offset": "0x18",
+   "reason": "focus progress record: +0x18 the current focus; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "progress",
+   "offset": "0x10",
+   "reason": "focus progress: +0x10 its current record; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "slot",
+   "offset": "0x10",
+   "reason": "research slot: +0x10 its technology status, +0x18 its technology; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "slot",
+   "offset": "0x18",
+   "reason": "research slot: +0x10 its technology status, +0x18 its technology; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "technology",
+   "offset": "0x158",
+   "reason": "CTechnology field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CTechnology"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "technology",
+   "offset": "0x160",
+   "reason": "CTechnology field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CTechnology"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "technology_status",
+   "offset": "0x130",
+   "reason": "CTechnologyStatus field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CTechnologyStatus"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "technology_status",
+   "offset": "0x138",
+   "reason": "CTechnologyStatus field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CTechnologyStatus"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "technology_status",
+   "offset": "0xa0",
+   "reason": "CTechnologyStatus field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CTechnologyStatus"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "template",
+   "offset": "8",
+   "reason": "technology template: +8 its name; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
+  },
+  {
+   "file": "native/src/game.rs",
+   "base": "token",
+   "offset": "0x158",
+   "reason": "CTechnology field at the key build offset; ON THE START PATH (clock context snapshot); the check compares it with the build table",
+   "class": "CTechnology"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "a",
+   "offset": "0x188",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "a",
+   "offset": "0x210",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "a",
+   "offset": "0x411",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "a",
+   "offset": "0x78",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "a",
+   "offset": "0x8c",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "a",
+   "offset": "0xdc",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "a",
+   "offset": "0xfc",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "object",
+   "offset": "0x108",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "object",
+   "offset": "0x160",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "object",
+   "offset": "0x16c",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "object",
+   "offset": "0x1e0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "object",
+   "offset": "0x1f8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "object",
+   "offset": "0x200",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/direct_route/typed.rs",
+   "base": "object",
+   "offset": "0x208",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/gui/macos/source_point.rs",
+   "base": "primary",
+   "offset": "0xc8",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/airread.rs",
+   "base": "missions + index as u64 * MISSION_LIST_STRIDE",
+   "offset": "MISSION_LIST_COUNT",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/airread.rs",
+   "base": "rec",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/airread.rs",
+   "base": "rec",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/armies.rs",
+   "base": "country + u.country_divisions",
+   "offset": "RAILGUN_LIST_AFTER_DIVISIONS",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/armies.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/armies.rs",
+   "base": "division + path",
+   "offset": "0xc",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/armies.rs",
+   "base": "gun",
+   "offset": "RAILGUN_ARMY_LIST",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/armies.rs",
+   "base": "gun + p",
+   "offset": "0xc",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/armies.rs",
+   "base": "node",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/armies.rs",
+   "base": "row + word",
+   "offset": "4",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/armies/orders.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/decisions.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/deployment.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/design_ui.rs",
+   "base": "info",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/diplomacy.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/diplomacy_state.rs",
+   "base": "ptr + name_at",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/events.rs",
+   "base": "address",
+   "offset": "4",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/events.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/events.rs",
+   "base": "e.window",
+   "offset": "WINDOW_RECIPIENT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/events.rs",
+   "base": "top.window",
+   "offset": "WINDOW_RECIPIENT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "binding.country()",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "binding.status()",
+   "offset": "0x130",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "binding.status()",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "country",
+   "offset": "8",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "database",
+   "offset": "0x58",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "focus",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "progress",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "progress",
+   "offset": "0x40",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "progress",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "status",
+   "offset": "0x130",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/focus/binding.rs",
+   "base": "status",
+   "offset": "0x138",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/inproc_cfocus.rs",
+   "base": "focus",
+   "offset": "FOCUS_ID",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/inproc_doctrine.rs",
+   "base": "db",
+   "offset": "MAP_BUCKETS",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/inproc_politics.rs",
+   "base": "db",
+   "offset": "DB_IDEAS",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "country",
+   "offset": "OPERATION_MANAGER",
+   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCountry"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "e",
+   "offset": "4",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "e",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "e",
+   "offset": "CIPHER_ACTIVE",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "e",
+   "offset": "CIPHER_DAYS",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "e",
+   "offset": "CIPHER_DECRYPTING",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "e",
+   "offset": "CIPHER_PROGRESS",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "e",
+   "offset": "CIPHER_TAG",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "group",
+   "offset": "GROUP_KEY",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "holder",
+   "offset": "MISSION_OBJECT",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "inst",
+   "offset": "INSTANCE_AUTO_COMMENCE",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "inst",
+   "offset": "INSTANCE_ID",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "inst",
+   "offset": "INSTANCE_OPERATION",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "inst",
+   "offset": "INSTANCE_OPERATIVES",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "inst",
+   "offset": "INSTANCE_OWNER",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "inst",
+   "offset": "INSTANCE_TARGET",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "leader",
+   "offset": "0xc",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "leader",
+   "offset": "LEADER_OPERATION",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "manager",
+   "offset": "MANAGER_BY_TAG",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "manager",
+   "offset": "OPERATION_LIST",
+   "reason": "idler.manager field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "idler.manager"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "mission_object",
+   "offset": "MISSION_STATE",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "mission_object",
+   "offset": "MISSION_TARGET",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "object(r, running, UPGRADE_TYPE)?",
+   "offset": "UPGRADE_KEY",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "op",
+   "offset": "OPERATION_KEY",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "p",
+   "offset": "4",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "p",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "party",
+   "offset": "PARTY_GROUP",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "politics",
+   "offset": "RULING_PARTY",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "strategic",
+   "offset": "STRATEGIC_NETWORKS",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/intel_live.rs",
+   "base": "u",
+   "offset": "UPGRADE_KEY",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/invasion_gates.rs",
+   "base": "order",
+   "offset": "CONVOYS_RESERVED",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/invasion_gates.rs",
+   "base": "order",
+   "offset": "PATH",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/invasion_gates.rs",
+   "base": "order",
+   "offset": "PREP_HOURS_FP",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/invasion_gates.rs",
+   "base": "order",
+   "offset": "SOURCE_PROVINCE",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/invasion_gates.rs",
+   "base": "order",
+   "offset": "TRANSFER_OK",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/mgmt.rs",
+   "base": "info",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/mio_act.rs",
+   "base": "item",
+   "offset": "ITEM_FRAME",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/mio_act.rs",
+   "base": "list",
+   "offset": "LISTBOX_COUNT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/mio_act.rs",
+   "base": "list",
+   "offset": "LISTBOX_ITEMS",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/mio_act.rs",
+   "base": "node",
+   "offset": "NODE_NEXT",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/mio_act.rs",
+   "base": "obj",
+   "offset": "ROSTER_ROOT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/mio_act.rs",
+   "base": "view",
+   "offset": "LINE_ROSTER_AT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/navalui.rs",
+   "base": "widget",
+   "offset": "LINUX_EDIT_WIDE",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/occupation.rs",
+   "base": "c",
+   "offset": "0xd30",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/occupation.rs",
+   "base": "ds",
+   "offset": "0x20",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/occupation.rs",
+   "base": "p",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/occupation.rs",
+   "base": "p",
+   "offset": "0xc",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/occupation.rs",
+   "base": "ptr",
+   "offset": "0x9c",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/operation_act.rs",
+   "base": "op",
+   "offset": "OPERATION_KEY",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/operation_act.rs",
+   "base": "window",
+   "offset": "OVERVIEW_OPERATION",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/operation_act.rs",
+   "base": "window",
+   "offset": "OVERVIEW_TARGET",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/panelkit.rs",
+   "base": "icon",
+   "offset": "0xe0",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/panelkit.rs",
+   "base": "r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?",
+   "offset": "0x188",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/panelkit.rs",
+   "base": "r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?",
+   "offset": "FOCUS_TREE_SLOT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/panelkit.rs",
+   "base": "view",
+   "offset": "0x68",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/panelkit.rs",
+   "base": "view",
+   "offset": "VIEW_ROOT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/peace.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/politics.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/stateslots.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/stockpile.rs",
+   "base": "line",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/stockpile.rs",
+   "base": "production",
+   "offset": "PRODUCTION_LINES",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/supplymem.rs",
+   "base": "cs",
+   "offset": "COUNTRY_GRAPH_120",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/supplymem.rs",
+   "base": "cs + nodes_at",
+   "offset": "12",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/supplymem.rs",
+   "base": "cs + nodes_at",
+   "offset": "8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/supplymem.rs",
+   "base": "graph",
+   "offset": "GRAPH_NODES_120",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "data",
+   "offset": "CAPITULATED",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "e",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "e",
+   "offset": "0x4",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "e",
+   "offset": "0x8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "map",
+   "offset": "0x14",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "map",
+   "offset": "0x18",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "map",
+   "offset": "0x8",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/surrender.rs",
+   "base": "value",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/ui.rs",
+   "base": "depth",
+   "offset": "1",
+   "reason": "not an address: a recursion depth passed beside the reader"
+  },
+  {
+   "file": "native/src/launch/macos/units.rs",
+   "base": "data + l.data_support",
+   "offset": "REGIMENTAL_AFTER_SUPPORT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/units.rs",
+   "base": "division + battalions",
+   "offset": "0x10",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/units.rs",
+   "base": "list + i * 8",
+   "offset": "4",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/weather.rs",
+   "base": "gs",
+   "offset": "GS_WEATHER",
+   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
+   "class": "CCurrentGameState"
+  },
+  {
+   "file": "native/src/launch/macos/weather.rs",
+   "base": "mgr",
+   "offset": "W_PROVINCES",
+   "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
+  },
+  {
+   "file": "native/src/launch/macos/weather.rs",
+   "base": "mgr",
+   "offset": "W_PROVINCE_COUNT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/weather.rs",
+   "base": "mgr",
+   "offset": "W_REGIONS",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/weather.rs",
+   "base": "mgr",
+   "offset": "W_REGION_COUNT",
+   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  }
+ ]
+}

@@ -1,4 +1,4 @@
-//! `hoi4_paradrop` (engineer 106): an own army's paratroopers dropped from an own air base onto a province, by the
+//! `hoi4_paradrop`: an own army's paratroopers dropped from an own air base onto a province, by the
 //! game's own battle-plan commands through the in-process module (family orders2):
 //!
 //! 1. `orders2.paradrop_source` with order 0 and the divisions: the paradrop tool's first click. The game removes the
@@ -21,10 +21,10 @@ use crate::error::{Error, Result};
 use serde_json::{json, Value};
 
 /// Whether S21-PARADROP passed live: until then the tool runs only with HOI4_BACKEND=inprocess.
-pub(super) const LIVE_PASSED: bool = false;
+pub(super) const LIVE_PASSED: bool = true;
 
 pub(super) fn schema() -> Value {
-    json!({"name":"hoi4_paradrop","description":"Drop an own army's paratroopers from an own air base onto a province with the game's own battle-plan commands (in-process module, family orders2): the paradrop tool's source click (a new paradrop order with the divisions; the game removes the army's area-defence orders), its target click, then the plan bar's execute (execute:false leaves the order drawn). `from_state` names the state of the departure air base (an own air base). `division_ids` limits the drop to those divisions of the army (ids as hoi4_armies lists them; default: all its divisions; the game drops only what can drop). The game's own checks decide: paratrooper divisions, transport planes within range of the target, the air superiority the paradrop needs (PARADROP_AIR_SUPERIORITY_RATIO); a refused drop is reported (paradrop_refused). Refused before any post: army_unknown, air_base_unknown, paradrop_unvalidated (off unless HOI4_BACKEND=inprocess until its live session S21-PARADROP passes), in_process_unavailable. Verified when the army has a paradrop order with the read-back order id (executing when asked).","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"from_state":{"type":"integer","minimum":1,"maximum":4095},"target_province":{"type":"integer","minimum":1,"maximum":100000},"division_ids":{"type":"array","items":{"type":"string","maxLength":64},"minItems":1,"maxItems":64},"execute":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","from_state","target_province","request_id","lease_token"],"additionalProperties":false}})
+    json!({"name":"hoi4_paradrop","description":"Drop an own army's paratroopers from an own air base onto a province with the game's own battle-plan commands (in-process module, family orders2): the paradrop tool's source click (a new paradrop order with the divisions; the game removes the army's area-defence orders), its target click, then the plan bar's execute (execute:false leaves the order drawn). `from_state` names the state of the departure air base (an own air base). `division_ids` limits the drop to those divisions of the army (ids as hoi4_armies lists them; default: all its divisions; the game drops only what can drop). The game's own checks decide: paratrooper divisions, transport planes within range of the target, the air superiority the paradrop needs (PARADROP_AIR_SUPERIORITY_RATIO); a refused drop is reported (paradrop_refused). Refused before any post: army_unknown, air_base_unknown, paradrop_preflight (the pre-flight of hoi4_land_specials section paradrop: too few idle transport planes at the base for NAir.MIN_PLANE_COUNT_PARADROP, or the drop beyond their range; the whole pre-flight rides in the reply as preflight), paradrop_unvalidated (off unless HOI4_BACKEND=inprocess until its live session S21-PARADROP passes), in_process_unavailable. Verified when the army has a paradrop order with the read-back order id (executing when asked).","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"from_state":{"type":"integer","minimum":1,"maximum":4095},"target_province":{"type":"integer","minimum":1,"maximum":100000},"division_ids":{"type":"array","items":{"type":"string","maxLength":64},"minItems":1,"maxItems":64},"execute":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","from_state","target_province","request_id","lease_token"],"additionalProperties":false}})
 }
 
 /// Whether the tool may run in this backend mode.
@@ -90,6 +90,7 @@ pub(super) fn drop(
     target: i32,
     divisions: &[u64],
     execute: bool,
+    new_order: &mut dyn FnMut() -> Result<Option<i32>>,
 ) -> Result<(i32, Value)> {
     if divisions.is_empty() {
         return Err(Error::new("invalid_arguments", "no division to drop"));
@@ -104,15 +105,19 @@ pub(super) fn drop(
     )?;
     let first = ch.orders_post(req)?;
     check(&first, "paradrop order (source)")?;
-    let order = first["order_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| {
+    // S21-PARADROP (t301p, 05:39): no order_id came back (readback_ms -1) while the order (id 162)
+    // stood a moment later. Review 1210 S1-1: not a race: the module's orders2 read-back never ran
+    // (its guard matched "orders." only). With it fixed the module names the new id; the group's own
+    // orders stay the fallback when it does not
+    let order = match first["order_id"].as_i64().filter(|id| *id > 0) {
+        Some(id) => id as i32,
+        None => new_order()?.ok_or_else(|| {
             Error::new(
                 "inproc_refused",
-                "the module read back no new paradrop order id",
+                "the module read back no new paradrop order id and the army shows none after the post",
             )
-        })? as i32;
+        })?,
+    };
     let req = inproc_orders::request2(
         "orders2.paradrop_target",
         group,
@@ -135,6 +140,16 @@ pub(super) fn drop(
         order,
         json!({"order_id":order,"source":first,"target":second,"execute":third}),
     ))
+}
+
+/// The paradrop order the source click made: a kind-4 order of the group that was not there
+/// before the post (`before`: its kind-4 ids then). `orders`: (kind, id, executing) now.
+pub(super) fn new_paradrop(before: &[i32], orders: &[(i32, i32, bool)]) -> Option<i32> {
+    orders
+        .iter()
+        .filter(|(k, id, _)| *k == 4 && *id > 0 && !before.contains(id))
+        .map(|(_, id, _)| *id)
+        .max()
 }
 
 /// The read-back: the group's paradrop order with that id and whether it executes. `orders`: (kind, id, executing)
@@ -177,6 +192,26 @@ mod tests {
             assert_eq!(e.code, "paradrop_unvalidated");
         }
         assert!(allowed_mode(inproc::Mode::Gui).is_err());
+    }
+
+    #[test]
+    fn t301p_the_new_order_is_read_from_the_army_when_the_module_answers_before_the_game() {
+        // t301p: the army held no paradrop order; after the post order 162 (kind 4) stood
+        let before: Vec<i32> = [(2, 5, false)]
+            .iter()
+            .filter(|o| o.0 == 4)
+            .map(|o| o.1)
+            .collect();
+        assert_eq!(
+            new_paradrop(&before, &[(2, 5, false), (4, 162, false)]),
+            Some(162)
+        );
+        // the retry: 162 stood already, 163 is the new one
+        assert_eq!(
+            new_paradrop(&[162], &[(4, 162, false), (4, 163, false)]),
+            Some(163)
+        );
+        assert_eq!(new_paradrop(&[162], &[(4, 162, false)]), None);
     }
 
     #[test]

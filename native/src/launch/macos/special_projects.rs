@@ -137,9 +137,29 @@ const PROJECT_ITEM: xlayout::Class =
     xlayout::Class::new("NProject::NUi::CProjectItem", VT_PROJECT_ITEM);
 
 /// Specialization order of `specializations.txt`; the game GUI calls nuclear
-/// "Physics".
+/// "Physics" (its title is `specialization_<spec>_short` in the loaded language, `ui_titles`).
 pub(super) const SPECS: [&str; 4] = ["nuclear", "naval", "air", "land"];
+/// The English titles, used only when the localisation files give none.
 const SPEC_TITLES: [&str; 4] = ["Physics", "Naval", "Air", "Land"];
+
+/// The specialisation titles as the panel shows them, in the game's language
+/// (were fixed English titles).
+fn ui_titles(process: &dyn Process) -> Option<[String; 4]> {
+    let exe = process.identity()?.exe.clone();
+    let dir = super::game_content(&exe).ok()?.content;
+    let keys: Vec<String> = SPECS
+        .iter()
+        .map(|s| format!("specialization_{s}_short"))
+        .collect();
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let found = super::loc::lookup(&dir, &refs);
+    Some(std::array::from_fn(|i| {
+        found
+            .get(&keys[i])
+            .cloned()
+            .unwrap_or_else(|| SPEC_TITLES[i].to_string())
+    }))
+}
 
 pub(super) fn spec_of_building(key: &str) -> Option<usize> {
     let base = key.strip_suffix("_facility")?;
@@ -252,7 +272,7 @@ fn spec_index(ids: &[i32; 4], id: i32) -> Option<usize> {
 pub(super) fn snapshot(process: &dyn Process) -> Result<Snapshot> {
     read(process, snapshot_from)
 }
-/// engineer 85: the object addresses the in-process module takes (family `projects`), by the ids the snapshot uses:
+/// the object addresses the in-process module takes (family `projects`), by the ids the snapshot uses:
 /// the facility id and its NProject::CProgram, a project's template id and its NProject::CProject (the pool's entry),
 /// a scientist's character id and its CCharacter. The same walk and type checks as the snapshot.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -406,9 +426,9 @@ fn snapshot_from(r: &Reader<'_>, image: u64) -> Result<Snapshot> {
     }
     // 1.19.4.1: a running project's facility link is its SProjectHistory at +0x68 (facility
     // id at +0x18, scientist handle at +0x20); the program's own project field stays 0
-    // (read live 2 November 2026: Military Engineering Vehicles in facility 3499).
+    // (read live: Military Engineering Vehicles in facility 3499).
     // The history record outlives the run: a project whose stop has no day left has ended, and
-    // its record names the facility it last ran in (live 126, s126a 28 Nov 2026: three idle
+    // its record names the facility it last ran in (live 126, s126a: three idle
     // facilities read "stopping, 0 days, 0%" for four months while their cards showed no project
     // and offered new ones). Such a project gives its facility no running project.
     for index in 0..count.min(MAX_PROJECTS) as u64 {
@@ -501,7 +521,7 @@ fn snapshot_from(r: &Reader<'_>, image: u64) -> Result<Snapshot> {
 ///
 /// The game has more than one simple state (PROTOTYPE_STATE, STOPPING_STATE, STOPPED_STATE in the
 /// 1.20 strings): a simple state counts as stopping only when its name is STOPPING_STATE (live 115,
-/// 28 Nov 2026: three facilities read "stopping, 0 days" for 5 game days). The name is looked for
+/// three facilities read "stopping, 0 days" for 5 game days). The name is looked for
 /// in the state object (an inline short string) or behind one of its pointers; a state whose name
 /// is found and is another one is not stopping; one whose name is not found keeps the old reading.
 fn stopping_days(r: &Reader<'_>, image: u64, project: u64) -> Result<Option<i32>> {
@@ -735,6 +755,12 @@ pub(super) fn to_json(snap: &Snapshot) -> Value {
 /// `hoi4_special_projects`: pure memory read.
 pub(super) fn list(process: &dyn Process, with_rules: bool) -> Result<Value> {
     let mut out = to_json(&snapshot(process)?);
+    if let (Some(titles), Some(rows)) = (ui_titles(process), out["specializations"].as_array_mut())
+    {
+        for (row, t) in rows.iter_mut().zip(titles) {
+            row["ui_title"] = json!(t);
+        }
+    }
     if with_rules {
         attach_rules(&mut out, &game_rules(process));
     }

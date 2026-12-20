@@ -1,0 +1,1638 @@
+{
+ "source": "DRESS-q26 day/1940_05_18_12 (_armies army groups, _wars borders) and day/1940_05_28_06 (_supply overdrawn provinces and their divisions, _armies, _wars)",
+ "arrows": {
+  "hoi4_armies": {
+   "armies": [
+    {
+     "army": "Army 8",
+     "army_group": "Army Group 1",
+     "division_count": 6,
+     "states": {
+      "42": 3,
+      "51": 3
+     },
+     "commander": null
+    },
+    {
+     "army": "Army 14",
+     "army_group": null,
+     "division_count": 9,
+     "states": {
+      "42": 5,
+      "978": 4
+     },
+     "commander": null
+    },
+    {
+     "army": "Army 16",
+     "army_group": null,
+     "division_count": 5,
+     "states": {
+      "42": 5
+     },
+     "commander": null
+    },
+    {
+     "army": "Panzergruppe Ost",
+     "army_group": null,
+     "division_count": 22,
+     "states": {
+      "42": 8,
+      "51": 14
+     },
+     "commander": "Heinz Guderian"
+    },
+    {
+     "army": "Armee Pommern",
+     "army_group": "Army Group 2",
+     "division_count": 6,
+     "states": {
+      "36": 2,
+      "51": 3,
+      "56": 1
+     },
+     "commander": "Erich von Manstein"
+    },
+    {
+     "army": "Armee Mitte",
+     "army_group": "Army Group 2",
+     "division_count": 6,
+     "states": {
+      "36": 3,
+      "51": 1,
+      "56": 1,
+      "57": 1
+     },
+     "commander": "Günther von Kluge"
+    },
+    {
+     "army": "Armee West Süd",
+     "army_group": "Army Group 1",
+     "division_count": 2,
+     "states": {
+      "42": 1,
+      "51": 1
+     },
+     "commander": "Erwin von Witzleben"
+    },
+    {
+     "army": "Armee Süd",
+     "army_group": "Army Group 2",
+     "division_count": 16,
+     "states": {
+      "36": 2,
+      "51": 5,
+      "56": 6,
+      "57": 3
+     },
+     "commander": "Wilhelm List"
+    },
+    {
+     "army": "Armee Nord",
+     "army_group": null,
+     "division_count": 24,
+     "states": {
+      "188": 8,
+      "763": 16
+     },
+     "commander": "Georg von Küchler"
+    },
+    {
+     "army": "Armee West Nord",
+     "army_group": null,
+     "division_count": 6,
+     "states": {
+      "42": 3,
+      "978": 3
+     },
+     "commander": "Gotthard Heinrici"
+    },
+    {
+     "army": "Army 2",
+     "army_group": null,
+     "division_count": 10,
+     "states": {
+      "36": 2,
+      "51": 3,
+      "56": 2,
+      "57": 3
+     },
+     "commander": "Erwin Rommel"
+    },
+    {
+     "army": "Army 1",
+     "army_group": "Army Group 1",
+     "division_count": 2,
+     "states": {
+      "42": 1,
+      "51": 1
+     },
+     "commander": "Hasso von Manteuffel"
+    },
+    {
+     "army": "Army 3",
+     "army_group": null,
+     "division_count": 20,
+     "states": {
+      "36": 2,
+      "51": 8,
+      "56": 5,
+      "57": 5
+     },
+     "commander": "Walter Model"
+    },
+    {
+     "army": "Army 5",
+     "army_group": null,
+     "division_count": 1,
+     "states": {
+      "58": 1
+     },
+     "commander": "Albert Kesselring"
+    },
+    {
+     "army": "Army 6",
+     "army_group": null,
+     "division_count": 8,
+     "states": {
+      "66": 8
+     },
+     "commander": "Maximilian von Weichs"
+    },
+    {
+     "army": "Army 7",
+     "army_group": null,
+     "division_count": 2,
+     "states": {
+      "58": 2
+     },
+     "commander": null
+    },
+    {
+     "army": "Army 4",
+     "army_group": "Army Group 1",
+     "division_count": 1,
+     "states": {
+      "42": 1
+     },
+     "commander": "Johannes Blaskowitz"
+    },
+    {
+     "army": "Army 9",
+     "army_group": null,
+     "division_count": 10,
+     "states": {
+      "55": 9,
+      "978": 1
+     },
+     "commander": "Walther Nehring"
+    },
+    {
+     "army": "Army 10",
+     "army_group": null,
+     "division_count": 8,
+     "states": {
+      "55": 7,
+      "978": 1
+     },
+     "commander": "Alfred Jodl"
+    },
+    {
+     "army": "Army 11",
+     "army_group": null,
+     "division_count": 7,
+     "states": {
+      "55": 7
+     },
+     "commander": "Ewald von Kleist"
+    },
+    {
+     "army": "Army 12",
+     "army_group": null,
+     "division_count": 6,
+     "states": {
+      "55": 6
+     },
+     "commander": "Friedrich Paulus"
+    },
+    {
+     "army": "Army 13",
+     "army_group": null,
+     "division_count": 8,
+     "states": {
+      "55": 8
+     },
+     "commander": "Georg-Hans Reinhardt"
+    },
+    {
+     "army": "Army 15",
+     "army_group": null,
+     "division_count": 4,
+     "states": {
+      "55": 4
+     },
+     "commander": "Hermann Hoth"
+    }
+   ],
+   "army_groups": [
+    {
+     "army_group": "Army Group 1",
+     "army_limit": 5,
+     "field_marshal": "Gerd von Rundstedt",
+     "plan": [
+      {
+       "division_ids": [
+        "00000033:0000000e"
+       ],
+       "divisions": 1,
+       "executing": true,
+       "id": 357,
+       "kind": "front",
+       "line": {
+        "divisions_on_line": 2,
+        "ends": [
+         9522,
+         9522
+        ],
+        "ids": [
+         9522
+        ],
+        "most_in_one_province": 2,
+        "provinces": 1,
+        "states": [
+         51
+        ]
+       },
+       "offensives": [
+        {
+         "division_ids": [
+          "00000033:0000000e"
+         ],
+         "divisions": 1,
+         "executing": true,
+         "id": 365,
+         "path_ids": [
+          9522,
+          11562,
+          9574,
+          11419,
+          3262
+         ],
+         "path_provinces": 5,
+         "path_states": [
+          51,
+          35,
+          977
+         ],
+         "progress": {
+          "controlled": 0,
+          "total": 1
+         },
+         "target": {
+          "ends": [
+           3262,
+           3262
+          ],
+          "provinces": 1,
+          "states": [
+           35
+          ]
+         }
+        }
+       ],
+       "split_by_army": false
+      },
+      {
+       "division_ids": [
+        "00000033:0000000c",
+        "00000033:0000000f",
+        "00000033:00000003"
+       ],
+       "divisions": 3,
+       "executing": true,
+       "id": 358,
+       "kind": "front",
+       "line": {
+        "divisions_on_line": 5,
+        "ends": [
+         11470,
+         3547
+        ],
+        "ids": [
+         11470,
+         3547
+        ],
+        "most_in_one_province": 3,
+        "provinces": 2,
+        "states": [
+         42,
+         51
+        ]
+       },
+       "offensives": null,
+       "split_by_army": false
+      },
+      {
+       "division_ids": [
+        "00000033:00000013",
+        "00000033:00000012"
+       ],
+       "divisions": 2,
+       "executing": true,
+       "id": 359,
+       "kind": "front",
+       "line": {
+        "divisions_on_line": 3,
+        "ends": [
+         11435,
+         11435
+        ],
+        "ids": [
+         11435
+        ],
+        "most_in_one_province": 3,
+        "provinces": 1,
+        "states": [
+         42
+        ]
+       },
+       "offensives": null,
+       "split_by_army": false
+      }
+     ]
+    },
+    {
+     "army_group": "Army Group 2",
+     "army_limit": 5,
+     "field_marshal": "Fedor von Bock",
+     "plan": [
+      {
+       "division_ids": [
+        "00001269:0000301c",
+        "00001269:00002f84",
+        "00000033:0000001b",
+        "00001269:00001c3c",
+        "00001269:00001901",
+        "00001269:00004e1b",
+        "00000033:0000001a",
+        "00001269:000012c2",
+        "00001269:000012d9",
+        "00001269:00001670",
+        "00001269:00003962",
+        "00001269:0000502f",
+        "00001269:00005030",
+        "00001269:00005031",
+        "00001269:00005032",
+        "00001269:00005033",
+        "00001269:00005034",
+        "00001269:00005035",
+        "00001269:00005036",
+        "00001269:00005037",
+        "00001269:00005038",
+        "00001269:00005039",
+        "00001269:00005057",
+        "00001269:00005058",
+        "00001269:00005069",
+        "00001269:00001674",
+        "00001269:00001675",
+        "00001269:00001bf3"
+       ],
+       "divisions": 28,
+       "executing": true,
+       "id": 325,
+       "kind": "front",
+       "line": {
+        "divisions_on_line": 24,
+        "ends": [
+         9522,
+         11318
+        ],
+        "ids": [
+         9522,
+         3444,
+         9363,
+         11346,
+         9281,
+         11264,
+         11318
+        ],
+        "most_in_one_province": 5,
+        "provinces": 7,
+        "states": [
+         51,
+         36,
+         57,
+         56
+        ]
+       },
+       "offensives": [
+        {
+         "division_ids": [
+          "00001269:0000301c",
+          "00001269:00002f84",
+          "00000033:0000001b",
+          "00001269:00001c3c",
+          "00001269:00001901",
+          "00001269:00004e1b",
+          "00000033:0000001a",
+          "00001269:000012c2",
+          "00001269:000012d9",
+          "00001269:00001670",
+          "00001269:00003962",
+          "00001269:0000502f",
+          "00001269:00005030",
+          "00001269:00005031",
+          "00001269:00005032",
+          "00001269:00005033",
+          "00001269:00005034",
+          "00001269:00005035",
+          "00001269:00005036",
+          "00001269:00005037",
+          "00001269:00005038",
+          "00001269:00005039",
+          "00001269:00005057",
+          "00001269:00005058",
+          "00001269:00005069",
+          "00001269:00001674",
+          "00001269:00001675",
+          "00001269:00001bf3"
+         ],
+         "divisions": 28,
+         "executing": true,
+         "id": 353,
+         "path_ids": [
+          11346,
+          9403,
+          6286,
+          6241,
+          391
+         ],
+         "path_provinces": 5,
+         "path_states": [
+          57,
+          36,
+          7
+         ],
+         "progress": {
+          "controlled": 0,
+          "total": 1
+         },
+         "target": {
+          "ends": [
+           391,
+           391
+          ],
+          "provinces": 1,
+          "states": [
+           7
+          ]
+         }
+        }
+       ],
+       "split_by_army": false
+      }
+     ]
+    }
+   ]
+  },
+  "hoi4_wars": {
+   "borders": [
+    {
+     "hostile": true,
+     "neighbour_tag": "BEL",
+     "neighbour_states": [
+      980
+     ],
+     "own_border_states": [
+      42,
+      51
+     ],
+     "own_divisions_in_border_states": 66,
+     "hostile_divisions_in_border_states": 7
+    },
+    {
+     "hostile": true,
+     "neighbour_tag": "FRA",
+     "neighbour_states": [
+      28
+     ],
+     "own_border_states": [
+      42,
+      978
+     ],
+     "own_divisions_in_border_states": 36,
+     "hostile_divisions_in_border_states": 27
+    },
+    {
+     "hostile": true,
+     "neighbour_tag": "HOL",
+     "neighbour_states": [
+      35,
+      36
+     ],
+     "own_border_states": [
+      51,
+      56,
+      57
+     ],
+     "own_divisions_in_border_states": 66,
+     "hostile_divisions_in_border_states": 28
+    },
+    {
+     "hostile": true,
+     "neighbour_tag": "LUX",
+     "neighbour_states": [
+      8
+     ],
+     "own_border_states": [
+      42
+     ],
+     "own_divisions_in_border_states": 27,
+     "hostile_divisions_in_border_states": 13
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "DEN",
+     "neighbour_states": [
+      912
+     ],
+     "own_border_states": [
+      909
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "HUN",
+     "neighbour_states": [
+      73,
+      155,
+      664
+     ],
+     "own_border_states": [
+      88,
+      975
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "ITA",
+     "neighbour_states": [
+      39,
+      160,
+      736
+     ],
+     "own_border_states": [
+      153
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "SLO",
+     "neighbour_states": [
+      70,
+      71
+     ],
+     "own_border_states": [
+      4,
+      72,
+      75,
+      88,
+      972,
+      975
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "SOV",
+     "neighbour_states": [
+      89,
+      91,
+      93,
+      94,
+      97,
+      189,
+      814
+     ],
+     "own_border_states": [
+      5,
+      10,
+      88,
+      92,
+      98,
+      188,
+      763
+     ],
+     "own_divisions_in_border_states": 24,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "SWI",
+     "neighbour_states": [
+      3,
+      151,
+      845
+     ],
+     "own_border_states": [
+      153,
+      848,
+      978
+     ],
+     "own_divisions_in_border_states": 9,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "YUG",
+     "neighbour_states": [
+      102
+     ],
+     "own_border_states": [
+      153,
+      975,
+      976
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    }
+   ],
+   "wars": {
+    "enemies": [
+     "AST",
+     "BEL",
+     "BRM",
+     "CAN",
+     "COG",
+     "ENG",
+     "FRA",
+     "HOL",
+     "INS",
+     "JOR",
+     "KUW",
+     "LEB",
+     "LUX",
+     "MAL",
+     "NOR",
+     "NZL",
+     "OMA",
+     "PAL",
+     "POL",
+     "RAJ",
+     "SAF",
+     "SYR"
+    ]
+   }
+  }
+ },
+ "overdraw": {
+  "hoi4_supply": {
+   "overdrawn_provinces": [
+    {
+     "demand": 27.343,
+     "division_ids": [
+      "00000033:00000003",
+      "00000033:00000006",
+      "00000033:00000007",
+      "00000033:0000000c",
+      "00000033:0000000f",
+      "00001269:00002490",
+      "00001269:00002fd0",
+      "00000033:00000005",
+      "00001269:00003389",
+      "00001269:00003633",
+      "00001269:000037d3",
+      "00001269:0000423c",
+      "00001269:000047af",
+      "00001269:00004a12"
+     ],
+     "province_id": 3488,
+     "shortfall": 17.129,
+     "supply": 10.214
+    },
+    {
+     "demand": 24.365,
+     "division_ids": [
+      "00000033:0000000e",
+      "00000033:00000016",
+      "00001269:00002199",
+      "00001269:00002491",
+      "00001269:0000281f",
+      "00001269:00002982",
+      "00001269:00002b65",
+      "00001269:00002edb",
+      "00001269:000031c3",
+      "00001269:00003515",
+      "00001269:000039a2",
+      "00001269:000046b0",
+      "00001269:00005031",
+      "00001269:00005057",
+      "00001269:00005058"
+     ],
+     "province_id": 9522,
+     "shortfall": 12.762,
+     "supply": 11.602
+    },
+    {
+     "demand": 15.117,
+     "division_ids": [
+      "00000033:00000012",
+      "00000033:00000013",
+      "00001269:00002481",
+      "00001269:0000248c",
+      "00001269:00004699",
+      "00001269:000046b1",
+      "00001269:0000501f",
+      "00001269:00005020",
+      "00001269:000054a4",
+      "00001269:000054a6",
+      "00001269:000054ba"
+     ],
+     "province_id": 11435,
+     "shortfall": 6.824,
+     "supply": 8.293
+    },
+    {
+     "demand": 12.889,
+     "division_ids": [
+      "00000033:00000002",
+      "00000033:00000010",
+      "00000033:00000015",
+      "00000033:00000018",
+      "00001269:0000158d",
+      "00001269:00001bf9",
+      "00001269:0000395f",
+      "00001269:000054a3",
+      "00001269:000054a5",
+      "00001269:000054b7",
+      "00001269:000054b8",
+      "00001269:000054b9"
+     ],
+     "province_id": 9575,
+     "shortfall": 1.131,
+     "supply": 11.759
+    }
+   ],
+   "divisions": [
+    {
+     "id": "00000033:00000002",
+     "army": "Army 14",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00000033:00000003",
+     "army": "Army 8",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 1.039
+    },
+    {
+     "id": "00000033:00000006",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 0.9165,
+     "organisation_ratio": 0.337
+    },
+    {
+     "id": "00000033:00000007",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 1.0588,
+     "organisation_ratio": 0.0
+    },
+    {
+     "id": "00000033:0000000c",
+     "army": "Army 8",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 1.039
+    },
+    {
+     "id": "00000033:0000000e",
+     "army": "Army 8",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": true,
+     "supply_need": 1.0597,
+     "organisation_ratio": 0.978
+    },
+    {
+     "id": "00000033:0000000f",
+     "army": "Army 8",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 1.039
+    },
+    {
+     "id": "00000033:00000010",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 0.9587,
+     "organisation_ratio": 0.411
+    },
+    {
+     "id": "00000033:00000012",
+     "army": "Army 8",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00000033:00000013",
+     "army": "Army 8",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00000033:00000015",
+     "army": "Army 14",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00000033:00000016",
+     "army": "Armee Mitte",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0609,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00000033:00000018",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 0.9637,
+     "organisation_ratio": 0.073
+    },
+    {
+     "id": "00001269:0000158d",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": true,
+     "supply_need": 1.0885,
+     "organisation_ratio": 0.894
+    },
+    {
+     "id": "00001269:00001bf9",
+     "army": "Army 4",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.0763,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00002199",
+     "army": "Armee Pommern",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0609,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00002481",
+     "army": "Army 1",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.0455,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:0000248c",
+     "army": "Armee West Süd",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.0148,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00002490",
+     "army": "Army 1",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 1.0455,
+     "organisation_ratio": 1.039
+    },
+    {
+     "id": "00001269:00002491",
+     "army": "Armee West Süd",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0148,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:0000281f",
+     "army": "Army 3",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0763,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00002982",
+     "army": "Army 3",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0763,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00002b65",
+     "army": "Panzergruppe Ost",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 3.0363,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00002edb",
+     "army": "Army 3",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0763,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00002fd0",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": true,
+     "supply_need": 2.9816,
+     "organisation_ratio": 0.48
+    },
+    {
+     "id": "00001269:000031c3",
+     "army": "Panzergruppe Ost",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": true,
+     "supply_need": 3.0363,
+     "organisation_ratio": 0.699
+    },
+    {
+     "id": "00000033:00000005",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": true,
+     "supply_need": 1.0071,
+     "organisation_ratio": 0.082
+    },
+    {
+     "id": "00001269:00003389",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 2.8599,
+     "organisation_ratio": 0.275
+    },
+    {
+     "id": "00001269:00003515",
+     "army": "Panzergruppe Ost",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": true,
+     "supply_need": 3.0363,
+     "organisation_ratio": 0.68
+    },
+    {
+     "id": "00001269:00003633",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 2.8647,
+     "organisation_ratio": 0.236
+    },
+    {
+     "id": "00001269:000037d3",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 2.8499,
+     "organisation_ratio": 0.046
+    },
+    {
+     "id": "00001269:0000395f",
+     "army": "Armee West Nord",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.0763,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:000039a2",
+     "army": "Panzergruppe Ost",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 3.0363,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:0000423c",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": true,
+     "supply_need": 2.9873,
+     "organisation_ratio": 0.573
+    },
+    {
+     "id": "00001269:00004699",
+     "army": "Panzergruppe Ost",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": true,
+     "supply_need": 2.9695,
+     "organisation_ratio": 0.72
+    },
+    {
+     "id": "00001269:000046b0",
+     "army": "Panzergruppe Ost",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": true,
+     "supply_need": 3.0363,
+     "organisation_ratio": 1.092
+    },
+    {
+     "id": "00001269:000046b1",
+     "army": "Panzergruppe Ost",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": true,
+     "supply_need": 2.9763,
+     "organisation_ratio": 0.637
+    },
+    {
+     "id": "00001269:000047af",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": false,
+     "supply_need": 2.8699,
+     "organisation_ratio": 0.29
+    },
+    {
+     "id": "00001269:00004a12",
+     "army": "Panzergruppe Ost",
+     "province_id": 3488,
+     "state_id": 980,
+     "in_combat": true,
+     "supply_need": 3.0363,
+     "organisation_ratio": 0.159
+    },
+    {
+     "id": "00001269:0000501f",
+     "army": "Army 16",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": true,
+     "supply_need": 1.0052,
+     "organisation_ratio": 0.89
+    },
+    {
+     "id": "00001269:00005020",
+     "army": "Army 16",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": true,
+     "supply_need": 1.1238,
+     "organisation_ratio": 0.869
+    },
+    {
+     "id": "00001269:00005031",
+     "army": "Armee Süd",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0609,
+     "organisation_ratio": 1.001
+    },
+    {
+     "id": "00001269:00005057",
+     "army": "Armee Süd",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0609,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:00005058",
+     "army": "Armee Süd",
+     "province_id": 9522,
+     "state_id": 51,
+     "in_combat": false,
+     "supply_need": 1.0609,
+     "organisation_ratio": 1.1
+    },
+    {
+     "id": "00001269:000054a3",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.262
+    },
+    {
+     "id": "00001269:000054a4",
+     "army": "Army 16",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.284
+    },
+    {
+     "id": "00001269:000054a5",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.262
+    },
+    {
+     "id": "00001269:000054a6",
+     "army": "Army 16",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.284
+    },
+    {
+     "id": "00001269:000054b7",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.262
+    },
+    {
+     "id": "00001269:000054b8",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.262
+    },
+    {
+     "id": "00001269:000054b9",
+     "army": "Army 16",
+     "province_id": 9575,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.262
+    },
+    {
+     "id": "00001269:000054ba",
+     "army": "Army 16",
+     "province_id": 11435,
+     "state_id": 42,
+     "in_combat": false,
+     "supply_need": 1.1685,
+     "organisation_ratio": 0.284
+    }
+   ]
+  },
+  "hoi4_armies": {
+   "armies": [
+    {
+     "army": "Army 8",
+     "army_group": "Army Group 1",
+     "division_count": 6,
+     "states": {
+      "42": 2,
+      "51": 1,
+      "980": 3
+     }
+    },
+    {
+     "army": "Army 17",
+     "army_group": null,
+     "division_count": 5,
+     "states": {
+      "36": 5
+     }
+    },
+    {
+     "army": "Army 14",
+     "army_group": null,
+     "division_count": 9,
+     "states": {
+      "42": 5,
+      "978": 4
+     }
+    },
+    {
+     "army": "Army 16",
+     "army_group": null,
+     "division_count": 13,
+     "states": {
+      "42": 13
+     }
+    },
+    {
+     "army": "Panzergruppe Ost",
+     "army_group": null,
+     "division_count": 22,
+     "states": {
+      "42": 2,
+      "51": 10,
+      "980": 10
+     }
+    },
+    {
+     "army": "Armee Pommern",
+     "army_group": "Army Group 2",
+     "division_count": 12,
+     "states": {
+      "36": 7,
+      "51": 1,
+      "60": 3,
+      "69": 1
+     }
+    },
+    {
+     "army": "Armee Mitte",
+     "army_group": "Army Group 2",
+     "division_count": 6,
+     "states": {
+      "36": 3,
+      "51": 3
+     }
+    },
+    {
+     "army": "Armee West Süd",
+     "army_group": "Army Group 1",
+     "division_count": 2,
+     "states": {
+      "42": 1,
+      "51": 1
+     }
+    },
+    {
+     "army": "Armee Süd",
+     "army_group": "Army Group 2",
+     "division_count": 16,
+     "states": {
+      "36": 7,
+      "51": 9
+     }
+    },
+    {
+     "army": "Armee Nord",
+     "army_group": null,
+     "division_count": 24,
+     "states": {
+      "188": 8,
+      "763": 16
+     }
+    },
+    {
+     "army": "Armee West Nord",
+     "army_group": null,
+     "division_count": 6,
+     "states": {
+      "42": 3,
+      "978": 3
+     }
+    },
+    {
+     "army": "Army 2",
+     "army_group": null,
+     "division_count": 10,
+     "states": {
+      "36": 10
+     }
+    },
+    {
+     "army": "Army 1",
+     "army_group": "Army Group 1",
+     "division_count": 2,
+     "states": {
+      "42": 1,
+      "980": 1
+     }
+    },
+    {
+     "army": "Army 3",
+     "army_group": null,
+     "division_count": 20,
+     "states": {
+      "36": 10,
+      "51": 10
+     }
+    },
+    {
+     "army": "Army 5",
+     "army_group": null,
+     "division_count": 1,
+     "states": {
+      "58": 1
+     }
+    },
+    {
+     "army": "Army 6",
+     "army_group": null,
+     "division_count": 3,
+     "states": {
+      "66": 3
+     }
+    },
+    {
+     "army": "Army 7",
+     "army_group": null,
+     "division_count": 2,
+     "states": {
+      "58": 2
+     }
+    },
+    {
+     "army": "Army 4",
+     "army_group": "Army Group 1",
+     "division_count": 1,
+     "states": {
+      "42": 1
+     }
+    },
+    {
+     "army": "Army 9",
+     "army_group": null,
+     "division_count": 10,
+     "states": {
+      "55": 9,
+      "978": 1
+     }
+    },
+    {
+     "army": "Army 10",
+     "army_group": null,
+     "division_count": 8,
+     "states": {
+      "55": 7,
+      "978": 1
+     }
+    },
+    {
+     "army": "Army 11",
+     "army_group": null,
+     "division_count": 4,
+     "states": {
+      "55": 4
+     }
+    },
+    {
+     "army": "Army 12",
+     "army_group": null,
+     "division_count": 6,
+     "states": {
+      "55": 6
+     }
+    },
+    {
+     "army": "Army 13",
+     "army_group": null,
+     "division_count": 5,
+     "states": {
+      "55": 5
+     }
+    },
+    {
+     "army": "Army 15",
+     "army_group": null,
+     "division_count": 4,
+     "states": {
+      "55": 4
+     }
+    }
+   ],
+   "army_groups": []
+  },
+  "hoi4_wars": {
+   "borders": [
+    {
+     "hostile": true,
+     "neighbour_tag": "BEL",
+     "neighbour_states": [
+      980
+     ],
+     "own_border_states": [
+      42,
+      51
+     ],
+     "own_divisions_in_border_states": 63,
+     "hostile_divisions_in_border_states": 10
+    },
+    {
+     "hostile": true,
+     "neighbour_tag": "FRA",
+     "neighbour_states": [
+      28
+     ],
+     "own_border_states": [
+      42,
+      978
+     ],
+     "own_divisions_in_border_states": 37,
+     "hostile_divisions_in_border_states": 30
+    },
+    {
+     "hostile": true,
+     "neighbour_tag": "HOL",
+     "neighbour_states": [
+      7,
+      35
+     ],
+     "own_border_states": [
+      36,
+      51
+     ],
+     "own_divisions_in_border_states": 77,
+     "hostile_divisions_in_border_states": 22
+    },
+    {
+     "hostile": true,
+     "neighbour_tag": "LUX",
+     "neighbour_states": [
+      8
+     ],
+     "own_border_states": [
+      42
+     ],
+     "own_divisions_in_border_states": 28,
+     "hostile_divisions_in_border_states": 11
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "DEN",
+     "neighbour_states": [
+      912
+     ],
+     "own_border_states": [
+      909
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "HUN",
+     "neighbour_states": [
+      73,
+      155,
+      664
+     ],
+     "own_border_states": [
+      88,
+      975
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "ITA",
+     "neighbour_states": [
+      39,
+      160,
+      736
+     ],
+     "own_border_states": [
+      153
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "SLO",
+     "neighbour_states": [
+      70,
+      71
+     ],
+     "own_border_states": [
+      4,
+      72,
+      75,
+      88,
+      972,
+      975
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "SOV",
+     "neighbour_states": [
+      89,
+      91,
+      93,
+      94,
+      97,
+      189,
+      814
+     ],
+     "own_border_states": [
+      5,
+      10,
+      88,
+      92,
+      98,
+      188,
+      763
+     ],
+     "own_divisions_in_border_states": 24,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "SWI",
+     "neighbour_states": [
+      3,
+      151,
+      845
+     ],
+     "own_border_states": [
+      153,
+      848,
+      978
+     ],
+     "own_divisions_in_border_states": 9,
+     "hostile_divisions_in_border_states": 0
+    },
+    {
+     "hostile": false,
+     "neighbour_tag": "YUG",
+     "neighbour_states": [
+      102
+     ],
+     "own_border_states": [
+      153,
+      975,
+      976
+     ],
+     "own_divisions_in_border_states": 0,
+     "hostile_divisions_in_border_states": 0
+    }
+   ]
+  }
+ }
+}

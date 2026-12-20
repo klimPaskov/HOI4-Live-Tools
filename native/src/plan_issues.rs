@@ -29,12 +29,14 @@ pub const MIN_CONFIDENCE: f64 = 0.5;
 const RECHECK: Duration = Duration::from_secs(5);
 /// A transient refusal rests at most this long (game hours).
 pub const TRANSIENT_REST: GameHour = 2;
+/// The run folder's own lesson store (the monitor's repeat lessons of this run).
+pub const RUN_LESSONS: &str = "run-learned";
 /// Most rows the wake list takes from the monitor.
 const MAX_ROWS: usize = 8;
 
 /// A monitor lane name that is not an executor lane name. The monitor's "navy" is the navy
 /// rule's lane (admirals, task forces, missions: plan_military's `navy`), not the sea-transfer
-/// step `ship`: mapped there, the admiral and idle task force issues of t1939n (27 Nov 2026)
+/// step `ship`: mapped there, the admiral and idle task force issues of t1939n
 /// were offered to the sea transfers and stayed open for 158 days.
 const LANE_ALIAS: [(&str, &str); 5] = [
     ("mio_lines", "mio"),
@@ -68,6 +70,10 @@ pub struct Issues {
     lessons_mtime: Option<SystemTime>,
     /// the open issues as the monitor last wrote them
     pub open: Vec<Value>,
+    /// the issues the monitor closed lately (issues_open.json `closed`: id, key, outcome, cause)
+    pub closed: Vec<Value>,
+    run_lessons_mtime: Option<SystemTime>,
+    run_lessons: Vec<Value>,
     lessons: Vec<Value>,
     /// lane -> game day it was last offered for an issue
     offered: HashMap<String, GameHour>,
@@ -102,6 +108,11 @@ pub fn executor_lane(lane: &str) -> &str {
 }
 
 impl Issues {
+    /// The run folder, once set.
+    pub fn run_dir(&self) -> Option<&Path> {
+        self.run_dir.as_deref()
+    }
+
     /// The run folder (the plan's folder); the store follows the learned-skills rule.
     pub fn set_run_dir(&mut self, dir: &Path) {
         if self.run_dir.as_deref() != Some(dir) {
@@ -111,6 +122,7 @@ impl Issues {
             self.checked = None;
             self.open_mtime = None;
             self.lessons_mtime = None;
+            self.run_lessons_mtime = None;
         }
     }
 
@@ -125,9 +137,24 @@ impl Issues {
             let m = mtime(&path);
             if m != self.open_mtime {
                 self.open_mtime = m;
-                self.open = read_json(&path)
+                let v = read_json(&path);
+                self.open = v
+                    .as_ref()
                     .and_then(|v| v["issues"].as_array().cloned())
                     .unwrap_or_default();
+                self.closed = v
+                    .as_ref()
+                    .and_then(|v| v["closed"].as_array().cloned())
+                    .unwrap_or_default();
+            }
+            // the run's own repeat lessons (observe/lessons.py repeat_lesson): kept in the run
+            // folder, never in the learned store, and read here beside the store's
+            let rl = dir.join(RUN_LESSONS).join("lessons");
+            let m = mtime(&rl);
+            if m != self.run_lessons_mtime {
+                self.run_lessons_mtime = m;
+                self.run_lessons = load_lessons(&rl);
+                self.lessons_mtime = None;
             }
         }
         if let Some(store) = &self.store {
@@ -135,6 +162,7 @@ impl Issues {
             if m != self.lessons_mtime {
                 self.lessons_mtime = m;
                 self.lessons = load_lessons(store);
+                self.lessons.extend(self.run_lessons.iter().cloned());
             }
         }
     }
@@ -347,6 +375,49 @@ impl Issues {
     }
 }
 
+impl Issues {
+    /// One obliged responder's answer for one issue (plan_oblige.rs): outcome `obliged:<responder>`.
+    pub fn record_obliged(&mut self, id: &str, responder: &str, reason: &str, now: GameHour) {
+        self.record_answer(id, &format!("obliged:{responder}"), reason, now);
+    }
+
+    /// D3: one measured effect in RUN/issue_outcomes.jsonl (`outcome`: `measured`; the record's
+    /// own closing word, if any, is `closed`: resolved, failed, ended_unknown).
+    pub fn record_measure(&mut self, record: &Value) {
+        let Some(dir) = self.run_dir.clone() else {
+            return;
+        };
+        let mut line = record.clone();
+        line["closed"] = record["outcome"].clone();
+        line["outcome"] = json!("measured");
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("issue_outcomes.jsonl"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    /// One answer for one issue id in RUN/issue_outcomes.jsonl.
+    pub fn record_answer(&mut self, id: &str, outcome: &str, reason: &str, now: GameHour) {
+        let Some(dir) = self.run_dir.clone() else {
+            return;
+        };
+        let line = json!({"id": id, "outcome": outcome,
+            "reason": reason.chars().take(400).collect::<String>(), "hour": now});
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("issue_outcomes.jsonl"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
 fn usable_treat(le: &Value, run: Option<&str>) -> Option<Treat> {
     if le["status"].as_str().unwrap_or("active") != "active" {
         return None;
@@ -497,6 +568,43 @@ mod tests {
         assert!(is
             .advice("hoi4_mio_policy", "input_readback_failed", None)
             .is_none());
+    }
+
+    #[test]
+    fn the_runs_own_repeat_lessons_and_the_monitors_closes_are_read_from_the_run_folder() {
+        let dir = std::env::temp_dir().join(format!("issues-runlessons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rl = dir.join("run").join(RUN_LESSONS).join("lessons");
+        std::fs::create_dir_all(&rl).unwrap();
+        std::fs::create_dir_all(dir.join("learned").join("lessons")).unwrap();
+        let mut le = lesson(
+            "mio",
+            "hoi4_mio_policy",
+            "input_readback_failed",
+            "wait",
+            0.5,
+        );
+        le["scope"] = json!("run:run");
+        le["situation"]["args"] = json!({"organization": "O"});
+        std::fs::write(rl.join("mio.json"), le.to_string()).unwrap();
+        std::fs::write(
+            dir.join("run").join("issues_open.json"),
+            json!({"issues": [], "closed": [{"id": "I9", "key": "checkpoint_missed:cp", "outcome": "resolved",
+                "cause": "met_late"}]}).to_string(),
+        )
+        .unwrap();
+        let mut is = Issues::default();
+        is.set_run_dir(&dir.join("run"));
+        is.refresh();
+        assert!(is
+            .advice(
+                "hoi4_mio_policy",
+                "input_readback_failed",
+                Some(&json!({"organization": "O"}))
+            )
+            .is_some());
+        assert_eq!(is.closed[0]["outcome"], "resolved");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

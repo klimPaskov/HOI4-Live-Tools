@@ -25,6 +25,29 @@ GAME_DIR = os.environ.get("HOI4_DIR", lint_plan.DEFAULT_GAME_DIR)
 HAVE_GAME = os.path.isfile(os.path.join(GAME_DIR, "map", "provinces.bmp"))
 
 
+_GAME = []
+
+
+def shared_game():
+    """One parsed game for the whole module (no test changes it): its derived tables are built once, not once per
+    class."""
+    if not _GAME:
+        _GAME.append(lint_plan.load_game(GAME_DIR))
+    return _GAME[0]
+
+
+_LINTS = {}
+
+
+def cached_lint(plan, game, **kw):
+    """lint_plan.lint, once per distinct (plan content, arguments): the tests only read the result, so a repeat of
+    the same plan gets a private copy of the first result instead of another full lint (about 3 s each)."""
+    key = (id(game), json.dumps(plan, sort_keys=True, default=str), json.dumps(kw, sort_keys=True, default=str))
+    if key not in _LINTS:
+        _LINTS[key] = lint_plan.lint(copy.deepcopy(plan), game, **kw)
+    return copy.deepcopy(_LINTS[key])
+
+
 def load(name):
     with open(os.path.join(PLANS, name), encoding="utf-8") as fh:
         return json.load(fh)
@@ -89,10 +112,19 @@ FORCE_RULES |= {"force.bombers", "force.design_cost", "force.decisive", "force.s
 FORCE_RULES |= {"army.width_stack"}
 THIS_PASS |= FORCE_RULES
 RULE_LINE = re.compile(r"^  ([a-z]+\.[a-z0-9_]+)\s", re.M)  # a rule line of the lint_plan docstring
-EXECUTOR_RULES = {"planning_wait", "supply_floor", "pocket_threshold", "advance_in_bounds",
+EXECUTOR_RULES = {"planning_wait", "sea_theatre", "supply_floor", "pocket_threshold", "advance_in_bounds",
                   "factory_rebalance_steps", "domain_turns", "politics_auto", "command_concentration",
                   "move_commitment", "action_receipts", "construction_give_up", "supply_relief",
-                  "focus_availability"}
+                  "focus_availability",
+                  # own soil (plan_run.rs retake, screen_empty_states, strike_air, judge_position; L30-L33)
+                  "own_soil_default_first", "own_soil_one_operation", "own_soil_containment",
+                  "own_soil_air", "own_soil_position",
+                  # an operation's command (plan_structure.rs, plan_operation.rs prepare; L34)
+                  "operation_command", "tick_read_once", "border_invariant", "still_game_hold",
+                  "unmade_pause_resumed", "control_hold", "batch_budget", "guard_answered",
+                  "owed_turn", "newest_mission", "invasion_assessment", "lane_turn_bound",
+                  # one arrow, break before make (lines.rs arrow_clear / arrow_cause; L45)
+                  "arrow_clear", "arrow_cause", "offensive_no_divisions"}
 
 
 class Lessons(unittest.TestCase):
@@ -207,14 +239,14 @@ class HomeDivisions(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def found(self, change):
         plan = load(ITA)
         plan["disband"] = {"templates": ["Divisione di Fanteria"], "keep_states": [550, 559, 844], "max": 3,
                            "why": "their rifles refill the African armies"}
         change(plan)
-        out = lint_plan.lint(plan, self.game, hand=False)
+        out = cached_lint(plan, self.game, hand=False)
         return [f for f in out["findings"] if f["rule"] == "force.home_divisions"]
 
     def test_divisions_neither_disbanded_nor_kept_are_named(self):
@@ -265,10 +297,10 @@ class HandPlans(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def findings(self, plan, severity):
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         return out, sorted((f["rule"], f["where"]) for f in out["findings"] if f["severity"] == severity)
 
     def test_italy(self):
@@ -443,7 +475,7 @@ class HandPlans(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["errors"], 2)
 
     def test_cli_refuses_a_tree_without_the_schema_or_the_executor_sources(self):
-        # H164-1 (29 Nov): a scripts-only tree linted b8 to 49 errors instead of 134 without a word
+        # H164-1: a scripts-only tree linted b8 to 49 errors instead of 134 without a word
         import shutil
         import subprocess
         import tempfile
@@ -472,13 +504,13 @@ class HandPlans(unittest.TestCase):
 class SeededBadPlans(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.base = load(ITA)
-        cls.base_errors = {(f["rule"], f["where"]) for f in lint_plan.lint(cls.base, cls.game)["findings"]
+        cls.base_errors = {(f["rule"], f["where"]) for f in cached_lint(cls.base, cls.game)["findings"]
                            if f["severity"] == "error"}
 
     def new_errors(self, plan):
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         return [f for f in out["findings"] if f["severity"] == "error" and (f["rule"], f["where"]) not in self.base_errors]
 
     def assertRule(self, plan, rule, text=""):
@@ -493,7 +525,7 @@ class SeededBadPlans(unittest.TestCase):
         plan["phases"] = [{"id": "PX", "overrides": {"war": {"axes": [[271]]}}}] + list(plan.get("phases") or [])
         plan["war"] = dict(plan.get("war") or {}, axes=[])
         plan["war_by_phase"] = {}
-        found = [f for f in lint_plan.lint(plan, self.game)["findings"]
+        found = [f for f in cached_lint(plan, self.game)["findings"]
                  if f["rule"] == "supply.axis_reach" and f["where"].startswith("phases[0].overrides.war")]
         self.assertTrue(found, "the phase override axis to state 271 was not checked")
 
@@ -505,7 +537,7 @@ class SeededBadPlans(unittest.TestCase):
         rules = {f["rule"] for f in self.new_errors(plan)}
         self.assertNotIn("construction.front", rules)
         self.assertRule(plan, "construction.infrastructure", "cp99")  # Eritrea has infrastructure 2
-        risk = lint_plan.lint(plan, self.game)["facts"]["construction_risk"]
+        risk = cached_lint(plan, self.game)["facts"]["construction_risk"]
         self.assertFalse(risk["enemies"]["ETH"]["risk"])
         self.assertFalse(risk["border_states"]["550"]["risk"])
 
@@ -514,7 +546,7 @@ class SeededBadPlans(unittest.TestCase):
         plan = load(ETH)
         plan.setdefault("construction_plan", []).append(
             {"id": "cp99_arms_factory_835", "order": 99, "building": "arms_factory", "state": 835, "when": ""})
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         found = [f for f in out["findings"] if f["rule"] == "construction.front" and "cp99" in f["where"]]
         self.assertTrue(found)
         self.assertIn("ITA side", found[0]["message"])
@@ -566,13 +598,13 @@ class SeededBadPlans(unittest.TestCase):
         air = next(k for k, v in sub.items() if v.get("xp_type") == "air")
         plan = copy.deepcopy(self.base)
         plan["doctrine_defaults"] = {"land": ["no_such_subdoctrine", air], "space": []}
-        out = [f for f in lint_plan.lint(plan, self.game)["findings"] if f["rule"] == "doctrines.defaults"]
+        out = [f for f in cached_lint(plan, self.game)["findings"] if f["rule"] == "doctrines.defaults"]
         errors = " ".join(f["message"] for f in out if f["severity"] == "error")
         self.assertIn("no_such_subdoctrine is not a subdoctrine", errors)
         self.assertIn(f"{air} sits on track", errors)
         self.assertIn("space is not a doctrine folder", errors)
         plan.pop("doctrine_defaults")
-        warn = [f["message"] for f in lint_plan.lint(plan, self.game)["findings"]
+        warn = [f["message"] for f in cached_lint(plan, self.game)["findings"]
                 if f["rule"] == "doctrines.defaults"]
         self.assertTrue(any("folder land" in m for m in warn), warn)  # land is always used
 
@@ -580,7 +612,7 @@ class SeededBadPlans(unittest.TestCase):
         plan = copy.deepcopy(self.base)
         plan["faction"] = dict(plan.get("faction") or {}, call_allies=["ETH", "ZZZ"])
         plan.setdefault("armies", {})["gather_into"] = "No such army"
-        out = lint_plan.lint(plan, self.game)["findings"]
+        out = cached_lint(plan, self.game)["findings"]
         calls = [f["message"] for f in out if f["rule"] == "faction.call_allies" and f["severity"] == "error"]
         self.assertTrue(any("ETH is a planned enemy" in m for m in calls), calls)
         self.assertTrue(any("ZZZ is no country tag" in m for m in calls), calls)
@@ -588,7 +620,7 @@ class SeededBadPlans(unittest.TestCase):
         hint = plan["army_layout"][0]["name_hint"]
         plan["armies"]["gather_into"] = hint
         plan["faction"]["call_allies"] = "none"
-        out = lint_plan.lint(plan, self.game)["findings"]
+        out = cached_lint(plan, self.game)["findings"]
         self.assertFalse([f for f in out if f["rule"] in ("armies.gather", "faction.call_allies")])
 
     def test_eval_with_game_rows(self):
@@ -622,12 +654,12 @@ class CoverageBuildRules(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.ita = strategist(load(ITA))
         cls.eth = strategist(load(ETH))
 
     def run_lint(self, plan, **kw):
-        return lint_plan.lint(plan, self.game, **kw)
+        return cached_lint(plan, self.game, **kw)
 
     def hits(self, plan, rule, severity=None, text=""):
         out = self.run_lint(plan)
@@ -953,12 +985,12 @@ class CoverageBuildRules(unittest.TestCase):
         # a deliberate gap (a bonus about to land, a re-order) is right when the plan names what it waits for;
         # it excuses the slot-days it waits, not any amount, and a wait past the banked days warns
         plan = copy.deepcopy(self.ita)
-        facts = lint_plan.lint(plan, self.game)["facts"]["research"]
+        facts = cached_lint(plan, self.game)["facts"]["research"]
         first = plan["research_path"][0]
         dropped = first["techs"][-1]
         first["techs"] = first["techs"][:-1]
         plan["research_priority"] = (plan.get("research_priority") or []) + [dropped]
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         unplanned = out["facts"]["research"]["idle_share"]
         self.assertGreaterEqual(unplanned, facts["idle_share"])
         plan["research_waits"] = [{"tech": dropped, "slot": 0, "days": 400, "why": "the focus bonus lands on it"}]
@@ -972,13 +1004,13 @@ class CoverageBuildRules(unittest.TestCase):
     def test_any_idle_slot_time_fails_while_in_time_techs_remain(self):
         # a plan that leaves under a quarter of the slot time empty still wastes it when the country has
         # in-time techs it does not list
-        base = lint_plan.lint(self.ita, self.game)["facts"]["research"]
+        base = cached_lint(self.ita, self.game)["facts"]["research"]
         self.assertLessEqual(base["idle_share"], lint_plan.RESEARCH_IDLE_SLACK)
         plan = copy.deepcopy(self.ita)
         first = plan["research_path"][0]
         for n in range(len(first["techs"]) - 1, 1, -1):
             first["techs"] = first["techs"][:n]
-            facts = lint_plan.lint(plan, self.game)["facts"]["research"]
+            facts = cached_lint(plan, self.game)["facts"]["research"]
             if facts["idle_share"] > lint_plan.RESEARCH_IDLE_SLACK:
                 break
         self.assertLess(facts["idle_share"], 0.25)
@@ -1012,7 +1044,7 @@ class CoverageBuildRules(unittest.TestCase):
 
     # -------------------------------------------------------------- production.factories: two pools
     def test_dockyard_lines_count_against_dockyards(self):
-        base = lint_plan.lint(self.ita, self.game)
+        base = cached_lint(self.ita, self.game)
         mils, docks = base["facts"]["military_factories"]["start"], base["facts"]["dockyards"]["start"]
         self.assertEqual(mils, 20)
         self.assertGreater(docks, 7)
@@ -1151,12 +1183,12 @@ class TacticsRules(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
         cls.ita = strategist(load(ITA))
         cls.eth = strategist(load(ETH))
 
     def hits(self, plan, rule, severity=None, text="", **kw):
-        out = lint_plan.lint(plan, self.game, **kw)
+        out = cached_lint(plan, self.game, **kw)
         return [f for f in out["findings"] if f["rule"] == rule and (severity is None or f["severity"] == severity)
                 and text in f["where"] + " " + f["message"]]
 
@@ -1201,7 +1233,7 @@ class TacticsRules(unittest.TestCase):
             plan["goal"]["capitulation"] = dict(cap, enemy="ETH", vp_needed=aim, levers=levers if levers is not None else [
                 {"lever": "war_support", "use": False, "why": "aims at the unlowered threshold"},
                 {"lever": "collaboration_government", "use": False, "why": "aims at the unlowered threshold"}])
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         for e, r in zip(plan["vp_targets"], out["facts"]["vp_selection"]["plan"]):
             e["running_vp"] = r["running_vp"]
         return plan
@@ -1210,7 +1242,7 @@ class TacticsRules(unittest.TestCase):
         return self.capitulation_plan([(r["province"], r["state"], r["path"][:-1]) for r in ref], **kw)
 
     def selection(self, plan, rule="conquest.vp_selection"):
-        return [f for f in lint_plan.lint(plan, self.game)["findings"] if f["rule"] == rule and f["severity"] == "error"]
+        return [f for f in cached_lint(plan, self.game)["findings"] if f["rule"] == rule and f["severity"] == "error"]
 
     def test_vp_selection(self):
         sk = self.capitulation_plan(self.SK_TARGETS, aim=None)
@@ -1219,14 +1251,14 @@ class TacticsRules(unittest.TestCase):
         bad = self.selection(sk)
         # Dessie (1 VP, cost 9) is taken before Gondar (2 VP, cost 4, one step from Eritrea)
         self.assertTrue(any("5097" in f["where"] and "order: 1984" in f["message"] for f in bad), bad)
-        facts = lint_plan.lint(sk, self.game)["facts"]["vp_selection"]
+        facts = cached_lint(sk, self.game)["facts"]["vp_selection"]
         ref = facts["reference"]
         # FAIR: enemy division positions are private, so no garrison term
         self.assertIn("no garrison term", facts["method"])
         self.assertEqual({r["garrison"] for r in ref}, {0})
         meta = copy.deepcopy(sk)
         meta.setdefault("_meta", {})["mode"] = "meta"
-        self.assertIn("enemy start divisions", lint_plan.lint(meta, self.game)["facts"]["vp_selection"]["method"])
+        self.assertIn("enemy start divisions", cached_lint(meta, self.game)["facts"]["vp_selection"]["method"])
         self.assertGreaterEqual(ref[-1]["running_vp"], 26)
         fixed = self.reference_plan(ref)
         self.assertEqual(self.selection(fixed), [])
@@ -1242,10 +1274,38 @@ class TacticsRules(unittest.TestCase):
         wrong["vp_targets"][0]["running_vp"] += 1
         self.assertTrue(any("running_vp" in f["message"] for f in self.selection(wrong)))
 
+    def test_a_target_that_closes_a_pocket_is_kept_as_info(self):
+        # a mid-war plan took two Channel ports that close a pocket and was told to take cheaper points instead:
+        # the price counts route and supply, not the armies a closed pocket destroys
+        sk = self.capitulation_plan(self.SK_TARGETS)
+        self.assertTrue(any("5097" in f["where"] for f in self.selection(sk)))
+        row = next(e for e in sk["vp_targets"] if e["province"] == 5097)
+        row["closes_pocket"] = "the enemy armies north of the road"
+        out = cached_lint(sk, self.game)["findings"]
+        self.assertFalse(any("5097" in f["where"] for f in out if f["rule"] == "conquest.vp_selection"
+                             and f["severity"] == "error"))
+        self.assertTrue(any("5097" in f["where"] and "pocket it closes" in f["message"] for f in out
+                            if f["rule"] == "conquest.vp_selection" and f["severity"] == "info"))
+
+    def test_stock_beyond_the_shortfall_covers_losses(self):
+        # a save with 77,000 rifles in store was read as 107 short: the stock beyond the divisions' shortfall was
+        # discarded before the losses were counted
+        from hoi4facts import start_snapshot
+
+        def balance(stock):
+            snap = {"format": start_snapshot.FORMAT, "version": 1, "tag": "ITA", "date": "1936.1.1",
+                    "stockpile": {"infantry_equipment_1": stock}}
+            out = cached_lint(copy.deepcopy(self.ita), self.game, snapshot=snap)
+            return out["facts"]["equipment_balance"]["families"]["infantry_equipment"]
+
+        low, high = balance(0), balance(200000)
+        self.assertEqual(high["end_balance"] - low["end_balance"], 200000)
+        self.assertGreater(high["start_stock_beyond_need"], 0)
+
     def test_capitulation_levers(self):
-        ref = lint_plan.lint(self.capitulation_plan(self.SK_TARGETS), self.game)["facts"]["vp_selection"]["reference"]
+        ref = cached_lint(self.capitulation_plan(self.SK_TARGETS), self.game)["facts"]["vp_selection"]["reference"]
         targets = [(r["province"], r["state"], r["path"][:-1]) for r in ref]
-        out = lint_plan.lint(self.capitulation_plan(targets), self.game)
+        out = cached_lint(self.capitulation_plan(targets), self.game)
         rows = {r["lever"]: r for r in out["facts"]["capitulation_levers"]}
         self.assertEqual(rows["war_support"]["effect_vp"], 10)  # 26 at 50% war support, 16 at 0%
         collab = rows["operation_collaboration_government"]
@@ -1294,7 +1354,7 @@ class TacticsRules(unittest.TestCase):
         f = self.assertHit(plan, "production.balance", "error", "no production line builds artillery_equipment")
         self.assertIn("stockpile_targets asks for 30 days", f["message"])
         self.assertIn("a month at war", f["message"])
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         art = out["facts"]["equipment_balance"]["families"]["artillery_equipment"]
         self.assertEqual(art["made"], 0)
         self.assertGreater(art["front_divisions"], 0)
@@ -1306,7 +1366,7 @@ class TacticsRules(unittest.TestCase):
                               {"equipment": "artillery_equipment_1", "factories": 2},
                               {"equipment": "motorized_equipment_1", "factories": 2}]
         self.assertNoHit(plan, "production.balance", "error")
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         self.assertGreater(out["facts"]["equipment_balance"]["families"]["artillery_equipment"]["end_balance"], 0)
 
     def test_equipment_balance_beyond_the_industry(self):
@@ -1316,7 +1376,7 @@ class TacticsRules(unittest.TestCase):
         f = self.assertHit(plan, "production.balance", "warning", "infantry_equipment")
         self.assertIn("more than all 2 military factories could make", f["message"])
         self.assertNoHit(plan, "production.balance", "error", "infantry_equipment")
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         row = out["facts"]["equipment_balance"]["families"]["infantry_equipment"]
         self.assertLess(row["industry_ceiling"], row["start_shortfall"] + row["lost"])
         # Italy's gap is within its industry: still an error
@@ -1578,7 +1638,7 @@ class TacticsRules(unittest.TestCase):
         # after its one law the plan leaves the power idle for months: no domain without a default use
         f = self.assertHit(self.ita, "politics.pp_budget", "error", "nothing bought for")
         self.assertIn("set politics_auto.order", f["message"])
-        out = lint_plan.lint(self.ita, self.game)
+        out = cached_lint(self.ita, self.game)
         self.assertEqual(out["facts"]["pp_budget"]["spent"], 150)
         self.assertGreater(out["facts"]["pp_budget"]["income"], 350)
         # one standing entry absorbs one buy, not a year of income
@@ -1829,7 +1889,7 @@ class TacticsRules(unittest.TestCase):
         f = self.assertHit(plan, "politics.available", "error", "politics[1]")
         self.assertIn("has_completed_focus = ITA_army_leaders", f["message"])
         self.assertIn("never buys it", f["message"])
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         # the executor's reserve: a pick the game cannot take holds nothing back, so the standing order buys
         self.assertEqual(out["facts"]["pp_budget"]["reserved_at_end"], 0)
         self.assertIn("politics_auto.order[0] ITA_a", out["facts"]["pp_budget"]["bought"])
@@ -1903,7 +1963,7 @@ class TacticsRules(unittest.TestCase):
     def test_hand_plans_report_the_new_rules_as_warnings(self):
         plan = self.plan()
         plan["_meta"] = {"version": 1, "source": "hand"}
-        out = lint_plan.lint(plan, self.game)
+        out = cached_lint(plan, self.game)
         new = {"production.cull", "production.day0", "war.supply_floor"}
         self.assertTrue([f for f in out["findings"] if f["rule"] in new])
         self.assertFalse([f for f in out["findings"] if f["rule"] in new and f["severity"] == "error"])
@@ -1915,7 +1975,7 @@ class DeriveReaders(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def test_terrain_widths_match_the_audit(self):
         w = derive.terrain_widths(self.game)
@@ -1986,7 +2046,7 @@ class IntelligenceOperations(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.game = lint_plan.load_game(GAME_DIR)
+        cls.game = shared_game()
 
     def findings(self, tag, intel):
         plan = copy.deepcopy(load(ITA))

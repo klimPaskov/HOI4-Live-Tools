@@ -40,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+pub mod effects;
 pub mod live;
 
 /// Scripted triggers are expanded this many levels deep.
@@ -61,6 +62,8 @@ pub struct Focus {
     available: Vec<Vec<Entry>>,
     bypass: Vec<Vec<Entry>>,
     allow_branch: Vec<Vec<Entry>>,
+    /// `completion_reward`: what completing it does (read by `effects::expected`).
+    reward: Vec<Entry>,
 }
 
 /// Every focus of the game content, by id.
@@ -201,6 +204,7 @@ impl Catalog {
             available: blocks(body, "available"),
             bypass: blocks(body, "bypass"),
             allow_branch: blocks(body, "allow_branch"),
+            reward: blocks(body, "completion_reward").concat(),
         };
         match self.focuses.get(id) {
             Some(known) if *known != focus => {
@@ -379,6 +383,18 @@ impl Catalog {
     }
     pub fn is_empty(&self) -> bool {
         self.focuses.is_empty()
+    }
+    /// What completing the focus should change for `player` (its reward walked through the
+    /// events it sends); None for an unknown focus.
+    pub fn expected(
+        &self,
+        id: &str,
+        player: &str,
+        events: &effects::Events,
+    ) -> Option<effects::Expected> {
+        self.focuses
+            .get(id)
+            .map(|f| effects::expected(&f.reward, player, events))
     }
     pub fn focus(&self, id: &str) -> Option<&Focus> {
         self.focuses.get(id)

@@ -271,6 +271,53 @@ class Saves(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+    def test_an_edited_copy_is_recorded_as_edited_and_the_session_is_never_clean(self):
+        # the three marks hoi4_save_edit writes (native/src/save_edit.rs), on an invented miniature save
+        d = tempfile.mkdtemp()
+        try:
+            folder = os.path.join(d, "saves")
+            os.makedirs(folder)
+            body = 'HOI4txt\ndate="1801.4.1.12"\nplayer="NNN"\n'
+            with open(os.path.join(folder, "m01.hoi4"), "w") as f:
+                f.write(body)
+            with open(os.path.join(folder, "EDITED_m01_1.hoi4"), "w") as f:
+                f.write(body + '# hoi4_live save_edit v1 {"original":"m01.hoi4","original_sha256":"ab"}\n')
+            with open(os.path.join(folder, "plain_but_tail.hoi4"), "w") as f:
+                f.write(body + '# hoi4_live save_edit v1 {"original":"m01.hoi4"}\n')
+            with open(os.path.join(folder, "sidecar_only.hoi4"), "w") as f:
+                f.write(body)
+            with open(os.path.join(folder, "sidecar_only.hoi4.edit.json"), "w") as f:
+                f.write("{}")
+            self.assertIsNone(saves.edit_mark(os.path.join(folder, "m01.hoi4")))
+            m = saves.edit_mark(os.path.join(folder, "EDITED_m01_1.hoi4"))
+            self.assertEqual((m["found_by"], m["mark"]["original_sha256"]), (["name", "tail"], "ab"))
+            self.assertEqual(saves.edit_mark(os.path.join(folder, "plain_but_tail.hoi4"))["found_by"], ["tail"])
+            self.assertEqual(saves.edit_mark(os.path.join(folder, "sidecar_only.hoi4"))["found_by"], ["sidecar"])
+            conn = open_store(os.path.join(d, "s.sqlite"), role="analyst")
+            m = game_log.compile_map(dict(MAP, visibility="SEEN"))
+            rep = game_log.import_game_log(conn, synthetic_log(os.path.join(d, "run", "game.log")), m)
+            conn.execute("UPDATE session SET clean=1 WHERE id=?", (rep["session_id"],))
+            out = saves.record_saves(conn, rep["session_id"], folder)
+            self.assertEqual(out["edited"], ["EDITED_m01_1.hoi4", "plain_but_tail.hoi4", "sidecar_only.hoi4"])
+            self.assertEqual(conn.execute("SELECT clean FROM session WHERE id=?",
+                                          (rep["session_id"],)).fetchone()[0], 0)
+            ev = conn.execute("SELECT detail FROM event WHERE kind='save.copy' AND summary='saves/EDITED_m01_1.hoi4'"
+                              ).fetchone()
+            self.assertEqual(json.loads(ev[0])["edited"]["found_by"], ["name", "tail"])
+            ev = conn.execute("SELECT detail FROM event WHERE kind='save.copy' AND summary='saves/m01.hoi4'").fetchone()
+            self.assertNotIn("edited", json.loads(ev[0]))
+            conn.close()
+            # a run that loaded an edited save carries the runtime's run mark
+            run = os.path.join(d, "run")
+            with open(os.path.join(run, "test_marks.jsonl"), "w") as f:
+                f.write(json.dumps({"tool": "hoi4_console", "request": {}}) + "\n")
+                f.write(json.dumps({"tool": "hoi4_save_edit",
+                                    "request": {"loaded_edited_save": "EDITED_m01_1.hoi4"}}) + "\n")
+            self.assertEqual(saves.edited_marks(run), ["EDITED_m01_1.hoi4"])
+            self.assertEqual(saves.edited_marks(os.path.join(d, "none")), [])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 
 class Outputs(unittest.TestCase):
     def test_cli_writes_report_csv_and_milestones(self):

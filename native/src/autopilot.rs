@@ -102,7 +102,7 @@ impl Autopilot {
     /// that failed is held back by the failure ledger of the plan runner (its own waits, then
     /// given up). A growing wait here stopped every domain for up to 30 s after each failed or
     /// held order: events stayed unanswered, slots empty and armies without orders for a
-    /// minute at a time while one air order kept being refused (14 Nov 2026).
+    /// minute at a time while one air order kept being refused.
     pub fn ran(&self, actions: usize, last: Option<String>) {
         self.ran_with(actions, actions, last)
     }
@@ -134,6 +134,10 @@ impl Autopilot {
         let on = self.on.lock().ok()?;
         on.as_ref()
             .map(|on| on.next.saturating_duration_since(Instant::now()))
+    }
+    /// Whether the autopilot is on (its background step runs the old tick).
+    pub fn is_on(&self) -> bool {
+        self.on.lock().map(|o| o.is_some()).unwrap_or(false)
     }
     pub fn set_in_step(&self, on: bool) {
         self.in_step.store(on, Ordering::SeqCst);
@@ -184,7 +188,7 @@ impl Autopilot {
 mod tests {
     use super::*;
     // Waits are checked as durations, not by sleeping past them: a loaded CI runner overslept
-    // a 60 ms sleep into the next window (8 Nov 2026).
+    // a 60 ms sleep into the next window.
     #[test]
     fn quiet_steps_wait_for_the_interval_and_acting_steps_run_again() {
         let a = Autopilot::default();

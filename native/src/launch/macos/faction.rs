@@ -462,7 +462,7 @@ fn drive_create(process: &dyn Process, keys: &dyn GameInput, plan: &CreatePlan) 
         let mut answered = kit::answer_confirmation(process, keys, true)?;
         // A leader alone in its faction dismantles it: the game asks in a diplomacy pop-up
         // (diplomacy_standard_popup_window, "Dismantle faction", Cancel / Accept), not in a
-        // confirmation pop-up (fsp1/fsp2, 17 Nov 2026: screenshots of the open question).
+        // confirmation pop-up (fsp1/fsp2: screenshots of the open question).
         // Only a pop-up titled for leaving or dismantling is accepted, never an incoming proposal.
         for _ in 0..10 {
             if answered {
@@ -479,7 +479,7 @@ fn drive_create(process: &dyn Process, keys: &dyn GameInput, plan: &CreatePlan) 
                 pause(200);
             }
         }
-        // fsp3 (17 Nov 2026): the question was on screen but no pop-up list held it. Its Accept
+        // fsp3: the question was on screen but no pop-up list held it. Its Accept
         // button carries the RETURN shortcut (interface/popupwindow.gui
         // diplomacy_standard_popup_window); the faction view has no RETURN binding of its own.
         if !answered {
@@ -542,7 +542,7 @@ fn drive_leave(process: &dyn Process, keys: &dyn GameInput, before: &str) -> Res
         kit::click(keys, leave)?;
         let mut answered = kit::answer_confirmation(process, keys, true)?;
         // The leader's "Dismantle faction" question (Cancel / Accept) is in no pop-up list the
-        // tools read (fsp5, 17 Nov 2026: no pop-up, manager or idler view holds it while it is on
+        // tools read (fsp5: no pop-up, manager or idler view holds it while it is on
         // screen), and the 4 s wait below used to end in close_windows' Escape, which is its
         // Cancel. Its Accept carries the RETURN shortcut: RETURN pressed with the question open
         // dismantled the faction (in_faction false in memory). Only the faction view and the
@@ -854,6 +854,7 @@ fn create(args: &Map<String, Value>, env: Env<'_>) -> Result<Value> {
             token: &token,
             seconds: 240,
             action,
+            keyless: false,
         },
         &|p| {
             let member = faction_now(p)?;
@@ -895,6 +896,7 @@ fn leave(args: &Map<String, Value>, env: Env<'_>) -> Result<Value> {
             token: &token,
             seconds: 120,
             action,
+            keyless: false,
         },
         &|p| {
             let member = faction_now(p)?;
@@ -958,6 +960,7 @@ fn answer(args: &Map<String, Value>, env: Env<'_>, faction_only: bool) -> Result
             token: &token,
             seconds: 90,
             action,
+            keyless: false,
         },
         &|p| {
             let list = read(p, proposals_in)?;

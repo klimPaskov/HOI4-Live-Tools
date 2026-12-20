@@ -19,7 +19,7 @@ pub(super) fn retry_torn<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     let mut attempt = 0;
     loop {
         match f() {
-            Err(e) if e.code == "torn_read" && attempt < 8 => {
+            Err(e) if e.code == "torn_read" && attempt < 8 && !crate::image::on_image() => {
                 attempt += 1;
                 crate::phase::sleep(Duration::from_millis(5 * attempt));
             }
@@ -34,10 +34,20 @@ pub(super) fn read<T>(
     let mut attempt = 0;
     loop {
         process.begin_snapshot()?;
+        crate::xlayout::trail_restart();
         let r = Reader::new(process);
-        match f(&r, process.image_base()) {
+        let result = f(&r, process.image_base());
+        // a camera read before the action's held screen preparation (also one the closure swallowed): prepare the
+        // screen now, then read again (the preparation is taken when run: this happens once)
+        if super::screenmap::take_unprepared() {
+            crate::pause_guard::run_preparation()?;
+            continue;
+        }
+        match result {
             Err(e)
                 if attempt < 8
+                    && !process.is_image()
+                    && !crate::image::on_image()
                     && matches!(
                         e.code,
                         "torn_read" | "short_read" | "invalid_gui" | "invalid_array"
@@ -49,6 +59,9 @@ pub(super) fn read<T>(
             }
             result => {
                 process.check()?;
+                if let Err(e) = &result {
+                    crate::xlayout::note_failed_read(e);
+                }
                 return result;
             }
         }
@@ -162,7 +175,7 @@ fn notices(r: &Reader<'_>, image: u64) -> Result<Vec<gui_tree::Rect>> {
         .collect())
 }
 /// Shown notices with their window class (vtable offset in the image).
-fn notices_with_kind(r: &Reader<'_>, image: u64) -> Result<Vec<(gui_tree::Rect, u64)>> {
+pub(super) fn notices_with_kind(r: &Reader<'_>, image: u64) -> Result<Vec<(gui_tree::Rect, u64)>> {
     let abi = r.string_abi();
     let idler = r.u64(image + game::layout(r).idler_global)?;
     let gui = r.u64(idler + fld(abi, &IDLER, GUI_FROM_IDLER)?)?;
@@ -194,7 +207,30 @@ fn notices_with_kind(r: &Reader<'_>, image: u64) -> Result<Vec<(gui_tree::Rect, 
             }
         }
     }
+    // The game's plain information box (`default_info_popup_window`: a title, a text and one OK,
+    // no choice) found by its .gui name, whatever its class: the battle-plan tools raise it
+    // (AREA_DEFENSE_REPLACE_OTHER, "any other standing orders the group has will be removed"),
+    // and it stood unanswered on screen from 1939.07.15 to September in pr8b
+    // (5 Dec): no class above matched it, so no notice clearing ever closed it. Its OK
+    // only acknowledges what the order already did.
+    for root in super::panelkit::popup_roots_named(r, image, &[INFO_POPUP]).unwrap_or_default() {
+        if let Some(ok) = gui_tree::child(r, image, root, "ok_button")? {
+            if gui_tree::shown(r, ok)? {
+                if let Ok(rect) = gui_tree::rect(r, image, ok, (1920, 1080)) {
+                    out.push((rect, INFO_POPUP_KIND));
+                }
+            }
+        }
+    }
     Ok(out)
+}
+/// The .gui name of the game's one-button information box (interface/popupwindow.gui).
+const INFO_POPUP: &str = "default_info_popup_window";
+/// The kind `notices_with_kind` gives an information box (no class offset: found by name).
+const INFO_POPUP_KIND: u64 = 0;
+/// The class name of a notice key `notices_with_kind` gives (None for the information box).
+pub(super) fn notice_class(kind: u64) -> Option<&'static str> {
+    NOTICES.iter().find(|c| c.vtable == kind).map(|c| c.name)
 }
 /// What a notice window class is, as far as the build notes say. Window text is
 /// not read, so most classes are only named by their offset.
@@ -205,6 +241,7 @@ fn notice_kind_name(vtable: u64) -> String {
         0x36803a0 => "special project completed pop-up (CSpecialProjectFinishedPopUpWindow)".into(),
         0x3680288 => "agency created pop-up (CIntelAgencyFinishedPopUpWindow)".into(),
         0x36804b8 => "special project captured pop-up (CSpecialProjectCapturedPopUpWindow)".into(),
+        INFO_POPUP_KIND => "information box (default_info_popup_window, e.g. the area order's warning that it removes the group's other orders)".into(),
         other => format!("notice window class +{other:#x} (research/focus finished, peace summary or world tension)"),
     }
 }
@@ -240,13 +277,41 @@ fn blocked_error(count: usize, shown: &[u64], events: &[String]) -> Error {
 /// a click counts when any notice closes (a covered OK lands harmlessly on the
 /// covering pop-up's body).
 pub(super) fn clear_notices(process: &dyn Process, keys: &dyn GameInput) -> Result<usize> {
+    clear_notices_for(process, keys, Clearing::Action)
+}
+/// Who clears the screen: an action acknowledges our own one-option news on the way; a save answers no event at all
+/// (live F19: the save answered our own news.22).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Clearing {
+    Action,
+    Save,
+}
+/// live F19 (pure): whether this clearing may acknowledge one-option news.
+pub(super) fn acknowledges_news(c: Clearing) -> bool {
+    c == Clearing::Action
+}
+pub(super) fn clear_notices_for(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    clearing: Clearing,
+) -> Result<usize> {
     let _phase = crate::phase::enter("notices");
     let started = Instant::now();
-    let out = clear_notices_inner(process, keys);
+    // the popups' owners click them: no popup interrupt while they do; what they leave is the
+    // action's confirmed screen (popup.rs)
+    let out = {
+        let _owner = super::popup::suspend();
+        clear_notices_inner(process, keys, clearing)
+    };
+    super::popup::rebaseline(process);
     trace("clear_notices", started);
     out
 }
-fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<usize> {
+fn clear_notices_inner(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    clearing: Clearing,
+) -> Result<usize> {
     close_menu(process, keys)?;
     let _ = super::panelkit::close_focus_tree(process, keys);
     close_state_view(process, keys)?;
@@ -254,7 +319,9 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
     super::construction::leave(process, keys);
     // A confirmation left open by an interrupted action blocks every click.
     decline_stale(process, keys)?;
-    acknowledge_news(process, keys)?;
+    if acknowledges_news(clearing) {
+        acknowledge_news(process, keys)?;
+    }
     let cleared = match dismiss_notices(process, keys) {
         Ok(n) => n,
         Err(e) => {
@@ -262,8 +329,8 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
             // the event: say so instead of ui_blocked (seen live in the Italy test campaign).
             let open = read(process, super::events::open_ids).unwrap_or_default();
             if !open.is_empty() {
-                return Err(Error::new(
-                    "events_open",
+                return Err(Error::events_open(
+                    &open,
                     format!("Answer the open event(s) first: {} (a notice behind them stays until then)", open.join(", ")),
                 ));
             }
@@ -271,14 +338,47 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
         }
     };
     // One-option events (news) decide nothing: acknowledge them instead of refusing the action
-    // (a news event refused every army action live, 6 Nov 2026). Real choices stay with the player.
-    acknowledge_news(process, keys)?;
+    // (a news event refused every army action live). Real choices stay with the player.
+    if acknowledges_news(clearing) {
+        acknowledge_news(process, keys)?;
+    }
     // An event window is drawn over panels; clicks would land on it, so the
     // player answers events before anything else.
     let open = read(process, super::events::open_ids)?;
     if !open.is_empty() {
-        return Err(Error::new(
-            "events_open",
+        // AN EVENT WHOSE ANSWER FAILED UNANSWERABLE_AFTER TIMES HOLDS NO OTHER ORDER BACK
+        // (builder 284I, w10f: lar_operative_event.6 refused 8 answers and every other input
+        // order for 74 game days): the order goes on; the executor's event step keeps asking
+        // for the answer (at most once a game day by its ledger)
+        let stuck = super::events::unanswerable(&open);
+        if stuck.len() == open.len() {
+            // one line each time the set of such events changes, not each order
+            static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if *said != open {
+                *said = open.clone();
+                eprintln!(
+                    "[events] guard_open {}",
+                    serde_json::json!({"events": stuck.iter().map(|(k, n)| serde_json::json!({"event": k, "failed_answers": n})).collect::<Vec<_>>(),
+                    "why": format!("answer failed {} times or more: orders that need no click on its window go on", super::events::UNANSWERABLE_AFTER)})
+                );
+            }
+            return Ok(cleared);
+        }
+        // live F19: another country's window is not the player's to answer: say so (the executor's event step and
+        // the end save stop asking for an answer that never comes)
+        if let Some(e) = super::events::foreign_open(process)
+            .ok()
+            .and_then(|f| super::events::foreign_blocker(&open, &f))
+        {
+            // live F19 (w14a): the game saves with another country's window open; the save leaves it alone
+            if clearing == Clearing::Save {
+                return Ok(cleared);
+            }
+            return Err(e);
+        }
+        return Err(Error::events_open(
+            &open,
             format!("Answer the open event(s) first: {}", open.join(", ")),
         ));
     }
@@ -347,9 +447,14 @@ pub(super) fn dismiss_notices(process: &dyn Process, keys: &dyn GameInput) -> Re
         let (x, y) = target.center();
         keys.click((1920, 1080), x, y)?;
         let before = shown.len();
-        match wait(process, "dismiss notice", |r, i| {
-            Ok(notices(r, i)?.len() < before)
-        }) {
+        // a notice that took the click closed within 106 ms in every case seen
+        // (19 over five legs); a miss waited the full 3 s stage (16 times) before the next try
+        match wait_up_to(
+            process,
+            "dismiss notice",
+            Duration::from_millis(800),
+            |r, i| Ok(notices(r, i)?.len() < before),
+        ) {
             Ok(()) => {
                 cleared += 1;
                 misses = 0;
@@ -398,7 +503,7 @@ fn save_root(r: &Reader<'_>, image: u64) -> Result<Option<u64>> {
     if !(0x10000..=0x7fff_ffff_0000).contains(&window) {
         return Ok(None);
     }
-    // The root sat at +0x140 (and +0xa80) on 1 Nov 2026; scan rather than assume.
+    // The root sat at +0x140 (and +0xa80); scan rather than assume.
     for offset in (0x100..0xb00).step_by(8) {
         let field = r.u64(window + offset)?;
         if !(0x10000..=0x7fff_ffff_0000).contains(&field) {
@@ -459,8 +564,8 @@ const SAVE_TRIES: u32 = 4;
 /// Seconds a confirmed save may take to appear on disk before the sequence is tried again.
 const SAVE_WRITE_SECS: u64 = 30;
 /// A failed sequence that wrote nothing: a menu or window that did not open or closed early, or
-/// a confirm that wrote no file (the next whole try saved in 4.7 s in the save probe of 22 Nov
-/// 2026, after three calls had each given up on one 60 s wait).
+/// a confirm that wrote no file (the next whole try saved in 4.7 s in the save probe,
+/// after three calls had each given up on one 60 s wait).
 fn save_retryable(e: &Error) -> bool {
     matches!(
         e.code,
@@ -469,7 +574,7 @@ fn save_retryable(e: &Error) -> bool {
 }
 /// The input check before every press refused it, so nothing reached the game: the OS window
 /// list did not show exactly one owned window on the game's content rectangle for a moment
-/// (v60b paused4, 23 Nov 2026: 2.6 s into a save, the next call saved normally).
+/// (v60b paused4: 2.6 s into a save, the next call saved normally).
 fn input_refused(e: &Error) -> bool {
     matches!(
         e.code,
@@ -518,7 +623,7 @@ fn hovered(state: i32) -> bool {
 /// Click `at` only when the button there really takes the cursor: resting at `away` (inside the
 /// same window, off the button) it must read normal, and with the cursor on it, hovered, before
 /// the press. A window whose shown flag is up while it is not drawn keeps its buttons' last state
-/// whatever the cursor does, so nothing is clicked on it (v55w, 23 Nov 2026: the game menu read
+/// whatever the cursor does, so nothing is clicked on it (v55w: the game menu read
 /// open, the Save click fell on Jylland and opened its state view; save 1 of 10 paused).
 fn click_proven(
     process: &dyn Process,
@@ -586,8 +691,8 @@ fn save_game_once(
             .filter_map(|e| e.ok())
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().to_string();
-                // the game writes NAME_temp.hoi4 first and renames it when done (v60b, 23 Nov
-                // 2026: a save reported the temp name): only the finished file counts
+                // the game writes NAME_temp.hoi4 first and renames it when done (v60b:
+                // a save reported the temp name): only the finished file counts
                 if !name.ends_with(".hoi4") || name.ends_with("_temp.hoi4") {
                     return None;
                 }
@@ -597,12 +702,12 @@ fn save_game_once(
     };
     let before = newest().map(|(t, _)| t);
     save_step("start");
-    clear_notices(process, keys)?;
+    clear_notices_for(process, keys, Clearing::Save)?;
     save_step("notices cleared");
     tidy_map(process, keys)?;
     save_step("map tidy");
     // The menu's shown flag is no proof that the menu is on screen: it read open while the
-    // screen showed only the map (v55w, 23 Nov 2026), and it read open before the fade-in let a
+    // screen showed only the map (v55w), and it read open before the fade-in let a
     // click through. So the Save button is clicked only once it takes the cursor; an Escape is
     // pressed while it does not (Escape first closes whatever view is open, and opens the menu
     // on a clear map), four at most.
@@ -635,7 +740,7 @@ fn save_game_once(
                     Err(e) => return Err(e),
                 }
             }
-            // The top bar's own menu button opens the menu with one click (v60a, 23 Nov 2026:
+            // The top bar's own menu button opens the menu with one click (v60a:
             // after an Escape the screen darkened and the menu closed again within 0.6 s in 13
             // of 16 presses, so no Save button was ever drawn); Escape only when it is not there.
             if menu_clicks == 0 {
@@ -706,7 +811,7 @@ fn save_game_once(
         }
         // Wait for the file. A save of the name the game proposes again (saves within one game
         // hour share it) asks "Overwrite Save Game", a window in no pop-up list the reader knows
-        // (v55w paused3/4, 23 Nov 2026: it stood open for 30 s and nothing was written). RETURN
+        // (v55w paused3/4: it stood open for 30 s and nothing was written). RETURN
         // is that question's OK shortcut and the save window's own Save shortcut, so while the
         // save window still shows with nothing written, one RETURN answers whichever is in front.
         let started = Instant::now();
@@ -798,11 +903,17 @@ fn close_menu_drawn(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
     }
     Ok(())
 }
+/// per strategic mode (navy, air), whether the first slot (F1) took it off after its
+/// own key did not; then the first slot goes first (see [`leave_strategic_modes`]).
+static FIRST_SLOT_LEAVES: [std::sync::atomic::AtomicBool; 2] = [
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+];
 /// A map-mode read (true while the mode is on).
 type ModeRead = dyn Fn(&Reader<'_>, u64) -> Result<bool>;
 /// Leave the Strategic Navy (F2) and Strategic Air (F3) map modes, each read first and pressed
 /// off by its OWN key, then read back. A map-mode key toggles its slot: F1 is the first slot, not
-/// a "political" key (live engineer 55, 23 Nov 2026), so a blind F1 could switch a mode ON;
+/// a "political" key, so a blind F1 could switch a mode ON;
 /// no tool presses it unless a mode it reads is still on after its own key. Returns whether
 /// the map is free of both (a mode that stays on is reported, not pressed again).
 pub(super) fn leave_strategic_modes(process: &dyn Process, keys: &dyn GameInput) -> Result<bool> {
@@ -812,9 +923,30 @@ pub(super) fn leave_strategic_modes(process: &dyn Process, keys: &dyn GameInput)
     };
     let modes: [(u16, &ModeRead); 2] = [(vk::F2, &super::navalui::navy_mode), (vk::F3, &air)];
     let mut free = true;
-    for (key, on) in modes {
+    for (slot, (key, on)) in modes.into_iter().enumerate() {
         if !read(process, on).unwrap_or(false) {
             continue;
+        }
+        // once this mode's own key left it on and the first slot then took it off,
+        // the first slot goes first (still only for a mode read on): pr9b, p10a, s2aw, s1pol and
+        // pr9a: all 28 orders that left a strategic mode waited the 1.5 s for the own
+        // key and then took F1 (hoi4_air_wing_create, hoi4_fleet_mission, hoi4_fleet_split)
+        if FIRST_SLOT_LEAVES[slot].load(std::sync::atomic::Ordering::Relaxed) {
+            super::mapmode::press_slot(process, keys, vk::F1)?;
+            if wait_up_to(
+                process,
+                "map mode off by the first slot",
+                Duration::from_millis(1500),
+                |r, i| Ok(!on(r, i)?),
+            )
+            .is_ok()
+            {
+                continue;
+            }
+            FIRST_SLOT_LEAVES[slot].store(false, std::sync::atomic::Ordering::Relaxed);
+            if !read(process, on).unwrap_or(false) {
+                continue;
+            }
         }
         super::mapmode::press_slot(process, keys, key)?;
         if wait_up_to(
@@ -827,13 +959,15 @@ pub(super) fn leave_strategic_modes(process: &dyn Process, keys: &dyn GameInput)
         {
             // the slot key did not toggle it: the first slot (the default map mode) once
             super::mapmode::press_slot(process, keys, vk::F1)?;
-            free &= wait_up_to(
+            let off = wait_up_to(
                 process,
                 "map mode off",
                 Duration::from_millis(1500),
                 |r, i| Ok(!on(r, i)?),
             )
             .is_ok();
+            FIRST_SLOT_LEAVES[slot].store(off, std::sync::atomic::Ordering::Relaxed);
+            free &= off;
         }
     }
     Ok(free)
@@ -971,6 +1105,10 @@ pub(super) fn open_politics(
 /// leave open over the army panels: its close button when it is shown.
 fn state_view_close(r: &Reader<'_>, image: u64) -> Result<Option<gui_tree::Rect>> {
     view_close(r, image, 0xc8, &STATE_VIEW)
+}
+/// Whether the state view is shown (a click meant for a card or panel that reached the map).
+pub(super) fn state_view_open(r: &Reader<'_>, image: u64) -> Result<bool> {
+    Ok(state_view_close(r, image)?.is_some())
 }
 /// The diplomacy view (manager +0x110) covers the army panel and cards.
 fn diplomacy_close(r: &Reader<'_>, image: u64) -> Result<Option<gui_tree::Rect>> {
@@ -1259,6 +1397,20 @@ pub(super) fn escape_close<T: PartialEq>(
     )?;
     close_menu(process, keys)
 }
+/// After a pick that closes its own view: Escape only when the view is still open after
+/// `ESCAPE_WAIT` (see `pause_guard::closes_on_its_own`); best effort.
+pub(super) fn dismiss_after_pick(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    closed: impl Fn(&Reader<'_>, u64) -> Result<bool>,
+) {
+    let shut = crate::pause_guard::closes_on_its_own(crate::pause_guard::ESCAPE_WAIT, &mut || {
+        read(process, |r, i| closed(r, i))
+    });
+    if !matches!(shut, Ok(true)) {
+        dismiss(process, keys, closed);
+    }
+}
 /// Press Escape (at most three times) until `closed` holds; best effort, used
 /// to leave the UI tidy after the game refuses a target.
 pub(super) fn dismiss(
@@ -1313,7 +1465,21 @@ pub(super) fn settled<T: PartialEq>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_save_acknowledges_no_news() {
+        // live F19 (w14a/f19_save.json): the save answered our own news.22
+        assert!(!super::acknowledges_news(super::Clearing::Save));
+        assert!(super::acknowledges_news(super::Clearing::Action));
+    }
+
     use super::*;
+    #[test]
+    fn pr8b_the_area_orders_information_box_is_a_notice_closed_by_its_ok() {
+        // pr8b 1939.07.15-09: the warning box stood open; it is named in a ui_blocked refusal
+        // and its kind is no class offset
+        assert!(notice_kind_name(INFO_POPUP_KIND).contains("default_info_popup_window"));
+        assert_eq!(INFO_POPUP, "default_info_popup_window");
+    }
     #[test]
     fn a_save_target_must_be_drawn_inside_its_window() {
         let window = gui_tree::Rect {
@@ -1372,8 +1538,8 @@ mod tests {
             "input_geometry_unverified",
             "One owned OS window must match the fresh native content rectangle"
         )));
-        assert!(!save_retryable(&Error::new(
-            "events_open",
+        assert!(!save_retryable(&Error::events_open(
+            &["news.1".to_string()],
             "Answer the open event(s) first"
         )));
     }
@@ -1393,5 +1559,36 @@ mod tests {
         assert!(e.message.contains("1 still shown"));
         assert!(e.message.contains("classes unreadable"));
         assert!(e.message.contains("no event window read as open"));
+    }
+
+    #[test]
+    fn a_failed_read_on_a_moved_build_keeps_its_hops() {
+        struct Bad;
+        impl crate::memory::ReadMemory for Bad {
+            fn read(&self, _: u64, n: usize) -> Result<Vec<u8>> {
+                Ok(vec![0xff; n])
+            }
+            fn string_abi(&self) -> crate::memory::StringAbi {
+                crate::memory::StringAbi::LibCxx
+            }
+        }
+        impl Process for Bad {
+            fn image_base(&self) -> u64 {
+                0x100000000
+            }
+            fn check(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        let aa = "AA9181B3-50A3-3503-86DE-218522A08B7A";
+        let (r, failed) = crate::xlayout::with_read_record(aa, || {
+            read(&Bad, |r, _| r.string_bounded(0x7000_0000, 64))
+        });
+        assert_eq!(r.unwrap_err().code, "invalid_string");
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(
+            !failed[0]["hops"].as_array().unwrap().is_empty(),
+            "{failed:?}"
+        );
     }
 }

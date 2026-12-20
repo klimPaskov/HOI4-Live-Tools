@@ -1,7 +1,7 @@
 //! Balances of power (By Blood Alone and later): every active balance in the world with its
 //! owner tags, value, the range the value stands in and the side it leans to. Pure memory read.
 //!
-//! Mapped live on 9 November 2026 (macOS 1.19.4.1 DFA875A5, 1 January 1936) and from the game
+//! Mapped live (macOS 1.19.4.1 DFA875A5, 1 January 1936) and from the game
 //! code: the game state +0x410 holds the `CPowerBalanceSystem` (vtable 0x358a2c8; the
 //! `power_balance_value` trigger reads it there, 0x101846ce0), whose +0x8 array holds the
 //! `CPowerBalance` objects inline (0x178 bytes each). A balance: +0x10 its template (id string

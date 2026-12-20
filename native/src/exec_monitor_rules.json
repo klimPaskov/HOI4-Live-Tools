@@ -1,0 +1,1068 @@
+{
+ "idle_facts": {
+  "focus": {
+   "lane": "focus",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "a day without a national focus is a day of the tree lost"
+  },
+  "research_slot": {
+   "lane": "research",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "an empty slot loses a day of research each day"
+  },
+  "military_factories": {
+   "lane": "production",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 3,
+   "why": "a military factory on no line produces nothing"
+  },
+  "dockyards": {
+   "lane": "dockyards",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 7,
+   "why": "a dockyard on no line builds nothing"
+  },
+  "civilian_factories": {
+   "lane": "construction",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "an idle civilian factory builds nothing"
+  },
+  "political_power": {
+   "lane": "politics",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "power above the next planned need buys nothing; at the cap it is lost"
+  },
+  "experience": {
+   "lane": "officer_corps",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "experience banked buys nothing until it is spent"
+  },
+  "officer_corps": {
+   "lane": "officer_corps",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "an officer corps pick left open gives nothing"
+  },
+  "doctrine": {
+   "lane": "extras",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "a doctrine affordable and not taken gives nothing"
+  },
+  "operatives": {
+   "lane": "intelligence",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "an operative at home or a slot unfilled builds no network"
+  },
+  "deployment": {
+   "lane": "training",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "trained divisions waiting to deploy fight nowhere"
+  },
+  "air_wings": {
+   "lane": "air_plan",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 14,
+   "why": "planes on the ground with no mission do nothing"
+  },
+  "fleets": {
+   "lane": "navy",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "a task force on hold with no mission does nothing"
+  },
+  "armies": {
+   "lane": "war",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 30,
+   "why": "an army with no order fights only where its divisions wander"
+  }
+ },
+ "idle_constants": {
+  "PP_STEP": 150.0,
+  "PP_CAP": 2000.0,
+  "XP_STEP": 100.0
+ },
+ "war_only": [
+  "air_away_from_front",
+  "armies_idle_at_war",
+  "army_encirclement_risk",
+  "army_outside_group_front",
+  "arrow_not_executing",
+  "attacking_exhausted",
+  "battle_across_river",
+  "battle_being_lost",
+  "battle_low_organisation",
+  "battle_reserve_waiting",
+  "cut",
+  "default_overcommitted",
+  "fleet_training_at_war",
+  "front_without_divisions",
+  "losing_exchange",
+  "offensive_at_own_state",
+  "offensive_off_line",
+  "operation_failing",
+  "order_not_executing",
+  "own_state_enemy_held",
+  "planning_low_at_declaration",
+  "planning_near_zero",
+  "province_overstacked_at_war",
+  "supply_collapsing",
+  "threatened_state_undefended",
+  "victory_points_flat",
+  "war_losing",
+  "war_orders_silent"
+ ],
+ "regime_bound": [
+  "checkpoint_missed"
+ ],
+ "moot_causes": [
+  "war_ended",
+  "subject_gone",
+  "regime_changed",
+  "country_gone"
+ ],
+ "subject_kind": {
+  "research_slot_idle": "pool",
+  "military_factories_unassigned": "pool",
+  "free_military_factories": "pool",
+  "civilian_factories_idle": "pool",
+  "free_civilian_factories": "pool",
+  "dockyards_unassigned": "pool",
+  "free_dockyards": "pool",
+  "command_power_at_cap": "pool",
+  "political_power_unspent": "pool",
+  "decisions_available": "pool",
+  "doctrine_affordable": "pool",
+  "doctrines_available": "pool",
+  "special_project_idle": "pool",
+  "special_project_available": "pool",
+  "scientist_unassigned": "pool",
+  "mio_traits": "pool",
+  "modify_officer_corps": "pool",
+  "intel_no_network_abroad": "pool",
+  "outdated_equipment_in_production": "pool",
+  "missing_equipment_production": "pool",
+  "experience_unspent": "pool",
+  "doctrine_track_complete": "pool",
+  "manpower_idle": "pool",
+  "manpower_surplus": "pool",
+  "operatives_home_only": "pool",
+  "decryption_idle": "pool",
+  "special_project_kind_without_facility": "pool",
+  "conscription_above_need": "pool",
+  "officer_corps_slot_empty": "pool",
+  "plan_row_no_line": "pool",
+  "train_line_missing": "pool",
+  "special_project_facility_idle": "pool",
+  "no_national_focus": "pool",
+  "import_above_need": "pool",
+  "air_reserve_unused": "pool",
+  "no_crypto_is_being_decrypted": "pool",
+  "resource_deficit": "pool",
+  "insufficient_resources": "pool",
+  "unfulfilled_import_requests": "pool",
+  "events_open": "pool",
+  "events_or_decisions_timeout": "pool",
+  "doctrine_done_not_held": "pool",
+  "deployment_ready": "pool",
+  "lane_due_idle": "pool",
+  "lane_wait_outlived": "pool",
+  "lane_silent": "pool",
+  "read_errors": "pool",
+  "idle": "pool",
+  "war_orders_silent": "pool",
+  "executor_silent": "pool",
+  "operative_recruitable": "pool",
+  "no_divisions_in_training": "pool",
+  "research_slot_available": "pool",
+  "can_assign_field_marshal": "pool",
+  "threatened_state_undefended": "state",
+  "own_state_enemy_held": "state",
+  "default_overcommitted": "army",
+  "army_without_general": "army",
+  "army_without_order": "army",
+  "front_without_divisions": "army",
+  "offensive_at_own_state": "army",
+  "offensive_off_line": "army",
+  "planning_near_zero": "army",
+  "order_not_executing": "army",
+  "army_outside_group_front": "army",
+  "army_over_limit": "army",
+  "arrow_not_executing": "army",
+  "army_group_without_field_marshal": "group",
+  "group_over_limit": "group",
+  "battle_reserve_waiting": "province",
+  "battle_across_river": "province",
+  "battle_being_lost": "province",
+  "battle_low_organisation": "province",
+  "losing_exchange": "enemy",
+  "victory_points_flat": "enemy",
+  "war_losing": "enemy",
+  "naval_task_force_idle": "fleet",
+  "fleet_training_at_war": "fleet",
+  "reserve_fleet_ships": "fleet",
+  "admiral_assignable": "fleet",
+  "air_wings_without_mission": "wing",
+  "air_away_from_front": "wing",
+  "division_no_equipment": "equipment",
+  "equipment_short": "equipment",
+  "equipment_depleting": "equipment",
+  "province_overstacked": "stack",
+  "checkpoint_missed": "checkpoint",
+  "supply_collapsing": "supply",
+  "starving_hubs_low": "supply"
+ },
+ "issue_rules": {
+  "research_slot_idle": {
+   "class": "idling",
+   "lane": "research",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "an idle slot loses a day of research each day and the research lane is offered every tick"
+  },
+  "military_factories_unassigned": {
+   "class": "idling",
+   "lane": "production",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 3,
+   "why": "a factory on no line produces nothing, and a line started later starts again from low efficiency"
+  },
+  "free_military_factories": {
+   "class": "idling",
+   "lane": "production",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 3,
+   "why": "a factory on no line produces nothing; the production lane gets a turn every pass"
+  },
+  "civilian_factories_idle": {
+   "class": "idling",
+   "lane": "construction",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "an idle civilian factory builds nothing; a project queued takes it the next day"
+  },
+  "free_civilian_factories": {
+   "class": "idling",
+   "lane": "construction",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "an idle civilian factory builds nothing; a project queued takes it the next day"
+  },
+  "dockyards_unassigned": {
+   "class": "idling",
+   "lane": "dockyards",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 7,
+   "why": "an idle dockyard builds no convoy or ship; one week covers a hull's research wait"
+  },
+  "free_dockyards": {
+   "class": "idling",
+   "lane": "dockyards",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 7,
+   "why": "an idle dockyard builds no convoy or ship; one week covers a hull's research wait"
+  },
+  "army_group_without_field_marshal": {
+   "class": "idling",
+   "lane": "command",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 7,
+   "why": "the group's armies lose the marshal's skills and he gains no experience; assigning one is a single order"
+  },
+  "army_without_general": {
+   "class": "idling",
+   "lane": "command",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 7,
+   "why": "an army without a general gets no skills and levels no one"
+  },
+  "command_power_at_cap": {
+   "class": "idling",
+   "lane": "seams",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "command power at its cap is lost every day it is not spent; hoi4_army_abilities names the ability worth it in each army's situation (staff_office_plan before an attack, rotating_reserves while reinforcing, makeshift_bridges at a river)"
+  },
+  "political_power_unspent": {
+   "class": "idling",
+   "lane": "politics",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "banked power with an affordable pick buys nothing; a month covers saving for a costlier one"
+  },
+  "decisions_available": {
+   "class": "idling",
+   "lane": "decisions",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "a decision the plan does not decide is the model's choice; a month is long for it"
+  },
+  "doctrine_affordable": {
+   "class": "idling",
+   "lane": "extras",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "experience banked with a doctrine affordable gives nothing until it is spent"
+  },
+  "doctrines_available": {
+   "class": "idling",
+   "lane": "extras",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "experience banked with a doctrine affordable gives nothing until it is spent"
+  },
+  "special_project_idle": {
+   "class": "idling",
+   "lane": "extras",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 14,
+   "why": "a facility without a project wastes its scientists' days"
+  },
+  "special_project_available": {
+   "class": "idling",
+   "lane": "extras",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 14,
+   "why": "a facility without a project wastes its scientists' days"
+  },
+  "scientist_unassigned": {
+   "class": "idling",
+   "lane": "extras",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 14,
+   "why": "a free scientist advances no project"
+  },
+  "mio_traits": {
+   "class": "idling",
+   "lane": "mio_traits",
+   "deadline_war_days": 21,
+   "deadline_peace_days": 21,
+   "why": "a design company's trait points give nothing until picked; its lane may wait for an attack, not for three weeks"
+  },
+  "modify_officer_corps": {
+   "class": "idling",
+   "lane": "officer_corps",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "an empty spirit slot gives no bonus"
+  },
+  "air_wings_without_mission": {
+   "class": "idling",
+   "lane": "air_plan",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 14,
+   "why": "planes on the ground do nothing; at war each day without a mission is a day the enemy owns the air"
+  },
+  "naval_task_force_idle": {
+   "class": "idling",
+   "lane": "navy",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "a fleet on hold raids and protects nothing"
+  },
+  "admiral_assignable": {
+   "class": "idling",
+   "lane": "navy",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "a fleet without an admiral fights without his skills"
+  },
+  "army_without_order": {
+   "class": "idling",
+   "lane": "war",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 30,
+   "why": "at war an army without an order fights only where each division wanders"
+  },
+  "front_without_divisions": {
+   "class": "idling",
+   "lane": "war",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 14,
+   "why": "a front with no divisions holds nothing"
+  },
+  "divisions_unassigned": {
+   "class": "idling",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 30,
+   "why": "divisions in no army take no orders"
+  },
+  "war_orders_silent": {
+   "class": "idling",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "an executing operation that sends no army order for days is not steering its war"
+  },
+  "intel_no_network_abroad": {
+   "class": "idling",
+   "lane": "intelligence",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "no operation can start without a network abroad"
+  },
+  "outdated_equipment_in_production": {
+   "class": "idling",
+   "lane": "designs",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "old equipment produced while a newer design exists"
+  },
+  "missing_equipment_production": {
+   "class": "idling",
+   "lane": "production",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "equipment the army needs has no line"
+  },
+  "experience_unspent": {
+   "class": "idling",
+   "lane": "officer_corps",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "experience buys nothing until spent and every day at the pool's cap (defines MAX_*_EXPERIENCE) is lost; two weeks at war cover saving for a costlier named spend"
+  },
+  "doctrine_track_complete": {
+   "class": "idling",
+   "lane": "extras",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "a track past its last reward reserves only a quarter of its mastery up to a cap; a month is long enough to choose its next subdoctrine"
+  },
+  "doctrine_track_no_mastery": {
+   "class": "gameplay",
+   "lane": "extras",
+   "deadline_war_days": 60,
+   "deadline_peace_days": 90,
+   "why": "a subdoctrine whose arm never fights gives nothing; two months show the arm is not coming"
+  },
+  "manpower_idle": {
+   "class": "gameplay",
+   "lane": "training",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "men no row trains add nothing; a month covers a training row's wait for its stock"
+  },
+  "manpower_surplus": {
+   "class": "gameplay",
+   "lane": "training",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "men no row trains add nothing; a month covers a training row's wait for its stock"
+  },
+  "fleet_training_at_war": {
+   "class": "idling",
+   "lane": "navy",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "at war a task force on exercise raids, patrols and escorts nothing; ordering the war mission is one call once its region is held"
+  },
+  "reserve_fleet_ships": {
+   "class": "idling",
+   "lane": "navy",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "ships in a reserve fleet have no admiral and no mission"
+  },
+  "operatives_home_only": {
+   "class": "idling",
+   "lane": "intelligence",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "operatives at home build no network abroad; a month covers a network's start"
+  },
+  "decryption_unread": {
+   "class": "technical",
+   "lane": "intelligence",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "cipher progress per enemy is not read: decryption cannot be judged"
+  },
+  "decryption_idle": {
+   "class": "idling",
+   "lane": "intelligence",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 30,
+   "why": "at war a cipher left unbroken gives the enemy its full intelligence"
+  },
+  "mio_state_unread": {
+   "class": "technical",
+   "lane": "mio_traits",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 7,
+   "why": "MIO orders that cannot be read back are re-sent blind; the read is the cause"
+  },
+  "special_project_kind_without_facility": {
+   "class": "gameplay",
+   "lane": "extras",
+   "deadline_war_days": 90,
+   "deadline_peace_days": 90,
+   "why": "a project kind with no facility is a plan judgement (a facility's cost against the project); a quarter is long for an unsaid one"
+  },
+  "conscription_above_need": {
+   "class": "gameplay",
+   "lane": "politics",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "a law's penalties paid for men nobody trains; a month covers the training rows' catch-up"
+  },
+  "lane_due_idle": {
+   "class": "idling",
+   "lane": null,
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "the executor names it only after a month with plan rows due and no order of the rule taken by the game (the slowest rule cadence), with the rule's own cause: it is late on sight"
+  },
+  "lane_wait_outlived": {
+   "class": "idling",
+   "lane": null,
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "the owning rule has said the same thing past the row's own deadline: the wait outlived its reason"
+  },
+  "lane_silent": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "a rule past the row's deadline that neither acts nor states why is a fault of the rule: the gate counts it"
+  },
+  "officer_corps_slot_empty": {
+   "class": "idling",
+   "lane": "officer_corps",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "an empty spirit slot gives no bonus"
+  },
+  "weak_formation_fielded": {
+   "class": "gameplay",
+   "lane": "formations",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "a weak formation takes width, supply and a place in an army; a month covers converting it"
+  },
+  "armour_gap": {
+   "class": "gameplay",
+   "lane": "formations",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "rifles against tanks: our piercing below the armour our battles showed (or theirs through our tanks) loses damage every hour of every battle; a week at war covers adding the company or starting the gun"
+  },
+  "plan_row_no_line": {
+   "class": "gameplay",
+   "lane": "production",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "a dated production row with no line builds nothing toward the date it serves; the balance acts every pass, so a week at war and two in peace covers a design or a refusal (bu161: fighter and CAS rows read as unmet for a year)"
+  },
+  "train_line_missing": {
+   "class": "gameplay",
+   "lane": "logistics",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 60,
+   "why": "the start trains cover only the start network; fronts and strikes eat them"
+  },
+  "trains_falling": {
+   "class": "gameplay",
+   "lane": "logistics",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "short trains cut supply up to half"
+  },
+  "starving_hubs_low": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "an army under its supply floor with hubs not motorised loses strength daily"
+  },
+  "special_project_facility_idle": {
+   "class": "idling",
+   "lane": "extras",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "a facility without a project wastes its scientist's days"
+  },
+  "no_national_focus": {
+   "class": "idling",
+   "lane": "focus",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "a day without a focus is a day of focus lost"
+  },
+  "import_above_need": {
+   "class": "idling",
+   "lane": "trade",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "a civilian factory paid for imports above the lines' need builds nothing; the trade lane re-judges when a line or a state changes, so a week at war and two in peace cover its period (w163b: 24 steel bought in 1936 still came in at 1940, 227 over need)"
+  },
+  "division_no_equipment": {
+   "class": "gameplay",
+   "lane": "production",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "divisions under strength fight below their numbers; the short line is raised by need"
+  },
+  "few_manpower": {
+   "class": "gameplay",
+   "lane": "training",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "a low pool stops reinforcement and training; the law's date is the plan's computed choice"
+  },
+  "air_reserve_unused": {
+   "class": "idling",
+   "lane": "air_plan",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "planes in the stockpile fly nothing; the air plan's deploy forms or reinforces wings"
+  },
+  "no_crypto_is_being_decrypted": {
+   "class": "idling",
+   "lane": "intelligence",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "a cipher not worked on gives no decryption bonus at the war"
+  },
+  "unassigned_divisions": {
+   "class": "idling",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 30,
+   "why": "divisions in no army take no orders"
+  },
+  "province_overstacked": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 14,
+   "why": "divisions beyond what the province supplies lose organisation and strength daily"
+  },
+  "losing_exchange": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 14,
+   "why": "two weeks of reads make a trend rather than one bad battle; a war paid at a losing ratio for longer is lost"
+  },
+  "victory_points_flat": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 21,
+   "deadline_peace_days": 21,
+   "why": "three weeks of fighting without a point taken means the attack is stalled"
+  },
+  "war_losing": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "a war whose value is below 0 loses ground, men or time every day; three days of reads separate a trend from one bad battle and leave the answer time before more is lost"
+  },
+  "own_state_enemy_held": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 7,
+   "why": "an own state held by the enemy costs its factories and points; a week allows a counterattack to start"
+  },
+  "threatened_state_undefended": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 7,
+   "why": "a state on a hostile border with no division falls"
+  },
+  "default_overcommitted": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 2,
+   "why": "one army named the default answer for several states carries out one of them (an army holds one commitment): every other state falls back to no order at the deadline"
+  },
+  "offensive_at_own_state": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 7,
+   "why": "an arrow at our own state attacks nothing"
+  },
+  "offensive_off_line": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "an arrow that does not start from its front line"
+  },
+  "planning_near_zero": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 14,
+   "why": "an attack without planning bonus fights at a disadvantage it need not take"
+  },
+  "planning_low_at_declaration": {
+   "class": "gameplay",
+   "lane": "gate",
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "the declaration came before the attacking armies had planned: the first battles are fought without the bonus"
+  },
+  "order_not_executing": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 30,
+   "why": "a battle plan that never executes"
+  },
+  "arrow_not_executing": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 3,
+   "why": "divisions on an arrow that does not execute stand still; a day is the bar for the operation's repair (stop and execute)"
+  },
+  "army_outside_group_front": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 3,
+   "why": "an army with its own order inside a group takes no part in the group's front; a day is the bar for the operation to clear it"
+  },
+  "air_away_from_front": {
+   "class": "gameplay",
+   "lane": "air_plan",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 14,
+   "why": "planes flying land missions where no front of ours lies do not help the war"
+  },
+  "supply_collapsing": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "supply falling on an attacking front stops the attack before the enemy does"
+  },
+  "checkpoint_missed": {
+   "class": "gameplay",
+   "lane": "gate",
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "the plan's dated checkpoint is past and not met: the plan's later steps assume it"
+  },
+  "doctrine_done_not_held": {
+   "class": "tool_use",
+   "lane": "extras",
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "the executor will never adopt a doctrine it counts done; every day banks the experience the plan meant for it"
+  },
+  "force_behind_plan": {
+   "class": "gameplay",
+   "lane": "training",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "the operations were sized on the plan's forecast; a month short is a training or production gap, not noise"
+  },
+  "equipment_short": {
+   "class": "gameplay",
+   "lane": "production",
+   "deadline_war_days": 7,
+   "deadline_peace_days": 14,
+   "why": "divisions short of equipment fight weaker"
+  },
+  "equipment_depleting": {
+   "class": "gameplay",
+   "lane": "production",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "the stockpile runs out at this rate"
+  },
+  "resource_deficit": {
+   "class": "gameplay",
+   "lane": "trade",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "lines short of resources run below efficiency"
+  },
+  "insufficient_resources": {
+   "class": "gameplay",
+   "lane": "trade",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "lines short of resources run below efficiency"
+  },
+  "unfulfilled_import_requests": {
+   "class": "gameplay",
+   "lane": "trade",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "an import request nobody fills"
+  },
+  "convoys_short": {
+   "class": "gameplay",
+   "lane": "convoys",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "trade and supply by sea stop without convoys"
+  },
+  "resistance_above_target": {
+   "class": "gameplay",
+   "lane": "occupation",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "resistance above target grows into revolt"
+  },
+  "battle_reserve_waiting": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "divisions in reserve behind a full combat width fight nobody; spread them"
+  },
+  "battle_across_river": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "an attack across a river fights at a penalty"
+  },
+  "battle_being_lost": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "a battle being lost costs men and ground"
+  },
+  "battle_low_organisation": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 3,
+   "why": "attackers at low organisation lose the battle"
+  },
+  "war_day_without_turn": {
+   "class": "idling",
+   "lane": "war",
+   "deadline_war_days": 0,
+   "deadline_peace_days": 1,
+   "why": "a game day at war with no war turn is a day the war was not managed"
+  },
+  "attacking_exhausted": {
+   "class": "gameplay",
+   "lane": "war",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 3,
+   "why": "worn attackers in battles the game marks lost cost more men than the enemy's; a day of it is a day lost"
+  },
+  "peace_conference_open": {
+   "class": "gameplay",
+   "lane": "peace",
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "a peace conference waits for its demands"
+  },
+  "events_open": {
+   "class": "idling",
+   "lane": "events",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 3,
+   "why": "an open event blocks other input"
+  },
+  "events_or_decisions_timeout": {
+   "class": "idling",
+   "lane": "events",
+   "deadline_war_days": 2,
+   "deadline_peace_days": 3,
+   "why": "a choice left to time out is the game's choice"
+  },
+  "executor_repeated_refusal": {
+   "class": "tool_use",
+   "lane": "ledger",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 7,
+   "why": "an order refused three times for the same reason will not pass unchanged"
+  },
+  "plan_item_blocked": {
+   "class": "gameplay",
+   "lane": "plan",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "a plan row the executor cannot carry out"
+  },
+  "invalid_arguments": {
+   "class": "tool_use",
+   "lane": null,
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "the next call of the tool should use the corrected form"
+  },
+  "refusal_retried_unchanged": {
+   "class": "tool_use",
+   "lane": null,
+   "deadline_war_days": 1,
+   "deadline_peace_days": 3,
+   "why": "an order refused and sent again unchanged meets the same refusal"
+  },
+  "precondition_unmet": {
+   "class": "tool_use",
+   "lane": null,
+   "deadline_war_days": 1,
+   "deadline_peace_days": 3,
+   "why": "the tool was called again while the cause of its last refusal still held"
+  },
+  "readback_no_change": {
+   "class": "tool_use",
+   "lane": null,
+   "deadline_war_days": 3,
+   "deadline_peace_days": 7,
+   "why": "the order's read-back showed no change: the game did not take it"
+  },
+  "noop_call": {
+   "class": "duplicate",
+   "lane": null,
+   "deadline_war_days": 7,
+   "deadline_peace_days": 7,
+   "why": "an order for what already holds costs input time and changes nothing"
+  },
+  "duplicate_action": {
+   "class": "duplicate",
+   "lane": null,
+   "deadline_war_days": 7,
+   "deadline_peace_days": 7,
+   "why": "a verified order sent again unchanged changes nothing and costs input time"
+  },
+  "tool_failing": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "a failing tool hides the state or loses the order"
+  },
+  "tool_below_history": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "the tool succeeds less often in this run than in earlier ones: something changed"
+  },
+  "tool_timeout": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "a timed-out call holds the input lane"
+  },
+  "save_failing": {
+   "class": "technical",
+   "lane": "saves",
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "a campaign without a working save cannot be segmented or recovered"
+  },
+  "read_errors": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "a read that fails leaves the snapshot blind to its part"
+  },
+  "stale_rows": {
+   "class": "technical",
+   "lane": "executor",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 7,
+   "why": "rows the executor still lists whose subject is gone (a battle, a war, an army) hide what is wrong now and wake lanes for nothing"
+  },
+  "game_not_advancing": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "the game runs unpaused but its date stands still"
+  },
+  "input_menu_tracking": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "a key the system took put the game into menu tracking and stopped its clock"
+  },
+  "memory_growth": {
+   "class": "technical",
+   "lane": null,
+   "deadline_war_days": 0,
+   "deadline_peace_days": 0,
+   "why": "the game slows and crashes as its memory nears the limit"
+  },
+  "executor_silent": {
+   "class": "technical",
+   "lane": "executor",
+   "deadline_war_days": 30,
+   "deadline_peace_days": 30,
+   "why": "the executor acted on nothing for a month while things stayed open"
+  }
+ },
+ "alert_rules": {
+  "operative_recruitable": {
+   "class": "idling",
+   "lane": "intelligence",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "an operative slot left empty builds no network"
+  },
+  "no_divisions_in_training": {
+   "class": "idling",
+   "lane": "training",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "manpower and factories make no division"
+  },
+  "not_enough_garrison": {
+   "class": "gameplay",
+   "lane": "occupation",
+   "deadline_war_days": 14,
+   "deadline_peace_days": 30,
+   "why": "resistance grows where the garrison is short"
+  },
+  "research_slot_available": {
+   "class": "idling",
+   "lane": "research",
+   "deadline_war_days": 1,
+   "deadline_peace_days": 1,
+   "why": "a day without research in a slot is lost"
+  },
+  "can_assign_field_marshal": {
+   "class": "idling",
+   "lane": "command",
+   "deadline_war_days": 3,
+   "deadline_peace_days": 14,
+   "why": "a group without a field marshal plans and fights without him"
+  }
+ },
+ "alert_family": {
+  "free_military_factories": "military_factories_unassigned",
+  "free_civilian_factories": "civilian_factories_idle",
+  "free_dockyards": "dockyards_unassigned",
+  "doctrines_available": "doctrine_affordable",
+  "special_project_available": "special_project_idle",
+  "insufficient_resources": "resource_deficit"
+ },
+ "default_rule": {
+  "class": "idling",
+  "lane": "alerts",
+  "deadline_war_days": 14,
+  "deadline_peace_days": 30,
+  "why": "the game flags it; two weeks of a flag no rule clears is an omission"
+ }
+}

@@ -1,4 +1,4 @@
-//! Diplomacy through the in-process module (engineer 78, family `diplomacy`): the diplomacy view's actions as the
+//! Diplomacy through the in-process module (family `diplomacy`): the diplomacy view's actions as the
 //! view sends them: the action object (sender = the player, receiver = the target, the game date; declare war: one of
 //! the player's own war goals against the target, as the declare-war dialog lists them) is built with the action
 //! class's own constructor, wrapped by the game's command maker, checked by the command's own "can do" (the action's
@@ -20,10 +20,10 @@ pub(super) fn op_of(key: &str) -> Option<&'static str> {
         "non_aggression_pact" => "diplomacy.non_aggression",
         "improve_relations" => "diplomacy.improve_relations",
         "declare_war" => "diplomacy.declare_war",
-        // engineer 125 (live 126, S25 V7): the attaché went by mouse under the in-process backend (no op here) and
+        // live 126, S25 V7: the attaché went by mouse under the in-process backend (no op here) and
         // clicked a province; the module's hand row diplomacy.send_attache sends it as the view does
         "send_attache" => "diplomacy.send_attache",
-        // engineer 122: view rows whose action class the module's catalog builds (family diplomacy2, off under `auto`
+        // view rows whose action class the module's catalog builds (family diplomacy2, off under `auto`
         // until S27-DIPLOMACY-ANY passes); the toggled counterparts (lift_embargo, revoke_docking_rights) keep the mouse
         "embargo" => "diplomacy2.embargo",
         "ask_docking_rights" => "diplomacy2.docking_rights",
@@ -74,7 +74,7 @@ pub(super) fn check(ch: &mut Channel, op: &str, tag_index: i32) -> Result<Value>
     ch.post_raw(r)
 }
 
-/// engineer 134: the game's own check and the acceptance the diplomacy view shows (flag 3: the module builds the action,
+/// the game's own check and the acceptance the diplomacy view shows (flag 3: the module builds the action,
 /// asks the command's check, then the game's acceptance wrapper on the action: the total the receiver's AI answers by
 /// and its parts with their texts), without posting.
 pub(super) fn acceptance(ch: &mut Channel, op: &str, tag_index: i32) -> Result<Value> {
@@ -110,7 +110,7 @@ pub(super) fn would_refuse(total: i64, parts: &Value) -> Option<String> {
     })
 }
 
-/// engineer 145: the attaché's opinion gate, as the game's AI acceptance states it in its defines (NAI, a later define
+/// the attaché's opinion gate, as the game's AI acceptance states it in its defines (NAI, a later define
 /// file wins): below DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD the receiver's AI adds DIPLOMACY_ACCEPT_ATTACHE_OPINION_PENALTY.
 /// Some(text starting `opinion_gate <threshold>`) when a refused acceptance carries that penalty as one of its parts: the
 /// refusal is the receiver's opinion of us, which improving relations raises (the executor's attaché rule reads the
@@ -210,11 +210,11 @@ pub(super) fn act(ch: &mut Channel, op: &str, tag_index: i32) -> Routed {
     }
     match request(op, &[0], &[], &[i64::from(tag_index)], None).and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, "this diplomatic action now"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
-/// engineer 125: the module request that justifies a war goal: vals = the receiver's tag index, then the war goal
+/// the module request that justifies a war goal: vals = the receiver's tag index, then the war goal
 /// type's key (the game's own key from common/wargoals, e.g. take_state) as character codes; provs = the states the goal
 /// names (take-state goals; none for a goal on the whole country). The module finds the type in the game's own war goal
 /// database by that key, builds the action with its own constructor and asks the game's check before posting.
@@ -259,7 +259,7 @@ pub(super) fn justify_request(tag_index: i32, war_goal_key: &str, states: &[i32]
 /// The module op that justifies a war goal (the catalog's generate_war_goal row, shape war_goal_type).
 pub(super) const JUSTIFY_OP: &str = "diplomacy2.generate_war_goal";
 
-/// engineer 125: post one justification; the module's reply on success. The game's own check refusing it (no such goal
+/// post one justification; the module's reply on success. The game's own check refusing it (no such goal
 /// toward that country now, not enough political power, a goal already justified ...) is the answer.
 pub(super) fn justify(
     ch: &mut Channel,
@@ -269,16 +269,16 @@ pub(super) fn justify(
 ) -> Routed {
     match justify_request(tag_index, war_goal_key, states).and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, "this war goal justification now"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
-/// engineer 132: the module op of a licence request (the catalog's request_licensed_production row, shape variant_list).
+/// the module op of a licence request (the catalog's request_licensed_production row, shape variant_list).
 pub(super) const LICENCE_OP: &str = "diplomacy2.request_licensed_production";
-/// engineer 132: the most designs one licence request names (the module's own bound).
+/// the most designs one licence request names (the module's own bound).
 pub(super) const LICENCE_MAX: usize = 16;
 
-/// engineer 132: the module request for a licence: vals = the licensor's tag index, divs = the licensor's designs
+/// the module request for a licence: vals = the licensor's tag index, divs = the licensor's designs
 /// (CEquipmentVariant addresses, read from the licensor's own design list, as the licence dialog lists them). The module
 /// checks each is a live design and the game's own check decides whether the licensor's designs may be licensed now.
 pub(super) fn licence_request(tag_index: i32, designs: &[u64]) -> Result<Value> {
@@ -305,12 +305,12 @@ pub(super) fn licence_request(tag_index: i32, designs: &[u64]) -> Result<Value> 
     request(LICENCE_OP, &[0], designs, &[i64::from(tag_index)], None)
 }
 
-/// engineer 145: the module op of a lend-lease offer (the hand row diplomacy.lend_lease: the dialog's three equipment pools).
+/// the module op of a lend-lease offer (the hand row diplomacy.lend_lease: the dialog's three equipment pools).
 pub(super) const LEND_LEASE_OP: &str = "diplomacy.lend_lease";
-/// engineer 145: the most designs one lend-lease offer names (the module's own bound).
+/// the most designs one lend-lease offer names (the module's own bound).
 pub(super) const LEND_LEASE_MAX: usize = 16;
 
-/// engineer 145: the dialog's pool kind of a lend-lease row: `month` = units each period, `share` = a percentage of
+/// the dialog's pool kind of a lend-lease row: `month` = units each period, `share` = a percentage of
 /// our production of that design, `once` = units sent once (the dialog's Monthly, percent and Once buttons).
 pub(super) fn lend_lease_kind(per: &str) -> Option<i64> {
     match per {
@@ -321,7 +321,7 @@ pub(super) fn lend_lease_kind(per: &str) -> Option<i64> {
     }
 }
 
-/// engineer 145: the module request for a lend-lease offer: vals = the receiver's tag index, then per design its pool
+/// the module request for a lend-lease offer: vals = the receiver's tag index, then per design its pool
 /// kind and amount as the game's fixed point of 100000 (units: whole units; a share: percent, 1% = 1000, as the
 /// dialog converts its percent field); divs = our designs (CEquipmentVariant addresses). The module checks each is a
 /// live design and adds it to its pool through the pool's own add; the game's own check decides (stock, relation).
@@ -372,7 +372,7 @@ pub(super) fn lend_lease_request(tag_index: i32, items: &[(u64, i64, f64)]) -> R
     request(LEND_LEASE_OP, &[0], &designs, &vals, None)
 }
 
-/// engineer 132: the module op of a one-tag action (call to arms, join the ally's war), by the tool's key.
+/// the module op of a one-tag action (call to arms, join the ally's war), by the tool's key.
 pub(super) fn tag_list_op(key: &str) -> Option<&'static str> {
     match key {
         "call_to_arms" | "call_ally" => Some("diplomacy2.call_ally"),
@@ -381,7 +381,7 @@ pub(super) fn tag_list_op(key: &str) -> Option<&'static str> {
     }
 }
 
-/// engineer 132: the module request of a one-tag action: vals = the receiver's tag index (the ally), then the enemy's
+/// the module request of a one-tag action: vals = the receiver's tag index (the ally), then the enemy's
 /// (the war the ally is called into, or joins). The game's own check decides (an ally, a war against that enemy, the
 /// faction rules).
 pub(super) fn tag_list_request(op: &str, tag_index: i32, enemy_index: i32) -> Result<Value> {
@@ -407,11 +407,11 @@ pub(super) fn tag_list_request(op: &str, tag_index: i32, enemy_index: i32) -> Re
     )
 }
 
-/// engineer 132: post one prepared request; the module's reply on success.
+/// post one prepared request; the module's reply on success.
 pub(super) fn post_prepared(ch: &mut Channel, req: Value, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

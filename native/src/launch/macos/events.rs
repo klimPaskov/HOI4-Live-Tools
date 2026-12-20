@@ -4,7 +4,7 @@
 //! the options grid (the engine lays the grid out from the window's .gui).
 //! Only the newest window (drawn on top) is answered; verified when exactly
 //! that event window closes.
-use super::ui::{close_menu, read, settled, wait};
+use super::ui::{close_menu, read, settled, wait_up_to};
 use crate::{
     error::{Error, Result},
     game,
@@ -149,7 +149,7 @@ fn pair(r: &Reader<'_>, address: u64) -> Result<(i32, i32)> {
 #[derive(Clone, Debug, PartialEq)]
 struct Open {
     event: u64,
-    /// The window object itself (the popup-list entry is its secondary base; engineer 76: the in-process answer names
+    /// The window object itself (the popup-list entry is its secondary base: the in-process answer names
     /// the window, as the window's own option click reads it).
     window: u64,
     id: String,
@@ -163,6 +163,8 @@ struct Open {
     /// News windows: options are found on screen below this point within
     /// this column (centre x, half width, top y).
     scan: Option<(f64, f64, f64)>,
+    /// The window's bottom edge on screen (None: unread): a scan for option bars stops there.
+    bottom: Option<f64>,
     /// Root window name of the event layout (EventWindow, EventWindow_News, ...).
     layout: String,
 }
@@ -189,7 +191,7 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
         let id = r.string_bounded(event + u.event_id, 128)?;
         // the secondary vtable's offset-to-top (Itanium ABI: the i64 two slots before it) leads to the window object
         let to_top = r.u64(image + u.event_window_vtable - 16)? as i64;
-        // (named `object`: the GUI container `window` above stays the one the widget finds walk; s6u 24 Nov: shadowing
+        // (named `object`: the GUI container `window` above stays the one the widget finds walk; s6u: shadowing
         // it made every read with an event open fail "Event options not found")
         let object = entry.wrapping_add_signed(to_top);
         let kind = gui_tree::name(r, base_of(r, image, root)?, image)?.unwrap_or_default();
@@ -224,6 +226,20 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             options.push(text);
         }
         let (centres, scan) = option_centres(r, image, window, grid, &kind, options.len())?;
+        // the window's bottom edge: a container has no sprite of its own to measure, so the
+        // window's own Background sprite gives it (builder 284I, w10f: every read was 'window
+        // bottom None', and the scan's last bar, the commanders' row at y 995 under
+        // EventWindow_Operative, took the click 8 times while the option bar stood at 712-750)
+        let bottom = gui_tree::rect(r, image, window, GAME)
+            .ok()
+            .or_else(|| {
+                find(r, image, window, "Background", 0)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| gui_tree::rect(r, image, b, GAME).ok())
+            })
+            .map(|w| f64::from(w.y + w.h))
+            .filter(|b| *b > 0.0 && *b <= f64::from(GAME.1));
         out.push(Open {
             event,
             window: object,
@@ -234,6 +250,7 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             options,
             centres,
             scan,
+            bottom,
             layout: kind,
         });
     }
@@ -257,7 +274,7 @@ fn option_centres(
     // The options grid's own screen position from the game's layout pass, so a description
     // of any length needs no capture. Trusted only when its x agrees with the window origin
     // from the layout's anchor sprite: a window not laid out yet keeps a stale transform
-    // (live 8 Nov 2026: (150, 24) for a window queued behind two others).
+    // (live: (150, 24) for a window queued behind two others).
     if let Some(left) = grid_left(r, image, window, grid, kind)? {
         if let Some(centres) = grid_centres(r, grid, &u, count)? {
             if (centres[0].0 - f64::from(left) - grid_half(r, grid, &u)?).abs() <= 3.0 {
@@ -268,7 +285,7 @@ fn option_centres(
     if kind == "EventWindow_leader" {
         // eventwindow.gui: leader_frame at (35, 116) of the window, options_grid at x 115,
         // 300 px slots, below a description of variable height: scan the option column
-        // under the portrait (seen live 2 November 2026, BBA_italo_ethiopian_war_events.01).
+        // under the portrait (seen live, BBA_italo_ethiopian_war_events.01).
         let Some(frame) = find(r, image, window, "leader_frame", 0)? else {
             return Ok((None, None));
         };
@@ -521,7 +538,53 @@ pub(super) fn peace_status(process: &dyn Process) -> Result<Value> {
     )
 }
 /// Open events in list order; the last one is drawn on top.
+/// What decides `list`'s answer, read cheaply (the popup array and each event window's visibility, the
+/// peace screen): the open event windows (entry, visible) and whether the peace conference is open.
+type PopupPrint = (Vec<(u64, bool)>, bool);
+
+fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
+    let u = ui(r)?;
+    let idler = r.u64(image + game::layout(r).idler_global)?;
+    let gui = r.u64(idler + u.gui)?;
+    let (_, data, count) = r.array_header(gui + u.popups)?;
+    let mut windows = Vec::new();
+    for index in 0..count.min(32) as u64 {
+        let entry = r.u64(data + index * 8)?;
+        if r.u64(entry)? != image + u.event_window_vtable {
+            continue;
+        }
+        let root = r.u64(entry + u.root)?;
+        let visible = match gui_tree::container(r, base_of(r, image, root)?, image)? {
+            Some(window) => gui_tree::visible(r, window)?,
+            None => false,
+        };
+        windows.push((entry, visible));
+    }
+    Ok((windows, peace_conference_open(r, image)?))
+}
+
+/// The last answer of `list` and the print it was made for (with the game's identity): while no event
+/// window opens, closes or shows and the peace screen stays as it was, the answer is the same and is
+/// served without walking the windows' texts and options again (the picture asks it every game hour).
+static LISTED: std::sync::Mutex<Option<(String, PopupPrint, Value)>> = std::sync::Mutex::new(None);
+
 pub(super) fn list(process: &dyn Process) -> Result<Value> {
+    let who = format!("{:?}", process.identity());
+    let print = read(process, popup_print)?;
+    if let Some((w, p, v)) = LISTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *w == who && *p == print {
+            return Ok(v.clone());
+        }
+    }
+    let answer = list_read(process)?;
+    // kept only when the print still holds after the read (a window that opened during it is read next time)
+    if read(process, popup_print)? == print {
+        *LISTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((who, print, answer.clone()));
+    }
+    Ok(answer)
+}
+
+fn list_read(process: &dyn Process) -> Result<Value> {
     let open = read(process, open_events)?;
     let peace = read(process, peace_conference_open)?;
     let last = open.len().saturating_sub(1);
@@ -537,17 +600,32 @@ pub(super) fn list(process: &dyn Process) -> Result<Value> {
             None => vec![None; e.options.len()],
         }
     };
+    // what each shown option does by the game's scripts (crate::pick_value, the decisions' and
+    // ideas' value model), so a choice is judged by value; null where its name is unknown
+    let option_effects = |keys: &[Option<String>]| -> Vec<Value> {
+        let Some(dir) = &content else {
+            return vec![Value::Null; keys.len()];
+        };
+        let catalog = crate::script::cached(dir, "pick_values", crate::pick_value::load);
+        keys.iter()
+            .map(|k| {
+                k.as_ref()
+                    .and_then(|k| catalog.items.get(&format!("option:{k}")))
+                    .map_or(Value::Null, crate::pick_value::item_json)
+            })
+            .collect()
+    };
     Ok(
-        json!({"peace_conference_open":peace,"events":open.iter().enumerate().map(|(i, e)| json!({
-        "event":e.id,"title":e.title,"description":e.description,"leader":e.leader,"options":e.options,"option_keys":keys(e),"on_top":i == last,
+        json!({"peace_conference_open":peace,"events":open.iter().enumerate().map(|(i, e)| { let k = keys(e); json!({
+        "event":e.id,"title":e.title,"description":e.description,"leader":e.leader,"options":e.options,"option_effects":option_effects(&k),"option_keys":k,"on_top":i == last,
         "answerable":e.centres.is_some() || e.scan.is_some(),"layout":e.layout,
-        "option_points":e.centres.as_ref().map(|c| c.iter().map(|(x, y)| [x.round(), y.round()]).collect::<Vec<_>>())})).collect::<Vec<_>>()}),
+        "option_points":e.centres.as_ref().map(|c| c.iter().map(|(x, y)| [x.round(), y.round()]).collect::<Vec<_>>())})}).collect::<Vec<_>>()}),
     )
 }
 /// The 0-based option of open event `event` that `wanted` names, from a `list` reply: the
 /// option's script key (`option_keys`, e.g. "germany.14.a", or its last part "a"), its shown text
 /// (case and surrounding spaces ignored), or a number written as text. Players pass the key the
-/// events read shows (the index-only argument was refused 18 times in the runs of 11-23 Nov); pure.
+/// events read shows (the index-only argument was refused 18 times in the runs); pure.
 pub(super) fn option_index(listed: &Value, event: &str, wanted: &str) -> Result<usize> {
     let wanted = wanted.trim();
     let Some(open) = listed["events"]
@@ -609,7 +687,7 @@ pub(super) fn single_option_top(r: &Reader<'_>, image: u64) -> Result<Option<Str
 pub(super) fn open_ids(r: &Reader<'_>, image: u64) -> Result<Vec<String>> {
     Ok(open_events(r, image)?.into_iter().map(|e| e.id).collect())
 }
-/// engineer 76: the open window of event `id` for the in-process answer: the window object and how many options it
+/// the open window of event `id` for the in-process answer: the window object and how many options it
 /// shows (the module's own walk with the game's option test must count the same). None when the event is not open or
 /// its window is not on the list twice-free (two windows of one event id: the mouse path decides).
 pub(super) fn window_of(process: &dyn Process, id: &str) -> Result<Option<(u64, usize)>> {
@@ -624,9 +702,70 @@ fn window_pick(open: &[Open], id: &str) -> Option<(u64, usize)> {
     }
     Some((first.window, first.options.len()))
 }
+/// live F19: the open windows that are another country's (id, recipient tag index): the game refuses its Save
+/// while they are open, and the owner rule answers them neither by command nor by click.
+pub(super) fn foreign_open(process: &dyn Process) -> Result<Vec<(String, i32)>> {
+    read(process, |r, image| {
+        let player = super::peace::player_tag_id(r, image)?;
+        let mut out = Vec::new();
+        for e in open_events(r, image)? {
+            let recipient = r.i32(e.window + WINDOW_RECIPIENT).unwrap_or(0);
+            if owner_refusal(recipient, player).is_some() {
+                out.push((e.id, recipient));
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// The error for open windows when some are another country's (pure): `foreign_event_open` names them, else None.
+pub(super) fn foreign_blocker(open: &[String], foreign: &[(String, i32)]) -> Option<Error> {
+    // own windows open too: those are answered first (events_open), then only the foreign ones are left
+    if foreign.is_empty() || open.iter().any(|id| !foreign.iter().any(|(f, _)| f == id)) {
+        return None;
+    }
+    let names: Vec<String> = foreign
+        .iter()
+        .map(|(id, r)| format!("{id} (recipient tag index {r})"))
+        .collect();
+    let own: Vec<&String> = open
+        .iter()
+        .filter(|id| !foreign.iter().any(|(f, _)| f == *id))
+        .collect();
+    Some(
+        Error::new(
+            "foreign_event_open",
+            format!(
+                "Another country's event window is open: {}. The game refuses Save and the clicks behind it while it \
+                 is open; it is not the player's to answer (owner rule) and its window has no close control (only \
+                 minimize). It appears when the console fires an event for another tag (event <id> <TAG>); in a test, \
+                 fire such events for the player's own tag.",
+                names.join(", ")
+            ),
+        )
+        .with_data(serde_json::json!({"foreign": foreign.iter().map(|(id, r)| serde_json::json!({"event": id, "recipient": r})).collect::<Vec<_>>(), "own_open": own})),
+    )
+}
+
 /// Whether event `id` is open.
 pub(super) fn is_open(process: &dyn Process, id: &str) -> Result<bool> {
     Ok(read(process, open_events)?.iter().any(|e| e.id == id))
+}
+
+/// The event window's scope country (the recipient) as a tag index.
+const WINDOW_RECIPIENT: u64 = 0x78;
+
+/// The owner rule for a click (pure): another country's window is refused; a state-scoped one (recipient 0) or an
+/// unreadable player is left to the click as before.
+pub(super) fn owner_refusal(recipient: i32, player: i32) -> Option<Error> {
+    (recipient > 0 && player > 0 && recipient != player).then(|| {
+        Error::new(
+            "not_own_event",
+            format!(
+                "this event window is another country's (recipient {recipient}, player {player}); it is not answered, by command or by click"
+            ),
+        )
+    })
 }
 
 /// Choose option `option` (0-based) of the open event `id`.
@@ -643,7 +782,7 @@ pub(super) fn choose(
     if open.is_empty() {
         return Err(Error::new("invalid_target", "No event window is open"));
     }
-    // The list order is not the screen's stacking order (i18b, 18 Nov 2026: the listed last
+    // The list order is not the screen's stacking order (i18b: the listed last
     // event lay under a later one, whose body took its clicks). Any open event may be answered;
     // only an option of another window on the same spot is refused, since that click could
     // answer the other event.
@@ -654,7 +793,60 @@ pub(super) fn choose(
         ));
     };
     let top = &open[at];
-    let result = click_option(process, keys, &open, at, option);
+    // live F14 under auto (w8/f14_choose_auto.json): another country's window (news.24 fired for ENG) was
+    // answered by the click. The owner rule of the module applies here too, before any input: the window's scope
+    // country (+0x78, the research notes, Q3; the module scans the same offset on 1.19.4.1, 1.20.0.0, 1.20.1.0).
+    let owners = read(process, |r, image| {
+        Ok((
+            r.i32(top.window + WINDOW_RECIPIENT)?,
+            super::peace::player_tag_id(r, image)?,
+        ))
+    })?;
+    if let Some(e) = owner_refusal(owners.0, owners.1) {
+        return Err(e);
+    }
+    // NO UNCHANGED RESEND (seat 304, live1206: news.32 refused 5 times and NSB_news.200
+    // 8 times, each the same click resent every few seconds while the window stayed open 240 h):
+    // after two refused clicks a window of one option, with only one-option windows open, is
+    // answered by its own shortcut (Return); a method that failed rests on a growing wall-clock
+    // wait instead of being sent again unchanged.
+    let ids: Vec<String> = open.iter().map(|e| e.id.clone()).collect();
+    let return_ok = option == 0 && open.iter().all(|e| e.options.len() == 1);
+    let method = match answer_plan(id, option, return_ok, &ids, std::time::Instant::now()) {
+        Method::Rest(left) => {
+            return Err(Error::new(
+                "answer_resting",
+                format!(
+                    "Event {id}: the last answers were refused unchanged ({}); the next try comes in {} s, not the same input again now",
+                    tried(id),
+                    left.as_secs()
+                ),
+            ))
+        }
+        m => m,
+    };
+    let result = match method {
+        Method::Return => press_return(process, keys, top.event),
+        _ => click_option(process, keys, &open, at, option),
+    };
+    answer_record(
+        id,
+        option,
+        method,
+        return_ok,
+        &result,
+        std::time::Instant::now(),
+    );
+    // a refusal that names another event over this one is no failure of this answer
+    count_answer(
+        id,
+        result
+            .as_ref()
+            .map_or_else(|e| e.code != "input_readback_failed", |_| true),
+    );
+    if method == Method::Return {
+        return result;
+    }
     match result {
         Err(e) if e.code == "input_readback_failed" && open.len() > 1 => {
             // Still open with other windows up: one of them covers it. Windows with a single
@@ -715,6 +907,12 @@ pub(super) fn choose(
     }
 }
 
+/// How long an answered event's window may take to close: the answers that closed
+/// took 69 ms at the median and 861 ms at most over pr9a, pr9b, s1pol, s2aw and p10a (38
+/// answers); the 3 s stage wait cost 3 s on each of the 17 that did not (14 of them refused
+/// anyway, 9 news windows clicked again).
+const ANSWERED_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// Click option `option` of `open[at]` and wait until exactly that window closes.
 fn click_option(
     process: &dyn Process,
@@ -724,32 +922,44 @@ fn click_option(
     option: usize,
 ) -> Result<()> {
     let top = &open[at];
+    // what a news window's scan found, for the failure's words (builder 284D)
+    let mut scanned: Option<(f64, Vec<(f64, f64)>)> = None;
     let centres = match (&top.centres, top.scan) {
         (Some(c), _) => c.clone(),
         (None, Some((centre, half, from))) => {
             // The window fades in; capture again until its bars are drawn.
             let mut bands = Vec::new();
             let mut centre = centre;
-            for attempt in 0..9 {
+            // captured every 125 ms (was 250 ms, 9 times) for the same 2.25 s: the
+            // window's fade-in sets the wait, the poll only its rounding (pr9b: 5 polls, 1.25 s)
+            for attempt in 0..18 {
                 // A hovered or lit button is brighter and a window drawn beside
                 // other panels may sit a little off the expected centre.
-                let threshold = if attempt < 3 { 270 } else { 360 };
-                let shift = [0.0, 25.0, -25.0][attempt % 3];
+                let threshold = if attempt < 6 { 270 } else { 360 };
+                let shift = [0.0, 25.0, -25.0][(attempt / 2) % 3];
                 bands =
                     dark_bands_with(&keys.capture(GAME)?, centre + shift, half, from, threshold);
                 if bands.len() >= top.options.len() {
                     centre += shift;
                     break;
                 }
-                crate::phase::sleep(std::time::Duration::from_millis(250));
+                crate::phase::sleep(std::time::Duration::from_millis(125));
             }
-            if bands.len() < top.options.len() {
+            let Some(chosen) = option_bands(&bands, top.options.len(), top.bottom) else {
                 return Err(Error::new(
                     "gui_target_unavailable",
-                    "News event options not found on screen",
+                    format!(
+                        "News event options not found on screen: {} option(s), dark bars {bands:?} in the column at x {centre:.0} from y {from:.0} to the window's bottom {:?}",
+                        top.options.len(),
+                        top.bottom
+                    ),
                 ));
-            }
-            bands.iter().map(|(a, b)| (centre, (a + b) / 2.0)).collect()
+            };
+            scanned = Some((centre, bands.clone()));
+            chosen
+                .iter()
+                .map(|(a, b)| (centre, (a + b) / 2.0))
+                .collect()
         }
         (None, None) => {
             return Err(Error::new(
@@ -780,7 +990,7 @@ fn click_option(
     };
     for _ in 0..solo.len() {
         keys.click(GAME, x, y)?;
-        match wait(process, "event answered", answered) {
+        match wait_up_to(process, "event answered", ANSWERED_WAIT, answered) {
             Ok(()) => return Ok(()),
             Err(e) if e.code == "input_readback_failed" => {
                 let now = read(process, open_events)?;
@@ -797,10 +1007,10 @@ fn click_option(
         }
     }
     keys.click(GAME, x, y)?;
-    match wait(process, "event answered", answered) {
+    let out = match wait_up_to(process, "event answered", ANSWERED_WAIT, answered) {
         Ok(()) => Ok(()),
         // A news window still fading in can drop the first click (the plan loop's retry always
-        // worked, live 6 Nov 2026): click the same option once more while it is still open.
+        // worked, live): click the same option once more while it is still open.
         Err(e) if e.code == "input_readback_failed" && top.layout != "EventWindow" => {
             if !read(process, |r, i| {
                 Ok(open_events(r, i)?.iter().any(|x| x.event == event))
@@ -808,13 +1018,197 @@ fn click_option(
                 return Ok(());
             }
             keys.click(GAME, x, y)?;
-            wait(process, "event answered", answered)
+            wait_up_to(process, "event answered", ANSWERED_WAIT, answered)
         }
         Err(e) => Err(e),
+    };
+    // builder 284D (pr9b: news.32 and news.22 refused 'event answered: expected game change not
+    // observed' 5-7 times each, open 8-13 days): the failure names where it clicked and what the
+    // scan saw, so the live engineer can tell a wrong bar from a window that takes no click
+    out.map_err(|e| {
+        let seen = scanned.as_ref().map_or(String::new(), |(c, b)| {
+            format!("; the scan's column x {c:.0} found dark bars {b:?}")
+        });
+        Error::new(
+            e.code,
+            format!(
+                "{}; clicked ({x:.0}, {y:.0}) for option {option} of {} ({}, window bottom {:?}){seen}",
+                e.message, top.id, top.layout, top.bottom
+            ),
+        )
+    })
+}
+
+/// The option bars among the dark bars a scan found (top to bottom): the options sit at the
+/// bottom of the window, under a description and picture of any height, so with the window's
+/// bottom edge known they are the last `count` bars above it (a bar past it is the map or the
+/// interface under the window). With the edge unknown, the first `count` bars below the scan's
+/// start: bars further down may be anything under the window (w10f: the commanders' row at
+/// 984-1006 under lar_operative_event.6, taken as its option by the last-bar rule). None when
+/// fewer bars than options lie inside. Pure.
+fn option_bands(
+    bands: &[(f64, f64)],
+    count: usize,
+    bottom: Option<f64>,
+) -> Option<Vec<(f64, f64)>> {
+    let Some(edge) = bottom else {
+        return (count > 0 && bands.len() >= count).then(|| bands[..count].to_vec());
+    };
+    let inside: Vec<(f64, f64)> = bands
+        .iter()
+        .copied()
+        .filter(|(_, b)| *b <= edge + 2.0)
+        .collect();
+    (count > 0 && inside.len() >= count).then(|| inside[inside.len() - count..].to_vec())
+}
+
+/// How an event answer is made (seat 304): the option's click, the window's own Return, or no
+/// input now (the method failed and rests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Click,
+    Return,
+    Rest(std::time::Duration),
+}
+
+/// Refused answers per open event: (event, option, refused clicks, refused Returns, rests taken,
+/// no input before).
+type Tries = (String, usize, u32, u32, u32, Option<std::time::Instant>);
+static TRIES: std::sync::Mutex<Vec<Tries>> = std::sync::Mutex::new(Vec::new());
+/// The first rest after a method failed; doubled at every rest, at most REST_MAX.
+const REST_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
+const REST_MAX: std::time::Duration = std::time::Duration::from_secs(480);
+
+/// The method for this answer: a click until two clicks were refused, then Return when it is safe
+/// (`return_ok`: option 0 and every open window has one option, so Return can only acknowledge a
+/// window with nothing to decide), then a rest. After a rest one click and Return again, the next
+/// rest twice as long. Events no longer open (`open`) are forgotten. Pure but for the table.
+fn answer_plan(
+    id: &str,
+    option: usize,
+    return_ok: bool,
+    open: &[String],
+    now: std::time::Instant,
+) -> Method {
+    let mut t = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    t.retain(|r| open.contains(&r.0));
+    let Some(r) = t.iter().find(|r| r.0 == id && r.1 == option) else {
+        return Method::Click;
+    };
+    if let Some(until) = r.5.filter(|u| now < *u) {
+        return Method::Rest(until - now);
+    }
+    if r.2 < 2 {
+        Method::Click
+    } else if return_ok && r.3 < 1 {
+        Method::Return
+    } else {
+        Method::Click
     }
 }
 
-/// STACKING OF EVENT WINDOWS (builder 197, film179 1938.01.05-18: GER_inner_circle.01 opened
+/// Note the outcome of one answer: success forgets the event; a refusal counts its method and,
+/// once the click (twice) and Return (when it was possible) failed, starts the next rest.
+fn answer_record(
+    id: &str,
+    option: usize,
+    method: Method,
+    return_ok: bool,
+    result: &Result<()>,
+    now: std::time::Instant,
+) {
+    let mut t = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    if result.is_ok() {
+        t.retain(|r| r.0 != id);
+        return;
+    }
+    // only a refused input counts: a refusal before input (no window, bad option) changes nothing
+    if !matches!(result, Err(e) if e.code == "input_readback_failed" || e.code == "event_covered") {
+        return;
+    }
+    let at = match t.iter().position(|r| r.0 == id && r.1 == option) {
+        Some(i) => i,
+        None => {
+            t.push((id.to_string(), option, 0, 0, 0, None));
+            t.len() - 1
+        }
+    };
+    let r = &mut t[at];
+    match method {
+        Method::Return => r.3 += 1,
+        _ => r.2 += 1,
+    }
+    // two refused clicks and, when it was possible, a refused Return: rest, then one click and
+    // Return again, each rest twice as long
+    if r.2 >= 2 && !(return_ok && r.3 == 0) {
+        let rest = REST_FIRST
+            .checked_mul(1u32 << r.4.min(4))
+            .unwrap_or(REST_MAX)
+            .min(REST_MAX);
+        r.5 = Some(now + rest);
+        r.4 += 1;
+        r.2 = 1;
+        r.3 = 0;
+    }
+}
+
+/// What was tried for `id`, for the refusal's words.
+fn tried(id: &str) -> String {
+    let t = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    t.iter()
+        .find(|r| r.0 == id)
+        .map_or_else(String::new, |r| format!("{} rest(s) taken", r.4))
+}
+
+/// Answer the one-option window on top by its own shortcut and wait until `event` closes.
+fn press_return(process: &dyn Process, keys: &dyn GameInput, event: u64) -> Result<()> {
+    keys.press(crate::platform::game_input::Key::Return)?;
+    wait_up_to(process, "event answered (Return)", ANSWERED_WAIT, |r, i| {
+        Ok(!open_events(r, i)?.iter().any(|e| e.event == event))
+    })
+    .map_err(|e| {
+        Error::new(
+            e.code,
+            format!(
+                "{}; pressed Return on a stack of one-option windows",
+                e.message
+            ),
+        )
+    })
+}
+
+/// ONE UNANSWERABLE EVENT NEVER REFUSES EVERY OTHER ORDER (builder 284I, w10f 1940.05-07:
+/// lar_operative_event.6 refused its answer 8 times and 'events_open' refused every other
+/// input order for 74 game days, op_france's attacks and the trains included): the failed
+/// answers of each open event, counted here; reset by an answer that holds.
+static FAILED_ANSWERS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+/// Failed answers after which an open event no longer holds other orders back.
+pub(super) const UNANSWERABLE_AFTER: u32 = 3;
+
+fn count_answer(id: &str, ok: bool) {
+    let mut failed = FAILED_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    failed.retain(|(k, _)| k != id || !ok);
+    if !ok {
+        match failed.iter_mut().find(|(k, _)| k == id) {
+            Some((_, n)) => *n += 1,
+            None => failed.push((id.to_string(), 1)),
+        }
+    }
+}
+
+/// The open events whose answer failed UNANSWERABLE_AFTER times or more, with the count (the
+/// counts of events no longer open are forgotten, so one that opens again starts afresh).
+pub(super) fn unanswerable(open: &[String]) -> Vec<(String, u32)> {
+    let mut failed = FAILED_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    failed.retain(|(k, _)| open.contains(k));
+    failed
+        .iter()
+        .filter(|(_, n)| *n >= UNANSWERABLE_AFTER)
+        .cloned()
+        .collect()
+}
+
+/// STACKING OF EVENT WINDOWS (film179 1938.01.05-18: GER_inner_circle.01 opened
 /// at 01h, AUS_political_events.59 at 14h on the same spot; each answer was refused naming the
 /// other, "answer GER first" / "answer AUS first", 7 times over 13 game days while both stayed
 /// open and held the lanes). The list order is not the stacking order (i18b), but a window
@@ -877,7 +1271,7 @@ fn lies_under(under: u64, over: u64) -> bool {
 
 /// The other windows with an option on the spot `at` of `open[at]`. A window with one option
 /// decides nothing: when it lies on the spot, the click may answer it instead and is sent again
-/// (o1j, 18 Nov 2026: a one-option window on the very spot of the MEFO event's first option
+/// (o1j: a one-option window on the very spot of the MEFO event's first option
 /// refused every answer for two weeks of war). A window with a choice on the spot is refused.
 fn spot_sharers(open: &[Open], at: usize, spot: (f64, f64)) -> Result<Vec<u64>> {
     let top = &open[at];
@@ -912,8 +1306,136 @@ fn same_spot(a: (f64, f64), b: (f64, f64)) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_foreign_window_that_blocks_the_save_is_named_as_such() {
+        // live F19 (w8/l1_save.json): news.24 of ENG kept the save refused as "answer the open events"
+        let open = vec!["news.24".to_string(), "germany_mefo_bills.1".to_string()];
+        // own events open too: answer them first (events_open), nothing foreign said yet
+        assert!(super::foreign_blocker(&open, &[("news.24".into(), 2)]).is_none());
+        let left = vec!["news.24".to_string()];
+        let e = super::foreign_blocker(&left, &[("news.24".into(), 2)]).unwrap();
+        assert_eq!(e.code, "foreign_event_open");
+        let d = e.data.unwrap();
+        assert_eq!(d["foreign"][0]["event"], "news.24");
+        assert_eq!(d["own_open"], serde_json::json!([]));
+        assert!(super::foreign_blocker(&left, &[]).is_none());
+    }
+
+    #[test]
+    fn another_countrys_window_is_never_clicked() {
+        // live F14 under auto: news.24 for ENG (recipient 2, player 1) answered by the click
+        assert_eq!(super::owner_refusal(2, 1).unwrap().code, "not_own_event");
+        assert!(super::owner_refusal(1, 1).is_none());
+        assert!(super::owner_refusal(0, 1).is_none());
+        assert!(super::owner_refusal(2, 0).is_none());
+    }
+
     use super::*;
     use crate::memory::StringAbi;
+
+    fn refused() -> Result<()> {
+        Err(Error::new(
+            "input_readback_failed",
+            "event answered: expected game change not observed",
+        ))
+    }
+
+    /// live1206 (mcp.stderr): news.32, one option, alone on screen, refused 5 times
+    /// 'clicked (908, 959) for option 0 of news.32 (EventWindow_News, window bottom None)', each the
+    /// same click again. Now: two clicks, then Return, then a rest; never a third identical click
+    /// at once.
+    #[test]
+    fn news_32_refused_twice_is_answered_by_return_then_rests() {
+        let id = "news.32";
+        let open = vec![id.to_string()];
+        let t0 = std::time::Instant::now();
+        let mut sent = Vec::new();
+        for k in 0..5u64 {
+            let now = t0 + std::time::Duration::from_millis(6000 * k);
+            let m = answer_plan(id, 0, true, &open, now);
+            sent.push(m);
+            if !matches!(m, Method::Rest(_)) {
+                answer_record(id, 0, m, true, &refused(), now);
+            }
+        }
+        assert_eq!(sent[0], Method::Click);
+        assert_eq!(sent[1], Method::Click);
+        assert_eq!(sent[2], Method::Return);
+        assert!(matches!(sent[3], Method::Rest(_)) && matches!(sent[4], Method::Rest(_)));
+        // after the rest: one click, then Return again, then a rest twice as long
+        let later = t0 + REST_FIRST + std::time::Duration::from_secs(20);
+        assert_eq!(answer_plan(id, 0, true, &open, later), Method::Click);
+        answer_record(id, 0, Method::Click, true, &refused(), later);
+        assert_eq!(answer_plan(id, 0, true, &open, later), Method::Return);
+        answer_record(id, 0, Method::Return, true, &refused(), later);
+        match answer_plan(id, 0, true, &open, later) {
+            Method::Rest(left) => assert!(left > REST_FIRST && left <= REST_FIRST * 2),
+            m => panic!("expected a longer rest, got {m:?}"),
+        }
+        // an answer that holds forgets it
+        answer_record(id, 0, Method::Click, true, &Ok(()), later);
+        assert_eq!(answer_plan(id, 0, true, &open, later), Method::Click);
+    }
+
+    /// live1206: NSB_news.200 refused 8 times (game-actions.jsonl NotApplied x8) while a choice
+    /// window (germany.22, stacked with news.19 for 312 h) could be on top: Return is not safe
+    /// there (it would take the choice window's first option), so after two refused clicks the
+    /// answer rests and the rests grow; at most 2 clicks a rest, never 8 unchanged in a row.
+    #[test]
+    fn nsb_news_200_under_a_choice_window_rests_without_return() {
+        let id = "NSB_news.200";
+        let open = vec![id.to_string(), "germany.22".to_string()];
+        let t0 = std::time::Instant::now();
+        let mut clicks_before_first_rest = 0;
+        let mut now = t0;
+        loop {
+            match answer_plan(id, 0, false, &open, now) {
+                Method::Click => {
+                    clicks_before_first_rest += 1;
+                    answer_record(id, 0, Method::Click, false, &refused(), now);
+                }
+                Method::Return => panic!("Return with a choice window open"),
+                Method::Rest(_) => break,
+            }
+            now += std::time::Duration::from_secs(6);
+        }
+        assert_eq!(clicks_before_first_rest, 2);
+        let mut rests = Vec::new();
+        for _ in 0..3 {
+            let Method::Rest(left) = answer_plan(id, 0, false, &open, now) else {
+                panic!("expected a rest")
+            };
+            rests.push(left);
+            now += left;
+            assert_eq!(answer_plan(id, 0, false, &open, now), Method::Click);
+            answer_record(id, 0, Method::Click, false, &refused(), now);
+        }
+        assert!(rests[1] > rests[0] && rests[2] > rests[1], "{rests:?}");
+        // a closed event is forgotten
+        assert_eq!(
+            answer_plan(id, 0, false, &["germany.22".into()], now),
+            Method::Click
+        );
+    }
+
+    /// A refusal before any input (an option the event does not have) is no refused method.
+    #[test]
+    fn a_refusal_before_input_counts_nothing() {
+        let id = "germany.55";
+        let open = vec![id.to_string()];
+        let now = std::time::Instant::now();
+        for _ in 0..3 {
+            answer_record(
+                id,
+                1,
+                Method::Click,
+                false,
+                &Err(Error::new("invalid_arguments", "no option")),
+                now,
+            );
+        }
+        assert_eq!(answer_plan(id, 1, false, &open, now), Method::Click);
+    }
     #[test]
     fn missing_peace_window_read_does_not_authorize_plan_progress() {
         struct MissingPeace;
@@ -959,6 +1481,7 @@ mod tests {
             options: centres.iter().map(|_| "o".to_string()).collect(),
             centres: Some(centres.to_vec()),
             scan: None,
+            bottom: None,
             layout: "EventWindow".into(),
         }
     }
@@ -1043,6 +1566,61 @@ mod tests {
         assert!(!same_spot((600.0, 474.0), (1043.0, 474.0)));
     }
 
+    #[test]
+    fn pr9b_replayed_a_news_option_is_the_last_bar_inside_its_window() {
+        // pr9b: news.32 (1939.03.18-31) and news.22 (05.12-25) refused every answer: the click
+        // went to the first dark bar under the picture; the option bar is the window's last one
+        let bands = [(560.0, 590.0), (738.0, 776.0), (900.0, 940.0)];
+        // the third bar lies below the window's bottom (the map): the option is the second
+        assert_eq!(
+            option_bands(&bands, 1, Some(800.0)),
+            Some(vec![(738.0, 776.0)])
+        );
+        // two options: the last two inside
+        assert_eq!(
+            option_bands(&bands, 2, Some(800.0)),
+            Some(vec![(560.0, 590.0), (738.0, 776.0)])
+        );
+        // fewer bars inside than options: no click
+        assert_eq!(option_bands(&bands[2..], 1, Some(800.0)), None);
+        // the bottom unknown: the first bar under the scan's start, not the last
+        assert_eq!(option_bands(&bands, 1, None), Some(vec![(560.0, 590.0)]));
+    }
+    #[test]
+    fn w10f_replayed_the_operative_option_is_not_the_commanders_row_under_the_window() {
+        // w10f 1940.05.06-07.14: 'clicked (918, 995) for option 0 of lar_operative_event.6
+        // (EventWindow_Operative, window bottom None); the scan's column x 918 found dark bars
+        // [(712.0, 750.0), (936.0, 970.0), (984.0, 1006.0)]' 8 times; the option stood at 712-750
+        // (the window seen on r4live/cam at 1940.05.04; a later read of the same layout gave the
+        // option point (918, 730))
+        let bands = [(712.0, 750.0), (936.0, 970.0), (984.0, 1006.0)];
+        let pick = |bottom| option_bands(&bands, 1, bottom).map(|b| (b[0].0 + b[0].1) / 2.0);
+        assert_eq!(pick(None), Some(731.0));
+        // the window's Background bottom (window top 230 + 521 in eventwindow.gui)
+        assert_eq!(pick(Some(751.0)), Some(731.0));
+        let bars = [(712.0, 750.0), (980.0, 1006.0)];
+        assert_eq!(option_bands(&bars, 1, None), Some(vec![(712.0, 750.0)]));
+    }
+    #[test]
+    fn an_event_whose_answer_failed_three_times_is_named_unanswerable_until_it_closes() {
+        let id = "lar_operative_event.6#test";
+        let open = vec![id.to_string()];
+        for _ in 0..2 {
+            count_answer(id, false);
+        }
+        assert!(unanswerable(&open).is_empty());
+        count_answer(id, false);
+        assert_eq!(unanswerable(&open), vec![(id.to_string(), 3)]);
+        // closed (by the game's timeout): forgotten; opened again it starts afresh
+        assert!(unanswerable(&[]).is_empty());
+        count_answer(id, false);
+        assert!(unanswerable(&open).is_empty());
+        // an answer that holds resets it
+        count_answer(id, false);
+        count_answer(id, false);
+        count_answer(id, true);
+        assert!(unanswerable(&open).is_empty());
+    }
     #[test]
     fn news_option_bars_are_found_below_the_text() {
         let (width, height) = (1920usize, 1080usize);
@@ -1175,7 +1753,7 @@ pub(super) fn plain_text(raw: &str) -> String {
 mod text_tests {
     #[test]
     fn grid_transform_gives_option_centres_on_screen() {
-        // Live leader event, 8 Nov 2026: grid at (793, 596), slots 300 x 47.
+        // Live leader event: grid at (793, 596), slots 300 x 47.
         let c = super::grid_layout(793.0, 596.0, 300, 47, 2).unwrap();
         assert_eq!(c, vec![(943.0, 619.5), (943.0, 666.5)]);
         assert!(super::grid_layout(0.0, -5.0, 300, 47, 2).is_none());

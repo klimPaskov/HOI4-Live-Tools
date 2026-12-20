@@ -98,7 +98,10 @@ impl Fence<'_> {
             || game::clock_context(self),
             || self.live_input(),
             thread::sleep,
-        )
+        )?;
+        // inside a screen transaction: no input onto a popup that arrived since the last
+        // confirmed screen (popup.rs)
+        super::popup::check(self)
     }
     fn check_context(
         &self,

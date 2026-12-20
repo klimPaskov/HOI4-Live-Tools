@@ -1,0 +1,739 @@
+{
+ "source": "described by eye from gfx/interface/counters/division_templates_large on HOI4 1.20.1.0 (builder 225, 4 Dec 2026)",
+ "meanings": {
+  "infantry": "foot infantry",
+  "armor": "tanks",
+  "mobile": "motorised or mechanised",
+  "cavalry": "horse cavalry",
+  "marine": "marines, island or landing forces",
+  "airborne": "paratroopers",
+  "garrison": "garrison, security, police, fortress",
+  "engineer": "engineers",
+  "artillery": "artillery-heavy",
+  "special": "special forces",
+  "elite": "elite formations (any type)",
+  "shock": "shock or assault formations (any type)",
+  "guards": "guards (any type)",
+  "hq": "headquarters",
+  "generic": "decorative or national, no unit meaning: only by a named style or request"
+ },
+ "icons": [
+  {
+   "file": "custom_template_000.dds",
+   "shows": "a five-pointed star",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_001.dds",
+   "shows": "a skull",
+   "meaning": [
+    "elite",
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_002.dds",
+   "shows": "a skull with spread wings",
+   "meaning": [
+    "elite",
+    "airborne"
+   ]
+  },
+  {
+   "file": "custom_template_003.dds",
+   "shows": "two crossed rifles",
+   "meaning": [
+    "infantry"
+   ]
+  },
+  {
+   "file": "custom_template_004.dds",
+   "shows": "a lightning bolt",
+   "meaning": [
+    "mobile",
+    "armor",
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_005.dds",
+   "shows": "a chess knight (horse head)",
+   "meaning": [
+    "cavalry"
+   ]
+  },
+  {
+   "file": "custom_template_006.dds",
+   "shows": "a chess rook (castle tower)",
+   "meaning": [
+    "garrison"
+   ]
+  },
+  {
+   "file": "custom_template_007.dds",
+   "shows": "a chess pawn",
+   "meaning": [
+    "infantry"
+   ]
+  },
+  {
+   "file": "custom_template_008.dds",
+   "shows": "a four-pointed compass star with arrows",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_009.dds",
+   "shows": "a four-pointed concave star",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_010.dds",
+   "shows": "a monogram letter",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_011.dds",
+   "shows": "two dice",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_012.dds",
+   "shows": "two crossed shovels",
+   "meaning": [
+    "engineer",
+    "garrison"
+   ]
+  },
+  {
+   "file": "custom_template_013.dds",
+   "shows": "a clenched fist",
+   "meaning": [
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_014.dds",
+   "shows": "a hooked sickle-like blade",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_015.dds",
+   "shows": "a rainbow over clouds",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_016.dds",
+   "shows": "a unicorn head",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_017.dds",
+   "shows": "a spade (card suit)",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_018.dds",
+   "shows": "a four-leaf clover",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_019.dds",
+   "shows": "a bear paw",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_020.dds",
+   "shows": "an eagle with spread wings",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_021.dds",
+   "shows": "a sword (katana)",
+   "meaning": [
+    "elite",
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_022.dds",
+   "shows": "a cat face",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_023.dds",
+   "shows": "a spoked wheel",
+   "meaning": [
+    "mobile"
+   ]
+  },
+  {
+   "file": "custom_template_024.dds",
+   "shows": "a flying arrow",
+   "meaning": [
+    "mobile"
+   ]
+  },
+  {
+   "file": "custom_template_025.dds",
+   "shows": "a fleur-de-lis",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_026.dds",
+   "shows": "an eagle head",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_027.dds",
+   "shows": "a wolf or bear head",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_028.dds",
+   "shows": "a bullet in flight",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_029.dds",
+   "shows": "an explosion",
+   "meaning": [
+    "artillery",
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_030.dds",
+   "shows": "a gun sight crosshair",
+   "meaning": [
+    "artillery"
+   ]
+  },
+  {
+   "file": "custom_template_031.dds",
+   "shows": "a skull beside a tank",
+   "meaning": [
+    "armor",
+    "elite"
+   ]
+  },
+  {
+   "file": "custom_template_032.dds",
+   "shows": "a lightning bolt over a tank",
+   "meaning": [
+    "armor"
+   ]
+  },
+  {
+   "file": "custom_template_033.dds",
+   "shows": "a skull in a steel helmet",
+   "meaning": [
+    "elite",
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_034.dds",
+   "shows": "a shark",
+   "meaning": [
+    "marine"
+   ]
+  },
+  {
+   "file": "custom_template_035.dds",
+   "shows": "a goblin or demon face",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_036.dds",
+   "shows": "a mask with a serpent",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_037.dds",
+   "shows": "a winged sword (parachute wings)",
+   "meaning": [
+    "airborne"
+   ]
+  },
+  {
+   "file": "custom_template_038.dds",
+   "shows": "two crossed swords",
+   "meaning": [
+    "elite",
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_039.dds",
+   "shows": "a laurel wreath",
+   "meaning": [
+    "elite"
+   ]
+  },
+  {
+   "file": "custom_template_040.dds",
+   "shows": "a palm tree on a beach island",
+   "meaning": [
+    "marine"
+   ]
+  },
+  {
+   "file": "custom_template_041.dds",
+   "shows": "a small bird",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_042.dds",
+   "shows": "a letter M",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_043.dds",
+   "shows": "an arrow pointing down",
+   "meaning": [
+    "airborne"
+   ]
+  },
+  {
+   "file": "custom_template_065.dds",
+   "shows": "a skull in a cap with a tassel",
+   "meaning": [
+    "elite"
+   ]
+  },
+  {
+   "file": "custom_template_066.dds",
+   "shows": "a turban or field cap with a hanging cloth",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_067.dds",
+   "shows": "a fez or kepi with a face",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_068.dds",
+   "shows": "a beret with a badge",
+   "meaning": [
+    "special"
+   ]
+  },
+  {
+   "file": "custom_template_069.dds",
+   "shows": "a hammer and sickle",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_070.dds",
+   "shows": "a halberd or spear",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_071.dds",
+   "shows": "crossed sabres in a frame",
+   "meaning": [
+    "cavalry"
+   ]
+  },
+  {
+   "file": "custom_template_072.dds",
+   "shows": "a fur hat with ear flaps (ushanka)",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_073.dds",
+   "shows": "a stag head",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_074.dds",
+   "shows": "a moose head",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_075.dds",
+   "shows": "a cross in a circle",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_076.dds",
+   "shows": "a royal crown (wide)",
+   "meaning": [
+    "guards"
+   ]
+  },
+  {
+   "file": "custom_template_077.dds",
+   "shows": "a heraldic lion banner",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_078.dds",
+   "shows": "a crown",
+   "meaning": [
+    "guards"
+   ]
+  },
+  {
+   "file": "custom_template_079.dds",
+   "shows": "a horned helmet seen from the front",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_080.dds",
+   "shows": "a police badge with an eagle",
+   "meaning": [
+    "garrison"
+   ]
+  },
+  {
+   "file": "custom_template_081.dds",
+   "shows": "a police shield badge",
+   "meaning": [
+    "garrison"
+   ]
+  },
+  {
+   "file": "custom_template_082.dds",
+   "shows": "a soaring eagle",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_083.dds",
+   "shows": "an eight-pointed star",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_084.dds",
+   "shows": "a spiked helmet (Pickelhaube)",
+   "meaning": [
+    "infantry"
+   ]
+  },
+  {
+   "file": "custom_template_085.dds",
+   "shows": "a hand mirror or rattle",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_086.dds",
+   "shows": "a stone head statue",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_087.dds",
+   "shows": "a rising sun",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_088.dds",
+   "shows": "a lizard or salamander",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_089.dds",
+   "shows": "a sigma in a circle",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_090.dds",
+   "shows": "a cross of Lorraine on a shield",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_091.dds",
+   "shows": "a rampant lion",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_092.dds",
+   "shows": "a feather",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_093.dds",
+   "shows": "a boar head",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_094.dds",
+   "shows": "a lion head",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_095.dds",
+   "shows": "a stick grenade",
+   "meaning": [
+    "shock"
+   ]
+  },
+  {
+   "file": "custom_template_096.dds",
+   "shows": "a double-headed eagle",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_097.dds",
+   "shows": "a cross with arrow ends",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_098.dds",
+   "shows": "a slouch hat",
+   "meaning": [
+    "infantry"
+   ]
+  },
+  {
+   "file": "custom_template_099.dds",
+   "shows": "a pith helmet (sun helmet)",
+   "meaning": [
+    "infantry"
+   ]
+  },
+  {
+   "file": "custom_template_100.dds",
+   "shows": "a wide-brimmed hat with cords",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_101.dds",
+   "shows": "a helmet over crossed bones",
+   "meaning": [
+    "elite"
+   ]
+  },
+  {
+   "file": "custom_template_102.dds",
+   "shows": "a bow and arrow",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_103.dds",
+   "shows": "two crossed arrows",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_104.dds",
+   "shows": "a hammer and sickle in a wreath",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_105.dds",
+   "shows": "a crescent and star",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_106.dds",
+   "shows": "a trident with crossed swords",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_107.dds",
+   "shows": "a winged sun disc",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_108.dds",
+   "shows": "an elephant",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_109.dds",
+   "shows": "a field cap with a neck cloth",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_110.dds",
+   "shows": "a peaked cap with a wreath",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_111.dds",
+   "shows": "a chrysanthemum",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_112.dds",
+   "shows": "a star in a wreath",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_113.dds",
+   "shows": "a broad brimmed traditional hat",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_114.dds",
+   "shows": "a feather plume",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_115.dds",
+   "shows": "a ram or goat skull",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_116.dds",
+   "shows": "a bird in a circle (emblem)",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_117.dds",
+   "shows": "a peacock or radiant disc",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_118.dds",
+   "shows": "a soft field cap with a visor",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_119.dds",
+   "shows": "a steel helmet",
+   "meaning": [
+    "infantry"
+   ]
+  },
+  {
+   "file": "custom_template_120.dds",
+   "shows": "a star burst emblem",
+   "meaning": [
+    "generic"
+   ]
+  },
+  {
+   "file": "custom_template_121.dds",
+   "shows": "the letters HQ",
+   "meaning": [
+    "hq"
+   ]
+  }
+ ]
+}

@@ -8,7 +8,7 @@ fix for you.
 
 **The installer installed 1.4.2, not the pre-release.** The `releases/latest/...` address always means the last
 stable release (1.4.2 today). Use the address with the version in it (see [Install](INSTALL.md)), or
-`hoi4-live update --version 1.5.0-beta.2`.
+`hoi4-live update --version 1.5.0`.
 
 **`hoi4-live: command not found`.** The installer links the command into `~/.local/bin` only when that folder is on
 your `PATH`. Use the full path it printed (macOS: `~/Library/Application Support/hoi4-live-tools/hoi4-live`), or add
@@ -49,7 +49,7 @@ A runtime you built yourself must also be signed with the debugger entitlement: 
 **Input or screenshots are refused.** Give the app that starts the tools (your terminal or MCP client) Accessibility
 and Screen Recording in System Settings > Privacy & Security, then restart that app.
 
-**"unsupported_build".** The runtime reads exactly one game build (1.20.1.0 for this release). When Steam updates the
+**"unsupported_build".** The macOS runtime reads exactly one game build (1.20.3.0, build A7252CC4, for this release; the Linux runtime reads 1.20.1.0). When Steam updates the
 game, the runtime refuses until a release for the new build ships. [Game versions](GAME_VERSIONS.md) explains the
 options meanwhile (an earlier version through Steam's betas when Paradox offers it, or a copy of the supported game
 outside Steam's folder).
@@ -82,8 +82,9 @@ start it from the terminal again.
 
 ## Windows (Python server)
 
-**The console, events or `hoi4_prepare` are refused.** The server starts in campaign mode. Set `HOI4_LIVE_MODE=test`
-(or `"mode": "test"` in `config.json`) before the client starts the server.
+**The console, events or `hoi4_prepare` are refused.** The server starts in play mode (no test tools, no hidden save
+reads) or campaign mode. For mod testing set `HOI4_TEST_MODE=1` or `HOI4_LIVE_MODE=test` (or `"mode": "test"` in
+`config.json`) before the client starts the server; a tool call cannot switch it on.
 
 **The game loads 0 DLC in a scratch user folder.** Call `hoi4_prepare` (or launch with `prepare_dlc: true`) so the two
 DLC files from your normal user folder are copied in.

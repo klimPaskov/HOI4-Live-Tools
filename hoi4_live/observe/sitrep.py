@@ -1,6 +1,10 @@
 """The situation report (plain text) and the diff between two snapshots."""
 from __future__ import annotations
 
+import json
+import os
+
+from . import relevance
 from .findings import lookback
 from .reads import GAPS
 from .snapshot import g
@@ -26,21 +30,62 @@ def _order_text(o):
     return s
 
 
-def render(snap, prev=None, run=None, findings=None):
+def status_line(run_dir):
+    """The supervisor's facts state and silence guards (RUN/status.json), or None without them."""
+    try:
+        with open(os.path.join(run_dir, "status.json"), encoding="utf-8") as f:
+            st = json.load(f) or {}
+    except (OSError, ValueError, TypeError):
+        return None
+    facts = st.get("facts") or {}
+    if not facts and not st.get("guards"):
+        return None
+    shown = (facts.get("facts") or "?") + (": " + facts["why"] if facts.get("why") else "")
+    return f"RUN game-file facts {shown}; {st.get('guards') or 'guards not named'}"
+
+
+WRONG_ROWS = 12  # the short list: what is wrong now, worst first
+
+
+def short_list(snap, fs, limit=WRONG_ROWS):
+    """(rows, gone, more): the findings whose subject still exists (relevance.moot), one per subject (a
+    finding, the executor's duty row for it and its other subjects are one), in the findings' order (worst first), cut to
+    `limit`; `gone` counts the rows dropped as moot (a finished war's battles, a gone army)."""
+    at_war = bool((snap.get("wars") or {}).get("at_war"))
+    seen, rows, gone = set(), [], 0
+    for f in fs:
+        if relevance.moot(f.get("code"), f.get("subject"), snap, at_war) is not None:
+            gone += 1
+            continue
+        sig = relevance.split(f.get("code"), f.get("subject"))[0]  # one row per class
+        if sig in seen:
+            continue
+        seen.add(sig)
+        rows.append(f)
+    return rows[:limit], gone, max(0, len(rows) - limit)
+
+
+def render(snap, prev=None, run=None, findings=None, run_dir=None):
     prev = prev or []
     fs = findings if findings is not None else snap.get("findings") or []
+    fs, gone, more = short_list(snap, fs)
     L = []
     state = "paused" if snap.get("paused") else f"speed {snap.get('speed')}"
     L.append(f"SITREP {run or ''} {snap.get('date')} {snap.get('country') or snap.get('player')} ({state}); "
              f"snapshot trigger {snap.get('trigger')}")
+    line = status_line(run_dir) if run_dir else None
+    if line:
+        L.append(line)
     L.append("")
-    L.append(f"WHAT IS WRONG ({len(fs)})")
+    L.append(f"WHAT IS WRONG ({len(fs) + more}{f'; {gone} rows whose subject is gone left out' if gone else ''})")
     if not fs:
         L.append("  nothing found in what is readable (see NOT READABLE below)")
     for f in fs:
         open_ = f" [open {f['open_snapshots']} snapshots]" if f.get("open_snapshots") else ""
         owner = f" ({f['owner']})" if f.get("owner") and f["owner"] != "findings" else ""
         L.append(f"  {f['severity'].upper():6} {f['text']}{open_}{owner}")
+    if more:
+        L.append(f"  ... {more} more (issues_open.json)")
     L.append("")
     eco, pol, prod = snap.get("economy") or {}, snap.get("politics") or {}, snap.get("production") or {}
     fac = eco.get("factories") or {}

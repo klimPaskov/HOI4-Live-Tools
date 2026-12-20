@@ -32,7 +32,8 @@ class Defaults(unittest.TestCase):
         self.assertEqual(s["provider"], "claude")
         self.assertEqual(s["launcher"], "claude-code")
         roles = s["roles"]
-        self.assertEqual((roles["strategist"]["model"], roles["strategist"]["effort"]), ("sonnet", "xhigh"))
+        # the strategist by role on the strong tier (CAMP39 9de596bb ran 20 of 20 calls on one tier)
+        self.assertEqual((roles["strategist"]["model"], roles["strategist"]["effort"]), ("opus", "xhigh"))
         self.assertEqual((roles["player"]["model"], roles["player"]["effort"]), ("haiku", "medium"))
         self.assertEqual((roles["critic"]["model"], roles["critic"]["effort"]), ("sonnet", "high"))
         self.assertEqual(s["revision"], {"quick_effort": "xhigh", "full_effort": "xhigh"})
@@ -49,7 +50,7 @@ class Defaults(unittest.TestCase):
         old["roles"] = ["strategist", "critic", "player", "planner"]
         del old["providers"]["claude"]["researcher"]
         r = config.agents_settings(old, env={})["roles"]["researcher"]
-        self.assertEqual(r["model"], "sonnet")
+        self.assertEqual(r["model"], "opus")      # the strategist's settings: its strong tier
         self.assertEqual(r["effort"], "xhigh")
         self.assertEqual(r["tools"][-2:], ["WebSearch", "WebFetch"])
 
@@ -57,15 +58,16 @@ class Defaults(unittest.TestCase):
         with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["agents"], config.DEFAULTS["agents"])
 
-    def test_shipped_config_starts_in_testing_mode(self):
+    def test_shipped_config_starts_in_play_mode(self):
         # The release archive ships this file and an install reads it when the user has no config.json of their
-        # own, so its mode is what a fresh install starts in: testing, the default (a campaign is asked for).
+        # own, so its mode is what a fresh install starts in: play, as the Rust server (review 1210 finding 8);
+        # mod testing is switched on explicitly (HOI4_TEST_MODE=1, HOI4_LIVE_MODE=test or this key).
         with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["mode"], "test")
-        self.assertEqual(config.DEFAULTS["mode"], "test")
+            self.assertEqual(json.load(f)["mode"], "play")
+        self.assertEqual(config.DEFAULTS["mode"], "play")
         env = {k: v for k, v in os.environ.items() if k != "HOI4_LIVE_MODE"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(config.load(path=os.path.join(ROOT, "config.json")).mode, "test")
+            self.assertEqual(config.load(path=os.path.join(ROOT, "config.json")).mode, "play")
 
     def test_openai_models_left_unset(self):
         s = config.agents_settings(config.DEFAULTS["agents"], env={"HOI4_LIVE_AGENT_PROVIDER": "openai"})
@@ -88,7 +90,7 @@ class MergeAndEnv(unittest.TestCase):
                                                 "tools": ["Read", "Write", "Glob", "Grep", "Bash"]})
         self.assertEqual(s["roles"]["player"]["model"], "sonnet")
         self.assertEqual(s["roles"]["player"]["effort"], "medium")  # untouched default
-        self.assertEqual(s["roles"]["strategist"]["model"], "sonnet")
+        self.assertEqual(s["roles"]["strategist"]["model"], "opus")   # its tier (strong) in the defaults
         self.assertIn("openai", config.DEFAULTS["agents"]["providers"])  # DEFAULTS never mutated
         self.assertEqual(config.DEFAULTS["agents"]["providers"]["claude"]["critic"]["effort"], "high")
 
@@ -170,7 +172,7 @@ class CommandLines(unittest.TestCase):
     def test_claude_strategist(self):
         env = {"HOI4_LIVE_AGENT_BINARY": "/bin/claude"}
         adapter, settings, effort, binary, version, inv = run.plan(self.args("strategist"), env, OK_PROBE)
-        self.assertEqual(inv.argv[:9], ["/bin/claude", "-p", "--model", "sonnet", "--effort", "xhigh",
+        self.assertEqual(inv.argv[:9], ["/bin/claude", "-p", "--model", "opus", "--effort", "xhigh",
                                         "--output-format", "json", "--allowed-tools"])
         # writes are scoped to the run folder: one Edit rule governs every file-writing tool
         root = os.path.abspath(self.run_dir).replace(os.sep, "/").lstrip("/")
@@ -278,7 +280,7 @@ class Manifest(unittest.TestCase):
         self.assertEqual(sorted(data["roles"]), ["critic", "strategist"])
         self.assertEqual(len(data["invocations"]), 2)
         s = data["roles"]["strategist"]
-        self.assertEqual((s["provider"], s["launcher"], s["model_alias"]), ("claude", "claude-code", "sonnet"))
+        self.assertEqual((s["provider"], s["launcher"], s["model_alias"]), ("claude", "claude-code", "opus"))
         self.assertEqual(s["resolved_model"], "claude-sonnet-5-5")
         self.assertEqual((s["effort_requested"], s["effort_applied"], s["effort_native"]), ("xhigh",) * 3)
         self.assertEqual(s["binary_version"], "fake 1.0")

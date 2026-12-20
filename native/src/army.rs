@@ -38,7 +38,7 @@ const MACOS: Layout = Layout {
     organisation: 0x420,
     province_id: 0x9c,
 };
-/// Windows PE hoi4.exe 1.20.0.0 (MSVC), read live on 24 November 2026: the own country's
+/// Windows PE hoi4.exe 1.20.0.0 (MSVC), read live: the own country's
 /// division list holds only CArmy objects (vtable by RTTI name); strength and organisation sit
 /// where Linux has them. The province is not measured and fails with `read_bound`.
 const WINDOWS: Layout = Layout {

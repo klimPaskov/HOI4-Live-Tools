@@ -57,6 +57,8 @@ pub(super) struct Want {
     /// the trucks the raise takes (None: the game's cost per hub is unread)
     pub trucks: Option<f64>,
     pub why: String,
+    /// the states its divisions stand in (the place a raise for low supply was made for)
+    pub states: BTreeSet<i64>,
 }
 
 /// Mean supply percent and the states of each army's divisions (`hoi4_supply` divisions).
@@ -98,7 +100,7 @@ fn operation_armies(state: &State, plan: &Value) -> BTreeMap<String, (u64, Strin
             .unwrap_or(FULL)
             .min(FULL);
         // the game name of each formation (the layout binds a plan role to the army that took
-        // it: t1939n, 27 Nov 2026, op_lowlands named "Armee Pommern", the roster read "Army 3",
+        // it: t1939n, op_lowlands named "Armee Pommern", the roster read "Army 3",
         // and no army of the operation was ever motorised)
         for f in list(op, "formations") {
             let army = text(&f["army"]);
@@ -161,6 +163,7 @@ pub(super) fn hub_wants(
             continue;
         }
         let hubs = states.len().max(1) as f64;
+        let states = states.clone();
         let trucks = if wanted > level {
             per_hub.map(|full| full / FULL as f64 * (wanted - level) as f64 * hubs)
         } else {
@@ -172,6 +175,7 @@ pub(super) fn hub_wants(
             wanted,
             trucks,
             why,
+            states,
         });
     }
     // raises first, the hungriest (most trucks) last among them so a short stock serves more
@@ -183,6 +187,45 @@ pub(super) fn hub_wants(
         )
     });
     out
+}
+
+/// The `done` key prefix of an army raised for low supply, followed by the states it stood in.
+const SUPPLY_RAISE: &str = "lgsup:";
+
+fn states_text(states: &BTreeSet<i64>) -> String {
+    states
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// A6 (film179: Armee Süd 1 <-> 2 nineteen times, 1936.11-1938.04): a raise for low supply lifts
+/// the supply over the floor, and the next pass lowered the army to the standing level, where the
+/// supply fell again. The supply read after a raise is the trucks' own effect, not a cure: an
+/// army raised for low supply keeps the level while its divisions stand in the same states; it
+/// is lowered once it stands elsewhere (moved, or its place grew railways and hubs is a later
+/// read) or an operation sets its level.
+///
+/// "The same states" is most of them, not the exact set: fx193b (cut3) lowered Armee
+/// Mitte 2 -> 1 on 1939.01.19, eight days after its raise for 49% supply, and raised it again on
+/// 01.27 at 47%: a division stepping into or out of one state made a new set, so the keep and the
+/// reversal guard's basis (the same exact set) both let the order through. The raise is kept while
+/// at least half of the states the army stands in now are states it was raised in.
+fn keeps_supply_raise(state: &State, want: &Want) -> bool {
+    if want.wanted >= want.level || want.why != "standing level" {
+        return false;
+    }
+    let prefix = format!("{SUPPLY_RAISE}{}:", want.army);
+    state.done.keys().any(|k| {
+        let Some(list) = k.strip_prefix(&prefix) else {
+            return false;
+        };
+        let raised: BTreeSet<i64> = list.split(',').filter_map(|s| s.parse().ok()).collect();
+        let here = want.states.len();
+        let kept = want.states.iter().filter(|s| raised.contains(s)).count();
+        here > 0 && 2 * kept >= here
+    })
 }
 
 /// The truck stock (`hoi4_stockpile` motorized_equipment).
@@ -200,10 +243,15 @@ fn train_line_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
-    // On by default (owner, 27 Nov 2026: "trains and trucks matter: put one mil on trains in the
+    // On by default ("trains and trucks matter: put one mil on trains in the
     // beginning"); `logistics.trains: false` (with its why) is the plan's way to decline it.
     // t1939n had no `logistics` key: no train line all war, the stock fell 246 -> 216.
     let cfg = &plan["logistics"]["trains"];
+    // one writer per pool: the core's factories lane opens the train line of a plan with no
+    // production rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     if *cfg == json!(false) || state.skipped(now, "logi", "trains") {
         return Ok(None);
     }
@@ -320,8 +368,8 @@ pub(super) fn largest_line(
 
 /// The trucks the hubs rule's wanted raises still take (the armies its read wants motorised
 /// above their level), for the production response to a truck shortfall: the stockpile rule
-/// counts them with the divisions' own need, so the trucks the hubs wait on are made (engineer
-/// 91, 27 Nov 2026: the hubs rule sat on "trucks short" while the trucks rule saw no shortfall).
+/// counts them with the divisions' own need, so the trucks the hubs wait on are made
+/// (the hubs rule sat on "trucks short" while the trucks rule saw no shortfall).
 /// None when the hubs rule is off or its reads fail; pure over the reads.
 pub(super) fn hub_raise_trucks(
     state: &State,
@@ -336,6 +384,7 @@ pub(super) fn hub_raise_trucks(
     // a raise whose cost per hub is unread adds nothing: the stock it needs is unknown
     let need: f64 = hub_wants(plan, roster, supply, &ops)
         .iter()
+        .filter(|w| !keeps_supply_raise(state, w))
         .filter(|w| w.wanted > w.level)
         .filter_map(|w| w.trucks)
         .sum();
@@ -356,7 +405,33 @@ fn hubs_step(
     let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
     let supply = tools.call("hoi4_supply", &json!({}))?;
     let ops = operation_armies(state, plan);
-    let wants = hub_wants(plan, &roster, &supply, &ops);
+    let mut wants = hub_wants(plan, &roster, &supply, &ops);
+    // a volunteer force abroad stands on its host's supply network and has no card in
+    // our bar (the motorization order is the card's): it is left out, not asked and refused (pr193a:
+    // 'Legion Condor II hub motorization 0 -> 1' failed "Army card not shown" 9 times)
+    wants.retain(|w| {
+        !state
+            .op_owned
+            .get(&w.army)
+            .is_some_and(|o| o.starts_with("volunteers:"))
+    });
+    let mut kept = Vec::new();
+    wants.retain(|w| {
+        let keep = keeps_supply_raise(state, w);
+        if keep {
+            kept.push(format!(
+                "{} stays at {} (raised for low supply in states {}; lowered once it stands elsewhere)",
+                w.army,
+                w.level,
+                states_text(&w.states)
+            ));
+        }
+        !keep
+    });
+    if wants.is_empty() && !kept.is_empty() {
+        super::plan_manage::note(state, "logistics", format!("hubs: {}", kept.join("; ")));
+        return Ok(None);
+    }
     if wants.is_empty() {
         super::plan_manage::note(state, "logistics", "hubs: every army at its wanted level");
         return Ok(None);
@@ -391,6 +466,10 @@ fn hubs_step(
                 ),
             ),
         }
+        // the real state behind the order, for the executor's reversal guard (plan_flip.rs):
+        // where the army stands and which operation (if any) sets its level
+        let op = ops.get(&w.army).map_or("none", |(_, id)| id.as_str());
+        state.act_basis = Some(format!("states {}; operation {op}", states_text(&w.states)));
         let (ok, why) = state.act(
             tools,
             lease,
@@ -399,6 +478,15 @@ fn hubs_step(
             "lg",
         )?;
         state.skip(now, "logi-army", &w.army, if ok { 7 * DAY } else { DAY });
+        if ok {
+            let prefix = format!("{SUPPLY_RAISE}{}:", w.army);
+            state.done.retain(|k, _| !k.starts_with(&prefix));
+            if w.why.starts_with("supply ") && w.wanted > w.level {
+                state
+                    .done
+                    .insert(format!("{prefix}{}", states_text(&w.states)), now);
+            }
+        }
         if !short.is_empty() {
             super::plan_manage::note(state, "logistics", short.join("; "));
         }
@@ -417,17 +505,13 @@ fn hubs_step(
     Ok(None)
 }
 
-/// The hubs rule runs with `logistics.hubs: true`, and also when an operation names its
-/// `supply.motorization` (an operation that asks for trucks gets them without a second key;
-/// t1939n, 27 Nov 2026: op_lowlands asked for level 2, the plan had no `logistics`, every army
-/// stood at 0 and the divisions past the border starved). `logistics.hubs: false` keeps it off.
-fn hubs_on(plan: &Value) -> bool {
-    match &plan["logistics"]["hubs"] {
-        Value::Bool(b) => *b,
-        _ => list(plan, "operations")
-            .iter()
-            .any(|op| op["supply"]["motorization"].as_u64().is_some()),
-    }
+/// The hubs rule runs unless `logistics.hubs: false` keeps it off: a plan that says nothing is
+/// no reason to switch the domain off (t1939n: op_lowlands asked for level 2, the
+/// plan had no `logistics`, every army stood at 0 and the divisions past the border starved).
+/// What it raises is judged from the reads (an operation's level, an army's supply below the
+/// floor), so a quiet army costs no trucks.
+pub(super) fn hubs_on(plan: &Value) -> bool {
+    plan["logistics"]["hubs"] != json!(false)
 }
 
 /// The logistics rule: the train line first, then the hubs.
@@ -486,6 +570,66 @@ mod tests {
             "defines": {"SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST": 60.0}})
     }
 
+    /// film179 (1936.11-1938.04): Armee Süd's motorisation 1 -> 2 -> 1 ... nineteen orders,
+    /// every one Verified: raised for supply under the floor, lowered at the next pass because
+    /// the trucks had lifted the supply over it. The raise now stands while the army stands in
+    /// the same states, and goes once it stands elsewhere.
+    #[test]
+    fn a_raise_for_low_supply_is_not_undone_by_its_own_effect() {
+        let army = |level: u64| json!({"armies": [{"army": "Armee Süd", "motorization": level, "battle_plan_orders": 0}]});
+        let sup = |pct: f64, st: i64| {
+            json!({"divisions": [{"army": "Armee Süd", "supply_percent": pct, "state_id": st}],
+                "defines": {"SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST": 60.0}})
+        };
+        let mut f = Fake {
+            replies: BTreeMap::from([
+                ("hoi4_armies", army(1)),
+                ("hoi4_supply", sup(40.0, 64)),
+                (
+                    "hoi4_stockpile",
+                    json!({"equipment": [{"archetype": "motorized_equipment_1", "stockpile": 900.0}]}),
+                ),
+            ]),
+            sent: RefCell::new(Vec::new()),
+        };
+        let plan = json!({"logistics": {"trains": false, "hubs": true},
+            "war": {"supply_floor": 50, "motorization": 1}});
+        let mut state = State::default();
+        let out = logistics_step(&mut state, &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("1 -> 2 (supply 40% below 50%)"), "{out}");
+        // the trucks lift the supply to 80%: the standing level would lower it, it stays
+        f.replies.insert("hoi4_armies", army(2));
+        f.replies.insert("hoi4_supply", sup(80.0, 64));
+        let mut t = START;
+        for _ in 0..40 {
+            t += 7 * DAY;
+            assert_eq!(logistics_step(&mut state, &f, &plan, "l", t).unwrap(), None);
+        }
+        assert_eq!(f.sent.borrow().len(), 1);
+        assert!(super::super::plan_manage::notes(&state)["logistics"].contains("stays at 2"));
+        // fx193b: one division steps into a new state: most of the army stands where it was
+        // raised, it stays (the exact set used to lower it here)
+        f.replies.insert(
+            "hoi4_supply",
+            json!({"divisions": [
+                    {"army": "Armee Süd", "supply_percent": 80.0, "state_id": 64},
+                    {"army": "Armee Süd", "supply_percent": 80.0, "state_id": 65}],
+                "defines": {"SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST": 60.0}}),
+        );
+        t += 7 * DAY;
+        assert_eq!(logistics_step(&mut state, &f, &plan, "l", t).unwrap(), None);
+        assert_eq!(f.sent.borrow().len(), 1);
+        // the army stands elsewhere now: the standing level applies
+        f.replies.insert("hoi4_supply", sup(80.0, 66));
+        t += 7 * DAY;
+        let out = logistics_step(&mut state, &f, &plan, "l", t)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("2 -> 1 (standing level)"), "{out}");
+    }
+
     #[test]
     fn an_operation_and_a_starving_army_get_full_trucks_a_quiet_one_gives_them_back() {
         let plan = json!({"logistics": {"hubs": true}, "war": {"supply_floor": 50, "motorization": 1},
@@ -523,8 +667,19 @@ mod tests {
             hub_raise_trucks(&state, &plan, &roster(), &supply()),
             Some(120.0)
         );
+        // a plan that says nothing still feeds the starving army (Sud, one state, two levels);
+        // only `logistics.hubs: false` asks nothing
         assert_eq!(
             hub_raise_trucks(&state, &json!({}), &roster(), &supply()),
+            Some(60.0)
+        );
+        assert_eq!(
+            hub_raise_trucks(
+                &state,
+                &json!({"logistics": {"hubs": false}}),
+                &roster(),
+                &supply()
+            ),
             None
         );
         // an ended operation asks nothing
@@ -537,14 +692,16 @@ mod tests {
 
     #[test]
     fn an_operation_that_names_its_trucks_gets_them_by_the_armies_game_names() {
-        // t1939n (27 Nov 2026): op_lowlands asked for level 2, the plan had no `logistics`, the
+        // t1939n: op_lowlands asked for level 2, the plan had no `logistics`, the
         // formations were named by their plan roles, and every army stood at 0
         let plan = json!({"operations": [{"id": "op_west", "supply": {"motorization": 2},
             "formations": [{"army": "Armee Pommern"}]}]});
         assert!(hubs_on(&plan));
         assert!(!hubs_on(&json!({"logistics": {"hubs": false},
             "operations": [{"id": "x", "supply": {"motorization": 2}}]})));
-        assert!(!hubs_on(&json!({"operations": [{"id": "x"}]})));
+        // a plan that says nothing keeps the rule on: what it raises is judged from the reads
+        assert!(hubs_on(&json!({"operations": [{"id": "x"}]})));
+        assert!(hubs_on(&json!({})));
         let mut state = State::default();
         state.done.insert("op:op_west:prep".into(), START);
         state.layout.insert("Armee Pommern".into(), "Ost".into());
@@ -613,7 +770,7 @@ mod tests {
 
     #[test]
     fn a_train_line_opens_when_nothing_makes_trains_and_a_full_economy_frees_one_factory() {
-        // owner, 27 Nov 2026: "put one mil on trains in the beginning"; t1939n had no
+        // "put one mil on trains in the beginning"; t1939n had no
         // `logistics` key, no train line all war, and every factory on a line
         let stock = |lines: u64| json!({"equipment": [{"archetype": "train_equipment", "stockpile": 71.0, "production_lines": lines}]});
         let lines = json!({"lines": [
@@ -656,8 +813,16 @@ mod tests {
         // a line already makes trains, or the plan declines it: nothing sent, a reason noted
         let f = fake(20, 1);
         let mut state = State::default();
+        // (the hubs off here: their own note would stand in the train line's place)
         assert_eq!(
-            logistics_step(&mut state, &f, &json!({}), "l", START).unwrap(),
+            logistics_step(
+                &mut state,
+                &f,
+                &json!({"logistics": {"hubs": false}}),
+                "l",
+                START
+            )
+            .unwrap(),
             None
         );
         assert!(f.sent.borrow().is_empty());

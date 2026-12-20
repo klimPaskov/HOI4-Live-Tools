@@ -13,7 +13,7 @@
 //!   close air support left free after the battles; never where the enemy's fighters out-size ours
 //!   by the situation's own ratio (the executor's wait, `ignore_air` false). Stop: the bound is
 //!   reached.
-//! - STRATEGIC BOMBING for war support (FAIR allows it, owner 28 Nov; a rule set may switch it off).
+//! - STRATEGIC BOMBING for war support (FAIR allows it; a rule set may switch it off).
 //!   Trigger: an enemy whose war support (as the game shows it to us) is above its surrender floor.
 //!   Check: bombers left free and our fighters hold that sky by the situation's ratio. Stop: its war
 //!   support at or below the floor.
@@ -168,7 +168,7 @@ pub(super) fn opportunities(
 }
 
 /// Why the sky over a region is the enemy's (its fighters out-size ours by the ratio), or None.
-fn sky_lost(s: &Sight, ratio: f64) -> Option<String> {
+pub(super) fn sky_lost(s: &Sight, ratio: f64) -> Option<String> {
     let e = s.enemy_fighters?;
     (e > 0.0 && e * ratio > s.our_fighters).then(|| {
         format!(

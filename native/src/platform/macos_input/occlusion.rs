@@ -396,7 +396,7 @@ fn owner_rows() -> Result<Vec<OwnerRow>> {
 /// Whether the Dock is shown. The Dock draws through one display-sized window at the Dock
 /// level, on screen only while the Dock shows; with automatic hiding it shows whenever the
 /// pointer has rested at the Dock's screen edge. The occlusion check then refuses every point
-/// of the game window (live 16 Nov 2026: 40 refusals in one run, "Window 11 owned by" the
+/// of the game window (live: 40 refusals in one run, "Window 11 owned by" the
 /// Dock "at level 20").
 pub(super) fn dock_shown() -> Result<bool> {
     // Public kCGDockWindowLevelKey ordinal 7.

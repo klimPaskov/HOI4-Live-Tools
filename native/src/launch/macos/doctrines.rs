@@ -129,6 +129,8 @@ pub(super) struct GrandDef {
     pub xp_cost: Option<f64>,
     pub xp_type: String,
     pub tracks: Vec<String>,
+    /// What it grants while held, from its script (`modifiers`, see [`doctrine_modifiers`]).
+    pub modifiers: std::collections::BTreeMap<String, f64>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct SubDef {
@@ -142,6 +144,9 @@ pub(super) struct SubDef {
     pub rewards: Vec<f64>,
     pub xor: Vec<String>,
     pub multi_track: bool,
+    /// What it grants while held, and its mastery rewards summed, from its script.
+    pub modifiers: std::collections::BTreeMap<String, f64>,
+    pub reward_modifiers: std::collections::BTreeMap<String, f64>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Catalog {
@@ -149,6 +154,69 @@ pub(super) struct Catalog {
     pub grand: Vec<GrandDef>,
     pub sub: Vec<SubDef>,
     pub default_reward: f64,
+}
+
+/// The script keys of a doctrine that are not what it grants.
+const DOCTRINE_META: &[&str] = &[
+    "track",
+    "tracks",
+    "name",
+    "description",
+    "icon",
+    "xp_cost",
+    "xp_type",
+    "available",
+    "ai_will_do",
+    "rewards",
+    "xor",
+    "allow_in_multiple_tracks",
+    "folder",
+    "mastery",
+    "visible",
+    "allowed",
+    "priority",
+    "sound",
+    "gfx",
+    "ledger",
+];
+
+/// What a doctrine (or one of its rewards) grants, from its script: every number in its body
+/// outside the meta keys, a nested block's numbers as `block.key` (unit categories and
+/// equipment stats); repeated keys add up. Nothing is named or weighted here.
+pub(super) fn doctrine_modifiers(
+    body: &[script::Entry],
+) -> std::collections::BTreeMap<String, f64> {
+    fn walk(
+        body: &[script::Entry],
+        prefix: &str,
+        out: &mut std::collections::BTreeMap<String, f64>,
+    ) {
+        for e in body {
+            if prefix.is_empty() && DOCTRINE_META.contains(&e.key.as_str()) {
+                continue;
+            }
+            let key = if prefix.is_empty() {
+                e.key.clone()
+            } else {
+                format!("{prefix}.{}", e.key)
+            };
+            match &e.val {
+                script::Val::Block(b) => {
+                    if prefix.is_empty() {
+                        walk(b, &key, out);
+                    }
+                }
+                v => {
+                    if let Some(n) = v.scalar().and_then(|t| t.parse::<f64>().ok()) {
+                        *out.entry(key).or_insert(0.0) += n;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(body, "", &mut out);
+    out
 }
 
 fn folder_for_dir(dir: &str) -> &str {
@@ -192,6 +260,7 @@ pub(super) fn catalog_from(
             xp_cost: body.number("xp_cost"),
             xp_type: body.text("xp_type").unwrap_or("army").to_string(),
             tracks: body.words("tracks"),
+            modifiers: doctrine_modifiers(body),
         });
     }
     for (dir, entries) in subs {
@@ -226,6 +295,20 @@ pub(super) fn catalog_from(
                 rewards,
                 xor: body.words("xor"),
                 multi_track: body.text("allow_in_multiple_tracks") == Some("yes"),
+                modifiers: doctrine_modifiers(body),
+                reward_modifiers: {
+                    let mut sum = std::collections::BTreeMap::new();
+                    if let Some(v) = body.find_val("rewards") {
+                        for r in v.block() {
+                            if let script::Val::Block(b) = &r.val {
+                                for (k, n) in doctrine_modifiers(b) {
+                                    *sum.entry(k).or_insert(0.0) += n;
+                                }
+                            }
+                        }
+                    }
+                    sum
+                },
             });
         }
     }
@@ -492,6 +575,32 @@ fn pick_sub<'a>(catalog: &'a Catalog, name_key: &str, track: Option<&str>) -> Op
 /// The cost reduction a folder's next doctrine gets: the game ADDS every reduction held for the folder (uses left)
 /// and prices the doctrine at base x (1 - sum) (live 129, s129a: Grand Battleplan cost 25 with both reductions spent
 /// at once), never below nothing. Not the best single one.
+/// The script ids of the grand doctrines and subdoctrines the country holds (what has_doctrine names).
+pub(super) fn held_ids(snapshot: &Snapshot, catalog: &Catalog) -> Vec<String> {
+    let mut out = Vec::new();
+    for folder in &snapshot.folders {
+        if let Some(g) = &folder.grand {
+            out.extend(
+                catalog
+                    .grand
+                    .iter()
+                    .filter(|d| d.name_key == g.name_key)
+                    .map(|d| d.id.clone()),
+            );
+        }
+        for t in folder.tracks.iter().filter_map(|t| t.subdoctrine.as_ref()) {
+            out.extend(
+                catalog
+                    .sub
+                    .iter()
+                    .filter(|d| d.name_key == t.name_key)
+                    .map(|d| d.id.clone()),
+            );
+        }
+    }
+    out
+}
+
 pub(super) fn held_reduction(snapshot: &Snapshot, folder_template: u64) -> f64 {
     snapshot
         .reductions
@@ -600,6 +709,8 @@ pub(super) fn assemble(snapshot: &Snapshot, catalog: &Catalog, include_catalog: 
                             "estimated_cost_after_reduction": cost.map(|c| mgmt::round(c, 1)),
                             "already_chosen_elsewhere": !s.multi_track && chosen_subs.contains(&s.name_key),
                             "xor": s.xor,
+                            "modifiers": s.modifiers,
+                            "reward_modifiers": s.reward_modifiers,
                         })
                     })
                     .collect();
@@ -632,6 +743,7 @@ pub(super) fn assemble(snapshot: &Snapshot, catalog: &Catalog, include_catalog: 
                         "xp_cost": g.xp_cost,
                         "estimated_cost_after_reduction": cost.map(|c| mgmt::round(c, 1)),
                         "tracks": g.tracks,
+                        "modifiers": g.modifiers,
                     })
                 })
                 .collect();
@@ -716,6 +828,54 @@ pub(super) fn tool() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_held_doctrine_ids_are_the_catalogs_ids_of_the_held_templates() {
+        let t = |k: &str| RawTemplate {
+            name_key: k.into(),
+            xp_cost: 0,
+            xp_type: 0,
+        };
+        let snap = Snapshot {
+            xp: [0.0; 3],
+            folders: vec![RawFolder {
+                template: 1,
+                grand: Some(t("MOBILE_NAME")),
+                tracks: vec![RawTrack {
+                    subdoctrine: Some(t("SUB_NAME")),
+                    flag: false,
+                    mastery: 0.0,
+                    banked: 0.0,
+                }],
+            }],
+            reductions: Vec::new(),
+            mastery_bonuses: 0,
+        };
+        let catalog = Catalog {
+            grand: vec![
+                GrandDef {
+                    id: "mobile_warfare".into(),
+                    name_key: "MOBILE_NAME".into(),
+                    ..Default::default()
+                },
+                GrandDef {
+                    id: "grand_battleplan".into(),
+                    name_key: "PLAN_NAME".into(),
+                    ..Default::default()
+                },
+            ],
+            sub: vec![SubDef {
+                id: "sub_x".into(),
+                name_key: "SUB_NAME".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::held_ids(&snap, &catalog),
+            vec!["mobile_warfare".to_string(), "sub_x".to_string()]
+        );
+    }
+
     use super::super::mgmt::fake::Mem;
     use super::*;
 
@@ -760,6 +920,26 @@ mod tests {
         assert_eq!(c.sub[1].tracks, ["infantry", "armor"]);
         assert!(c.sub[1].multi_track);
         assert_eq!(c.sub[0].folder, "land");
+    }
+
+    #[test]
+    fn a_doctrine_carries_what_its_script_grants_and_its_rewards_summed() {
+        // every source line balances its own braces (the build-variant generator counts them
+        // line by line)
+        let body = concat!(
+            "track = infantry name = X xp_cost = 100 xp_type = army ",
+            "available = { always = yes } ai_will_do = { base = 1 } ",
+            "army_org_factor = 0.05 category_infantry = { attack = 0.1 } ",
+            "rewards = { r1 = { mastery = 150 land_reinforce_rate = 0.02 } r2 = { land_reinforce_rate = 0.01 } }",
+        );
+        let subs = script::parse(&format!("sub_x = {{ {body} }}"));
+        let c = catalog_from(&[], &[], &[("land".to_string(), subs)], 100.0);
+        let m = &c.sub[0].modifiers;
+        assert_eq!(m.get("army_org_factor"), Some(&0.05));
+        assert_eq!(m.get("category_infantry.attack"), Some(&0.1));
+        assert!(!m.contains_key("xp_cost") && !m.contains_key("available.always"));
+        assert!((c.sub[0].reward_modifiers["land_reinforce_rate"] - 0.03).abs() < 1e-9);
+        assert!(!c.sub[0].reward_modifiers.contains_key("mastery"));
     }
 
     #[test]

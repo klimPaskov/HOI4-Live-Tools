@@ -39,3 +39,6 @@ come from `python3 scripts/hoi4facts/tool_schemas.py show <tool>`; numbers below
 lists; keep playing (the executor keeps speed 3 in peace and 2 while a war is managed).
 
 **If stuck.** `hoi4_plan {"op":"request_revision","reason":"<one line>"}` and continue the current plan.
+
+**Next stages.** With `continuous.enabled` the executor asks for the next stage itself when every goal row with a
+`done` holds; the stage arrives as `plan_revised` with new goal rows and a `## Stage N` section appended here.

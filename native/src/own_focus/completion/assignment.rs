@@ -15,7 +15,6 @@ use std::{
 };
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) mod fixture;
 #[cfg(test)]
 mod tests;

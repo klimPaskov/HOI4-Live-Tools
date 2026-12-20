@@ -21,7 +21,8 @@
 | Italy conquers Ethiopia / Ethiopia pushes Italy out of Africa (1936): dated plans, VP order, construction triggers | ../plans/italy-ethiopia-1936.md / ../plans/ethiopia-italy-1936.md (+ .plan.json) |
 | Ready-made validated standing plan (Germany 1936-38) | ../plans/germany-fair-1936-1938.md (+ .plan.json; check with scripts/validate_plan.py) |
 | Writing, reviewing or revising a plan for any tag, date and goal (dossier, facts CLI, lint, critic) | ../../hoi4-strategist/SKILL.md |
-| What the tools can and cannot do yet | ../../../docs/dev/GAP_REGISTER.md |
+| No typed tool for it (a mod's panel, a new mechanic): find, act with a proof, keep a skill | learning-workflow.md |
+| What the tools can and cannot do yet | ../../docs/PLAYBOOK_TOOL_GAPS.md |
 | Live failures a plan must prevent, with the lint rule for each (one JSON object per line) | lessons.jsonl (lint: scripts/hoi4facts/lint_plan.py) |
 
 ## Ten rules that decided past failed campaigns

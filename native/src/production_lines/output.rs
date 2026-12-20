@@ -1,7 +1,7 @@
 //! Output, progress and efficiency of one own production line (macOS 1.19.4.1 layout; on a
 //! build without these fields every value is null with the reason).
 //!
-//! Mapped live on 9 November 2026 (Italy, 1 January 1936, after the first daily tick) and
+//! Mapped live (Italy, 1 January 1936, after the first daily tick) and
 //! against the game code (Mach-O DFA875A5):
 //! - line +0x28 cost of one unit, +0x30 IC put into the line on the last daily tick, +0x38 IC
 //!   accumulated toward the unit in progress (all i64, 1/100000). Every historical line of

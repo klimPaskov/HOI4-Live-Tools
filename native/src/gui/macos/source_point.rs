@@ -98,7 +98,7 @@ pub(crate) fn from_reader(
     }
     // This is a passive shown/windowed-mode check. Keyboard or mouse focus
     // flags alone do not grant foreground, event or input authority.
-    if geometry.flags & 0x6 != 0x6 || geometry.flags & !0x606 != 0 {
+    if !super::window_shown_mode(geometry.flags) {
         return Err(Error::new(
             "input_source_unavailable",
             "Ordinary shown Mac SDL window flags required",
@@ -112,7 +112,7 @@ pub(crate) fn from_reader(
     if r.u64(idler)? != image(base, 0x35089d8)? {
         return Err(invalid("Exact Mac source idler required"));
     }
-    let provider = r.u64(idler + 0x4c8)?;
+    let provider = r.u64(idler + crate::xlayout::mac_idler(0x4c8)?)?;
     if original.is_some_and(|b| b.provider != provider) {
         return Err(changed(
             "Original Mac input provider changed before payload",
@@ -151,10 +151,13 @@ pub(crate) fn from_reader(
     if r.u64(image(base, 0x384b480)?)? != video {
         return Err(changed("Original Mac SDL device changed before payload"));
     }
-    if r.u64(window)? != video + 0x2d8 {
+    if r.u64(window)? != video + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_VIDEO, 0x2d8)? {
         return Err(invalid("Original Mac SDL window magic required"));
     }
-    let size = [r.i32(window + 0x28)?, r.i32(window + 0x2c)?];
+    let size = [
+        r.i32(window + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_WINDOW, 0x28)?)?,
+        r.i32(window + crate::xlayout::mac_field(&crate::xlayout::MAC_SDL_WINDOW, 0x2c)?)?,
+    ];
     if size != geometry.physical {
         return Err(changed(
             "Mac mouse window dimensions differ from original geometry",
@@ -488,12 +491,28 @@ mod tests {
         g.flags = 0x406;
         let now = f.observe(&g, Some(original.binding())).unwrap();
         assert_eq!(now.point(), [1919, 0]);
+        // the 1.20.3 open beta's Metal window passes the same passive check
+        g.flags = 0x2000_0604;
+        assert_eq!(
+            f.observe(&g, Some(original.binding())).unwrap().point(),
+            [1919, 0]
+        );
         assert!(original.binding().same_binding(now.binding()));
     }
 
     #[test]
     fn hidden_minimized_unknown_or_unshown_window_refuses_before_coordinates() {
-        for flags in [0, 2, 4, 0x60e, 0x646, 0x1606] {
+        for flags in [
+            0,
+            2,
+            4,
+            0x60e,
+            0x646,
+            0x1606,
+            0x2000_0206,
+            0x1000_0004,
+            0x2000_000c,
+        ] {
             let mut g = geometry();
             g.flags = flags;
             let f = Fixture::new();

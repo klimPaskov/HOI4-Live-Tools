@@ -371,7 +371,116 @@ fn laws_json(ideas: &[(String, Vec<(i32, i64)>)]) -> Value {
             None => other.push(json!({"id": name, "modifiers": entries})),
         }
     }
-    json!({"laws": laws, "other_ideas": other})
+    // live F72 (-zq): every active idea id in the game's order (laws, national spirits, hired advisors' idea tokens)
+    let active: Vec<&str> = ideas.iter().map(|(n, _)| n.as_str()).collect();
+    json!({"laws": laws, "other_ideas": other, "active_ideas": active})
+}
+
+/// live F72 (-zq): each idea id's slot as the game files give it: an advisor's or high-command
+/// seat's `slot` (common/characters advisor roles, by idea_token and by character id, with the character), else the
+/// idea's category in common/ideas (country, economy, mobilization_laws, ...) (pure over the parsed scripts).
+/// The politics view's groups from common/idea_tags: each idea category that is a `slot` of a group, with the group
+/// (government, research_production, military_staff, ...), and the categories that are `character_slot`s (pure).
+pub(super) fn slot_groups(
+    tags: &[crate::script::Entry],
+) -> std::collections::HashMap<String, (String, bool)> {
+    let mut out = std::collections::HashMap::new();
+    // F81 (live J1b, still {category} only): the game's file holds the groups inside one `idea_categories = { ... }`
+    // block (common/idea_tags/00_idea.txt); a file that lists groups at the top is read the same way
+    let groups = tags.iter().flat_map(|top| {
+        if top.key == "idea_categories" {
+            top.val.block().iter().collect::<Vec<_>>()
+        } else {
+            vec![top]
+        }
+    });
+    for group in groups {
+        for e in group.val.block() {
+            if let (Some(v), true) = (e.val.scalar(), e.key == "slot" || e.key == "character_slot")
+            {
+                out.insert(
+                    v.to_string(),
+                    (group.key.clone(), e.key == "character_slot"),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// F81 (live -zu): the groups whose idea slots are advisors (designers and concerns in research_production; staff seats
+/// that a mod gives as ideas). The government group's idea slots are laws; its political advisors are characters.
+const ADVISOR_GROUPS: [&str; 2] = ["research_production", "military_staff"];
+
+pub(super) fn idea_slots(
+    ideas: &[crate::script::Entry],
+    characters: &[crate::script::Entry],
+    tags: &[crate::script::Entry],
+) -> std::collections::HashMap<String, Value> {
+    use crate::script::Block as _;
+    let groups = slot_groups(tags);
+    // a category is a law when any file's block of it carries `law = yes` (country files add laws without the flag)
+    let laws: std::collections::HashSet<&str> = ideas
+        .iter()
+        .filter(|e| e.key == "ideas")
+        .flat_map(|top| top.val.block())
+        .filter(|c| {
+            c.val
+                .block()
+                .iter()
+                .any(|e| e.key == "law" && e.val.scalar() == Some("yes"))
+        })
+        .map(|c| c.key.as_str())
+        .collect();
+    let mut out = std::collections::HashMap::new();
+    for top in ideas.iter().filter(|e| e.key == "ideas") {
+        for category in top.val.block() {
+            let g = groups.get(&category.key);
+            let law = laws.contains(category.key.as_str());
+            let advisor = !law && g.is_some_and(|(grp, _)| ADVISOR_GROUPS.contains(&grp.as_str()));
+            for idea in category
+                .val
+                .block()
+                .iter()
+                .filter(|e| matches!(e.val, crate::script::Val::Block(_)))
+            {
+                let mut row = json!({"category": category.key});
+                if let Some((grp, _)) = g {
+                    row["slot"] = json!(category.key);
+                    row["group"] = json!(grp);
+                }
+                if advisor {
+                    row["advisor"] = json!(true);
+                }
+                out.insert(idea.key.clone(), row);
+            }
+        }
+    }
+    for top in characters.iter().filter(|e| e.key == "characters") {
+        for c in top.val.block() {
+            for adv in c.val.block().iter().filter(|e| e.key == "advisor") {
+                let b = adv.val.block();
+                let Some(slot) = b.text("slot") else { continue };
+                let group = groups.get(slot).map(|(g, _)| g.clone());
+                let row =
+                    json!({"slot": slot, "character": c.key, "advisor": true, "group": group});
+                if let Some(token) = b.text("idea_token") {
+                    out.insert(token.to_string(), row.clone());
+                }
+                out.entry(c.key.clone()).or_insert(row);
+            }
+        }
+    }
+    out
+}
+
+/// The own country's active idea keys (laws, advisors, spirits, national spirits), from the same read as `detail`.
+pub(super) fn active_ideas(process: &dyn Process) -> Result<Vec<String>> {
+    Ok(read(process, snapshot)?
+        .ideas
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect())
 }
 
 pub(super) fn detail(process: &dyn Process) -> Result<Value> {
@@ -412,6 +521,21 @@ pub(super) fn detail(process: &dyn Process) -> Result<Value> {
         .map(|(l, a, b)| json!({"consumer": l, "i32_at_8": a, "i32_at_c": b}))
         .collect();
     let mut out = laws_json(&d.ideas);
+    // F72: each active idea's slot / category from the content the game reads (advisors and staff seats by slot)
+    if let Ok(dir) = super::mgmt::game_dir(process) {
+        let slots = crate::script::cached(&dir, "idea_slots", |d| {
+            idea_slots(
+                &crate::script::parse_dir(&d.join("common/ideas")),
+                &crate::script::parse_dir(&d.join("common/characters")),
+                &crate::script::parse_dir(&d.join("common/idea_tags")),
+            )
+        });
+        out["idea_slots"] = json!(d
+            .ideas
+            .iter()
+            .map(|(n, _)| (n.clone(), slots.get(n).cloned().unwrap_or(Value::Null)))
+            .collect::<serde_json::Map<String, Value>>());
+    }
     let o = out.as_object_mut().unwrap();
     o.insert("source".into(), json!("native own economy detail (memory)"));
     o.insert("owned".into(), json!(true));
@@ -520,11 +644,47 @@ fn o_law(v: &Option<String>) -> Value {
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":"hoi4_economy_detail","description":"Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, the country's aggregated modifier table (named where identified: consumer_goods_expected_value, min_export, conscription, fuel_gain_factor, research_speed_factor, arms factory speed), civilian factory consumers (consumer goods raw count, free civilians), industry total as on the top bar, fuel stock/capacity/gain factor. Trade deals, trade-civilian usage, exact stability/war support, manpower pool, PP daily gain, factory output modifier and fuel days left are null with reasons. Every block states validated true/false.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
+    json!({"name":"hoi4_economy_detail","description":"Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, active_ideas (every active idea id: laws, national spirits and the idea tokens of hired advisors and high-command seats) with idea_slots {id: {slot, group, character, advisor} for an advisor or staff seat (common/characters), else {category, and slot and group when the category is a slot of the politics view's groups in common/idea_tags; advisor true for a slot of research_production or military_staff that is not a law: designers and concerns such as krupp} (common/ideas)}, the country's aggregated modifier table (named where identified: consumer_goods_expected_value, min_export, conscription, fuel_gain_factor, research_speed_factor, arms factory speed), civilian factory consumers (consumer goods raw count, free civilians), industry total as on the top bar, fuel stock/capacity/gain factor. Trade deals, trade-civilian usage, exact stability/war support, manpower pool, PP daily gain, factory output modifier and fuel days left are null with reasons. Every block states validated true/false.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_advisor_token_reads_its_slot_and_a_spirit_its_category() {
+        let p = crate::script::parse;
+        let ideas = p("ideas = { country = { GER_spirit = { } } economy = { war_economy = { } } }");
+        let chars = p("characters = { GER_hjalmar_schacht = { advisor = { slot = political_advisor idea_token = hjalmar_schacht } } GER_keitel = { advisor = { slot = high_command idea_token = GER_keitel_hc } } }");
+        let tags = p("government = { slot = economy character_slot = political_advisor } research_production = { slot = industrial_concern character_slot = theorist } military_staff = { character_slot = high_command }");
+        let s = idea_slots(&ideas, &chars, &tags);
+        assert_eq!(s["hjalmar_schacht"]["slot"], "political_advisor");
+        assert_eq!(s["hjalmar_schacht"]["group"], "government");
+        assert_eq!(s["hjalmar_schacht"]["character"], "GER_hjalmar_schacht");
+        assert_eq!(s["GER_keitel_hc"]["slot"], "high_command");
+        assert_eq!(s["GER_spirit"]["category"], "country");
+        assert_eq!(s["war_economy"]["category"], "economy");
+        assert_eq!(s["war_economy"]["advisor"], Value::Null);
+        assert_eq!(s["GER_spirit"]["slot"], Value::Null);
+    }
+
+    #[test]
+    fn a_concern_is_an_advisor_by_its_slot_and_a_law_is_not() {
+        // F81 (live -zu): krupp (industrial_concern) came out with a category only and the snapshot's advisors were empty
+        let p = crate::script::parse;
+        let ideas = p("ideas = { industrial_concern = { designer = yes krupp = { } } economy = { law = yes war_economy = { } } hidden_ideas = { GER_hess_first_among_equals = { } } }");
+        // the game's own layout: every group inside idea_categories (common/idea_tags/00_idea.txt)
+        let tags = p(
+            "idea_categories = { hidden_ideas = { hidden = yes } government = { slot = economy } research_production = { slot = industrial_concern } }",
+        );
+        let s = idea_slots(&ideas, &p(""), &tags);
+        assert_eq!(s["krupp"]["advisor"], true);
+        assert_eq!(s["krupp"]["slot"], "industrial_concern");
+        assert_eq!(s["krupp"]["group"], "research_production");
+        assert_eq!(s["war_economy"]["advisor"], Value::Null);
+        assert_eq!(s["war_economy"]["slot"], "economy");
+        assert_eq!(s["GER_hess_first_among_equals"]["advisor"], Value::Null);
+        assert!(!s.contains_key("designer"));
+    }
+
     use super::*;
 
     fn entry(id: i32, v: i64) -> Vec<u8> {
@@ -595,6 +755,7 @@ mod tests {
             json!("min_export")
         );
         assert_eq!(v["other_ideas"][0]["id"], json!("GER_daimler_benz"));
+        assert_eq!(v["active_ideas"], json!(["free_trade", "GER_daimler_benz"]));
     }
 
     #[test]

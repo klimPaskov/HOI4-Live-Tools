@@ -164,6 +164,29 @@ impl Drop for Order {
     }
 }
 
+/// This thread's CPU time in microseconds, for the benches among the unit tests: the code's own cost without
+/// the time a full parallel test run keeps the thread waiting for a core (a wall clock there measures the
+/// queue, not the code). Without a thread clock (not unix) it is the wall time since the first call.
+#[cfg(test)]
+pub(crate) fn thread_cpu_us() -> u64 {
+    #[cfg(unix)]
+    {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: a valid out-pointer to a timespec owned by this frame.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        assert_eq!(rc, 0, "thread CPU clock");
+        t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1_000
+    }
+    #[cfg(not(unix))]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_micros() as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

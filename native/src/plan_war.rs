@@ -48,7 +48,7 @@
 //!                      stall stops the plan to plan again. Once per army; it stays on rush until
 //!                      the plan names another mode. Default off (absent or false): a stall goes
 //!                      straight to its other answers. Rush did not make a standing plan attack
-//!                      (live 15 Nov 2026: an army executing on rush stood three weeks with a flat
+//!                      (live: an army executing on rush stood three weeks with a flat
 //!                      planning bonus, and thirteen divisions ended in one province without
 //!                      supply), so the step costs a stall period only where the plan asks for it
 //!   posture            "defend": a hold phase draws no line on enemy land and retakes no lost own
@@ -182,8 +182,8 @@ pub(super) struct Contact {
 /// A defender's fronts: the army that needs a front now and the hostile-held state to draw it
 /// toward, or None when the armies' fronts cover the whole contact line.
 ///
-/// The game draws one front order along the border with one hostile-held state (live 16 Nov
-/// 2026, Ethiopia: a front toward Tigray ran along Begemder and Wello while Tigray's border was
+/// The game draws one front order along the border with one hostile-held state (live,
+/// Ethiopia: a front toward Tigray ran along Begemder and Wello while Tigray's border was
 /// held, and shrank to Wello's single province 7944 once Begemder fell, where the army's five
 /// divisions then stood stacked). The game's AI as the same country kept 2-4 divisions a province
 /// over 11-13 provinces. So the contact line is shared out: every contact state goes to the
@@ -211,7 +211,7 @@ pub(super) fn defender_front(
         kept.retain(|s| on_line.contains(s));
     }
     // the free armies share the line out; a guard post fronts only its own stretch of it (e12,
-    // 16 Nov 2026: the capital's one-division post was given the nearest stretch, the
+    // the capital's one-division post was given the nearest stretch, the
     // Eritrean border, and marched north, leaving Addis Ababa empty)
     let free: Vec<&Holder> = armies.iter().filter(|a| a.post.is_none()).collect();
     let mut shares = share_contact(&free, contact, per_state);
@@ -563,7 +563,7 @@ pub(super) fn army_fill(supply: Option<&Value>) -> HashMap<String, f64> {
 /// Organisation of the divisions that fight, per army: the mean of the more worn half of its
 /// divisions (hoi4_supply division rows). The divisions in the attack lose organisation while
 /// the ones behind them keep theirs, so the army mean stayed above the rest line with the
-/// strike divisions at 1-16 of 50 (live 15 Nov 2026: ten spent divisions went on attacking a
+/// strike divisions at 1-16 of 50 (live: ten spent divisions went on attacking a
 /// mountain line). Armies without division rows are left out (the caller keeps the army mean).
 pub(super) fn fighting_organisation(supply: Option<&Value>) -> HashMap<String, f64> {
     let mut by_army: HashMap<String, Vec<f64>> = HashMap::new();
@@ -812,7 +812,7 @@ pub(super) fn execution_step(
 /// both up), and rush attacks every province of the plan where balanced waits for a shorter
 /// front. Once per army, and not when the plan asks for rush already. Off unless the plan asks
 /// for it: rush lengthens the front and can gather an army in one unsupplied province, and it
-/// did not make a standing plan attack (live 15 Nov 2026).
+/// did not make a standing plan attack (live).
 /// Some((ok, line)) when the order went out; the caller restarts the stall clock on ok.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn stall_rush(
@@ -877,7 +877,7 @@ pub(super) fn line_drawn(state: &mut State, army: &str, target: i32, row: Option
 /// is drawn across the target at the depth of one row, and the game holds the army on it: with
 /// the row held and the next one deeper in the same state the target state does not change,
 /// so nothing drew a new line and the plan went on executing with every division standing on
-/// the old one (live 15 Nov 2026: Aksum and Adwa held, Macalle in the same state never
+/// the old one (live: Aksum and Adwa held, Macalle in the same state never
 /// attacked; a line drawn by hand at Macalle's depth took it). None when the line stands at
 /// `row`. Lines whose row is not known (drawn before a restart without this memory, or by the
 /// player) are taken as drawn for the current row.
@@ -1049,7 +1049,7 @@ const FLAT_CAP_SHARE: f64 = 0.5;
 /// Game days the bonus of an offensive planned again (a stopped plan, a rest) may stand still
 /// below that level before the wait ends: divisions in contact,
 /// on the move or out of position build no planning, and waiting for a bonus that does not come
-/// only gives the enemy the time (live 15 Nov 2026: three armies stopped as stalled stood 16 days
+/// only gives the enemy the time (live: three armies stopped as stalled stood 16 days
 /// at 0-5% and then went in as they were).
 const FLAT_GIVES_UP_DAYS: f64 = 3.0;
 
@@ -1086,7 +1086,7 @@ fn planning_read(
         // A bonus that stands still below half of the wanted level is not the army's cap:
         // the divisions are still fighting or moving and have not begun to plan (after a
         // stopped offensive the read stood at 10-16% for a day and the attack went in again
-        // two days after it was stopped, live 14 Nov 2026). The wait goes on, max_days bounds it.
+        // two days after it was stopped, live). The wait goes on, max_days bounds it.
         Some(format!(
             "planning stopped rising at {:.0}% for {flat_days:.1} game days (the army's cap)",
             pct(bonus)

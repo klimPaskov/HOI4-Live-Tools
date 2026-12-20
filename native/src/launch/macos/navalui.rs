@@ -220,7 +220,7 @@ const SHOWN_VTABLE: u64 = 0x36c04b8;
 const SHOWN_TEXT: u64 = 0x178;
 /// The Linux build keeps no UTF-8 copy of an edit box's text: only the editor's UTF-32
 /// `std::wstring` at +0xb0, the buffer the Linux focus search box reads ("Kriegsmarine" in
-/// `fleet_name`, live on 5 November 2026).
+/// `fleet_name`, live).
 const LINUX_EDIT_WIDE: u64 = 0xb0;
 /// Text typed into a `CEditBox` (`widget` is the box object); `mac_text` is its macOS UTF-8 copy.
 pub(super) fn typed_text(r: &Reader<'_>, widget: u64, mac_text: u64) -> Result<String> {

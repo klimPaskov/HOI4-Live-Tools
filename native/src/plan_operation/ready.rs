@@ -1,4 +1,4 @@
-//! THE ATTACK READY (war engineer 146, 29 Nov 2026): an operation's attacker attacks with the
+//! THE ATTACK READY: an operation's attacker attacks with the
 //! organisation and the planning the game says it can reach, and a front that loses its battles
 //! worn out rests while another front carries the attack. Pure functions over the game's own
 //! reads; the step that sends the stop and the execute is `ready_pace` in plan_operation.rs.
@@ -12,7 +12,7 @@
 //! divisions were read at (rested, before its battles) stands for it, and the highest planning
 //! they were read at stands for the cap the doctrines and the commander give.
 //!
-//! Why: w129a (28 Nov 2026, the West) attacked France in the rush mode, where the game lets a
+//! Why: w129a (the West) attacked France in the rush mode, where the game lets a
 //! division attack down to 45% of its organisation: our attacking battles' organisation was
 //! 26-36 against 60-69 in Belgium, planning 0.10-0.15 against 0.25-0.38, the game marked 4-7 of
 //! every 6-11 of our attacks lost, and for 45 days France lost 0.49-0.57 men for each of ours.
@@ -172,7 +172,7 @@ pub(super) fn ready(
         ));
     }
     // planning at nothing: no order holds the army's planning, so waiting gains none (w150a,
-    // 29 Nov 2026: 'Panzergruppe Ost waits to commence its attack for planning 0.00 of 0.30')
+    // 'Panzergruppe Ost waits to commence its attack for planning 0.00 of 0.30')
     if let Some(p) = r.planning.filter(|p| *p > 0.0) {
         if p + defs.planning_gain < cap && !flat {
             short.push(format!(
@@ -188,11 +188,11 @@ pub(super) fn ready(
     }
 }
 
-/// Whether a RESTING attacker may attack again (war engineer 151): its fighting divisions back at
+/// Whether a RESTING attacker may attack again: its fighting divisions back at
 /// the share of its rested organisation the game's balanced plan attacks with. The planning it
 /// rebuilds while it rests is said, not waited for: from a stop it gains the game's daily rate
 /// and its cap is weeks away. Err(what is missing) otherwise; an unread figure holds nothing.
-/// p141b (29 Nov 2026): Panzergruppe Nord rested W+11.4 to W+24.3 for the careful share (37 of
+/// p141b: Panzergruppe Nord rested W+11.4 to W+24.3 for the careful share (37 of
 /// 43) at about one organisation a day in winter, Panzergruppe Ost W+8.7 to W+15.8, while the
 /// infantry took Warsaw; w150a: Panzergruppe Ost 'rests 4.3 days: organisation 21 of the 26 the
 /// careful attack needs, planning 0.00 of 0.30'.

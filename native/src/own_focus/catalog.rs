@@ -11,7 +11,7 @@ pub(super) fn snapshot(
     walk(process, offset, limit, prefix, None).map(|(v, _)| v)
 }
 
-/// engineer 75: the address of the own tree's focus with this key (the in-process focus pick carries the focus by
+/// the address of the own tree's focus with this key (the in-process focus pick carries the focus by
 /// pointer), from the same validated walk as the catalog: exact vtables, own tree membership, unique keys.
 pub(crate) fn address(process: &dyn Process, key: &str) -> Result<u64> {
     walk(process, 0, 0, Some(key), Some(key))?

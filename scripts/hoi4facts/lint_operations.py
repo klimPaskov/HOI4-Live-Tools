@@ -29,6 +29,8 @@ war.attack_force (placement against the forecast by template, the attack against
 the mobile formations), war.hold_sector (every other hostile border in a hold with enough divisions a border
 province) and war.objective_not_at_war (an enemy of the operation that is not at war that day).
 """
+import re
+
 from . import derive
 from . import force as fm
 
@@ -119,7 +121,8 @@ class Ops:
     def nb(self):
         if self._nb is None:
             from .lint_conditions import _state_neighbours
-            self._nb = _state_neighbours(self.lint)
+            # straits count: land units cross them (adjacencies.csv), so a line over a strait is a chain
+            self._nb = _state_neighbours(self.lint, straits=True)
         return self._nb
 
     def vps(self):
@@ -161,8 +164,9 @@ class Ops:
         mine = self.s.taken(day)
         gone = self.s.gone(day)
         tags = set(o.get("enemies") or [])
+        assumed = {sid for sid, t in assumed_owners(o).items() if t in tags}
         return {sid for sid, ow in self.s.owner0.items()
-                if sid not in mine and (ow in tags or (ow in gone and ow != self.lint.tag))}
+                if sid not in mine and (ow in tags or (ow in gone and ow != self.lint.tag) or sid in assumed)}
 
     def reach(self, starts, land):
         """{state: steps} from the front's own states into the enemy land (1 = borders the front)."""
@@ -229,6 +233,20 @@ class Ops:
                 out.append(t)
         return sorted(out)
 
+    def beachhead(self, o):
+        """The landing states of an operation fought from a beachhead: its front's own states are all states the
+        plan's invasions land in against the operation's enemies. Empty for an operation from our own land."""
+        tags = set(o.get("enemies") or [])
+        lands = set()
+        for i in self.lint.list_of("invasions"):
+            if not isinstance(i, dict):
+                continue
+            ts = [i.get("target_state")] + list(i.get("landing_states") or [])
+            if any(self.s.owner0.get(t) in tags for t in ts if isinstance(t, int)):
+                lands |= {t for t in ts if isinstance(t, int)}
+        own = set(_ints((o.get("front") or {}).get("own_states")))
+        return own if own and own <= lands else set()
+
     def landed(self, w):
         """Whether the plan lands in a target's land (an `invasions` entry into one of its states)."""
         targets = set(w["targets"])
@@ -263,6 +281,9 @@ class Ops:
             err(f"war {o.get('war')!r} is no force_design.wars id")
         groups = {g.get("id"): g for g in lint.list_of("army_group")}
         layout = {e.get("name_hint"): e for e in lint.list_of("army_layout") if not e.get("task_of")}
+        # a plan from a save: the armies standing in it exist already (the start snapshot's armies)
+        standing = {a.get("name") for a in (getattr(lint, "snapshot", None) or {}).get("armies") or []
+                    if isinstance(a, dict)}
         templates = set(self.tl.forecast()["by_template"][-1]) if self.tl.forecast()["by_template"] else set()
         templates |= {t.get("name") for t in lint.list_of("templates")}
         g = groups.get(o.get("group"))
@@ -280,7 +301,9 @@ class Ops:
             if a in seen:
                 err(f"army {a!r} is placed twice ({seen[a]} and {part}): an army is in one place on the war day")
             seen[a] = part
-            if a not in layout:
+            if a not in layout and a in standing:
+                pass                      # the save's own army, under the name the plan uses
+            elif a not in layout:
                 err(f"{part}: army {a!r} is no army_layout formation (name_hint), so nothing creates it")
             elif not (layout[a].get("general") or f.get("commander")):
                 lint.add("warning", "war.operation_refs", where, f"{part}: army {a!r} has no general "
@@ -343,13 +366,27 @@ class Ops:
     def timing(self, o, w, where):
         lint = self.lint
         day = w["start"]
+        if self.beachhead(o):
+            # fought from the landing: it executes when the landing holds, after the war day; the planning bonus is
+            # drawn on the beachhead, so the peace-time lead does not apply
+            lint.add("info", "war.operation_timing", where,
+                     f"fought from the beachhead {sorted(self.beachhead(o))}: dated by its landing, not by {w['id']}'s day")
+            return
         ex = fm.predicate_day(lint, self.tl, o.get("execute_on"), self.s.wars)
         if ex is None or ex != day:
             lint.add("error", "war.operation_timing", where,
                      f"execute_on dates to {_fmt(ex)}, but {w['id']} starts {_fmt(day)}: the plans execute on the "
                      "declaration (at_war_with:<target>)")
         pr = fm.predicate_day(lint, self.tl, o.get("prepare_from"), self.s.wars)
-        if pr is None or pr > day - PREPARE_DAYS:
+        # The lead is clamped to the plan's first day: a plan that starts fewer than PREPARE_DAYS before the war
+        # (from a save) cannot prepare earlier than its start, so preparing from the start is the most it can do.
+        earliest = max(day - PREPARE_DAYS, self.tl.start)
+        if pr is not None and self.tl.start > day - PREPARE_DAYS and pr <= earliest:
+            lint.add("info", "war.operation_timing", where,
+                     f"prepare_from {_fmt(pr)} is the plan's first day, {day - self.tl.start} days before the war "
+                     f"day {_fmt(day)} (the full planning bonus wants {PREPARE_DAYS}): the plan starts too late for "
+                     "more; the battle plans drawn in the save keep their planning")
+        elif pr is None or pr > earliest:
             lint.add("error", "war.operation_timing", where,
                      f"prepare_from dates to {_fmt(pr)}, less than {PREPARE_DAYS} days before the war day {_fmt(day)}: "
                      "the fronts and lines are drawn in peace early enough for the full planning bonus")
@@ -437,7 +474,7 @@ class Ops:
         land = self.land(o, day)
         hostile = self.s.hostile(day) | set(w["enemy_tags"])
         friends = ((lint.passable_tags() or set()) | {lint.tag}) - hostile
-        ok_front = mine | {s for s, ow in self.s.owner0.items() if ow in friends}
+        ok_front = mine | {s for s, ow in self.s.owner0.items() if ow in friends} | self.beachhead(o)
 
         def check_front(fr, label):
             bad = [s for s in _ints((fr or {}).get("own_states")) if s not in ok_front]
@@ -536,6 +573,18 @@ class Ops:
             attack += [f for f in o.get("formations") or [] if isinstance(f, dict)]
             holds += [a for h in o.get("holds") or [] for a in h.get("armies") or [] if isinstance(a, dict)]
             res += [r for r in o.get("reserve") or [] if isinstance(r, dict)]
+        elsewhere = []
+        for o in self.ops:
+            ow = self.war_of(o)
+            if ow is None or ow.get("start") is None or ow["id"] == w["id"]:
+                continue
+            pr = fm.predicate_day(lint, self.tl, o.get("prepare_from"), self.s.wars)
+            running = ow["start"] <= day and set(o.get("enemies") or []) - self.s.gone(day)
+            preparing = pr is not None and pr <= day < ow["start"]
+            if running or preparing:
+                elsewhere += [f for f in o.get("formations") or [] if isinstance(f, dict)]
+                elsewhere += [a for h in o.get("holds") or [] for a in h.get("armies") or [] if isinstance(a, dict)]
+                elsewhere += [r for r in o.get("reserve") or [] if isinstance(r, dict)]
         placed = {}
         for f in attack + holds + res:
             for t, n in _divs(f).items():
@@ -545,7 +594,12 @@ class Ops:
         if over:
             problems.append("the placement holds more divisions than the forecast fields on that day: " + ", ".join(over)
                             + " (train them by then, or place what exists)")
-        total = sum(placed.values())
+        named = {f.get("army") for f in attack + holds + res}
+        other = {}
+        for f in elsewhere:   # another war's operation, running or preparing: those armies stand on it
+            if f.get("army") not in named:
+                other[f.get("army")] = max(other.get(f.get("army"), 0), sum(_divs(f).values()))
+        total = min(sum(placed.values()) + sum(other.values()), round(fielded)) if fielded else sum(placed.values())
         if fielded and total < PLACED_SHARE * fielded:
             problems.append(f"the placement names {total} divisions of the {round(fielded)} the forecast fields: "
                             "every formation stands on an operation, a hold or the reserve (a war larger than one "
@@ -557,12 +611,15 @@ class Ops:
         fdw = next((x for x in wars_fd if x.get("id") == group[0][0].get("war")), {})
         from .lint_war_shape import ATTACK_RATIO
         ratio = fdw.get("attack_ratio") if isinstance(fdw.get("attack_ratio"), (int, float)) else ATTACK_RATIO
+        goals = []
         if enemy and on < ratio * enemy:
             who = "the operations attack" if len(group) > 1 else "the operation attacks"
-            problems.append(f"{who} with {on} divisions against about {round(enemy)} enemy divisions on the front "
+            goals.append(f"{who} with {on} divisions against about {round(enemy)} enemy divisions on the front "
                             f"(ratio {ratio:g} wanted: force_design.wars[].attack_ratio)")
         mob_fc = sum(n for t, n in fc.items() if fm.is_mobile(self.kind(t)))
         mob_in = sum(n for f in attack if f.get("role") == "mobile" for t, n in _divs(f).items())
+        mob_in += sum(n for f in elsewhere if f.get("role") == "mobile" and f.get("army") not in named
+                      for t, n in _divs(f).items())
         stray = sorted({f.get("army") for f in attack + holds + res if f.get("role") != "mobile"
                         for t in _divs(f) if fm.is_mobile(self.kind(t))})
         if stray:
@@ -576,6 +633,10 @@ class Ops:
             fact.update(attack=own, enemy_est=round(enemy), placed=total, forecast=round(fielded), mobile=mob_in)
             if len(group) > 1:
                 fact["war_attack"] = on
+        if goals:
+            # a count against the enemy is a goal, never a gate
+            lint.add("warning", "war.attack_force", where, f"{w['id']} ({_fmt(day)}) goal, not a gate: "
+                     + "; ".join(goals) + ". The war keeps its date")
         if problems:
             lint.add("error", "war.attack_force", where, f"{w['id']} ({_fmt(day)}): " + "; ".join(problems))
 
@@ -590,6 +651,14 @@ class Ops:
             fronts |= set(_ints((o.get("front") or {}).get("own_states")))
             for f in o.get("formations") or []:
                 fronts |= set(_ints((f.get("front") or {}).get("own_states")))
+        for o in self.ops:   # an earlier war's operation still fighting covers its own front
+            ow = self.war_of(o)
+            if ow is None or ow.get("start") is None or ow["id"] == w["id"] or ow["start"] > day:
+                continue
+            live = set(o.get("enemies") or []) - self.s.gone(day)
+            if live:
+                for s_ in _ints((o.get("front") or {}).get("own_states")) + sorted(self.beachhead(o)):
+                    cover.setdefault(s_, set()).update(live)
         for (o, where), fact in zip(group, facts):
             self.hold_rows(o, day, where, fact, mine, cover)
         where = group[0][1] if len(group) == 1 else "operations " + ", ".join(str(o.get("id")) for o, _ in group)
@@ -736,6 +805,20 @@ class Ops:
             self.holds(w, group, facts)
         if self.facts:
             self.lint.facts.setdefault("force", {})["operations"] = self.facts
+
+_OWNER_ATOM = re.compile(r"^owner:(\d+)\s*==?\s*([A-Z][A-Z0-9]{2})$")
+
+
+def assumed_owners(o):
+    """{state: tag} the operation assumes (`assumes: ["owner:<state> == <TAG>"]`): the lint checks the operation
+    under its own stated assumptions; the planner re-plans it when one breaks."""
+    out = {}
+    for a in o.get("assumes") or []:
+        m = _OWNER_ATOM.match(a.strip()) if isinstance(a, str) else None
+        if m:
+            out[int(m.group(1))] = m.group(2)
+    return out
+
 
 def check(shape):
     ops = Ops(shape)

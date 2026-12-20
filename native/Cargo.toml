@@ -1,6 +1,6 @@
 [package]
 name = "hoi4-live-native"
-version = "1.5.0-beta.2"
+version = "1.5.0"
 edition = "2021"
 rust-version = "1.86"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -28,3 +28,9 @@ x11rb-protocol = "0.13.2"
 # build they check, and every local test build cost more memory.
 [profile.test]
 debug = "line-tables-only"
+
+# The plan stores fingerprint their whole file with SHA-256 on every check (several per persisted step); an
+# unoptimized sha2 made one daily-governor unit test of 256 actions take 44-70 s, most of it in the hash.
+# Optimizing this one dependency in debug builds costs nothing at the call sites and keeps tests fast.
+[profile.dev.package.sha2]
+opt-level = 3

@@ -397,7 +397,9 @@ impl Tools for Sim {
                     .iter()
                     .map(|(a, n)| (a.to_string(), json!(n)))
                     .collect();
+                // the live tool's units carry their training time (the dated need reads it)
                 Ok(json!({"templates": [{"totals": {"equipment_need": need},
+                    "units": [{"unit": "infantry", "training_days": TRAINING_DAYS}],
                     "equipment_variants": MAIN_NEED.iter()
                         .map(|(a, _)| json!({"archetype": a, "variant": format!("{a}_1")}))
                         .collect::<Vec<_>>()}]}))

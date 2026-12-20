@@ -1,4 +1,4 @@
-//! The faction leader's own choices through the in-process module (engineer 131, family `faction`), each the command
+//! The faction leader's own choices through the in-process module (family `faction`), each the command
 //! the faction view posts, checked by the game's own "can do" before it is posted:
 //! * `faction.goal`: NFactions::CAddFactionGoalCommand(own tag, the goal) into a free slot of the goal's category; the
 //!   module finds the goal by its key in the game's own goal database (the token map the command's reader resolves a
@@ -182,7 +182,7 @@ pub(super) fn spymaster_request() -> Result<Value> {
 pub(super) fn post(ch: &mut Channel, req: Value, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

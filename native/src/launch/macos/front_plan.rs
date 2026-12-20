@@ -342,7 +342,7 @@ fn parse_definition_rows(text: &str) -> Vec<ProvinceRow> {
 }
 
 /// `adjacencies.csv` rows of type `impassable`, as unordered province pairs.
-fn parse_impassable(text: &str) -> HashSet<(i32, i32)> {
+pub(super) fn parse_impassable(text: &str) -> HashSet<(i32, i32)> {
     let mut out = HashSet::new();
     for line in text.lines() {
         let f: Vec<&str> = line.split(';').collect();
@@ -365,7 +365,7 @@ pub(super) struct StaticMap {
     pub capitals: BTreeMap<String, i32>,
     pub centers: HashMap<i32, (f64, f64)>,
     pub names: HashMap<i32, String>,
-    /// land province contact (minus impassable pairs), for a front stated by provinces (engineer 73)
+    /// land province contact (minus impassable pairs), for a front stated by provinces
     pub prov_adj: HashMap<i32, Vec<i32>>,
     /// province -> state
     pub prov_state: HashMap<i32, i32>,
@@ -1734,22 +1734,25 @@ pub(super) fn war_goal_targets(g: &StateGraph, limit: usize) -> Value {
 // Tool entry points.
 
 fn tag_ok(t: &str) -> bool {
-    t.len() == 3
+    (t.len() == 3
         && t.bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+        // a country the game created (`?<index>`: the Spanish Republic)
+        || (t.starts_with('?') && super::volunteers::valid_tag(t))
 }
 
-/// `enemy` (or `enemies`): one tag, a comma separated list or an array.
+/// `enemy` (or `enemies`): one tag, a comma separated list or an array, of any length (a war with
+/// a whole alliance names every member). Empty (left out, null or an empty list): every country the
+/// player is at war with, filled in by `enemies_or_at_war`. Each enemy costs one pass over the own
+/// border states in memory (the graph is read once whatever the count), so no cap is needed.
 pub(super) fn parse_enemies(args: &Map<String, Value>) -> Result<BTreeSet<String>> {
-    let v = args
+    let Some(v) = args
         .get("enemy")
         .or_else(|| args.get("enemies"))
-        .ok_or_else(|| {
-            Error::new(
-                "invalid_arguments",
-                "enemy is required (a tag or a list of tags)",
-            )
-        })?;
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(BTreeSet::new());
+    };
     let raw: Vec<String> = match v {
         Value::String(s) => s
             .split(|c: char| c == ',' || c.is_whitespace())
@@ -1771,12 +1774,6 @@ pub(super) fn parse_enemies(args: &Map<String, Value>) -> Result<BTreeSet<String
             ))
         }
     };
-    if raw.is_empty() || raw.len() > 8 {
-        return Err(Error::new(
-            "invalid_arguments",
-            "Name one to eight enemy tags",
-        ));
-    }
     let mut out = BTreeSet::new();
     for t in raw {
         if !tag_ok(&t) {
@@ -1807,6 +1804,21 @@ fn bounded(
     }
 }
 
+/// The enemies named, or (none named) every country the player is at war with now.
+fn enemies_or_at_war(process: &dyn Process, named: BTreeSet<String>) -> Result<BTreeSet<String>> {
+    if !named.is_empty() {
+        return Ok(named);
+    }
+    let at_war = super::diplomacy_state::player_wars(process)?.enemies;
+    if at_war.is_empty() {
+        return Err(Error::new(
+            "not_at_war",
+            "No enemy named and the player is at war with no one: name the enemy tags",
+        ));
+    }
+    Ok(at_war)
+}
+
 /// Live graph: install map facts plus the player's current state ownership.
 fn live_graph(process: &dyn Process, dir: &Path, enemies: BTreeSet<String>) -> Result<StateGraph> {
     let map = static_map(dir)?;
@@ -1835,7 +1847,7 @@ fn live_graph(process: &dyn Process, dir: &Path, enemies: BTreeSet<String>) -> R
     })
 }
 
-/// A front stated as "the own border against `against`" (engineer 73): the own land provinces of the states the
+/// A front stated as "the own border against `against`": the own land provinces of the states the
 /// player controls (only `own_states` when given) that touch a province of a state `against` controls, in drawing
 /// order, one chain per connected stretch (see `inproc_orders::border_chains`). State control as the player's map
 /// shows it; the game's own front command then keeps only the provinces the country controls.
@@ -1844,10 +1856,18 @@ pub(super) fn border_front_provinces(
     dir: &Path,
     against: &str,
     own_states: Option<&[i32]>,
+    host: Option<&str>,
+    facing: Option<i32>,
 ) -> Result<Vec<Vec<i32>>> {
     let g = live_graph(process, dir, BTreeSet::from([against.to_string()]))?;
-    let mine = |s: i32| g.controller.get(&s).is_some_and(|c| *c == g.player);
-    let theirs = |s: i32| g.controller.get(&s).is_some_and(|c| c == against);
+    // the volunteers' host stands where the player would (default the player)
+    let side = host.unwrap_or(g.player.as_str()).to_string();
+    let mine = |s: i32| g.controller.get(&s).is_some_and(|c| *c == side);
+    // a front facing one state `against` holds runs along that state only
+    let facing = facing.filter(|f| g.controller.get(f).is_some_and(|c| c == against));
+    let theirs = |s: i32| {
+        g.controller.get(&s).is_some_and(|c| c == against) && facing.is_none_or(|f| f == s)
+    };
     let mut own = BTreeSet::new();
     let mut enemy = BTreeSet::new();
     for (p, s) in &g.map.prov_state {
@@ -1862,10 +1882,47 @@ pub(super) fn border_front_provinces(
     if chains.is_empty() {
         return Err(Error::new(
             "no_border",
-            format!("No own border against {against} in the given states"),
-        ));
+            format!("No border of {side} against {against} in the given states"),
+        )
+        .with_data(json!({"side": side, "against": against, "own_states": own_states, "facing_state": facing})));
     }
     Ok(chains)
+}
+
+/// bridge c9 slice 3: who controls `state` on the player's map, and the player: (controller, player). None when the
+/// state is unknown. Visible control only (no hidden enemy information).
+pub(super) fn state_controller(
+    process: &dyn Process,
+    dir: &Path,
+    state: i32,
+) -> Result<Option<(String, String)>> {
+    let g = live_graph(process, dir, BTreeSet::new())?;
+    Ok(g.controller
+        .get(&state)
+        .map(|c| (c.clone(), g.player.clone())))
+}
+
+/// live F10: the facts of a front toward `state` the front tool did not offer: (the state's controller, the
+/// player, the states next to it the player controls). Visible control only.
+pub(super) fn facing_facts(
+    process: &dyn Process,
+    dir: &Path,
+    state: i32,
+) -> Result<(String, String, Vec<i32>)> {
+    let g = live_graph(process, dir, BTreeSet::new())?;
+    let controller = g.controller.get(&state).cloned().unwrap_or_default();
+    let mut own: Vec<i32> = g
+        .map
+        .adj
+        .get(&state)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|n| g.controller.get(n).is_some_and(|c| *c == g.player))
+        .collect();
+    own.sort_unstable();
+    own.dedup();
+    Ok((controller, g.player.clone(), own))
 }
 
 /// Explicit front provinces must lie in states the player controls (the UI's front tool only offers those; the game's
@@ -1905,7 +1962,7 @@ pub(super) fn front_plan_tool(
     dir: &Path,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let enemies = parse_enemies(args)?;
+    let enemies = enemies_or_at_war(process, parse_enemies(args)?)?;
     let max_axes = bounded(args, "max_axes", 3, 1, 6)?;
     let g = live_graph(process, dir, enemies)?;
     Ok(finish(front_plan(&g, &armies_of(process), max_axes)))
@@ -1916,10 +1973,25 @@ pub(super) fn encirclement_tool(
     dir: &Path,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let enemies = parse_enemies(args)?;
+    let enemies = enemies_or_at_war(process, parse_enemies(args)?)?;
     let max_gap = bounded(args, "max_gap", 2, 0, 3)?;
     let limit = bounded(args, "limit", 6, 1, 20)?;
-    let g = live_graph(process, dir, enemies)?;
+    let mut g = live_graph(process, dir, enemies)?;
+    // `host`: the pockets of a war we help as volunteers, the pincers starting from
+    // the host's states (the host stands where the player would)
+    if let Some(host) = args.get("host").filter(|v| !v.is_null()) {
+        let host = host
+            .as_str()
+            .filter(|t| tag_ok(t))
+            .ok_or_else(|| Error::new("invalid_tag", "host: a country tag or ?<index>"))?;
+        if g.enemies.contains(host) {
+            return Err(Error::new(
+                "invalid_arguments",
+                "The host cannot be one of the enemies",
+            ));
+        }
+        g.player = host.to_string();
+    }
     Ok(finish(encirclement_candidates(
         &g,
         &armies_of(process),
@@ -1933,7 +2005,7 @@ pub(super) fn war_goal_tool(
     dir: &Path,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let enemies = parse_enemies(args)?;
+    let enemies = enemies_or_at_war(process, parse_enemies(args)?)?;
     let limit = bounded(args, "limit", 25, 1, 100)?;
     let g = live_graph(process, dir, enemies)?;
     Ok(finish(war_goal_targets(&g, limit)))

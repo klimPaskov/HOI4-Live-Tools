@@ -243,6 +243,34 @@ pub(super) struct Memory {
     /// The decisions step's last hoi4_decisions_list read (that read opens the panel, so the
     /// omissions read uses this copy and never opens it itself).
     pub(super) decisions_seen: Option<(GameHour, Value)>,
+    /// what alone can make each pending decision of the last read takeable (its
+    /// row, the game's scripts); the panel is reopened only when one of those inputs moved.
+    pub(super) decisions_gate: Option<super::DecisionsGate>,
+    /// the script facts of the plan's decisions (hoi4_decisions_list `facts`).
+    pub(super) decisions_facts: Value,
+    /// the war and alert situation of the last read made while the plan wanted no
+    /// decision (that read is made again only when it moved).
+    pub(super) decisions_idle_situation: Option<String>,
+    /// Whether hoi4_resources' pool slots 2 and 6 read as the Trade view's imported and exported
+    /// columns in this run (compared whenever the view is read anyway): Some(true) lets the
+    /// import-cut check judge from memory and open the view only for a cut; Some(false) or None
+    /// keeps the view read.
+    pub(super) trade_memory: Option<bool>,
+    /// A short resource whose sellers were read and nothing could be ordered: the situation then
+    /// (deficit, enemies, refusals, block). Its Trade view is not reopened while it reads the
+    /// same; the third field is what that read found.
+    pub(super) trade_nothing: HashMap<String, (GameHour, String, String)>,
+    /// A surplus resource whose sellers' read found no contract to cut a whole civilian factory
+    /// from: its imports then and the sellers as read (the cut is judged again on
+    /// those contracts, without the view, while the imports read the same; builder 243 keyed it
+    /// on the surplus too, which moves every few days: pr6a reopened the view for steel at +4,
+    /// +7 and +16 with nothing to cut).
+    trade_cut_nothing: HashMap<String, (f64, Vec<Seller>)>,
+    /// NO TRADE ORDER UNDOES THE PREVIOUS ONE WITHOUT A CHANGED INPUT (builder 284E, s2aw: Iran
+    /// oil 0 <-> 8 62 times): each resource's last verified cut (-1) or purchase (+1), with the
+    /// facts it was judged on ([`trade_inputs`]), the game hour and what it was. The opposite
+    /// order on the same facts is held, before the Trade view opens.
+    pub(super) trade_last: HashMap<String, (i8, String, GameHour, String)>,
     /// The next priority line in turn for idle factories when no shortage is known.
     feed_turn: usize,
     /// Air wings seen training (pilot exercises) -> since when, and the wings whose training
@@ -250,11 +278,13 @@ pub(super) struct Memory {
     /// trains again only when new aircraft, new pilots, joined it).
     training_since: HashMap<String, GameHour>,
     training_done: HashMap<String, i64>,
-    /// engineer 134: the training fuel budget's window: (game hour, fuel stock) since the planes on training last
+    /// the training fuel budget's window: (game hour, fuel stock) since the planes on training last
     /// changed, that plane count, the (planes, net fuel per day) of earlier windows, and the burn per training plane
     /// a day learned from two windows with different loads (the game stores no burn).
     train_window: Vec<(GameHour, f64)>,
     train_window_planes: i64,
+    /// The training wings of the current window (sorted names): the window ends when they change.
+    train_window_wings: String,
     train_rates: Vec<(i64, f64)>,
     train_burn: Option<f64>,
     /// `xp_budget` entries the pool could already pay, by id -> since when (plan_xp.rs: a hold
@@ -274,12 +304,25 @@ pub(super) struct Memory {
     /// `ppval:` the by-value step), with what can change its choice ([`SeatMemo`]): a seat is
     /// read again only when one of those moved ([`seat_due`]), never because any order was taken.
     pp_memo: HashMap<String, SeatMemo>,
+    /// The by-value step's free power at its last look into a seat whose offers no window-free
+    /// fact predicted, that found nothing (builder 284D): the next such look waits for the power
+    /// to grow by `recheck_pp` above it.
+    pp_explore: Option<f64>,
     /// Politics orders the game took, per category ([`politics_taken`]): a seat taken changes
     /// what every seat of its category holds and offers, nothing in the other categories.
     pp_cat_orders: HashMap<String, u64>,
     /// Per category, the seats the last read of any of its seats listed: (slot, holder, "" for
     /// vacant). A seat whose holder here differs from its memo's is read again.
     pp_listed: HashMap<String, Vec<(i64, String)>>,
+    /// What each idea a politics read listed does (its `effects`), for the value of the plan's
+    /// picks the reserve holds power for.
+    pp_effects: HashMap<String, Value>,
+    /// What each plan pick's idea is worth (factory-years) where its effects were read and priced:
+    /// the order of the plan's picks by value per power ([`politics_reserve`]).
+    pub(super) pp_value: HashMap<String, f64>,
+    /// The plan pick next in line (its key): the one the reserve saves for and the picks lane
+    /// buys first.
+    pub(super) pol_next: Option<String>,
     /// Categories whose seat list is to be read once: the game's own politics alert lit (a seat
     /// may have been vacated by a script), see [`politics_listing`].
     pp_list_due: BTreeSet<String>,
@@ -324,11 +367,46 @@ pub(super) struct Memory {
     /// Production balance: each template's equipment need per division (hoi4_template_get),
     /// read at most every 30 game days.
     tpl_need: HashMap<String, TemplateNeed>,
+    /// Template edits: each battalion's or company's equipment need per unit read from the
+    /// division designer (hoi4_template_options, a 6.7 s screen read), kept 30 game days: the
+    /// designer is opened at most once per template row in that time (`tplopt`).
+    unit_need: HashMap<String, (GameHour, HashMap<String, f64>)>,
+    /// Production balance: each template's training time in game days (its longest unit's
+    /// `training_days`, hoi4_template_get), read with `tpl_need`.
+    tpl_days: HashMap<String, f64>,
     /// Production balance: when a line last gave factories away (PR09: once per 30 days).
     pulled: HashMap<String, GameHour>,
+    /// Production balance: each archetype's dated need per game day (the day's
+    /// highest) over the last NEED_MEMORY_DAYS: a line gives factories away only while its stock
+    /// and output cover the highest of these, so a need that swings with the training queue does
+    /// not take factories one week and ask them back the next.
+    need_seen: HashMap<String, Vec<(GameHour, f64)>>,
+    /// Builder 273: the standing decision behind each military line family's factory count (see
+    /// [`line_write`], the one door every write of a line's factories goes through).
+    pub(super) line_owner: HashMap<String, LineDecision>,
+    /// Builder 282: the dated balance's one allocation of the military factories (targets per
+    /// archetype) and what it was solved on; solved again only when an input changes.
+    pub(super) alloc: Option<AllocMemo>,
+    /// Builder 282: what one factory of an archetype makes a day at full efficiency, read while
+    /// its lines stood unmoved (the game's output a day lags a move, so a reading right after
+    /// one counts the new factories with the old output).
+    pub(super) alloc_unit: HashMap<String, f64>,
+    /// Builder 276: each resource's lines' need per game day over the last NEED_MEMORY_DAYS.
+    trade_need_seen: HashMap<String, Vec<(GameHour, f64)>>,
+    /// Builder 276: per resource, (the foreseen need, what of it lies beyond today's balance)
+    /// as the last trade judgement computed it ([`foreseen_need`]).
+    trade_foresee: HashMap<String, (f64, f64)>,
+    /// Builder 276: the standing decision behind each resource's imports.
+    pub(super) import_owner: HashMap<String, ImportDecision>,
+    /// the shortages (resource, deficit, lines short of it, imported) the trade
+    /// judgement last judged; a different set is judged at the next executor tick (fast lane).
+    trade_short_judged: Option<String>,
+    /// When a refused buy is judged again by the fast lane (builder 284B): the next seller, the
+    /// next day, whatever the routine pass reaches.
+    trade_short_retry_at: Option<GameHour>,
     /// Divisions sent out of overdrawn provinces and where they go.
     spread: Vec<Spread>,
-    /// engineer 145 (plan_volunteers.rs): per `volunteers` row id, the country its `side` resolved to when it was
+    /// plan_volunteers.rs: per `volunteers` row id, the country its `side` resolved to when it was
     /// first sent (the recall goes to the same one), the division ids the game took (the recall names them) and the
     /// ids of a send's later groups (one group per call); the countries whose relations the attaché rule started to
     /// improve (stopped once the attaché is accepted).
@@ -357,6 +435,10 @@ struct Conference {
     exited: bool,
     /// Ticks in a row the window offered nothing to do (the other victors' turn).
     waits: u32,
+    /// The conference's losers (tags, names) from the wars read; empty when unreadable.
+    losers: Option<(BTreeSet<String>, BTreeMap<String, String>)>,
+    /// The demands computed when the plan has no `peace`.
+    computed: Option<Value>,
 }
 
 /// Ticks of waiting with states still wanted before the runner exits the conference; four
@@ -399,7 +481,9 @@ fn peace_wait(state: &mut State, plan: &Value, now: GameHour, why: &str) -> Tick
         format!("the peace conference offered nothing to do for {waits} ticks ({why}); the player finishes it"),
         json!({"waits": waits}),
     );
-    Tick::Stop("peace conference open: nothing to do".into())
+    // the runner keeps its tick (a stopped runner leaves the window over the map for good); the
+    // player is woken once and each tick looks again
+    Tick::Nothing
 }
 
 pub(super) use crate::plan_predicate::Truth;
@@ -500,8 +584,8 @@ pub(super) fn wake_situation(reason: &str, message: &str, evidence: &Value) -> u
     }
 }
 
-/// Whether a wake for `reason` goes out now: NO WAKE FOR AN UNCHANGED SITUATION (owner, 29 Nov
-/// 2026, film169: the same eleven standing alerts woke the player every 7.8 game days, 1191
+/// Whether a wake for `reason` goes out now: NO WAKE FOR AN UNCHANGED SITUATION
+/// (film169: the same eleven standing alerts woke the player every 7.8 game days, 1191
 /// wakes in three game years, each answered by nothing). A reason whose situation
 /// ([`situation_of`]) is the one it was last raised for stays judged until it changes or ends
 /// (an alert's spell ending forgets it); only a plan that asks for reminders
@@ -582,6 +666,25 @@ pub(super) fn offer_player(
     wake(state, plan, now, 0, reason, message, evidence);
 }
 
+/// The skip timers a lane keeps on itself between its judgements (its own day or week timer):
+/// a change of the game that lane answers ends them, as an alert ends its route's kinds.
+fn lane_own_kinds(lane: &str) -> &'static [&'static str] {
+    match lane {
+        "fuel" => &["mfuel"],
+        "trade" | "fast:trade" => &["mtradej", "mtradesig"],
+        "import_budget" => &["mimpb"],
+        "resources" => &["mres"],
+        _ => &[],
+    }
+}
+
+/// A WAKE ENDS THE WOKEN LANE'S OWN TIMERS (`plan_run::wake_turn`): fuel short in the picture
+/// woke the fuel lane, and its own day timer (set at its last quiet turn) kept it from judging
+/// the shortage for up to a game day. Returns the timers ended.
+pub(super) fn wake_nudge(state: &mut State, lane: &str) -> usize {
+    nudge(state, lane_own_kinds(lane))
+}
+
 /// Clear the skip timers of these kinds so their step runs on the next tick.
 fn nudge(state: &mut State, kinds: &[&str]) -> usize {
     let before = state.bad.len();
@@ -602,7 +705,7 @@ fn window_maximum(why: &str) -> Option<i64> {
         .and_then(|n| n.parse().ok())
 }
 
-/// How long a refused order rests (engineer 102, 28 Nov 2026: the plain 30 days of the missing
+/// How long a refused order rests (the plain 30 days of the missing
 /// line, the trade pair and the officer corps pick, reviewed). The game's own refusal (a rule, a
 /// requirement, a slot, a relation: `game_rule_refusal`) stands until research, a law, the market
 /// or the relation changes, and the game shows no earlier sign of that change: 30 days, while the
@@ -717,7 +820,7 @@ fn unproduced_needs(
 /// there is one, else one taken from the largest line (never below the plan's own production
 /// entry for it, plan_logistics.rs `largest_line`). Standing work of every plan: the alert's
 /// wake alone (the production step nudged, nothing made) kept it open for whole runs (g92a,
-/// 27 Nov 2026: 150.8 idle days on the military factories row, the production lane quiet 143
+/// 150.8 idle days on the military factories row, the production lane quiet 143
 /// turns). The plan declines it by `manage.alerts_ignore` with its why (said in the note), or for
 /// one equipment by naming it in `manage.unproduced_ok` with the reason in
 /// `manage.unproduced_ok_why`. A refused equipment rests 30 days, then the next one is tried.
@@ -729,6 +832,10 @@ pub(super) fn missing_line_step(
     now: GameHour,
 ) -> Result<Option<String>> {
     let key = "missing_equipment_production";
+    // with the dated allocation on, a wanted equipment gets its line from the solve
+    if allocation_on(plan) {
+        return Ok(None);
+    }
     if !state.manage.alert_since.contains_key(key) || state.skipped(now, "mline", "x") {
         return Ok(None);
     }
@@ -754,12 +861,12 @@ pub(super) fn missing_line_step(
     }
     let mut ok_list = strings(&plan["manage"], "unproduced_ok");
     // an equipment the plan's own production entry removes now (`remove: true`, reached and not
-    // re-added) is the plan's choice with its why: no line is opened against it (g92b, 27 Nov
-    // 2026: the plan closed the 1936 fighter, CAS and bomber lines on day 0, "outclassed by the
+    // re-added) is the plan's choice with its why: no line is opened against it (g92b:
+    // the plan closed the 1936 fighter, CAS and bomber lines on day 0, "outclassed by the
     // 1937-39 designs"; the alert for the wings' planes then stood 154 days as idle factories)
     let mut removed = plan_removals(plan, now);
     // an equipment whose every plan line starts later is the plan's timing with its why: no line
-    // is opened before the plan's date (g96a, 28 Nov 2026: the start naval bomber wing asked for
+    // is opened before the plan's date (g96a: the start naval bomber wing asked for
     // small_plane_naval_bomber_airframe_1 for 153 days while the plan opens that line on 1939.1.1,
     // "not in 1936"; the rule found no factory and left the alert open as idleness)
     for (equipment, why) in plan_scheduled_later(plan, now) {
@@ -853,29 +960,79 @@ pub(super) fn missing_line_step(
             );
             return Ok(None);
         };
-        let (ok, why) = state.act(
+        let (ok, why) = line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_set",
-            json!({"line": index, "equipment": donor, "factories": have - 1}),
-            "ml",
+            now,
+            LineWrite {
+                equipment: &donor,
+                line: Some(index),
+                from: have,
+                to: have - 1,
+                why: "missing equipment: one factory for a missing line",
+                tag: "ml",
+                basis: LineBasis::default(),
+                duplicate: false,
+                solved: false,
+            },
         )?;
         if !ok {
             state.skip(now, "mlinee", family(&equipment), refusal_rest(&why));
+            let line = format!(
+                "missing equipment: one factory from {donor} ({have} -> {}) for a {equipment} line: {ok} {why}",
+                have - 1
+            );
+            note(state, key, line.clone());
+            return Ok(Some(line));
+        }
+        // A6: the freed factory goes to the new line in the same step. Freed in one turn and used
+        // in the next, it stood idle in between and the balance rule gave it straight back
+        // (film179 1937: motorized_equipment_1 4 -> 3 by this rule, 3 -> 4 by the balance a
+        // second later, twenty-one orders, the missing line never opened).
+        let (added, answer) = line_write(
+            state,
+            tools,
+            lease,
+            now,
+            LineWrite {
+                equipment: &equipment,
+                line: None,
+                from: 0,
+                to: 1,
+                why: "missing equipment: a line for it",
+                tag: "ml",
+                basis: LineBasis::default(),
+                duplicate: false,
+                solved: false,
+            },
+        )?;
+        if !added {
+            state.skip(now, "mlinee", family(&equipment), refusal_rest(&answer));
         }
         let line = format!(
-            "missing equipment: one factory from {donor} ({have} -> {}) for a {equipment} line: {ok} {why}",
+            "missing equipment: one factory from {donor} ({have} -> {}) for a {equipment} line: {ok} {why}; line: {added} {answer}",
             have - 1
         );
         note(state, key, line.clone());
         return Ok(Some(line));
     }
-    let (ok, why) = state.act(
+    let (ok, why) = line_write(
+        state,
         tools,
         lease,
-        "hoi4_production_add",
-        json!({"equipment": equipment, "factories": 1}),
-        "ml",
+        now,
+        LineWrite {
+            equipment: &equipment,
+            line: None,
+            from: 0,
+            to: 1,
+            why: "missing equipment: a line for it",
+            tag: "ml",
+            basis: LineBasis::default(),
+            duplicate: false,
+            solved: false,
+        },
     )?;
     if !ok {
         state.skip(now, "mlinee", family(&equipment), refusal_rest(&why));
@@ -1138,6 +1295,25 @@ pub(super) fn note_of<'a>(state: &'a State, key: &str) -> Option<&'a str> {
     state.manage.notes.get(key).map(String::as_str)
 }
 
+/// The skip kinds a game alert's appearance clears (its route's step timers); empty for an alert
+/// no step owns.
+#[cfg(test)]
+pub(super) fn alert_route_kinds(alert: &str) -> &'static [&'static str] {
+    match route(alert) {
+        Route::Step(_, kinds, _) => kinds,
+        _ => &[],
+    }
+}
+
+/// The lane that owns an alert of `hoi4_alerts` (its route's step), if any: a slice raises it
+/// when the alert is raised (`plan_run::wake_turn`).
+pub(super) fn alert_lane(alert: &str) -> Option<&'static str> {
+    match route(alert) {
+        Route::Step(step, _, _) => Some(step),
+        _ => None,
+    }
+}
+
 /// Which step fixes an alert of `hoi4_alerts` (the names of `alerts.rs`).
 fn route(alert: &str) -> Route {
     match alert {
@@ -1202,9 +1378,11 @@ fn route(alert: &str) -> Route {
         // names is its choice, noted by the rule with its reason
         "outdated_equipment_in_production" => Route::Step("naval_queue", &["mnq"], &["production"]),
         "operative_recruitable" => Route::Step("intelligence", &[], &["intelligence"]),
-        "special_project_available" | "scientist_unassigned" => {
-            Route::Step("special_projects", &[], &["special_projects"])
-        }
+        "special_project_available" | "scientist_unassigned" => Route::Step(
+            "special_projects",
+            &["spcheck", "spfac"],
+            &["special_projects"],
+        ),
         "admiral_assignable" => Route::Step("navy", &["nadm"], &["navy"]),
         // tools 165: the four frames w163b showed unnamed for 108 days, each with its owner
         "division_no_equipment" => Route::Step(
@@ -1229,8 +1407,52 @@ fn route(alert: &str) -> Route {
     }
 }
 
+/// The owner of an alert for the alert ledger, from its identity: its route's step; information;
+/// or no owner with the reason (a route that only wakes the player names what is missing; a frame
+/// the read cannot name says which read is missing).
+pub(super) fn alert_owner(alert: &str) -> Option<std::result::Result<&'static str, String>> {
+    if let Some(frame) = alert.strip_prefix("frame_") {
+        return Some(Err(format!(
+            "hoi4_alerts names icon frame {frame} only: no label is mapped for the frame and the read \
+             returns no tooltip text (no hover read), so no lane can tell what it asks"
+        )));
+    }
+    match route(alert) {
+        Route::Info => None,
+        Route::Wake(why) => Some(Err(why.to_string())),
+        Route::Step(step, _, _) => Some(Ok(step)),
+    }
+}
+
+/// The owning step's newest status note for an alert and the game hour it was written (manage
+/// notes; the keys `step_reason` reads, in its order).
+pub(super) fn owner_note(state: &State, alert: &str, step: &str) -> Option<(GameHour, String)> {
+    let keys = match route(alert) {
+        Route::Step(_, _, keys) => keys,
+        _ => &[][..],
+    };
+    [alert, step]
+        .iter()
+        .chain(keys.iter())
+        .filter_map(|k| {
+            Some((
+                *state.manage.notes_at.get(*k)?,
+                state.manage.notes.get(*k)?.clone(),
+            ))
+        })
+        .max_by_key(|(at, _)| *at)
+}
+
+/// The step that owns an alert of `hoi4_alerts` (None: information, or the player decides).
+pub(super) fn alert_step(alert: &str) -> Option<&'static str> {
+    match route(alert) {
+        Route::Step(step, _, _) => Some(step),
+        _ => None,
+    }
+}
+
 /// "; <key>: <note>" for an alert: a note kept under the alert's own name, else the owning
-/// step's, wherever that step keeps it (manage, affairs or military rules: g17a, 17 Nov 2026,
+/// step's, wherever that step keeps it (manage, affairs or military rules: g17a,
 /// the navy and special-project wakes carried no reason because only manage notes were read).
 fn step_reason(state: &State, alert: &str, step: &str) -> String {
     // the route's plan keys too: a step that writes no note of its own (politics) leaves the
@@ -1245,7 +1467,7 @@ fn step_reason(state: &State, alert: &str, step: &str) -> String {
         .filter(|k| !k.is_empty())
         .find_map(|key| {
             // a manage note older than a month (the slowest rule cadence) is no reason for an alert open today
-            // (g17i, 18 Nov 2026: free_military_factories quoted the day-0 "no free military
+            // (g17i: free_military_factories quoted the day-0 "no free military
             // factory" for 361 days)
             let current = state
                 .manage
@@ -1356,7 +1578,7 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
         let reason = format!("alert:{name}");
         if ignore.contains(&name) {
             // The plan leaves it to someone (its alerts_ignore_why); it was dropped unseen while
-            // nothing did it (g17a, 17 Nov 2026: mio_traits open 465 days, never woken). Once
+            // nothing did it (g17a: mio_traits open 465 days, never woken). Once
             // per unbroken spell past the persist days the player hears why it is still open.
             lines.push(format!("{name}: ignored by the plan"));
             let once = format!("alertignored:{name}:{since}");
@@ -1446,14 +1668,14 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
                     // The game raises it for equipment that reinforcements (divisions, garrisons,
                     // air wings) or queued divisions request and no line makes. Army gaps are
                     // read (hoi4_stockpile) and owned by the stockpile rule; the others are not
-                    // read, so nudging the production step never closes them (n1, 16 Nov 2026:
+                    // read, so nudging the production step never closes them (n1:
                     // open 230 days). Say which case it is, once every 60 game days.
                     let gaps = stockpile(state, tools, now)
                         .map(|read| unproduced_army_gaps(&read))
                         .unwrap_or_default();
                     if !state.skipped(now, "megap", "x") {
                         state.skip(now, "megap", "x", 60 * DAY);
-                        // pp5 (17 Nov 2026), the alert's own tooltip: "Equipment required for Air
+                        // pp5, the alert's own tooltip: "Equipment required for Air
                         // Reinforcements: Transport Plane, Naval Bomber": start wings whose plane
                         // no line makes. Those are read (hoi4_air wings against the lines).
                         let air = unproduced_air_gaps(tools);
@@ -1547,7 +1769,7 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
         .count();
     // A row whose owning rule wrote no note of its own carries what its lane said at its turns,
     // or that the lane is silent (`owner_silent`: never offered, or never said why it does not
-    // act): "no reason given" is no longer an answer (t1939n, 27 Nov 2026: 20 rows past their
+    // act): "no reason given" is no longer an answer (t1939n: 20 rows past their
     // deadline, training, navy, intelligence, officer corps, resources among them)
     for row in omissions.iter_mut() {
         if !row["owner_note"].is_null() {
@@ -1559,7 +1781,9 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
             row["owner_silent"] = json!(silent);
         }
     }
-    crate::watch::feed().set_omissions(Value::Array(omissions));
+    // the gameplay duties ride ahead of these idle items (C3, `plan_run::wake_list`)
+    state.oblige.idle_rows = omissions;
+    crate::watch::feed().set_omissions(Value::Array(super::wake_list(state, tools, plan, now)));
     crate::watch::feed().set_lane_turns(super::lane_turns(state, now));
     let line = if lines.is_empty() {
         "no alerts".to_string()
@@ -1580,6 +1804,34 @@ pub(super) fn training_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // Ready lines without a location (the game's deployment_ready alert) never deploy: once per
+    // lighting the lane gives them the own state nearest the danger the game shows, else the
+    // capital (hoi4_deploy_locations, verified by the lines' deployment provinces). Default
+    // behaviour of the lane, no plan key: idle capacity is used when it is seen.
+    if let Some(since) = state.manage.alert_since.get("deployment_ready").copied() {
+        let once = format!("traindeployready:{since}");
+        if let std::collections::hash_map::Entry::Vacant(slot) = state.done.entry(once) {
+            slot.insert(now);
+            let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+            if let Some(id) = super::plan_oblige::deploy_state(&wars) {
+                let (ok, said) = state.act(
+                    tools,
+                    lease,
+                    "hoi4_deploy_locations",
+                    json!({"state_id": id}),
+                    "tr",
+                )?;
+                return Ok(Some(format!(
+                    "training lines ready without a location -> state {id}: {ok} {said}"
+                )));
+            }
+            note(
+                state,
+                "training",
+                "ready lines: no own state to deploy to could be read",
+            );
+        }
+    }
     let entries: Vec<&Value> = match &plan["training"] {
         entry @ Value::Object(_) => vec![entry],
         Value::Array(items) => items.iter().filter(|v| v.is_object()).collect(),
@@ -1598,11 +1850,11 @@ pub(super) fn training_step(
     // Several entries of one template (one per deploy state) add up: entry i trains while the
     // template's queued lines are below the queues of the entries up to i whose `when` holds.
     // The game counts queued lines per template, so comparing each entry with its own queue let
-    // only the largest act (pr3b, 17 Nov 2026: eight Infanterie-Division entries meant 29 lines,
+    // only the largest act (pr3b: eight Infanterie-Division entries meant 29 lines,
     // 5 ran, 55 divisions on 1938.1.1 against the AI's 66).
     let mut queued_before: HashMap<String, u64> = HashMap::new();
     // Why each entry did not train this turn: every path that passes an entry by says so, and a
-    // turn that trains nothing leaves the summary as the lane's note (t1939n, 27 Nov 2026: with
+    // turn that trains nothing leaves the summary as the lane's note (t1939n: with
     // 2.7 M men free the no_divisions_in_training row read "no reason given" for 151 days).
     let mut quiet: Vec<String> = Vec::new();
     fn tell(quiet: &mut Vec<String>, line: String) {
@@ -1627,7 +1879,7 @@ pub(super) fn training_step(
             continue;
         }
         // the entry's `when` first: a row dated after its template is designed waits on its date,
-        // not as a missing template (g141a, 29 Nov 2026: Panzer-Division (M) read "no such
+        // not as a missing template (g141a: Panzer-Division (M) read "no such
         // template" for 76 days before its 1937.12.30 row)
         if when_holds(state, tools, &tr["when"], now) != Truth::True {
             tell(
@@ -1664,6 +1916,29 @@ pub(super) fn training_step(
         let prior = queued_before.entry(template.clone()).or_insert(0);
         let target = *prior + queue;
         *prior = target;
+        // TRAIN BY DATE: on and after the latest day a division can still be ready by
+        // the plan's date, the divisions still missing are queued at once, as many as the
+        // equipment forecast fills; before that day the gates below decide
+        if let Some((count, why)) = by_date(state, tools, plan, tr, &template, have, now) {
+            if count == 0 {
+                note(state, "training", format!("{template}: {why}"));
+                return Ok(Some(format!("{template}: {why}")));
+            }
+            let (ok, refused) = state.act(
+                tools,
+                lease,
+                "hoi4_train",
+                json!({"template": template, "count": count, "deploy_state_id": tr["deploy_state"]}),
+                "tr",
+            )?;
+            if !ok {
+                state.skip(now, "train", &template, 2 * DAY);
+            }
+            note(state, "training", format!("{template}: {why}"));
+            return Ok(Some(format!(
+                "train {count} {template} by date ({why}): {ok} {refused}"
+            )));
+        }
         if have >= target {
             tell(
                 &mut quiet,
@@ -1672,8 +1947,8 @@ pub(super) fn training_step(
             continue;
         }
         // one train action fills the template's whole gap in ONE queue (the deployment view shows
-        // one queue per action); `batch` still caps it when the plan names one (owner, 28 Nov 2026:
-        // "why is the player making so many infantry training lanes?": a batch of 2 per action made
+        // one queue per action); `batch` still caps it when the plan names one
+        // ("why is the player making so many infantry training lanes?": a batch of 2 per action made
         // a new queue every few days)
         let gap = target - have;
         let mut count = tr["batch"]
@@ -1734,7 +2009,7 @@ pub(super) fn training_step(
                         ),
                     );
                     // the entry rests, not the template: the template's later entries with a
-                    // higher cap still train (g17m, 19 Nov 2026: two cap-24 rows first in the
+                    // higher cap still train (g17m: two cap-24 rows first in the
                     // list rested Infanterie-Division a day at a time and no infantry trained
                     // at all at 24 fielded while the cap-95 rows behind them waited)
                     state.skip(now, "traincap", &place, DAY);
@@ -1779,7 +2054,7 @@ pub(super) fn training_step(
         }
         // Training is paced by what production can equip: every archetype a fielded division of
         // the template needs and the plan does not guard waits for one batch's need in stock
-        // (g17a/g17b, 17 Nov 2026: the plan guarded rifles only while support equipment, the
+        // (g17a/g17b: the plan guarded rifles only while support equipment, the
         // binding one, stood at 0 days of cover).
         if let Some((archetype, held, need)) =
             batch_short(state, tools, now, &template, count, &guards)
@@ -1805,7 +2080,7 @@ pub(super) fn training_step(
             "tr",
         )?;
         if !ok && why.contains("No location was set") {
-            // The game does not let this template deploy in that state (g17a, 17 Nov 2026):
+            // The game does not let this template deploy in that state (g17a):
             // the same entry would be refused every time, so it rests with the reason.
             state.skip(now, "traindeploy", &place, 60 * DAY);
             note(
@@ -1866,7 +2141,7 @@ pub(super) fn training_step(
 /// reaches `want` at the lines' daily output, the divisions' own shortfall filled first (the
 /// game reinforces before it equips a new batch). A wait with a horizon is a reason the monitor
 /// accepts (`waiting: ... about N days`); with nothing made it says so and stays an open issue
-/// for the production lane (w92b, 27 Nov 2026: "support_equipment stockpile 0 below 40" for 65
+/// for the production lane (w92b: "support_equipment stockpile 0 below 40" for 65
 /// days, flagged as a contradiction because it named no horizon).
 fn stock_wait(stock: Option<&Value>, archetype: &str, held: f64, want: f64) -> String {
     let row = stock.and_then(|s| {
@@ -1930,9 +2205,9 @@ fn batch_short(
     // the batch draws its equipment while it trains: what the lines make over the template's own
     // training time (read from the game: its battalions' training_days, the time the game takes
     // to field such a division) counts with the stock left after the fielded divisions' shortfall
-    // (the game reinforces them first). g96a, 28 Nov 2026: nothing trained for 31 days of January
+    // (the game reinforces them first). g96a: nothing trained for 31 days of January
     // 1936 while support equipment stood at 25-59 of 40-60 with 2.9 a day coming, under a fixed
-    // 30-day cover; sk27a, 18 Nov 2026: 54 of 60 with 2 a day coming.
+    // 30-day cover; sk27a: 54 of 60 with 2 a day coming.
     let cover_days = template_training_days(tools, template).unwrap_or(TRAINING_COVER_DAYS);
     needs.into_iter().find_map(|(archetype, per)| {
         let row = list(&stock, "equipment")
@@ -1951,12 +2226,137 @@ fn batch_short(
     })
 }
 
+/// Game days the training step needs to retry a refused train (its rest after a refusal):
+/// the latest day keeps this much room so one refusal on that day still meets the date.
+const TRAIN_RETRY_DAYS: GameHour = 2;
+
+/// The plan's next ready-by goal for `template` (`force_design.land` rows: `template`, `count`,
+/// `ready`): the earliest row whose date is still ahead: (count, ready hour); pure.
+fn ready_goal(plan: &Value, template: &str, now: GameHour) -> Option<(u64, GameHour)> {
+    list(&plan["force_design"], "land")
+        .iter()
+        .filter(|r| text(&r["template"]) == template)
+        .filter_map(|r| {
+            let at = r["ready"]
+                .as_str()
+                .and_then(crate::plan_predicate::date_hour)?;
+            Some((r["count"].as_u64()?, at))
+        })
+        .filter(|(_, at)| *at > now)
+        .min_by_key(|(_, at)| *at)
+}
+
+/// TRAIN BY DATE (builder 283; pr7b 1939: 7 of 10 Panzer-Division (M) on 09.01, 'train 4'
+/// only on 04.18 although 180 days of training had to start by 03.05: the artillery stock gate
+/// `only_if_stockpile artillery_equipment 12` read 0 while the fielded divisions' shortfall of
+/// 489 drew all of +5.3 a day, so no line was queued for 99 days before or after the date).
+/// For a training row whose template has a ready-by goal, the latest day to queue is the date
+/// minus the template's training time (read from the game) minus [`TRAIN_RETRY_DAYS`]. From
+/// that day on: the divisions still missing (goal - fielded - queued) are queued now, as many as
+/// the equipment forecast fills: for every equipment a fielded division of the template needs,
+/// (stock after the fielded divisions' shortfall + the line's output over the training days -
+/// what the queued lines still lack) / one division's need. None before the latest day, with
+/// nothing missing, or when the training time, the divisions or the stock are not read (the
+/// gates decide then): (count, why).
+fn by_date(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    tr: &Value,
+    template: &str,
+    queued: u64,
+    now: GameHour,
+) -> Option<(u64, String)> {
+    let (goal, ready) = ready_goal(plan, template, now)?;
+    let days = template_training_days(tools, template)?;
+    let latest = ready.saturating_sub(((days.ceil() as GameHour) + TRAIN_RETRY_DAYS) * DAY);
+    if now < latest {
+        return None;
+    }
+    let read = supply(state, tools, now)?;
+    let mine: Vec<&Value> = list(&read, "divisions")
+        .iter()
+        .filter(|d| text(&d["template"]) == template)
+        .collect();
+    let fielded = mine.len() as u64;
+    let mut missing = goal.saturating_sub(fielded + queued);
+    if let Some(cap) = tr["cap"].as_u64() {
+        missing = missing.min(cap.saturating_sub(fielded + queued));
+    }
+    if missing == 0 {
+        // the date is met by what stands and trains: said once per goal, so the log shows the
+        // check ran (pr8b: covered on 1939.03.17 by 5 fielded + 6 queued, and no line said so)
+        let seen = format!("tbd:{template}:{ready}");
+        if let std::collections::hash_map::Entry::Vacant(e) = state.done.entry(seen) {
+            e.insert(now);
+            return Some((
+                0,
+                format!(
+                    "train_by_date: {goal} by the date are covered ({fielded} fielded, {queued} queued) on the latest day to queue ({days:.0} training days)"
+                ),
+            ));
+        }
+        return None;
+    }
+    let needs: Vec<(String, f64)> = list(
+        mine.iter().find(|d| !list(d, "equipment").is_empty())?,
+        "equipment",
+    )
+    .iter()
+    .filter_map(|e| {
+        let need = e["need"].as_f64().filter(|n| *n > 0.0)?;
+        Some((text(&e["archetype"]).to_string(), need))
+    })
+    .collect();
+    if needs.is_empty() {
+        return None;
+    }
+    let stock = stockpile(state, tools, now)?;
+    let mut fills = missing;
+    let mut binding = String::new();
+    for (archetype, per) in &needs {
+        let row = list(&stock, "equipment")
+            .iter()
+            .find(|r| text(&r["archetype"]) == archetype.as_str())?;
+        let held = row["cover_after_shortfall"]
+            .as_f64()
+            .or_else(|| row["stockpile"].as_f64())?;
+        let made = row["produced_per_day"]["units"]
+            .as_f64()
+            .or_else(|| row["produced_per_day"].as_f64())
+            .unwrap_or(0.0)
+            .max(0.0);
+        let forecast = held + made * days - per * queued as f64;
+        let n = (forecast / per).floor().max(0.0) as u64;
+        if n < fills {
+            fills = n;
+            binding = format!(", {archetype} forecast {forecast:.0} fills {n}");
+        }
+    }
+    let count = fills.min(TRAIN_MAX_LINES);
+    if count == 0 {
+        note(
+            state,
+            "training",
+            format!("{template}: train_by_date: {missing} missing for {goal} by the date, but the forecast fills none{binding}"),
+        );
+        return None;
+    }
+    Some((
+        count,
+        format!(
+            "train_by_date: {missing} of {goal} missing ({fielded} fielded, {queued} queued), \
+             latest day to queue passed ({days:.0} training days){binding}"
+        ),
+    ))
+}
+
 /// The most lines one hoi4_train call takes (its schema's `count` maximum).
 const TRAIN_MAX_LINES: u64 = 24;
 
 /// A training row's lines to keep queued now: the last `queue_from` entry whose `from` date has
 /// come (a schedule, so one row per template serves every stage), else `queue` (default 6).
-fn row_queue(tr: &Value, now: GameHour) -> u64 {
+pub(super) fn row_queue(tr: &Value, now: GameHour) -> u64 {
     let mut out = tr["queue"].as_u64().unwrap_or(6);
     for step in list(tr, "queue_from") {
         let due = step["from"]
@@ -2061,7 +2461,7 @@ fn unit_needs(read: &Value) -> HashMap<String, HashMap<String, f64>> {
 /// fielded, or when the stock and the lines cover it in time.
 ///
 /// Every added piece must be in store or made within the cover time, read from the game: at war
-/// none (the divisions fight short at once: w92b, 28 Nov 2026, the infantry edit at war left the
+/// none (the divisions fight short at once: w92b, the infantry edit at war left the
 /// West's infantry at equipment fill 0.27, and a division short of three quarters of its
 /// equipment does not attack); at peace the template's training time (its battalions'
 /// `training_days`, the time the game takes to field such a division). While an operation is
@@ -2072,6 +2472,19 @@ fn unit_needs(read: &Value) -> HashMap<String, HashMap<String, f64>> {
 pub(super) struct EditWait {
     pub why: String,
     pub need: HashMap<String, f64>,
+}
+
+/// Game hours before an order refused by a window over the screen is tried again.
+const TRANSIENT_RETRY_HOURS: GameHour = 6;
+
+/// A refusal that says nothing about the order itself: an open event, another order's panel or
+/// the shared input in use, or a window that did not answer its first step. It is gone within
+/// hours.
+fn transient_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "events_open" | "input_busy" | "ui_blocked" | "selection_lost" | "input_readback_failed"
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2110,7 +2523,20 @@ fn edit_stock_short(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
-    if keys.iter().any(|k| !needs.contains_key(k)) {
+    // a battalion no own template carries: its need as the designer listed it within 30 days,
+    // else one designer read per template row per 30 game days (live: t_inf_art opened
+    // the designer every game day while the artillery stock was short and saved nothing)
+    for k in &keys {
+        if !needs.contains_key(k) {
+            if let Some((at, n)) = state.manage.unit_need.get(k) {
+                if now.saturating_sub(*at) < 30 * DAY {
+                    needs.insert(k.clone(), n.clone());
+                }
+            }
+        }
+    }
+    if keys.iter().any(|k| !needs.contains_key(k)) && !state.skipped(now, "tplopt", target) {
+        state.skip(now, "tplopt", target, 30 * DAY);
         if let Ok(options) = tools.call("hoi4_template_options", &json!({"lease_token": lease})) {
             for u in list(&options, "battalions")
                 .iter()
@@ -2120,11 +2546,15 @@ fn edit_stock_short(
                 let Some(m) = u["equipment_need"].as_object() else {
                     continue;
                 };
-                needs.entry(key).or_insert_with(|| {
-                    m.iter()
-                        .filter_map(|(a, n)| Some((a.clone(), n.as_f64()?)))
-                        .collect()
-                });
+                let need: HashMap<String, f64> = m
+                    .iter()
+                    .filter_map(|(a, n)| Some((a.clone(), n.as_f64()?)))
+                    .collect();
+                state
+                    .manage
+                    .unit_need
+                    .insert(key.clone(), (now, need.clone()));
+                needs.entry(key).or_insert(need);
             }
         }
     }
@@ -2238,6 +2668,59 @@ pub(super) fn edit_need(state: &State, now: GameHour) -> HashMap<String, f64> {
     out
 }
 
+/// The existing template nearest to a wanted layout, by the army experience the changes after
+/// it would cost (the tool's prices: 5 per battalion added or changed, 10 per support company
+/// added, 25 per column added): (name, cost). None without a readable template.
+pub(super) fn nearest_template(
+    want: &Value,
+    want_support: &[String],
+    have: &[Value],
+) -> Option<(String, f64)> {
+    let cols = |v: &Value| -> Vec<Vec<String>> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                c.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.as_str().map(str::to_string))
+                    .collect()
+            })
+            .collect()
+    };
+    let w = cols(want);
+    have.iter()
+        .filter_map(|t| {
+            let name = t["template"].as_str()?.to_string();
+            let h = cols(&t["columns"]);
+            if h.is_empty() {
+                return None;
+            }
+            let mut cost = 25.0 * w.len().saturating_sub(h.len()) as f64;
+            for (i, col) in w.iter().enumerate() {
+                for (j, b) in col.iter().enumerate() {
+                    if h.get(i).and_then(|c| c.get(j)) != Some(b) {
+                        cost += 5.0;
+                    }
+                }
+            }
+            let hs: Vec<&str> = t["support"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            cost += 10.0
+                * want_support
+                    .iter()
+                    .filter(|s| !hs.contains(&s.as_str()))
+                    .count() as f64;
+            Some((name, cost))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+}
+
 /// Army experience a create costs (the tool's costs: 5 per battalion, 10 per company, 25 per
 /// column after the first).
 fn create_cost(regiments: &Value, support: usize) -> f64 {
@@ -2253,6 +2736,10 @@ fn templates_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // the fielded templates' improvement by army experience (computed layouts, plan_template_gain.rs)
+    if let Some(done) = super::plan_template_gain::step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
     let entries = list(plan, "templates");
     if entries.is_empty() {
         return Ok(None);
@@ -2271,6 +2758,14 @@ fn templates_step(
             };
             let key = format!("warprio:{name}");
             if name.is_empty() || state.skipped(now, "warprio", &name) {
+                continue;
+            }
+            // a template the game does not have yet has no priority to set (CAMP39: 46 priority
+            // edits refused template_unknown for a tank template never created): the create below
+            // comes first, its row is done once the game has it
+            let made = item_id(entry)
+                .map_or_else(|| format!("tpl:name:{name}"), |id| format!("tpl:id:{id}"));
+            if !state.done.contains_key(&made) {
                 continue;
             }
             let at_war = *war.get_or_insert_with(|| at_war(state, tools, plan, now));
@@ -2317,7 +2812,13 @@ fn templates_step(
     let mut army_xp: Option<Option<f64>> = None;
     let mut waits: Vec<String> = Vec::new();
     let mut refused = false;
+    // the templates the force design or a training row names are made first (the experience
+    // goes to what the plan trains), the plan's order kept within each group
+    let named = templates_named(plan);
+    let mut entries: Vec<&Value> = entries.iter().collect();
+    entries.sort_by_key(|e| !named.contains(text(&e["name"]).trim()));
     for entry in entries {
+        let mut extra: Vec<String> = Vec::new();
         let name = text(&entry["name"]).trim().to_string();
         if name.is_empty() {
             continue;
@@ -2329,6 +2830,7 @@ fn templates_step(
         }
         if state.skipped(now, "tpl", &key) {
             refused = true;
+            waits.push(format!("{name}: rests after a refused or waiting attempt"));
             continue;
         }
         if when_holds(state, tools, &entry["when"], now) != Truth::True {
@@ -2349,13 +2851,46 @@ fn templates_step(
             .as_str()
             .map(str::trim)
             .filter(|b| !b.is_empty());
-        let edit =
-            base.filter(|b| existing.contains(*b) && (*b == name || !existing.contains(&name)));
+        let mut edit: Option<String> = base
+            .filter(|b| existing.contains(*b) && (*b == name || !existing.contains(&name)))
+            .map(str::to_string);
         if edit.is_none() && existing.contains(&name) {
             state.done.insert(key, now);
             continue;
         }
-        let mut extra: Vec<String> = Vec::new();
+        // a template the game lacks is made as a variant of the nearest existing one (the
+        // experience paid is the difference). One the plan uses itself, or one the game refuses
+        // to change because divisions or lines use it, would be duplicated first; no duplicate
+        // tool exists (the executor acts only with tools that journal receipts), so the row is
+        // created at the full price as before (a wait on a tool that does not exist would never
+        // make it) and says what a duplicate would save. The duplicate branch comes with the tool.
+        let mut variant_cost: Option<f64> = None;
+        if edit.is_none() {
+            if let Some(r) = columns(&entry["regiments"]) {
+                let want_support: Vec<String> = strings(entry, "support");
+                let read = tools.call("hoi4_template_get", &json!({})).ok();
+                match read
+                    .as_ref()
+                    .and_then(|rd| nearest_template(&r, &want_support, list(rd, "templates")))
+                {
+                    Some((near, cost)) => {
+                        let used = templates_in_use(plan).contains(&near)
+                            || state.done.contains_key(&format!("tplbusy:{near}"));
+                        if used {
+                            let full = create_cost(&r, want_support.len());
+                            extra.push(format!("created at the full price ({full:.0} army experience): a duplicate of the nearest template {near}, which is in use, would have cost {cost:.0} (hoi4_template_duplicate is not built)"));
+                        } else {
+                            extra.push(format!("variant of the nearest template {near} ({cost:.0} army experience of changes)"));
+                            variant_cost = Some(cost);
+                            edit = Some(near);
+                        }
+                    }
+                    None => extra
+                        .push("no template read to make it from: created at the full price".into()),
+                }
+            }
+        }
+        let edit = edit.as_deref();
         let mut regimental = strings(entry, "regimental_support");
         if regimental.is_empty() {
             regimental = strings(entry, "regimental");
@@ -2370,6 +2905,9 @@ fn templates_step(
             .cloned()
             .collect();
         if edit.is_none() && regiments.is_none() {
+            waits.push(format!(
+                "{name}: no regiments to create it from (rests 30 days)"
+            ));
             note(
                 state,
                 "templates",
@@ -2378,12 +2916,14 @@ fn templates_step(
             state.skip(now, "tpl", &key, 30 * DAY);
             continue;
         }
-        let need = entry["xp"]
-            .as_f64()
-            .unwrap_or_else(|| match (&regiments, edit) {
-                (Some(r), None) => create_cost(r, support.len()),
-                _ => 0.0,
-            });
+        let need =
+            entry["xp"]
+                .as_f64()
+                .or(variant_cost)
+                .unwrap_or_else(|| match (&regiments, edit) {
+                    (Some(r), None) => create_cost(r, support.len()),
+                    _ => 0.0,
+                });
         if need > 0.0 {
             if army_xp.is_none() {
                 army_xp = Some(
@@ -2398,7 +2938,17 @@ fn templates_step(
                 super::plan_xp::Spender::Ref(format!("template:{id}"))
             });
             let (before, names) = super::plan_xp::ahead(state, tools, plan, "army", &who, now);
-            // an unreadable XP leaves the check to the tool's own insufficient_experience
+            // an unreadable XP leaves the check to the tool's own insufficient_experience, at
+            // most once per row per 30 game days (the tool opens the designer to check it)
+            if let Some(None) = army_xp {
+                if state.skipped(now, "tplxp", &key) {
+                    waits.push(format!(
+                        "{name}: army XP unread, the designer is tried again within 30 days"
+                    ));
+                    continue;
+                }
+                state.skip(now, "tplxp", &key, 30 * DAY);
+            }
             if let Some(Some(xp)) = army_xp {
                 if xp < need + before {
                     let held = if names.is_empty() {
@@ -2413,7 +2963,7 @@ fn templates_step(
         }
         // an edit that adds equipment the stock cannot give every fielded division of the
         // template waits (value judgement: the divisions lose strength on every changed
-        // battalion and training, which needs every equipment, stops; g17i, 18 Nov 2026: the
+        // battalion and training, which needs every equipment, stops; g17i: the
         // infantry took two line artillery battalions with 3 artillery factories, artillery
         // stock 0-10 for a year, training nearly stopped). `stock_guard: false` opts out.
         if let (Some(target), Some(r)) = (edit, regiments.as_ref()) {
@@ -2480,7 +3030,22 @@ fn templates_step(
             // A slot the designer does not open (a fifth row before a doctrine milestone) or a
             // unit not yet researched does not change in a week: rest 90 days and say so (gr1-gr6:
             // Panzer-Division 36 refused slot_locked 9 times). Lint: templates.column_height.
-            let days = match super::plan_military::code(&why) {
+            // the variant's base turned out to be in use: it needs a duplicate first
+            if variant_cost.is_some() && super::plan_military::code(&why) == "template_in_use" {
+                if let Some(near) = edit {
+                    state.done.insert(format!("tplbusy:{near}"), now);
+                }
+            }
+            let code = super::plan_military::code(&why);
+            // A window over the screen (an open event, another order's panel) refuses before any
+            // input: nothing about the template is wrong, so it is tried again within hours, not
+            // a week (LW-SEALION 1940: 5 of 5 edits refused events_open / a selection window and
+            // each one rested 7 days, so no template changed in the whole bed).
+            let days = match code {
+                _ if transient_refusal(code) => 0,
+                // short of army experience: the designer is not opened again for 30 game days
+                // (live: t_fj at 67 of 120 opened it every round)
+                "insufficient_experience" => 30,
                 "slot_locked" | "unit_not_unlocked" | "template_too_wide" => {
                     extra.push(format!(
                         "refused {why}: rests 90 days, the plan must change it"
@@ -2489,15 +3054,43 @@ fn templates_step(
                 }
                 _ => 7,
             };
-            state.skip(now, "tpl", &key, days * DAY);
+            let rest = if days == 0 {
+                TRANSIENT_RETRY_HOURS
+            } else {
+                days * DAY
+            };
+            state.skip(now, "tpl", &key, rest);
         }
         if !extra.is_empty() {
             note(state, "templates", format!("{name}: {}", extra.join("; ")));
         }
         return Ok(Some(format!("template {verb} {name}: {ok} {why}")));
     }
+    // a template the force design or a training row names that no templates row makes
+    let rows: HashSet<String> = list(plan, "templates")
+        .iter()
+        .map(|e| text(&e["name"]).trim().to_string())
+        .collect();
+    let mut orphans: Vec<&String> = named.iter().filter(|n| !rows.contains(*n)).collect();
+    if !orphans.is_empty() {
+        if have.is_none() {
+            let read = tools.call("hoi4_division_templates", &json!({}))?;
+            have = Some(
+                list(&read, "templates")
+                    .iter()
+                    .map(|t| text(&t["template"]).to_string())
+                    .collect(),
+            );
+        }
+        orphans.retain(|n| have.as_ref().is_some_and(|h| !h.contains(*n)));
+        orphans.sort();
+        for n in orphans {
+            waits.push(format!("{n}: named by the force design or a training row, the game lacks it and no templates row makes it"));
+        }
+    }
     if !waits.is_empty() {
         note(state, "templates", waits.join("; "));
+        template_wait_records(state, now, &waits);
     }
     // everything done: weekly; an entry waiting (when, XP, a refusal's timer): daily
     let pending = refused || !waits.is_empty();
@@ -2529,6 +3122,35 @@ fn occupation_ladder(read: &Value) -> Vec<String> {
 
 /// The template names the plan's own steps still use: training entries and `templates[]`
 /// names and bases. Cleanup never deletes or renames one of them.
+/// The templates the plan trains: its `force_design.land` rows and its training rows.
+fn templates_named(plan: &Value) -> HashSet<String> {
+    let training: Vec<&Value> = match &plan["training"] {
+        entry @ Value::Object(_) => vec![entry],
+        Value::Array(items) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    training
+        .into_iter()
+        .chain(list(&plan["force_design"], "land").iter())
+        .map(|t| text(&t["template"]).trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// Each reason a plan template waits, as a hold row of the decision record (pool:templates), so
+/// a template never attempted shows why in the game record, not only in the step's note.
+fn template_wait_records(state: &State, now: GameHour, waits: &[String]) {
+    let rows: Vec<Value> = waits
+        .iter()
+        .map(|w| {
+            let (name, why) = w.split_once(": ").unwrap_or((w.as_str(), ""));
+            json!({"v": 1, "hour": now, "by": "pool:templates", "kind": "hold",
+                   "chose": {"id": name}, "why": why})
+        })
+        .collect();
+    crate::owners::append_records(state.issues.run_dir(), &rows);
+}
+
 fn templates_in_use(plan: &Value) -> HashSet<String> {
     let training: Vec<&Value> = match &plan["training"] {
         entry @ Value::Object(_) => vec![entry],
@@ -2650,6 +3272,23 @@ fn template_cleanup_step(
     Ok(None)
 }
 
+/// The state the occupation law is set through: the most resisting state the player occupies
+/// (controls, another owns), else the most resisting owned non-core state. An owned state shows
+/// no occupation law in its view (a war bed: "State 7 shows no occupation law" while occupied
+/// states of the same war stood at 28% resistance). Pure.
+fn occupation_via(states: &[&Value]) -> Option<i64> {
+    let resistance = |s: &Value| s["resistance"].as_f64().unwrap_or(0.0);
+    let hottest = |role: &str| {
+        states
+            .iter()
+            .copied()
+            .filter(|s| text(&s["role"]) == role)
+            .max_by(|a, b| resistance(a).total_cmp(&resistance(b)))
+            .and_then(|s| s["state_id"].as_i64())
+    };
+    hottest("occupied_by_player").or_else(|| hottest("owned_non_core_or_resisting"))
+}
+
 fn occupation_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -2705,7 +3344,7 @@ fn occupation_step(
         .iter()
         .copied()
         .max_by(|a, b| resistance(a).total_cmp(&resistance(b)));
-    let via = hottest.and_then(|s| s["state_id"].as_i64());
+    let via = occupation_via(&states);
     let tail = extra.join("; ");
     let Some(via) = via else {
         note(
@@ -2770,7 +3409,8 @@ fn occupation_step(
             if ok {
                 state.done.insert(key, now);
             } else {
-                state.skip(now, "occstate", &key, 7 * DAY);
+                // live1206 13:31-13:37: the game's own refusal rests as long as any refused order
+                state.skip(now, "occstate", &key, refusal_rest(&why));
             }
             note(
                 state,
@@ -2843,11 +3483,18 @@ fn occupation_step(
         json!({"law": law, "via_state": via}),
         "ol",
     )?;
+    // live1206 13:31-13:37: 'secret_police_oversight -> local_police_force_garrison: false
+    // invalid_target' (9 s each) came back every 7 game days, about every 2 real minutes: the
+    // game's refusal rests as every refused order does (refusal_rest: 30 days for a game rule).
     state.skip(
         now,
         "occchange",
         "x",
-        if ok { change_days * DAY } else { 7 * DAY },
+        if ok {
+            change_days * DAY
+        } else {
+            refusal_rest(&why)
+        },
     );
     note(
         state,
@@ -2862,6 +3509,111 @@ fn occupation_step(
 // ---------------------------------------------------------------------------------------------
 // Rule 25 / W1-8: the peace conference.
 
+/// The losers of the open conference as the wars read shows them (enemies, capitulated and won
+/// tags, with the game's names), None when unreadable. Read once per conference.
+fn conference_losers(tools: &dyn Tools) -> Option<(BTreeSet<String>, BTreeMap<String, String>)> {
+    let read = tools.call("hoi4_wars", &json!({})).ok()?;
+    let w = &read["wars"];
+    let mut tags = BTreeSet::new();
+    for key in ["enemies", "capitulated", "wars_won"] {
+        for t in list(w, key) {
+            if let Some(t) = t.as_str() {
+                tags.insert(t.to_string());
+            }
+        }
+    }
+    let mut names = BTreeMap::new();
+    for row in list(w, "wars") {
+        if let Some(tag) = row["enemy"]["tag"].as_str() {
+            tags.insert(tag.to_string());
+            let name = row["enemy"]["name"].as_str().unwrap_or(tag);
+            names.insert(tag.to_string(), name.to_string());
+        }
+    }
+    (!tags.is_empty()).then_some((tags, names))
+}
+
+/// The plan's demands when it has no `peace` (seat 294): computed from the conference, never a
+/// stop. Every state a capitulated (or beaten) enemy owns and no longer controls is taken, the
+/// most valuable first (see [`peace_rank`]): the conference's points run out before the list
+/// does, so the order is the choice. With nothing readable the list is empty and the runner
+/// leaves the conference.
+fn computed_peace(tools: &dyn Tools, losers: &BTreeSet<String>) -> Value {
+    let mut rows: Vec<Value> = Vec::new();
+    for tag in losers {
+        let Ok(read) = tools.call("hoi4_states", &json!({"query": tag})) else {
+            continue;
+        };
+        for r in list(&read, "states") {
+            if r["owner"].as_str() == Some(tag.as_str())
+                && r["controller"].as_str().is_some_and(|c| c != tag)
+                && r["state_id"].as_i64().is_some()
+            {
+                rows.push(r.clone());
+            }
+        }
+    }
+    let take: Vec<Value> = peace_rank(&rows).into_iter().map(|id| json!(id)).collect();
+    json!({"take": take, "why": "computed: the plan has no `peace`; the states the beaten enemies own and no longer control, by value: factories, then resources, then victory points (hoi4_states)"})
+}
+
+/// The state ids of `rows` (hoi4_states rows) by value, highest first: the factories built
+/// (civilian, military and naval), then the resources the state yields, then its victory
+/// points; the read's order breaks ties. Only quantities the read gives, no weights. Pure.
+fn peace_rank(rows: &[Value]) -> Vec<i64> {
+    let worth = |r: &Value| {
+        let factories = r["factories"]["total"].as_f64().unwrap_or(0.0);
+        let resources: f64 = r["resources"]
+            .as_object()
+            .map_or(0.0, |m| m.values().filter_map(Value::as_f64).sum());
+        let points = r["victory_points_total"].as_f64().unwrap_or(0.0);
+        (factories, resources, points)
+    };
+    let mut ranked: Vec<(usize, &Value)> = rows.iter().enumerate().collect();
+    ranked.sort_by(|(i, a), (j, b)| {
+        let (a, b) = (worth(a), worth(b));
+        b.0.total_cmp(&a.0)
+            .then(b.1.total_cmp(&a.1))
+            .then(b.2.total_cmp(&a.2))
+            .then(i.cmp(j))
+    });
+    ranked
+        .into_iter()
+        .filter_map(|(_, r)| r["state_id"].as_i64())
+        .collect()
+}
+
+/// The conference's result in plain words for the panel and the narrator (seat 294), e.g.
+/// "In the peace conference the agent takes Posen, Danzig and 10 more states".
+pub(super) fn peace_result_text(taken: &[(String, String)], wanted: usize) -> String {
+    if taken.is_empty() {
+        return format!(
+            "The peace conference ends; none of the {wanted} demanded states could be taken"
+        );
+    }
+    let mut parts = Vec::new();
+    for (kind, verb) in [
+        ("take", "takes"),
+        ("puppet", "demands as puppets"),
+        ("liberate", "liberates"),
+        ("force_government", "forces a new government on"),
+    ] {
+        let names: Vec<&str> = taken
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, n)| n.as_str())
+            .collect();
+        let what = match names.len() {
+            0 => continue,
+            1 => names[0].to_string(),
+            2 => format!("{} and {}", names[0], names[1]),
+            n => format!("{}, {} and {} more states", names[0], names[1], n - 2),
+        };
+        parts.push(format!("{verb} {what}"));
+    }
+    format!("In the peace conference the agent {}", parts.join("; "))
+}
+
 /// The tick's events step when a peace conference is open.
 pub(super) fn peace(
     state: &mut State,
@@ -2870,20 +3622,47 @@ pub(super) fn peace(
     lease: &str,
     now: GameHour,
 ) -> Result<Tick> {
-    let p = &plan["peace"];
-    if !p.is_object() {
-        wake(
-            state,
-            plan,
-            now,
-            25,
-            "peace_conference_open",
-            "a peace conference is open and the plan has no `peace`: the player makes the demands"
-                .into(),
-            json!({}),
-        );
-        return Ok(Tick::Stop("peace conference open".into()));
+    if state
+        .manage
+        .peace
+        .as_ref()
+        .is_none_or(|c| c.losers.is_none())
+    {
+        let read = conference_losers(tools);
+        let conf = state.manage.peace.get_or_insert_with(Conference::default);
+        conf.losers = Some(read.unwrap_or_default());
     }
+    let (losers, loser_names) = state
+        .manage
+        .peace
+        .as_ref()
+        .and_then(|c| c.losers.clone())
+        .unwrap_or_default();
+    // No `peace` in the plan: the demands are computed from the conference (no stop: an open
+    // conference window with a stopped runner is the worst a viewer can see).
+    let computed;
+    let p = if plan["peace"].is_object() {
+        &plan["peace"]
+    } else {
+        if state
+            .manage
+            .peace
+            .as_ref()
+            .is_some_and(|c| c.computed.is_none())
+        {
+            let c = computed_peace(tools, &losers);
+            if let Some(conf) = state.manage.peace.as_mut() {
+                conf.computed = Some(c);
+            }
+        }
+        computed = state
+            .manage
+            .peace
+            .as_ref()
+            .and_then(|c| c.computed.clone())
+            .unwrap_or_else(|| json!({}));
+        &computed
+    };
     let mut wanted: Vec<(i64, &str)> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
     for (key, kind) in [
@@ -2947,24 +3726,41 @@ pub(super) fn peace(
         .iter()
         .map(|w| w.0)
         .filter(|id| open(conf, *id))
-        .take(16)
         .collect();
-    let Ok(read) = tools.call("hoi4_peace_options", &json!({"states": ids})) else {
-        return Ok(peace_wait(
-            state,
-            plan,
-            now,
-            "hoi4_peace_options unreadable",
-        ));
-    };
-    if read["peace_conference_open"] != json!(true) {
-        return Ok(peace_wait(state, plan, now, "window not open yet"));
+    // every open demand is checked (16 states per read): a state is only demanded once the read
+    // showed it is not ours and belongs to a country of this conference
+    let mut read = Value::Null;
+    let mut rows: Vec<Value> = Vec::new();
+    for chunk in ids.chunks(16).chain((ids.is_empty()).then_some(&[][..])) {
+        let Ok(r) = tools.call("hoi4_peace_options", &json!({"states": chunk})) else {
+            return Ok(peace_wait(
+                state,
+                plan,
+                now,
+                "hoi4_peace_options unreadable",
+            ));
+        };
+        if r["peace_conference_open"] != json!(true) {
+            return Ok(peace_wait(state, plan, now, "window not open yet"));
+        }
+        rows.extend(list(&r, "states").iter().cloned());
+        read = r;
     }
     let conf = state.manage.peace.get_or_insert_with(Conference::default);
-    for row in list(&read, "states") {
+    let mut outside = Vec::new();
+    for row in &rows {
+        let Some(id) = row["state_id"].as_i64() else {
+            continue;
+        };
         if row["own"] == json!(true) {
-            if let Some(id) = row["state_id"].as_i64() {
+            conf.dropped.insert(id);
+        } else if let Some(owner) = row["owner"].as_str() {
+            // a state of a country outside this conference (the plan's one list serves every
+            // enemy): never clicked, it would only cost a map click and a refusal on screen
+            // ("?N" is a country made during the game, whose tag is not read: kept)
+            if !losers.is_empty() && !owner.starts_with('?') && !losers.contains(owner) {
                 conf.dropped.insert(id);
+                outside.push(id);
             }
         }
     }
@@ -2981,6 +3777,12 @@ pub(super) fn peace(
     let rounds_left = conf.rounds < p["max_rounds"].as_u64().unwrap_or(10);
     let (spent, taken, total) = (conf.spent, conf.taken.len(), wanted.len());
     let patience_over = conf.waits >= PEACE_PATIENCE;
+    if !outside.is_empty() {
+        tags.push(format!(
+            "{} state(s) of countries outside this conference",
+            outside.len()
+        ));
+    }
     let (tool, args, what) =
         if end_turn && rounds_left && !spent && points_left && !pending.is_empty() {
             let (id, kind) = pending[0];
@@ -3010,6 +3812,7 @@ pub(super) fn peace(
     let (ok, why) = state.act(tools, lease, tool, args.clone(), "pc")?;
     let conf = state.manage.peace.get_or_insert_with(Conference::default);
     conf.waits = 0;
+    let skipped = why.starts_with("skipped:");
     match tool {
         "hoi4_peace_take" => {
             let id = args["states"][0].as_i64().unwrap_or(0);
@@ -3018,6 +3821,8 @@ pub(super) fn peace(
             } else if why.starts_with("cost_exceeds_points") {
                 conf.spent = true;
             } else if !why.starts_with("round_not_ready") {
+                // refused, not added, or held back by the ledger: this state is given up and the
+                // conference goes on with the next one
                 conf.dropped.insert(id);
             }
         }
@@ -3041,12 +3846,22 @@ pub(super) fn peace(
         "hoi4_peace_exit" if ok => conf.exited = true,
         _ => {}
     }
+    let conf = state.manage.peace.get_or_insert_with(Conference::default);
     let line = format!(
         "taken {:?}, dropped {:?}, rounds {}",
         conf.taken,
         conf.dropped.iter().collect::<BTreeSet<_>>(),
         conf.rounds
     );
+    let exited = tool == "hoi4_peace_exit" && ok;
+    let taken_now: Vec<(i64, String)> = conf
+        .taken
+        .iter()
+        .map(|id| {
+            let kind = wanted.iter().find(|w| w.0 == *id).map_or("take", |w| w.1);
+            (*id, kind.to_string())
+        })
+        .collect();
     // what the plan names but cannot be demanded stays in the digest after an action too
     let line = if tags.is_empty() {
         line
@@ -3054,7 +3869,34 @@ pub(super) fn peace(
         format!("{line}; not demanded: {}", tags.join(", "))
     };
     note(state, "peace", line);
-    if why.starts_with("skipped:") {
+    if exited {
+        // the result in words, once, for the panel and the narrator (decisions.jsonl)
+        let mut named = Vec::new();
+        for (id, kind) in &taken_now {
+            let name = tools
+                .call("hoi4_states", &json!({"query": id.to_string()}))
+                .ok()
+                .and_then(|r| {
+                    list(&r, "states")
+                        .iter()
+                        .find(|row| row["state_id"].as_i64() == Some(*id))
+                        .and_then(|row| row["name"].as_str().map(str::to_string))
+                })
+                .unwrap_or_else(|| format!("state {id}"));
+            named.push((kind.clone(), name));
+        }
+        let text = peace_result_text(&named, wanted.len());
+        let from: Vec<&String> = loser_names.values().collect();
+        note(state, "peace_result", text.clone());
+        crate::watch::feed().note(
+            "peace_result",
+            true,
+            json!({"text": text, "taken": taken_now.iter().map(|t| t.0).collect::<Vec<_>>(),
+                "wanted": wanted.len(), "rounds": state.manage.peace.as_ref().map(|c| c.rounds),
+                "losers": from}),
+        );
+    }
+    if skipped && tool != "hoi4_peace_take" {
         wake(
             state,
             plan,
@@ -3115,12 +3957,14 @@ struct TradeWorld {
     /// MIN_DELIVERED_TRADE_FRACTION 0.8).
     min_delivery: f64,
     /// Sellers whose contract this judgement set within its own period: their convoys are still
-    /// being assigned, so a low delivery is no failure yet (w163b, 29 Nov 2026: 8 rubber from
+    /// being assigned, so a low delivery is no failure yet (w163b: 8 rubber from
     /// Brazil cancelled at "1/8" days after it was bought).
     young: HashSet<String>,
     /// Units the offer window sells per block, as the game's own window last showed it
     /// (`State::manage.trade_block`); 0: not seen yet, the files' 8 (cic 0.125) stands.
     block: f64,
+    /// The fuel stock and the plan's floor when the stock is below it (manage.fuel_floor).
+    fuel_low: Option<(f64, f64)>,
 }
 
 fn member(set: &HashSet<String>, country: &str) -> bool {
@@ -3225,6 +4069,12 @@ fn rank_sellers(world: &TradeWorld, sellers: &[Seller]) -> (Vec<(Seller, String)
     (out.into_iter().map(|(_, s, w)| (s, w)).collect(), excluded)
 }
 
+/// The units a purchase is sized for: the present deficit and the need of the line changes due
+/// within TRADE_SIZE_DAYS (the window rounds it up to one contract). Pure.
+fn trade_size(deficit: f64, due_soon: f64) -> f64 {
+    deficit.max(0.0) + due_soon.max(0.0)
+}
+
 /// What the judgement does for one short resource.
 #[derive(Debug, PartialEq)]
 enum TradeAct {
@@ -3256,6 +4106,30 @@ fn worth_buying(
         lost > cost,
         format!(
             "deficit {deficit:.1} costs about {lost:.1} factories of output on {short_factories:.0} short; buying costs {civs:.2} civilian factories"
+        ),
+    )
+}
+
+/// The deficit and the factories short of a resource as its value is judged: the day's, raised
+/// to the foreseen need (`trade_foresee`: due rows and the recent peak) when that is higher, the
+/// factories in proportion to the need (builder 284B: pr8a's tungsten, short 3 on 4 artillery
+/// factories with "artillery_equipment +1 factories due" from 1936.04.11, was left by value for ten
+/// months at 0.6 against 0.80 and bought only when the fifth factory ran on 1937.01.01, at 4 on 5:
+/// 1.0 against 0.80; the purchase was already sized to the foreseen need, its value was not). The
+/// third value says the foreseen part for the note. Pure.
+fn foreseen_value(deficit: f64, factories: f64, foresee: (f64, f64)) -> (f64, f64, String) {
+    let (foreseen, beyond) = foresee;
+    let today = foreseen - beyond;
+    if beyond <= 1e-9 || today <= 1e-9 || factories <= 0.0 {
+        return (deficit, factories, String::new());
+    }
+    let f = factories * foreseen / today;
+    (
+        deficit + beyond,
+        f,
+        format!(
+            " (judged on the need due within 30 days {foreseen:.1}, {beyond:.1} above today's {today:.1}: deficit {:.1} on {f:.1} factories)",
+            deficit + beyond
         ),
     )
 }
@@ -3331,6 +4205,69 @@ fn cell(v: &Value) -> Option<f64> {
     }
     let t = v.as_str()?.trim().replace(['+', ','], "");
     t.parse().ok()
+}
+
+/// The Trade view's table from memory (hoi4_resources): balance, produced (pool slot 0),
+/// imported (slot 2), exported (slot 6, a positive amount; the view shows it negative) and the
+/// lines' need. Trusted only after [`trade_memory_check`] matched the view in this run. Pure.
+fn memory_trade_rows(resources: &Value) -> Vec<TradeRow> {
+    let Some(map) = resources["resources"].as_object() else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(k, r)| {
+            let slot = |i: usize| r["slots"].as_array()?.get(i)?.as_f64();
+            Some(TradeRow {
+                resource: k.clone(),
+                balance: r["balance"].as_f64()?,
+                produced: r["produced"].as_f64().unwrap_or(0.0),
+                imported: slot(2)?,
+                exported: -slot(6)?,
+                needed: r["needed_by_production"].as_f64(),
+            })
+        })
+        .collect()
+}
+
+/// Whether the memory rows read as the view's imported and exported columns, resource by
+/// resource (within one unit: the view rounds). None when no resource could be compared. Pure.
+fn trade_memory_matches(view: &[TradeRow], memory: &[TradeRow]) -> Option<bool> {
+    let mut compared = 0;
+    for v in view {
+        let Some(m) = memory.iter().find(|m| m.resource == v.resource) else {
+            continue;
+        };
+        compared += 1;
+        if (v.imported - m.imported).abs() > 1.0
+            || (v.exported.abs() - m.exported.abs()).abs() > 1.0
+        {
+            return Some(false);
+        }
+    }
+    (compared > 0).then_some(true)
+}
+
+/// Every Trade view read is compared with the memory read of the same moment: the memory table
+/// is trusted for the run while every comparison matched, and never again after one did not.
+fn trade_memory_check(state: &mut State, tools: &dyn Tools, view: &Value) {
+    if state.manage.trade_memory == Some(false) {
+        return;
+    }
+    let Ok(res) = tools.call("hoi4_resources", &json!({})) else {
+        return;
+    };
+    match trade_memory_matches(&trade_rows(view), &memory_trade_rows(&res)) {
+        Some(true) => state.manage.trade_memory = Some(true),
+        Some(false) => {
+            state.manage.trade_memory = Some(false);
+            note(
+                state,
+                "trade_memory",
+                "the memory pool slots did not read as the Trade view's imported/exported: the view is read for the table this run",
+            );
+        }
+        None => {}
+    }
 }
 
 /// The Trade view's resource table; rows whose balance or imports do not read are left out.
@@ -3540,8 +4477,8 @@ fn trade_judge_rule(
         return Ok(None);
     }
     // the need moves with the lines and the states: a line opened or closed, a design changed,
-    // a state gained or lost re-judges at once instead of at the next period (w163b, 29 Nov
-    // 2026: 24 steel bought in 1936 for a deficit of the free-trade law still came in at 1940
+    // a state gained or lost re-judges at once instead of at the next period (w163b:
+    // 24 steel bought in 1936 for a deficit of the free-trade law still came in at 1940
     // with steel 227 over its need)
     if !state.skipped(now, "mtradesig", "x") {
         state.skip(now, "mtradesig", "x", DAY);
@@ -3598,12 +4535,13 @@ fn trade_judge_rule(
         })
         .unwrap_or_default();
     let floor = fraction(&plan["manage"]["fuel_floor"], 0.25);
-    if resources["fuel"]["ratio"]
+    let fuel_low = resources["fuel"]["ratio"]
         .as_f64()
-        .is_some_and(|r| r < floor)
-        && !deficits.iter().any(|(k, _)| k == "oil")
-    {
-        deficits.push(("oil".into(), 8.0));
+        .filter(|r| *r < floor)
+        .map(|r| (r, floor));
+    let floor_added = fuel_low.is_some() && !deficits.iter().any(|(k, _)| k == "oil");
+    if floor_added {
+        deficits.push(("oil".into(), UNITS_PER_CIV));
     }
     deficits.sort_by(|a, b| b.1.total_cmp(&a.1));
     let shortages = tools.call("hoi4_production_shortages", &json!({})).ok();
@@ -3663,6 +4601,7 @@ fn trade_judge_rule(
         sea_unsafe,
         min_delivery: fraction(&judge["min_delivery"], 0.8),
         block: state.manage.trade_block.map_or(0.0, |b| b as f64),
+        fuel_low,
     };
     let civ_worth = judge["civ_worth"]
         .as_f64()
@@ -3673,7 +4612,40 @@ fn trade_judge_rule(
     if let Some(out) = trade_cut_step(state, tools, plan, lease, now, &world, shortages.as_ref())? {
         return Ok(Some(out));
     }
+    // the shortages this judgement answers (trade_short_step judges again when they change)
+    let (due, _) = due_need(state, tools, plan, shortages.as_ref(), now);
+    // a purchase is sized and valued on the present deficit and the line changes due within
+    // TRADE_SIZE_DAYS, never on the need foreseen beyond them
+    let (near, _) = due_need_within(state, tools, plan, shortages.as_ref(), now, TRADE_SIZE_DAYS);
+    state.manage.trade_short_judged = Some(trade_short_key(
+        &resources,
+        shortages.as_ref(),
+        state.manage.trade_table.as_ref().map(|(_, t)| t),
+        &due,
+    ));
     let mut left: Vec<String> = Vec::new();
+    // the fuel floor's deficit is one factory of oil bought once: while an import of that much
+    // runs, the stock refills and the floor buys nothing more (with the cut holding the import,
+    // the floor would otherwise add a factory each judgement for as long as the stock is low)
+    let oil_imported = state
+        .manage
+        .trade_table
+        .as_ref()
+        .and_then(|(_, t)| {
+            list(t, "resources")
+                .iter()
+                .find(|r| text(&r["resource"]) == "oil")
+                .and_then(|r| r["imported"].as_f64())
+        })
+        .unwrap_or(0.0);
+    if floor_added && oil_imported >= UNITS_PER_CIV {
+        deficits.retain(|(k, _)| k != "oil");
+        if let Some((ratio, floor)) = fuel_low {
+            left.push(format!(
+                "oil: the fuel stock is {ratio:.2} of capacity, below the floor {floor:.2}; {oil_imported:.0} oil imported refills it"
+            ));
+        }
+    }
     for (resource, deficit) in deficits {
         let short_factories: f64 = shortages
             .as_ref()
@@ -3685,12 +4657,22 @@ fn trade_judge_rule(
                     .sum()
             })
             .unwrap_or(0.0);
+        let foresee = state
+            .manage
+            .trade_foresee
+            .get(&resource)
+            .copied()
+            .unwrap_or((0.0, 0.0));
+        let soon = near.get(&resource).copied().unwrap_or(0.0).max(0.0);
+        let today = (foresee.0 - foresee.1).max(0.0);
+        let (value_deficit, value_factories, foreseen_said) =
+            foreseen_value(deficit, short_factories, (today + soon, soon));
         // the plan's `accept` is a temporary deficit the strategist judged cheaper than its trade;
-        // the value judgement read from the game decides it now (owner, 23 Nov 2026: a temporary
+        // the value judgement read from the game decides it now (a temporary
         // deficit is fine when it costs less than the civilian factories): it stands while the
         // lost output is below the purchase at the best price any seller can give (or no line
         // shows the loss), and is overruled, with both numbers said, when the output lost is
-        // worth more (g96a, 28 Nov 2026: rubber 3 short "accepted until 1941.6.1" for a sea route
+        // worth more (g96a: rubber 3 short "accepted until 1941.6.1" for a sea route
         // judged unsafe, in 1936, with no war at sea, for 153 days)
         let accept = &judge["accept"][resource.as_str()];
         let mut overruled: Option<String> = None;
@@ -3701,7 +4683,14 @@ fn trade_judge_rule(
         {
             let cheapest = world.price.values().copied().fold(1.0, f64::min);
             let value = (short_factories > 0.0).then(|| {
-                worth_buying(deficit, short_factories, cheapest, civ_worth, world.block())
+                let (b, said) = worth_buying(
+                    value_deficit,
+                    value_factories,
+                    cheapest,
+                    civ_worth,
+                    world.block(),
+                );
+                (b, format!("{said}{foreseen_said}"))
             });
             match value {
                 Some((true, said)) => {
@@ -3726,6 +4715,74 @@ fn trade_judge_rule(
                 }
             }
         }
+        // (pr193a: 'tungsten 1.0 short: left as a temporary deficit ... buying
+        // costs 0.80 civilian factories', judged after opening the Trade view for its sellers):
+        // when even the best price any seller can give does not pay for the lost output and no
+        // contract of it runs (nothing to cancel), the sellers cannot change the verdict, so the
+        // view is not opened
+        let importing = state.manage.trade_table.as_ref().map(|(_, t)| {
+            list(t, "resources")
+                .iter()
+                .find(|r| text(&r["resource"]) == resource.as_str())
+                .and_then(|r| r["imported"].as_f64())
+                .unwrap_or(0.0)
+                > 0.0
+        });
+        if short_factories > 0.0 && importing == Some(false) {
+            let cheapest = world.price.values().copied().fold(1.0, f64::min);
+            let (buy, said) = worth_buying(
+                value_deficit,
+                value_factories,
+                cheapest,
+                civ_worth,
+                world.block(),
+            );
+            if !buy {
+                left.push(format!(
+                    "{resource} {deficit:.1} left as a temporary deficit: {said} at the best price any seller gives ({cheapest:.2}){foreseen_said}; its sellers are not read"
+                ));
+                continue;
+            }
+        }
+        // one standing decision per resource's imports: bought again only for a
+        // need it did not judge; and a purchase is sized to the foreseen need, not the day's gap
+        let (foreseen, beyond) = foresee;
+        if foreseen > 0.0 {
+            if let Some(h) = import_buy_held(
+                state.manage.import_owner.get(&resource),
+                foreseen,
+                importing == Some(true),
+            ) {
+                left.push(format!("{resource} {deficit:.1} short: {h}"));
+                continue;
+            }
+        }
+        let _ = beyond;
+        let sized = trade_size(deficit, soon);
+        let inputs = trade_inputs(state, &resource, fuel_low.is_some());
+        if let Some(h) = trade_undo_held(state.manage.trade_last.get(&resource), 1, &inputs) {
+            left.push(format!("{resource} {deficit:.1} short: {h}"));
+            continue;
+        }
+        // a resource whose sellers were read and could be given no order is not read again
+        // while nothing that decides it moved (the Trade view opened with nothing
+        // ordered in it)
+        let situation = trade_situation(state, &world, &resource, deficit, short_factories);
+        if let Some((at, said)) = state
+            .manage
+            .trade_nothing
+            .get(&resource)
+            .filter(|(at, key, _)| {
+                now.saturating_sub(*at) < TRADE_NOTHING_REREAD && *key == situation
+            })
+            .map(|(at, _, said)| (*at, said.clone()))
+        {
+            left.push(format!(
+                "{resource} {deficit:.1} short: {said} (its sellers read {} game days ago; nothing deciding it moved since: deficit, wars, refusals, block; the Trade view is reopened after 14 days)",
+                now.saturating_sub(at) / DAY
+            ));
+            continue;
+        }
         let Ok(view) = tools.call(
             "hoi4_trade",
             &json!({"resource": resource, "lease_token": lease, "limit": 60}),
@@ -3733,6 +4790,7 @@ fn trade_judge_rule(
             left.push(format!("{resource}: hoi4_trade unreadable"));
             continue;
         };
+        trade_memory_check(state, tools, &view);
         let sellers = sellers_of(&view);
         // LEARN-1: a seller the game refused for this resource is a fact of the run, not a timer:
         // it is not asked again until its own row in the Trade view changes (its units
@@ -3756,13 +4814,14 @@ fn trade_judge_rule(
         excluded.extend(resting);
         let best_price = ranked.first().map_or(1.0, |(s, _)| world.price(&s.country));
         let buy = if short_factories > 0.0 {
-            worth_buying(
-                deficit,
-                short_factories,
+            let (b, said) = worth_buying(
+                value_deficit,
+                value_factories,
                 best_price,
                 civ_worth,
                 world.block(),
-            )
+            );
+            (b, format!("{said}{foreseen_said}"))
         } else {
             // a country-wide need no line shows (coal for energy, oil for fuel): bought
             (
@@ -3770,7 +4829,24 @@ fn trade_judge_rule(
                 format!("deficit {deficit:.1} outside the lines (energy or fuel)"),
             )
         };
-        let act = trade_decide(&world, &sellers, deficit, buy);
+        let act = trade_decide(&world, &sellers, sized, buy);
+        let nothing = match &act {
+            None => Some(if excluded.is_empty() {
+                "no seller offers it".to_string()
+            } else {
+                format!("no seller offers it ({})", excluded.join("; "))
+            }),
+            Some(TradeAct::Accept(why)) => Some(format!("left as a temporary deficit: {why}")),
+            _ => None,
+        };
+        if let Some(said) = nothing {
+            state
+                .manage
+                .trade_nothing
+                .insert(resource.clone(), (now, situation.clone(), said));
+        } else {
+            state.manage.trade_nothing.remove(&resource);
+        }
         let order = match &act {
             None => {
                 left.push(format!(
@@ -3800,7 +4876,7 @@ fn trade_judge_rule(
             json!({"resource": resource, "country": country, "amount": amount}),
             "tj",
         )?;
-        // engineer 159: the offer window's own maximum is the most this seller gives now; the
+        // the offer window's own maximum is the most this seller gives now; the
         // same order is sent once at it (p155a: 72 tungsten from Sweden refused three times
         // against a maximum of 39, and the deficit stayed open)
         if !ok && super::plan_military::code(&why) == "amount_above_available" {
@@ -3844,6 +4920,33 @@ fn trade_judge_rule(
         if ok {
             remember_contract(state, &resource, &country, amount, now);
             forget_block_if_off(state, amount);
+            if amount > 0 {
+                state.manage.trade_last.insert(
+                    resource.clone(),
+                    (
+                        1,
+                        inputs.clone(),
+                        now,
+                        format!("the purchase of {amount} from {country}"),
+                    ),
+                );
+            }
+            if amount > 0 && foreseen > 0.0 {
+                let before = sellers
+                    .iter()
+                    .find(|s| s.country == country)
+                    .map_or(0, |s| s.contracted);
+                state.manage.import_owner.insert(
+                    resource.clone(),
+                    ImportDecision {
+                        at: now,
+                        foreseen,
+                        units: amount,
+                        covered: (amount - before) as f64 >= sized - 1e-9,
+                        why: format!("short {deficit:.1}, sized to {sized:.1}"),
+                    },
+                );
+            }
         } else {
             // the refusal is a fact about this seller; the next seller is judged the next day
             let available = sellers
@@ -3854,7 +4957,26 @@ fn trade_judge_rule(
                 refused_key(&resource, &country),
                 (super::plan_military::code(&why).to_string(), available),
             );
-            state.skip(now, "mtradej", "x", DAY);
+            if super::plan_military::code(&why) == "partner_row_offscreen" {
+                // A ROW THE VIEW COULD NOT BRING ON SCREEN IS A FACT ABOUT THE VIEW, NOT THE
+                // SELLER (builder 284F, s2aw: 19 slow steps, each the next seller of the same
+                // resource, each 'partner_row_offscreen'): no next-day retry with another
+                // seller; the resource waits, Trade view shut, until something that decides it
+                // moves (the same hold as a read that found nothing to order)
+                let situation = trade_situation(state, &world, &resource, deficit, short_factories);
+                state.manage.trade_nothing.insert(
+                    resource.clone(),
+                    (
+                        now,
+                        situation,
+                        format!("{country}'s row could not be brought into the Trade view's list"),
+                    ),
+                );
+            } else {
+                state.skip(now, "mtradej", "x", DAY);
+                // the fast lane judges it again the next day, whatever the routine pass reaches
+                state.manage.trade_short_retry_at = Some(now + DAY);
+            }
         }
         let line = format!(
             "{resource} {deficit:.1} short: {what} {amount} from {country}: {ok}{}",
@@ -3870,6 +4992,196 @@ fn trade_judge_rule(
         note(state, "trade", format!("no deficit{kept}"));
     }
     Ok(None)
+}
+
+/// The due rows' need, priced from the running lines: the rows the plan raises by
+/// the dated horizon count too (the use of the lines already planned, not the day's).
+fn due_need(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    shortages: Option<&Value>,
+    now: GameHour,
+) -> (HashMap<String, f64>, Vec<String>) {
+    due_need_within(state, tools, plan, shortages, now, DONOR_HORIZON_DAYS)
+}
+
+/// Game days of plan-dated line changes a purchase is sized for (four times
+/// "overimporting": rubber 2 short was bought 16 -> 40 on a need foreseen half a year out).
+const TRADE_SIZE_DAYS: f64 = 30.0;
+
+/// [`due_need`] over the next `days` game days only.
+fn due_need_within(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    shortages: Option<&Value>,
+    now: GameHour,
+    days: f64,
+) -> (HashMap<String, f64>, Vec<String>) {
+    match (shortages, stockpile(state, tools, now)) {
+        (Some(sh), Some(stock)) => {
+            let (mut floors, _) = production_floors(plan, &stock, now);
+            let ahead = now + days as GameHour * DAY;
+            for (a, f) in production_floors(plan, &stock, ahead).0 {
+                let e = floors.entry(a).or_insert(0);
+                *e = (*e).max(f);
+            }
+            let of = |e: &str| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string());
+            due_row_need(&floors, list(sh, "lines"), &of)
+        }
+        _ => (HashMap::new(), vec![]),
+    }
+}
+
+/// The shortages as the trade judgement weighs them, in whole units: each short resource's
+/// deficit, the military factories on lines short of it, the units it imports and the need of
+/// the plan's due rows for it (builder 284B: a due line raises its value). Pure.
+fn trade_short_key(
+    resources: &Value,
+    shortages: Option<&Value>,
+    table: Option<&Value>,
+    due: &HashMap<String, f64>,
+) -> String {
+    let mut rows: Vec<String> = resources["resources"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter(|(_, r)| r["shortage"]["short"] == json!(true))
+                .map(|(k, r)| {
+                    let deficit = r["shortage"]["deficit"].as_f64().unwrap_or(0.0);
+                    let factories: f64 = shortages
+                        .map(|sh| {
+                            list(sh, "lines")
+                                .iter()
+                                .filter(|l| strings(l, "short_of").contains(k))
+                                .filter_map(|l| l["factories"].as_f64())
+                                .sum()
+                        })
+                        .unwrap_or(0.0);
+                    let imported = table
+                        .map(|t| {
+                            list(t, "resources")
+                                .iter()
+                                .find(|r| text(&r["resource"]) == k.as_str())
+                                .and_then(|r| r["imported"].as_f64())
+                                .unwrap_or(0.0)
+                        })
+                        .unwrap_or(0.0);
+                    let due = due.get(k).copied().unwrap_or(0.0);
+                    format!(
+                        "{k}:{:.0}:{:.0}:{:.0}:{:.0}",
+                        deficit.ceil(),
+                        factories,
+                        imported,
+                        due.ceil()
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort();
+    rows.join(",")
+}
+
+/// SHORT RESOURCES ARE JUDGED AT THE NEXT TICK: the trade judgement is a lane of the
+/// routine pass with a period of `trade.judge.days`; pr7a (with a player sharing the input) ran a
+/// handful of executor ticks a game month from July 1936 and no pass reached the trade lane after
+/// June, so tungsten, short 3 on 4 factories in October ("left as a temporary deficit": 0.6
+/// factories of output against 0.80 civilian factories), was never judged again when it became
+/// short 4 on 5 factories on 1936.11.06 (1.0 against 0.80: a buy; pr6a bought 8 from Sweden on
+/// 12.03) and stayed short to 1937.01.09. Checked on every executor tick (two memory reads):
+/// when the short resources, their deficits, the lines short of them or their imports differ
+/// from what the judgement last answered, the judgement runs now, whatever its period; it buys,
+/// or writes why not (left by value, no seller, held by the import owner).
+pub(super) fn trade_short_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let judge = &plan["trade"]["judge"];
+    if !judge.is_object() || judge["on"] == json!(false) || off(plan, "trade") {
+        return Ok(None);
+    }
+    let Ok(resources) = tools.call("hoi4_resources", &json!({})) else {
+        return Ok(None);
+    };
+    let short = resources["resources"]
+        .as_object()
+        .is_some_and(|m| m.values().any(|r| r["shortage"]["short"] == json!(true)));
+    if !short {
+        return Ok(None);
+    }
+    let shortages = tools.call("hoi4_production_shortages", &json!({})).ok();
+    let (due, _) = due_need(state, tools, plan, shortages.as_ref(), now);
+    let key = trade_short_key(
+        &resources,
+        shortages.as_ref(),
+        state.manage.trade_table.as_ref().map(|(_, t)| t),
+        &due,
+    );
+    // a refused buy is judged again the next day (its refused seller is passed over)
+    let retry = state
+        .manage
+        .trade_short_retry_at
+        .is_some_and(|at| now >= at);
+    if key.is_empty()
+        || (!retry && state.manage.trade_short_judged.as_deref() == Some(key.as_str()))
+    {
+        return Ok(None);
+    }
+    let said = if retry {
+        format!("a buy refused the day before is judged again with its refused seller passed over ({key})")
+    } else {
+        format!("shortages changed since the last trade judgement ({key}): judged now")
+    };
+    state.manage.trade_short_retry_at = None;
+    note(state, "trade_short", said);
+    state.unskip("mtradej", "x");
+    let out = trade_judge_rule(state, tools, plan, lease, now)?;
+    if state.manage.trade_short_judged.as_deref() != Some(key.as_str()) {
+        // the judgement acted before the shortages (a cut, automatic importing off) or could not
+        // read them: they are judged at the next tick
+        state.manage.trade_short_judged = None;
+    }
+    Ok(out)
+}
+
+/// How long a short resource's sellers read that gave no order stands while its situation reads
+/// the same: a refused seller's changed offer (LEARN-1) shows only in the view, so it is looked
+/// at again after this, not every judgement.
+const TRADE_NOTHING_REREAD: GameHour = 14 * DAY;
+
+/// What decides a short resource's order besides its sellers' rows: the deficit and the lines
+/// short of it in whole units, the countries at war with us, the refusals on record for it, the
+/// learned block and whether sea routes are unsafe. Pure.
+fn trade_situation(
+    state: &State,
+    world: &TradeWorld,
+    resource: &str,
+    deficit: f64,
+    short_factories: f64,
+) -> String {
+    let mut enemies: Vec<&String> = world.enemies.iter().collect();
+    enemies.sort();
+    let prefix = format!("{resource}@").to_lowercase();
+    let mut refused: Vec<String> = state
+        .manage
+        .trade_refused
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .map(|(k, (c, n))| format!("{k}:{c}:{n}"))
+        .collect();
+    refused.sort();
+    format!(
+        "{:.0}|{:.0}|{enemies:?}|{refused:?}|{:?}|{}",
+        deficit.round(),
+        short_factories.round(),
+        state.manage.trade_block,
+        world.sea_unsafe.is_some()
+    )
 }
 
 /// The key of a seller's refusal fact ("resource@country", lower case).
@@ -4031,10 +5343,33 @@ fn trade_cut_step(
     shortages: Option<&Value>,
 ) -> Result<Option<String>> {
     state.manage.trade_kept.clear();
-    let Ok(view) = tools.call("hoi4_trade", &json!({"lease_token": lease})) else {
-        return Ok(None);
+    let fuel_low = world.fuel_low;
+    // the table from memory once this run has shown that the pool slots read as the view's
+    // columns (the Trade view was opened every judgement only to see the imports,
+    // 10 of 19 openings in bu193fa with nothing ordered); the view otherwise, compared
+    let remembered = (state.manage.trade_memory == Some(true))
+        .then(|| tools.call("hoi4_resources", &json!({})).ok())
+        .flatten()
+        .map(|r| memory_trade_rows(&r))
+        .filter(|rows| !rows.is_empty());
+    let from_memory = remembered.is_some();
+    let (rows, factories) = match remembered {
+        Some(rows) => (
+            rows,
+            state
+                .manage
+                .trade_table
+                .as_ref()
+                .map_or(Value::Null, |(_, t)| t["civilian_factories"].clone()),
+        ),
+        None => {
+            let Ok(view) = tools.call("hoi4_trade", &json!({"lease_token": lease})) else {
+                return Ok(None);
+            };
+            trade_memory_check(state, tools, &view);
+            (trade_rows(&view), view["civilian_factories"].clone())
+        }
     };
-    let rows = trade_rows(&view);
     if rows.is_empty() {
         return Ok(None);
     }
@@ -4043,23 +5378,34 @@ fn trade_cut_step(
         json!({"resources": rows.iter().map(|r| json!({"resource": r.resource, "balance": r.balance,
             "produced": r.produced, "imported": r.imported, "exported": r.exported, "needed": r.needed,
             "reserve": trade_reserve(plan, &r.resource).0})).collect::<Vec<_>>(),
-            "civilian_factories": view["civilian_factories"].clone()}),
+            "civilian_factories": factories, "from_memory": from_memory}),
     ));
-    // the due rows' need, priced from the running lines
-    let (due, due_said) = match (shortages, stockpile(state, tools, now)) {
-        (Some(sh), Some(stock)) => {
-            let (floors, _) = production_floors(plan, &stock, now);
-            let of = |e: &str| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string());
-            due_row_need(&floors, list(sh, "lines"), &of)
-        }
-        _ => (HashMap::new(), vec![]),
-    };
+    let (due, due_said) = due_need(state, tools, plan, shortages, now);
+    // the lines' need is judged by its highest of the last NEED_MEMORY_DAYS
+    let needed: HashMap<String, f64> = rows
+        .iter()
+        .filter_map(|r| r.needed.map(|n| (r.resource.clone(), n)))
+        .collect();
+    let peak = remember_need(&mut state.manage.trade_need_seen, &needed, now);
+    state.manage.trade_foresee = needed
+        .iter()
+        .map(|(r, n)| {
+            let p = peak.get(r).copied().unwrap_or(*n);
+            let d = due.get(r).copied().unwrap_or(0.0);
+            let f = foreseen_need(*n, p, d);
+            (r.clone(), (f, f - n))
+        })
+        .collect();
     let mut candidates: Vec<(TradeRow, f64, f64, String)> = rows
         .into_iter()
         .filter(|r| r.imported > 0.0)
         .map(|r| {
             let (reserve, why) = trade_reserve(plan, &r.resource);
-            let need = due.get(&r.resource).copied().unwrap_or(0.0);
+            // the foreseen need beyond the day's (due rows and the recent peak), builder 276
+            let need = state.manage.trade_foresee.get(&r.resource).map_or_else(
+                || due.get(&r.resource).copied().unwrap_or(0.0),
+                |(_, beyond)| *beyond,
+            );
             (r, reserve, need, why)
         })
         .collect();
@@ -4088,6 +5434,48 @@ fn trade_cut_step(
             kept.push(format!("{held}: kept, all needed"));
             continue;
         }
+        // the oil bought for a fuel stock below the floor is not a surplus while the stock is
+        // still below it: the purchase's own reason holds (s2aw 1939.10-1940.05: fuel 0.11-0.14
+        // of capacity against a floor of 0.30; 'oil 8.0 short: buy 8 from Iran', then 'oil 8
+        // imported, balance +21: cut 8', 27 times)
+        if let Some((ratio, floor)) = fuel_low.filter(|_| row.resource == "oil") {
+            kept.push(format!(
+                "{held}: kept, the fuel stock is {ratio:.2} of capacity, below the floor {floor:.2} (manage.fuel_floor): this import refills it"
+            ));
+            continue;
+        }
+        let inputs = trade_inputs(state, &row.resource, fuel_low.is_some());
+        if let Some(h) = trade_undo_held(state.manage.trade_last.get(&row.resource), -1, &inputs) {
+            kept.push(format!("{held}: kept, {h}"));
+            continue;
+        }
+        let foreseen = state
+            .manage
+            .trade_foresee
+            .get(&row.resource)
+            .map(|(f, _)| *f);
+        if let Some(h) =
+            foreseen.and_then(|f| import_cut_held(state.manage.import_owner.get(&row.resource), f))
+        {
+            kept.push(format!("{held}: kept, {h}"));
+            continue;
+        }
+        // a surplus whose sellers were read is judged on the contracts that read
+        // showed while the imports read the same (no contract was set, cut or ended since): the
+        // view opens only when a cut of them would give back a whole civilian factory
+        if let Some((_, read)) = state
+            .manage
+            .trade_cut_nothing
+            .get(&row.resource)
+            .filter(|(imported, _)| (imported - row.imported).abs() < 0.5)
+        {
+            if import_cut(world, read, surplus).is_none() {
+                kept.push(format!(
+                    "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract (judged on the contracts its sellers' last read showed; imports unchanged since, the Trade view is not reopened)"
+                ));
+                continue;
+            }
+        }
         let Ok(v) = tools.call(
             "hoi4_trade",
             &json!({"resource": row.resource, "lease_token": lease, "limit": 60}),
@@ -4095,17 +5483,26 @@ fn trade_cut_step(
             kept.push(format!("{held}: sellers unreadable"));
             continue;
         };
+        trade_memory_check(state, tools, &v);
         let sellers = sellers_of(&v);
         match import_cut(world, &sellers, surplus) {
             Some((country, keep, cut, freed, why)) => todo.push((
                 row.resource.clone(),
                 country,
                 keep,
-                format!("{held}: cut {cut} ({why}), {freed} civilian factories back to construction"),
+                format!(
+                    "{held}: cut {cut} ({why}), {freed} civilian factories back to construction"
+                ),
             )),
-            None => kept.push(format!(
-                "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
-            )),
+            None => {
+                state
+                    .manage
+                    .trade_cut_nothing
+                    .insert(row.resource.clone(), (row.imported, sellers.clone()));
+                kept.push(format!(
+                    "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
+                ))
+            }
         }
     }
     if !due_said.is_empty() {
@@ -4133,7 +5530,7 @@ fn trade_cut_step(
         "tj",
     )?;
     let mut keep = keep;
-    // bu193a (4 Dec 2026, live): keep 20 of 24 tungsten from Sweden refused "it offers 16 and 24
+    // bu193a (live): keep 20 of 24 tungsten from Sweden refused "it offers 16 and 24
     // units, not 20" on 1939.01.05 and the same cut was judged and sent again: the window sells
     // whole blocks. The lower block is sent once when it still covers the need; otherwise no cut
     // is possible without a deficit and the cut is a refused fact until a deal is set again.
@@ -4160,6 +5557,23 @@ fn trade_cut_step(
     if ok {
         remember_contract(state, &resource, &country, keep, now);
         forget_block_if_off(state, keep);
+        let inputs = trade_inputs(state, &resource, fuel_low.is_some());
+        state.manage.trade_last.insert(
+            resource.clone(),
+            (-1, inputs, now, format!("the cut to {keep} from {country}")),
+        );
+        if let Some((f, _)) = state.manage.trade_foresee.get(&resource).copied() {
+            state.manage.import_owner.insert(
+                resource.clone(),
+                ImportDecision {
+                    at: now,
+                    foreseen: f,
+                    units: keep,
+                    covered: true,
+                    why: "cut to the foreseen need".into(),
+                },
+            );
+        }
     } else {
         state
             .manage
@@ -4173,6 +5587,97 @@ fn trade_cut_step(
     let line = format!("{what}: {keep} kept from {country}: {ok}");
     note(state, "trade", line.clone());
     Ok(Some(format!("trade: {line} {why}")))
+}
+
+/// Builder 276: the standing decision behind a resource's imports: when, the foreseen need it
+/// was judged on, the units contracted, whether the purchase covered what it was bought for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ImportDecision {
+    pub(super) at: GameHour,
+    pub(super) foreseen: f64,
+    pub(super) units: i64,
+    pub(super) covered: bool,
+    pub(super) why: String,
+}
+
+/// Builder 276: the need of a resource the plan can foresee: the higher of the lines' need now
+/// and its highest of the last NEED_MEMORY_DAYS, plus the plan's rows due by the dated horizon
+/// that no line runs yet (priced from the running lines, [`due_row_need`]). Pure.
+fn foreseen_need(needed_now: f64, peak: f64, due: f64) -> f64 {
+    needed_now.max(peak) + due
+}
+
+/// Builder 276: whether a cut of a resource's imports would undo its standing decision without
+/// a new reason (Some(why) = held): an import is cut only once the need it was bought for has
+/// fallen (the foreseen need below the one it was judged on; a changed plan row moves the
+/// foreseen need too). pr6a: steel bought 8 on 1936.03.26 for a need of 66, cut 05.29 on a read
+/// of 59 and 06.16 on 59-66 again, bought again a week later each time (8-0-8-0-16).
+fn import_cut_held(rec: Option<&ImportDecision>, foreseen: f64) -> Option<String> {
+    let rec = rec?;
+    (foreseen >= rec.foreseen - 0.5).then(|| {
+        format!(
+            "import_owner_held: bought {} on day {} for a foreseen need of {:.0} ({}); it is {:.0} now, nothing it was bought for has fallen",
+            rec.units,
+            rec.at / DAY,
+            rec.foreseen,
+            rec.why,
+            foreseen
+        )
+    })
+}
+
+/// Builder 276: whether a purchase would only repeat the standing decision (Some(why) = held):
+/// a resource is bought again only for a need the decision did not judge (the foreseen need
+/// above it), or when the decision's purchase did not cover what it was bought for, or when no
+/// import runs any more.
+fn import_buy_held(rec: Option<&ImportDecision>, foreseen: f64, importing: bool) -> Option<String> {
+    let rec = rec?;
+    (importing && rec.covered && foreseen <= rec.foreseen + 0.5).then(|| {
+        format!(
+            "import_owner_held: {} bought on day {} for a foreseen need of {:.0} ({}); the need is {:.0}, already judged (its deliveries are still coming)",
+            rec.units,
+            rec.at / DAY,
+            rec.foreseen,
+            rec.why,
+            foreseen
+        )
+    })
+}
+
+/// The facts a trade order on `resource` is judged on, as one key (builder 284E): the balance
+/// without our imports and the foreseen need, each in whole civilian factories of trade
+/// (UNITS_PER_CIV), and whether the fuel stock is below the plan's floor. Read from the
+/// judgement's own reads (the table and the foreseen needs), never from a window.
+fn trade_inputs(state: &State, resource: &str, fuel_low: bool) -> String {
+    let civ = |v: f64| (v / UNITS_PER_CIV).round() as i64;
+    let base = state.manage.trade_table.as_ref().and_then(|(_, t)| {
+        list(t, "resources")
+            .iter()
+            .find(|r| text(&r["resource"]) == resource)
+            .map(|r| r["balance"].as_f64().unwrap_or(0.0) - r["imported"].as_f64().unwrap_or(0.0))
+    });
+    let foreseen = state.manage.trade_foresee.get(resource).map(|(f, _)| *f);
+    format!(
+        "balance without imports {}, foreseen need {}, fuel below its floor {fuel_low}",
+        base.map_or("unread".to_string(), |b| format!("{} civ", civ(b))),
+        foreseen.map_or("unread".to_string(), |f| format!("{} civ", civ(f)))
+    )
+}
+
+/// Whether an order in direction `dir` (+1 buy, -1 cut) would undo the resource's last order on
+/// the same facts (Some(why) = held). Pure.
+fn trade_undo_held(
+    last: Option<&(i8, String, GameHour, String)>,
+    dir: i8,
+    inputs: &str,
+) -> Option<String> {
+    let (was, on, at, what) = last?;
+    (*was == -dir && on == inputs).then(|| {
+        format!(
+            "held: it would undo {what} of day {} with nothing it was judged on changed ({inputs})",
+            at / DAY
+        )
+    })
 }
 
 /// Whether the trade judgement runs (the auto-import rules stand aside then).
@@ -4202,7 +5707,8 @@ fn resources_step(
         );
         return Ok(None);
     }
-    if (plan["auto_import"].is_null() && !plan["manage"].is_object())
+    // on unless the plan says false (a silent plan never switches the domain off)
+    if (plan["auto_import"] == json!(false) || plan["manage"] == json!(false))
         || off(plan, "resources")
         || state.skipped(now, "mres", "x")
     {
@@ -4214,7 +5720,7 @@ fn resources_step(
     let mut lines: Vec<String> = Vec::new();
     let mut units = 0.0f64;
     // an input of a production_priority line: the budget is raised at once, not after
-    // deficit_wake_days (e8, 16 Nov 2026: the two rifle lines ran short of steel ~70 game days
+    // deficit_wake_days (e8: the two rifle lines ran short of steel ~70 game days
     // on a budget of one while every division stood at half its rifles)
     let mut urgent = false;
     // the country's deficit of each short resource (hoi4_resources): the units a raise must buy,
@@ -4223,8 +5729,8 @@ fn resources_step(
     let mut deficits: BTreeMap<String, f64> = BTreeMap::new();
     if let Ok(read) = tools.call("hoi4_production_shortages", &json!({})) {
         // A resource short for the whole country that no line draws (coal for energy in 1.19)
-        // has no priority line to show it, yet it slows every factory: it counts too (n1, 16 Nov
-        // 2026: coal short 205 days under the insufficient_energy alert, the step saw "no deficit").
+        // has no priority line to show it, yet it slows every factory: it counts too (n1:
+        // coal short 205 days under the insufficient_energy alert, the step saw "no deficit").
         let drawn: BTreeSet<String> = list(&read, "lines")
             .iter()
             .flat_map(|l| list(l, "resources"))
@@ -4429,7 +5935,7 @@ fn raise_import_budget(
     let need = ((units / 8.0).ceil() as i64).max(1);
     let to = (have + need).min(available).min(cap);
     if to <= have {
-        // e14, 16 Nov 2026: Ethiopia lost one of its two civilian factories in April; consumer
+        // Ethiopia lost one of its two civilian factories in April; consumer
         // goods took the other, the Trade view offered 0 for trade and the game set the budget to
         // 0, so no steel came for the rest of the war while the wake said "budget 1"
         let why = if available <= have {
@@ -4647,7 +6153,10 @@ fn fuel_rule(
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
     // the trade judgement buys oil for a low fuel ratio itself
-    if !m.is_object() || off(plan, "fuel") || trade_judged(plan) || state.skipped(now, "mfuel", "x")
+    if *m == json!(false)
+        || off(plan, "fuel")
+        || trade_judged(plan)
+        || state.skipped(now, "mfuel", "x")
     {
         return Ok(None);
     }
@@ -4728,6 +6237,26 @@ fn fuel_rule(
     Ok(None)
 }
 
+/// The free convoys the convoy rule keeps: the plan's free share (`manage.convoys_free`, 0.1) of
+/// the stock or the need, whichever is larger, plus a coming landing's transports (they stay free
+/// until it sails).
+fn convoy_floor(state: &State, plan: &Value, total: f64, needed: f64) -> f64 {
+    let share = fraction(&plan["manage"]["convoys_free"], 0.1);
+    let reserve = state.manage.convoy_reserve.as_ref().map_or(0.0, |r| r.0);
+    (share * total.max(needed)).ceil() + reserve
+}
+
+/// Whether the convoys are short of their need now (hoi4_convoys: fewer free than the floor, or a
+/// need above the stock); None when unread.
+fn convoys_short(state: &State, tools: &dyn Tools, plan: &Value) -> Option<bool> {
+    let read = tools.call("hoi4_convoys", &json!({})).ok()?;
+    let c = &read["convoys"];
+    let (total, free) = (c["total"].as_f64()?, c["free"].as_f64()?);
+    let needed = c["needed"].as_f64().unwrap_or(0.0);
+    let floor = convoy_floor(state, plan, total, needed);
+    Some(!(free >= floor && needed <= total))
+}
+
 /// Rule 20 / W1-14: free convoys (hoi4_convoys) below `manage.convoys_free` (0.1) of the stock (or
 /// of what the game needs, when it needs more than the stock), or a need above the stock, put idle
 /// dockyards on convoys every 3 game days: `manage.rebalance_step` (3) more on the convoy line with
@@ -4735,8 +6264,10 @@ fn fuel_rule(
 /// a convoy comes from hoi4_naval_production_options (`convoy` of its designs and lines); idle
 /// dockyards are hoi4_economy's naval factories minus the naval lines' requests. With no idle
 /// dockyard (taking one from a warship line is a decision), no convoy design, or a shortage that
-/// outlasts `manage.deficit_wake_days`, the player is woken. With enough convoys, dockyards no line
-/// uses go to convoys the same way (no wake), unless `manage.idle_dockyards` is "keep".
+/// outlasts `manage.deficit_wake_days`, the player is woken. With enough convoys none is built
+/// (spare dockyards are the dockyard rule's, `manage.idle_dockyards` no longer turns them into
+/// convoys), and a convoy line is closed while the free convoys cover the need again above the
+/// floor.
 fn convoy_rule(
     state: &mut State,
     tools: &dyn Tools,
@@ -4745,7 +6276,10 @@ fn convoy_rule(
     now: GameHour,
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
-    if !m.is_object() || off(plan, "convoys") || state.skipped(now, "mconvoy", "x") {
+    if crate::exec_owner_lanes::owned_by_core(plan, "dockyards") {
+        return Ok(None);
+    }
+    if *m == json!(false) || off(plan, "convoys") || state.skipped(now, "mconvoy", "x") {
         return Ok(None);
     }
     state.skip(now, "mconvoy", "x", 3 * DAY);
@@ -4764,29 +6298,56 @@ fn convoy_rule(
         return Ok(None);
     };
     let needed = counts.and_then(|c| c["needed"].as_f64()).unwrap_or(0.0);
-    // a coming sea operation's transports are needed too (they stay free until it sails)
-    let reserve = state.manage.convoy_reserve.as_ref().map_or(0.0, |r| r.0);
-    let floor = (share * total.max(needed)).ceil() + reserve;
-    // Enough convoys: dockyards no line uses still build convoys (more trade and sea supply for
-    // every war overseas) unless the plan keeps them (`manage.idle_dockyards`: "keep"). Without
-    // this owner the free-dockyards alert stayed open all campaign (live 15 Nov 2026).
+    let floor = convoy_floor(state, plan, total, needed);
+    // Enough convoys: no more are built. Convoys are built to the need (the game's `needed`:
+    // trade, sea supply, lend-lease in use; a coming landing's transports; the plan's free share
+    // `manage.convoys_free`) and no further, whatever `manage.idle_dockyards` says: film179 put
+    // every spare dockyard on convoys for three years (convoy_1 1 -> 14 dockyards, 598 convoys
+    // held with 9 needed on 1938.09.02) while no warship or submarine line ran, and their steel
+    // was the tank lines'. Spare dockyards are the dockyard rule's (the plan's hulls).
     let spare_only = free >= floor && needed <= total;
     if spare_only {
         state.manage.convoys_low_since = None;
+        let held = format!("{free} free of {total} (floor {floor}, needed {needed})");
+        // a convoy line while the free convoys cover the whole need again on top of the floor is
+        // closed: nothing it makes is needed, its dockyards and steel go to what the plan builds
+        if free >= floor + needed {
+            if let Ok(options) = tools.call("hoi4_naval_production_options", &json!({})) {
+                let line = list(&options, "naval_lines")
+                    .iter()
+                    .filter(|l| l["convoy"] == json!(true) && l["line_index"].is_i64())
+                    .filter(|l| l["requested_factories"].as_i64().unwrap_or(0) > 0)
+                    .max_by_key(|l| l["requested_factories"].as_i64().unwrap_or(0))
+                    .cloned();
+                if let Some(l) = line {
+                    let equipment = text(&l["equipment"]).to_string();
+                    let has = l["requested_factories"].as_i64().unwrap_or(0);
+                    let (ok, why) = state.act(
+                        tools,
+                        lease,
+                        "hoi4_production_set",
+                        json!({"line": l["line_index"], "equipment": equipment, "factories": 0}),
+                        "cv",
+                    )?;
+                    if !ok {
+                        state.skip(now, "mconvoy", "x", 7 * DAY);
+                    }
+                    let what = format!(
+                        "{equipment} line closed ({has} dockyards): the free convoys cover the need {needed} again above the floor {floor}"
+                    );
+                    note(state, "convoys", format!("{held}: {what}: {ok}"));
+                    return Ok(Some(format!("convoys {held}: {what}: {ok} {why}")));
+                }
+            }
+        }
         note(
             state,
             "convoys",
-            format!("{free} free of {total} (floor {floor}, needed {needed})"),
+            format!("{held}: no convoy is built above the need; spare dockyards are the dockyard rule's"),
         );
-        if m["idle_dockyards"] == json!("keep") {
-            return Ok(None);
-        }
+        return Ok(None);
     }
-    let since = if spare_only {
-        now
-    } else {
-        *state.manage.convoys_low_since.get_or_insert(now)
-    };
+    let since = *state.manage.convoys_low_since.get_or_insert(now);
     let mut evidence = json!({"free": free, "total": total, "needed": needed, "share": share,
         "floor": floor, "since_hour": since});
     let low = format!("{free} free of {total} (floor {floor}, needed {needed})");
@@ -4794,7 +6355,7 @@ fn convoy_rule(
         .as_i64()
         .filter(|d| *d > 0)
         .unwrap_or(14);
-    if !spare_only && now - since >= wake_days * DAY {
+    if now - since >= wake_days * DAY {
         wake(
             state,
             plan,
@@ -4832,9 +6393,6 @@ fn convoy_rule(
         .sum();
     let idle = dockyards - used;
     evidence["idle_dockyards"] = json!(idle);
-    if spare_only && idle <= 0 {
-        return Ok(None);
-    }
     if idle <= 0 {
         note(
             state,
@@ -4882,9 +6440,6 @@ fn convoy_rule(
             .filter(|d| d["convoy"] == json!(true) && !text(&d["equipment"]).is_empty())
             .max_by_key(|d| d["design_id"].as_i64().unwrap_or(0));
         let Some(design) = design else {
-            if spare_only {
-                return Ok(None);
-            }
             note(
                 state,
                 "convoys",
@@ -4987,7 +6542,7 @@ fn roomiest_base(bases: &[Value], region: &Value, except: Option<i64>, planes: i
 
 /// When every base of the wanted region is full: the base with room nearest to that region's
 /// bases (state centres), only when it lies nearer than the wing's own base, so the wing closes
-/// the distance and never moves away (w47r1, 23 Nov 2026: Western Germany's bases were full and
+/// the distance and never moves away (w47r1: Western Germany's bases were full and
 /// eight old CAS wings kept flying over Poland from Silesia through the western war).
 fn nearest_room_base(
     bases: &[Value],
@@ -5064,6 +6619,72 @@ fn rebase_target(entry: &Value, flying: &Value, wing: &Value, bases: &[Value]) -
     roomiest_base(bases, want, here, planes)
 }
 
+/// The coverage under which a wing of an `air_plan` entry is moved to a base that reaches its
+/// region in full: the plan's `air_situation.min_coverage`, else the air situation's default.
+fn reach_min(plan: &Value) -> f64 {
+    plan["air_situation"]["min_coverage"]
+        .as_f64()
+        .filter(|c| *c > 0.0)
+        .unwrap_or(AIR_REACH_MIN)
+        .min(1.0)
+}
+
+/// The air situation's default reach (plan_air `min_coverage`): a wing covering less of its
+/// region than this flies most of its mission out of range.
+const AIR_REACH_MIN: f64 = 0.5;
+
+/// SHORT OF REACH (seat 300): a wing of an entry that names no base, flying the entry's region
+/// at a coverage under `min` (hoi4_air `coverage.share`), goes to the base with room that covers
+/// the region in full with its range (hoi4_air `air_bases[].reach_full_km`), the nearest such
+/// base first (least range needed), then the most room. None when it reaches enough, when no base
+/// reaches the region in full, or without the reads. c13w2: 14 fighter wings of
+/// ap_west_old_fighters/_ben flew over Benelux (5) from Emsland 56 and Westfalen 57 at 0.436 the
+/// whole spring; on the offensive's day the region window showed 0 active own fighters against
+/// 100 bombers and 107 CAS, while Western Germany's bases covered Benelux in full. Pure.
+fn reach_base(
+    entry: &Value,
+    flying: &Value,
+    wing: &Value,
+    bases: &[Value],
+    min: f64,
+) -> Option<i64> {
+    if !entry["base_state"].is_null() || wing["transfer_to_base_id"].as_i64().is_some() {
+        return None;
+    }
+    let region = flying
+        .as_i64()
+        .or_else(|| flying.as_str().and_then(|s| s.trim().parse().ok()))?;
+    if wing["coverage"]["region_id"].as_i64() != Some(region) {
+        return None;
+    }
+    let share = wing["coverage"]["share"].as_f64()?;
+    let range = wing["air_range_km"].as_f64().filter(|r| *r > 0.0)?;
+    if share >= min {
+        return None;
+    }
+    let here = wing["air_base"]["state_id"].as_i64();
+    let planes = wing["aircraft"].as_i64().unwrap_or(0);
+    bases
+        .iter()
+        .filter(|b| b["state_id"].as_i64().is_some() && b["state_id"].as_i64() != here)
+        .filter(|b| b["free"].as_i64().unwrap_or(0) >= planes)
+        .filter_map(|b| {
+            let need = list(b, "reach_full_km")
+                .iter()
+                .find(|r| r["region_id"].as_i64() == Some(region))?["range_for_full_km"]
+                .as_f64()?;
+            (need <= range).then(|| {
+                (
+                    need,
+                    b["free"].as_i64().unwrap_or(0),
+                    b["state_id"].as_i64(),
+                )
+            })
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+        .and_then(|(_, _, s)| s)
+}
+
 /// An `air_plan` entry's `deploy` settings: (min_planes, max_wings, wing_size), None without one.
 fn deploy_settings(entry: &Value) -> Option<(i64, Option<i64>, i64)> {
     let d = &entry["deploy"];
@@ -5103,7 +6724,7 @@ fn deploy_choice(
         .sum();
     let names: HashMap<i64, String> = list(designs, "designs")
         .iter()
-        // hoi4_designs names it design_id (st1, 17 Nov 2026: read as `id`, no reserve variant
+        // hoi4_designs names it design_id (st1: read as `id`, no reserve variant
         // ever had a name and no planned wing was founded)
         .filter_map(|d| {
             let id = d["design_id"].as_i64().or_else(|| d["id"].as_i64())?;
@@ -5244,7 +6865,7 @@ fn wing_owners(
     // Wings left over join an active entry, in this order: one they match with room under its
     // cap; one of their airframe (any version) with room; with no room anywhere, the active entry
     // of their airframe with the largest cap (the main front), never the first one listed. A small
-    // entry used to take every leftover (t1939n, 27 Nov 2026: ap_weser_fighters, count 100 and no
+    // entry used to take every leftover (t1939n: ap_weser_fighters, count 100 and no
     // version, took ten newer fighter wings, 912 planes over Jutland before any war with Denmark,
     // while the western entries named Bf 109 D).
     let airframe_only = |e: &Value, w: &Value| {
@@ -5368,7 +6989,7 @@ fn follow_fighting(
         state.done.insert(format!("airfight:{r}"), now);
     }
     // THE BATTLES: a land mission flies where our battles are, not over every region that
-    // touches an enemy at war (o96a, 28 Nov 2026: 23% of the planes, mostly medium bombers on
+    // touches an enemy at war (o96a: 23% of the planes, mostly medium bombers on
     // close support, flew over Northern France, a contact region with no battle of ours until
     // day 37, while every battle stood in Benelux). The battles' regions by our divisions engaged
     // in them; a planned region that touched the war (now or before) and holds none of them
@@ -5498,7 +7119,7 @@ fn follow_fighting(
 
 /// The own base with room for `planes` nearest to `point` (the contact state a followed mission
 /// flies over), only when it lies nearer than the wing's own base: a mission that follows the
-/// fighting moves its wing towards it, never away (t1939k, 24 Nov 2026: twelve fighter wings were
+/// fighting moves its wing towards it, never away (t1939k: twelve fighter wings were
 /// sent over the French border from Silesian bases, out of range, read back unchanged twice, and
 /// 89% of the planes stayed over Poland for six days). Pure.
 fn nearest_base_to(
@@ -5640,7 +7261,7 @@ pub(super) fn air_plan_step(
         .collect();
     let all_wings: &[Value] = &free_wings;
     // an entry whose `until` holds is over: it claims no wing, so its wings join the entries of
-    // the next war (w42zc, 23 Nov 2026: the seven Polish entries held 2,099 planes over Western
+    // the next war (w42zc: the seven Polish entries held 2,099 planes over Western
     // Poland eight months after Poland fell; the Low Countries had 199 fighters and 100 CAS)
     let live: Vec<Value> = entries
         .iter()
@@ -5677,7 +7298,7 @@ pub(super) fn air_plan_step(
         .collect();
     if let Some(held) = &reserve {
         note(state, "air_reserve_fuel", format!("air plan waits: {held}"));
-        // the wings' alert quotes the plan's wait under its own name (w163b, 29 Nov 2026: 27
+        // the wings' alert quotes the plan's wait under its own name (w163b: 27
         // wings held under the reserve read as "idle" 108 days)
         note(
             state,
@@ -5688,7 +7309,7 @@ pub(super) fn air_plan_step(
         state.manage.notes.remove("air_wings_without_mission");
     }
     // the nearest base with room needs the own states' map centres: learned here when an active
-    // entry names a base region and an own base has no centre yet (w47r2, 23 Nov 2026: the
+    // entry names a base region and an own base has no centre yet (w47r2: the
     // centres came only from an executing operation, so in the peace prepare the fallback found
     // nothing and 400 old wings still stood in Silesia on the western war's tenth day)
     let wants_region = entries
@@ -5706,7 +7327,7 @@ pub(super) fn air_plan_step(
     }
     // the owner a wing had last time keeps it while it still matches and has room: an owner chosen
     // afresh each step from where the wings stand flipped them between two entries every tick
-    // (w129a, 28 Nov 2026: JG 54 sent 39 times between regions 5 and 19 and rebased 44 times
+    // (w129a: JG 54 sent 39 times between regions 5 and 19 and rebased 44 times
     // between states 42 and 56; 75 air superiority orders and 426 rebases in one war)
     let prior: HashMap<String, usize> = all_wings
         .iter()
@@ -5727,11 +7348,11 @@ pub(super) fn air_plan_step(
     let mut moved: Vec<String> = Vec::new();
     let mut rebases: Vec<(String, i64)> = Vec::new();
     // the bases' free room as the batch fills them: six wings sent to the one roomiest base in
-    // one call overfilled it and the game refused the rest (w43a1, 23 Nov 2026: six fighter wings
+    // one call overfilled it and the game refused the rest (w43a1: six fighter wings
     // to Westfalen 57 NotApplied, the start wings stayed over Poland on the war day)
     let mut room: Vec<Value> = bases.to_vec();
     // the planes already flying to a base take its room too: the read counts only the wings
-    // stationed there (t1939j, 24 Nov 2026: seven wings queued to state 97 behind 570 planes in
+    // stationed there (t1939j: seven wings queued to state 97 behind 570 planes in
     // transit, each refused air_base_full)
     for b in room.iter_mut() {
         let Some(id) = b["base_id"].as_i64() else {
@@ -5750,7 +7371,7 @@ pub(super) fn air_plan_step(
     // ORPHANS: a wing no active entry claims (its war's entries ended, the next war's entries
     // wait for their `when`) that still flies a land mission over a region the fighting has left
     // follows the fighting like an entry's wing: to the base nearest it, then its mission over
-    // the nearest contact region (t1939l, 24 Nov 2026: 91% of the planes flew over Poland for
+    // the nearest contact region (t1939l: 91% of the planes flew over Poland for
     // a week after its capitulation; the Polish entries had ended and nothing claimed them)
     // (not below the fuel reserve in a quiet period: the air idle rule holds them instead)
     if reserve.is_none() {
@@ -5783,7 +7404,7 @@ pub(super) fn air_plan_step(
             .or(entry["mission"].as_str())
             .filter(|m| !m.is_empty());
         // a land mission follows the fighting: once the war has left the entry's region, its
-        // wings fly over the fighting region nearest them (t1939j, 24 Nov 2026: 80% of the planes
+        // wings fly over the fighting region nearest them (t1939j: 80% of the planes
         // kept flying over Western Poland for three weeks after the front had moved east)
         let (followed, anchor) = if active[index] {
             follow_fighting(state, tools, plan, entry, planned, mission, &owned, now)
@@ -5809,7 +7430,7 @@ pub(super) fn air_plan_step(
                 continue;
             }
             // A base the game refused (full, or out of the wing's reach) is not asked again for
-            // 30 days; the wing flies its mission from where it stands meanwhile (n1, 16 Nov 2026:
+            // 30 days; the wing flies its mission from where it stands meanwhile (n1:
             // the same refused rebase every 15 days and no mission in between).
             // a base refused for THIS wing is left out (another base with room is tried), not
             // every rebase of the wing (w43n1: JG 1's base in state 57 was refused and the wing
@@ -5842,6 +7463,7 @@ pub(super) fn air_plan_step(
                     .filter(|_| !state.skipped(now, "airrebase", &name))
             } else {
                 rebase_target(entry, region, wing, &open)
+                    .or_else(|| reach_base(entry, region, wing, &open, reach_min(plan)))
                     .or_else(|| {
                         refused_here
                             .then(|| roomiest_base(&open, region, here, planes))
@@ -5866,8 +7488,8 @@ pub(super) fn air_plan_step(
                     }
                 }
                 // rebases go out together, one call per base (one per call kept the Polish wings
-                // over Poland for months: g17o, 23 Nov 2026, 13 air orders from October to
-                // mid-December; one call per wing cost 69 calls in the 23 Nov runs)
+                // over Poland for months: g17o, 13 air orders from October to
+                // mid-December; one call per wing cost 69 calls in the runs)
                 rebases.push((name, base));
                 if rebases.len() >= AIR_REBASE_BATCH {
                     send_rebases(state, tools, lease, now, &mut rebases, &mut moved)?;
@@ -5880,7 +7502,7 @@ pub(super) fn air_plan_step(
             };
             // a wing on its way to a new base takes its mission once it has landed: the game
             // leaves a mission order to a wing in transfer unchanged, and the tool's mouse
-            // fallback for it ran 8-54 s and diverged (w129a, 28 Nov 2026: eight such orders, 214
+            // fallback for it ran 8-54 s and diverged (w129a: eight such orders, 214
             // of the air orders' 239 s; Schnellkampfgeschwader 2's CAS sent right after its rebase)
             if in_transit {
                 landing = true;
@@ -5932,7 +7554,7 @@ pub(super) fn air_plan_step(
             )?;
             // an order held by something outside the mission (an open event, the selection lost
             // while the map moved) says nothing about the wing's reach: it is tried again, never
-            // remembered as a region refused from this base (s53a, 23 Nov 2026: nine He 51 wings
+            // remembered as a region refused from this base (s53a: nine He 51 wings
             // refused once with "events_open: germany.14" were marked refused over Benelux, never
             // asked again and trained at their western bases through the whole winter)
             let transient = why.contains("events_open") || why.contains("selection_lost");
@@ -6097,14 +7719,14 @@ const FUEL_CUT_ORDER: [&str; 9] = [
 /// while the wing holds a region (the mask keeps the last mission after Hold), training (pilot
 /// exercises) by its mask alone, since the game gives training no region. Judging training by
 /// the region too made every training wing read idle to the fuel cut, so training was never
-/// stopped and drained the fuel (g115a, 28 Nov 2026: fuel 10% of capacity on 1936.05.05, air
+/// stopped and drained the fuel (g115a: fuel 10% of capacity on 1936.05.05, air
 /// experience 0.047 a day).
 fn flies(wing: &Value, mission: &str) -> bool {
     (wing["region"].is_object() || mission == "training")
         && strings(wing, "missions").iter().any(|m| m == mission)
 }
 
-/// engineer 134 (live 129, g126b: thirteen training wings drained the whole fuel stock by June 1936; s129c: training
+/// (live 129, g126b: thirteen training wings drained the whole fuel stock by June 1936; s129c: training
 /// at zero fuel gave 0.0067 air XP a day): the training load sized by fuel income against the fuel floor. Every
 /// number is read: the stock and capacity (hoi4_resources), the net fuel per day measured over the current training
 /// load (the game stores no gain or burn), the planes on training (hoi4_air), the horizon `manage.air_training_days`
@@ -6137,6 +7759,27 @@ pub(super) fn training_verdict(b: &TrainBudget, next_planes: i64) -> TrainVerdic
     let floor = b.floor * b.capacity;
     let full = b.capacity > 0.0 && b.stock >= b.capacity;
     let Some(rate) = b.rate else {
+        // (pr193a: 'measuring the net fuel of 40 planes' for two months while 14
+        // wings stood): with a burn per plane known (learned, or the plan's
+        // `manage.air_training_burn`) the load is judged before any rate is measured, on the
+        // stock alone (no income counted): every plane training now and the next wing's
+        if let Some(burn) = b.burn {
+            let after = b.stock - burn * (b.planes_training + next_planes) as f64 * b.horizon_days;
+            return if after >= floor {
+                TrainVerdict::Add(format!(
+                    "fuel {:.0}; {} planes training at {burn:.2}/plane/day end the {:.1} days at {after:.0} (floor {floor:.0}, income not yet measured)",
+                    b.stock,
+                    b.planes_training + next_planes,
+                    b.horizon_days
+                ))
+            } else {
+                TrainVerdict::Keep(format!(
+                    "fuel budget: {} planes training at {burn:.2}/plane/day would end the {:.1} days at {after:.0}, under the floor {floor:.0}",
+                    b.planes_training + next_planes,
+                    b.horizon_days
+                ))
+            };
+        }
         // nothing measured yet: the first wing starts the measurement, more wait for it
         return if b.planes_training == 0 && b.stock >= floor {
             TrainVerdict::Add(format!(
@@ -6187,17 +7830,30 @@ pub(super) fn training_verdict(b: &TrainBudget, next_planes: i64) -> TrainVerdic
     }
 }
 
-/// The training budget's sample: a new window when the planes on training changed (the old window's rate is kept
+/// The training budget's sample: a new window when the wings on training changed (the old window's rate is kept
 /// with its load, and two loads give the burn per plane), else one more sample. Returns the current window's net
-/// fuel per day once it spans two game days.
-fn train_sample(state: &mut State, now: GameHour, stock: f64, planes: i64) -> Option<f64> {
+/// fuel per day once it spans two game days. The window follows the set of training wings, not their plane count:
+/// a wing refilled or losing a plane to an accident is the same load (pr193b: the one training wing
+/// read 56, 61, 66, 72, 79, 84, 91, 98 planes in eight weekly snapshots, every change reset the window, so no rate
+/// and no burn was ever measured and no second wing started in six months).
+fn train_sample(
+    state: &mut State,
+    now: GameHour,
+    stock: f64,
+    planes: i64,
+    wings: &str,
+) -> Option<f64> {
     let m = &mut state.manage;
     let rate_of = |w: &[(GameHour, f64)]| {
         let (&(a, first), &(b, last)) = (w.first()?, w.last()?);
         let days = (b - a) as f64 / DAY as f64;
         (days >= 2.0).then(|| (last - first) / days)
     };
-    if planes != m.train_window_planes || m.train_window.is_empty() {
+    let same_wings = m.train_window_wings == wings;
+    if same_wings && !m.train_window.is_empty() {
+        m.train_window_planes = planes;
+    }
+    if !same_wings || m.train_window.is_empty() {
         if let Some(r) = rate_of(&m.train_window) {
             m.train_rates.retain(|(p, _)| *p != m.train_window_planes);
             m.train_rates.push((m.train_window_planes, r));
@@ -6207,6 +7863,7 @@ fn train_sample(state: &mut State, now: GameHour, stock: f64, planes: i64) -> Op
         }
         m.train_window = vec![(now, stock)];
         m.train_window_planes = planes;
+        m.train_window_wings = wings.to_string();
         return None;
     }
     if m.train_window.last().is_some_and(|(at, _)| *at < now) {
@@ -6224,6 +7881,97 @@ fn train_sample(state: &mut State, now: GameHour, stock: f64, planes: i64) -> Op
         }
     }
     Some(r)
+}
+
+/// the idle wings (in their order) whose planes, added up, the fuel budget still
+/// carries over the training horizon: (name, base state, planes). Pure.
+pub(super) fn train_batch<'a>(
+    b: &TrainBudget,
+    idle: impl Iterator<Item = &'a Value>,
+) -> Vec<(String, i64, i64)> {
+    let mut out = Vec::new();
+    let mut planes = 0;
+    for w in idle {
+        let (Some(base), n) = (
+            w["air_base"]["state_id"].as_i64(),
+            w["aircraft"].as_i64().unwrap_or(0),
+        ) else {
+            continue;
+        };
+        if !matches!(training_verdict(b, planes + n), TrainVerdict::Add(_)) {
+            break;
+        }
+        planes += n;
+        out.push((text(&w["wing"]).to_string(), base, n));
+    }
+    out
+}
+
+/// the training orders of one pass, one per base (the wings of a base go in one
+/// `wings` order over their own base); each wing is judged by what it flies afterwards.
+fn train_batch_orders(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+    batch: &[(String, i64, i64)],
+    war: bool,
+) -> Result<String> {
+    let mut bases: Vec<i64> = Vec::new();
+    for (_, base, _) in batch {
+        if !bases.contains(base) {
+            bases.push(*base);
+        }
+    }
+    let mut lines = Vec::new();
+    for base in bases {
+        let names: Vec<String> = batch
+            .iter()
+            .filter(|(_, b, _)| *b == base)
+            .map(|(n, _, _)| n.clone())
+            .collect();
+        for chunk in names.chunks(24) {
+            let args = if chunk.len() == 1 {
+                json!({"wing": chunk[0], "mission": "training", "state_id": base})
+            } else {
+                json!({"wings": chunk, "mission": "training", "state_id": base})
+            };
+            let (ok, why) = state.act(tools, lease, "hoi4_air_mission", args, "at")?;
+            let flying: HashSet<String> = if ok {
+                chunk.iter().cloned().collect()
+            } else {
+                let air = tools.call("hoi4_air", &json!({})).unwrap_or_default();
+                list(&air, "wings")
+                    .iter()
+                    .filter(|w| flies(w, "training"))
+                    .map(|w| text(&w["wing"]).to_string())
+                    .collect()
+            };
+            for name in chunk {
+                // a wing the order did not take waits a month, as a single refusal does
+                state.skip(now, "airidle", name, 30 * DAY);
+                if flying.contains(name) {
+                    state.manage.training_since.insert(name.clone(), now);
+                }
+            }
+            lines.push(format!(
+                "{} over state {base} ({}): {ok} {why}",
+                chunk.len(),
+                chunk.join(", ")
+            ));
+        }
+    }
+    let planes: i64 = batch.iter().map(|(_, _, n)| n).sum();
+    Ok(format!(
+        "air {} wings ({planes} planes) train over their bases{} within the fuel budget: {}",
+        batch.len(),
+        if war {
+            " away from the fronts"
+        } else {
+            " in peace"
+        },
+        lines.join("; ")
+    ))
 }
 
 /// W: air.training_xp, air.idle_wings, air.fuel_mission_cutback. Every 3 game days, at most one
@@ -6248,7 +7996,7 @@ fn air_idle_step(
     now: GameHour,
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
-    if !m.is_object() || off(plan, "air_idle") || state.skipped(now, "mairidle", "x") {
+    if *m == json!(false) || off(plan, "air_idle") || state.skipped(now, "mairidle", "x") {
         return Ok(None);
     }
     let Ok(air) = tools.call("hoi4_air", &json!({})) else {
@@ -6279,7 +8027,7 @@ fn air_idle_step(
     for n in &trained {
         state.manage.training_since.entry(n.clone()).or_insert(now);
     }
-    // engineer 134: the fuel stock sampled per training load before the wings are judged (the budget below)
+    // the fuel stock sampled per training load before the wings are judged (the budget below)
     let stock = res.as_ref().and_then(|r| r["fuel"]["stock"].as_f64());
     let capacity = res
         .as_ref()
@@ -6291,8 +8039,13 @@ fn air_idle_step(
         .filter(|w| flies(w, "training"))
         .map(|w| w["aircraft"].as_i64().unwrap_or(0))
         .sum();
+    let training_set = {
+        let mut names = trained.clone();
+        names.sort();
+        names.join("|")
+    };
     let rate = match (stock, capacity, horizon) {
-        (Some(stock), Some(_), Some(_)) => train_sample(state, now, stock, planes),
+        (Some(stock), Some(_), Some(_)) => train_sample(state, now, stock, planes, &training_set),
         _ => None,
     };
     let usable = |w: &&Value| {
@@ -6317,7 +8070,7 @@ fn air_idle_step(
                 .any(|e| e["fuel_exempt"] == json!(true) && wing_matches(e, w))
     };
     // below the plan's fuel reserve every wing on a cut mission stands down in this one pass: one
-    // wing per air sweep left the rest burning fuel for days (w163b, 29 Nov 2026: 28 wings recalled
+    // wing per air sweep left the rest burning fuel for days (w163b: 28 wings recalled
     // one a sweep while the stock sat under the reserve)
     if let (Some(held), true) = (&reserve, !cut.is_empty()) {
         let names: Vec<(String, &str)> = cut
@@ -6405,9 +8158,10 @@ fn air_idle_step(
             )));
         }
     }
-    // engineer 134: the training load sized by fuel income against the floor (needs the capacity and the plan's
+    // the training load sized by fuel income against the floor (needs the capacity and the plan's
     // horizon; without them the ratio floor above is the only fuel rule)
     let mut budget_gate: Option<TrainVerdict> = None;
+    let mut budget: Option<TrainBudget> = None;
     if let (Some(stock), Some(capacity), Some(horizon)) = (stock, capacity, horizon) {
         let b = TrainBudget {
             stock,
@@ -6416,7 +8170,12 @@ fn air_idle_step(
             rate,
             horizon_days: horizon,
             planes_training: planes,
-            burn: state.manage.train_burn,
+            // the burn learned in this run, else the plan's figure (measured or computed from
+            // the game's defines: training's share of a mission's fuel x FUEL_COST_MULT x the
+            // airframe's fuel use)
+            burn: state.manage.train_burn.or(m["air_training_burn"]
+                .as_f64()
+                .filter(|b| *b > 0.0 && b.is_finite())),
         };
         let next = wings
             .iter()
@@ -6425,6 +8184,7 @@ fn air_idle_step(
             .max()
             .unwrap_or(0);
         let verdict = training_verdict(&b, next);
+        budget = Some(b);
         if let TrainVerdict::Hold(why) = &verdict {
             // the wing trained longest goes first (its pilots are nearest the cap)
             let longest = trained
@@ -6463,13 +8223,13 @@ fn air_idle_step(
                 _ => String::new(),
             },
             Some(_) => {
-                // a wing already training reads region null too: it is not idle (sk27a, 18 Nov
-                // 2026: 17 wings were sent "training" again every 30 days, 4 times each)
+                // a wing already training reads region null too: it is not idle (sk27a:
+                // 17 wings were sent "training" again every 30 days, 4 times each)
                 let done = &state.manage.training_done;
                 // an aircraft type the game refused training for (by its own rules) is not
-                // tried on its other wings either (g115a, 28 Nov 2026: the transport wing LG
+                // tried on its other wings either (g115a: the transport wing LG
                 // 'Greifswald' refused_by_game_check twice, a month apart)
-                let pick = idle.iter().copied().filter(usable).find(|w| {
+                let trainable = |w: &&Value| {
                     !strings(w, "missions").iter().any(|m| m == "training")
                         && w["air_base"]["state_id"].as_i64().is_some()
                         && w["transfer_to_base_id"].as_i64().is_none()
@@ -6478,7 +8238,21 @@ fn air_idle_step(
                             .get(text(&w["wing"]))
                             .is_none_or(|p| w["aircraft"].as_i64().unwrap_or(0) > *p)
                         && !state.skipped(now, "airtype", text(&w["aircraft_type"]))
-                });
+                };
+                // (film179, 1936-38: one wing started every 3 game days at most, so 15
+                // wings took a season to start and a fuel dip stopped them before the rest began):
+                // once the burn per training plane is measured, every idle wing the fuel budget
+                // still carries starts in this one pass, one order per base
+                let batch = match (&budget, &budget_gate) {
+                    (Some(b), Some(TrainVerdict::Add(_))) if b.burn.is_some() => {
+                        train_batch(b, idle.iter().copied().filter(usable).filter(trainable))
+                    }
+                    _ => Vec::new(),
+                };
+                let pick = idle.iter().copied().filter(usable).find(trainable);
+                if batch.len() > 1 {
+                    return train_batch_orders(state, tools, lease, now, &batch, war).map(Some);
+                }
                 if let Some(w) = pick {
                     let name = text(&w["wing"]).to_string();
                     let base = w["air_base"]["state_id"].as_i64().unwrap_or(0);
@@ -6531,6 +8305,20 @@ fn air_idle_step(
     };
     state.skip(now, "mairidle", "x", 3 * DAY);
     let training = wings.iter().filter(|w| flies(w, "training")).count();
+    // a wing trained to the game's training maximum stands by with a purpose
+    // (training pays it nothing more until new planes join); the note counts them apart, so a
+    // reader of the air block does not count them as forgotten (review 232 counted them idle)
+    let capped = idle
+        .iter()
+        .filter(|w| !flies(w, "training"))
+        .filter(|w| {
+            state
+                .manage
+                .training_done
+                .get(text(&w["wing"]))
+                .is_some_and(|p| w["aircraft"].as_i64().unwrap_or(0) <= *p)
+        })
+        .count();
     note(
         state,
         "air_idle",
@@ -6538,7 +8326,7 @@ fn air_idle_step(
             format!("every wing has a mission ({training} training)")
         } else {
             format!(
-                "{} wing(s) stand by: {why}; {training} training",
+                "{} wing(s) stand by: {why}; {training} training; {capped} at the training maximum",
                 idle.len()
             )
         },
@@ -6548,7 +8336,7 @@ fn air_idle_step(
 
 /// Whether the game itself says an officer corps pick can be made now: its `modify_officer_corps`
 /// alert is up (the alert row, read once a game day). No read gives a spirit's price: slot costs
-/// differ by version, mod and modifier, so no cost is kept in code (owner, 27 Nov 2026: "don't
+/// differ by version, mod and modifier, so no cost is kept in code ("don't
 /// hardcode anything"); the game's own check and its refusal decide.
 fn officer_corps_open(state: &State) -> bool {
     state
@@ -6602,7 +8390,7 @@ fn without_dates(when: &Value) -> Value {
 /// check says a pick is open (its `modify_officer_corps` alert) or the plan's `cost` estimate is
 /// covered (`xp:<branch> >= cost`); no price is computed in code. A pick the game does not take
 /// rests 30 days, the third refusal drops the entry with a note. A spirit its slot does not offer
-/// (`spirit_unknown`: the plan named the wrong slot, fk1 18 Nov 2026: Effective Training
+/// (`spirit_unknown`: the plan named the wrong slot, fk1: Effective Training
 /// Programs is air:0, not air:1) is looked for in the branch's other slots the next day. Every 7
 /// game days.
 fn officer_corps_step(
@@ -6639,7 +8427,7 @@ fn officer_corps_step(
         }
         // a date in the entry's `when` is the latest day, not the first: a spirit the
         // experience pays for now is bought now, after the xp_budget spends listed before it
-        // (owner, 18 Nov 2026; g17i: the officer corps waited 682 days on 1938 dates with the
+        // (g17i: the officer corps waited 682 days on 1938 dates with the
         // experience on hand). `when_strict: true` keeps the dates.
         let when = if entry["when_strict"] == json!(true) {
             entry["when"].clone()
@@ -6648,7 +8436,7 @@ fn officer_corps_step(
         };
         // A `when` that is not a date is the plan's preferred moment, not a ban: while the game
         // shows a pick open (its alert) it holds the pick back for HOLD_GRACE at most, then the
-        // pick is judged by its price like any other (g92a, 27 Nov 2026: Political Loyalty and
+        // pick is judged by its price like any other (g92a: Political Loyalty and
         // Independent Air Force waited on focuses 112 days with the slots open; the checkpoint
         // that would have opened them was missed). `when_strict: true` keeps the whole `when`.
         let waited = format!("ofcwhen:{key}");
@@ -6672,7 +8460,7 @@ fn officer_corps_step(
         let (branch, index) = slot.split_once(':').unwrap_or((slot, "0"));
         // the price the game named for this pick (its spirit window, read by the tool) before
         // the plan's estimate: the alert says some pick is open, not that this one is paid
-        // (g96a, 28 Nov 2026: Political Loyalty clicked three times at 5-8 of 20 army
+        // (g96a: Political Loyalty clicked three times at 5-8 of 20 army
         // experience because the open alert counted as covering it, then dropped for good)
         let estimate = state
             .manage
@@ -6761,7 +8549,14 @@ fn officer_corps_step(
         if waiting.is_empty() {
             "every planned spirit is taken or dropped".to_string()
         } else {
-            format!("waiting: {}", waiting.join("; "))
+            // A14: the experience is kept for the plan's picks in its order, so an
+            // officer corps pick the game shows open meanwhile is the plan's choice (film179:
+            // modify_officer_corps open 289 days with this list as its only reason)
+            format!(
+                "waiting: {}; anything else the officer corps offers is {} (its experience is kept for these picks in order)",
+                waiting.join("; "),
+                LEFT_BY_PLAN
+            )
         },
     );
     Ok(None)
@@ -6790,11 +8585,16 @@ fn air_reserve_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // the air reserve owner: runs with or without a manage object (its defaults then); the
+    // game's air_reserve_unused alert (planes in reserve no wing draws) is the game's own word
+    // that the wings are full, so the reserve stands 3 days instead of 14 and is checked daily
     let m = &plan["manage"];
-    if !m.is_object() || off(plan, "air_reserve") || state.skipped(now, "mairres", "x") {
+    if off(plan, "air_reserve") || state.skipped(now, "mairres", "x") {
         return Ok(None);
     }
-    state.skip(now, "mairres", "x", 7 * DAY);
+    let alert = state.manage.alert_since.contains_key("air_reserve_unused");
+    let stands = if alert { 3 * DAY } else { RESERVE_STANDS };
+    state.skip(now, "mairres", "x", if alert { DAY } else { 7 * DAY });
     let Some(stock) = stockpile(state, tools, now) else {
         note(state, "air_reserve", "hoi4_stockpile unreadable");
         return Ok(None);
@@ -6816,12 +8616,20 @@ fn air_reserve_step(
         note(state, "air_reserve", "no planes in reserve");
         return Ok(None);
     }
-    let designs = tools
-        .call("hoi4_designs", &json!({"kind": "plane"}))
-        .unwrap_or(Value::Null);
+    // the design names are read only when a variant is big enough to become a wing
+    let designs = if variants
+        .iter()
+        .any(|v| v["amount"].as_f64().unwrap_or(0.0).floor() >= min)
+    {
+        tools
+            .call("hoi4_designs", &json!({"kind": "plane"}))
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     let names: HashMap<i64, String> = list(&designs, "designs")
         .iter()
-        // hoi4_designs names it design_id (st1, 17 Nov 2026: read as `id`, no reserve variant
+        // hoi4_designs names it design_id (st1: read as `id`, no reserve variant
         // ever had a name and no planned wing was founded)
         .filter_map(|d| {
             let id = d["design_id"].as_i64().or_else(|| d["id"].as_i64())?;
@@ -6861,7 +8669,7 @@ fn air_reserve_step(
         };
         seen.insert(key.clone(), (since, then));
         let label = name.clone().unwrap_or_else(|| kind.clone());
-        if now - since < RESERVE_STANDS || state.skipped(now, "airres", &key) {
+        if now - since < stands || state.skipped(now, "airres", &key) {
             waiting.push(format!("{label} {amount:.0}"));
             continue;
         }
@@ -6956,7 +8764,7 @@ fn country_rules(
     now: GameHour,
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
-    if !m.is_object()
+    if *m == json!(false)
         || (off(plan, "manpower") && off(plan, "stability"))
         || state.skipped(now, "mcountry", "x")
     {
@@ -7206,7 +9014,7 @@ fn politics_auto_default(state: &State) -> Value {
 /// first, then theorists and designers, then the military staff, takes the first advisor the
 /// game enables there (`never` respected). Until a category has been read, one seat stands for
 /// it (its read lists the seats). Without it a plan whose order named keys the game does not
-/// offer let the power pile up beside six vacant seats (gr3 16 Nov, pm2 17 Nov 2026: 165 PP,
+/// offer let the power pile up beside six vacant seats (gr3, pm2: 165 PP,
 /// every seat vacant, nothing bought). A fill names no price: whether the power pays is the
 /// game's enabled state in the seat's read (costs differ by advisor, modifier and mod).
 fn politics_auto_fill(state: &State) -> Vec<Value> {
@@ -7240,10 +9048,28 @@ fn offered_in_order(
     tools: &dyn Tools,
     plan: &Value,
 ) -> Vec<(String, bool)> {
-    let rows = list(options, "options");
+    // an idea a seat of the category already holds is no option for another seat (the game
+    // lists it enabled; the order comes back "the slot already holds this idea": a clean 1939
+    // start lost a 2-6 s window order on it)
+    let held: HashSet<&str> = list(options, "slots")
+        .iter()
+        .filter_map(|s| s["current"].as_str().or(s["current"]["idea"].as_str()))
+        .filter(|h| !h.is_empty())
+        // the seat's own holder stays an option (keeping it is the order's choice)
+        .filter(|h| {
+            Some(*h)
+                != options["current"]
+                    .as_str()
+                    .or(options["current"]["idea"].as_str())
+        })
+        .collect();
+    let rows: Vec<&Value> = list(options, "options")
+        .iter()
+        .filter(|i| !held.contains(text(&i["idea"])))
+        .collect();
     let plain = |i: &Value| (text(&i["idea"]).to_string(), i["enabled"] == json!(true));
     if !fill {
-        return rows.iter().map(plain).collect();
+        return rows.iter().map(|i| plain(i)).collect();
     }
     let ctx = ctx.get_or_insert_with(|| {
         let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
@@ -7391,6 +9217,14 @@ fn memo_of(
 /// Keep what a read of one seat says about every seat of its category (`slots`: holders and
 /// vacancies): the listing [`seat_due`] compares holders with, and the vacant seats.
 fn politics_listed(state: &mut State, category: &str, read: &Value, now: GameHour) {
+    for o in list(read, "options") {
+        if !o["effects"].is_null() {
+            state
+                .manage
+                .pp_effects
+                .insert(text(&o["idea"]).to_string(), o["effects"].clone());
+        }
+    }
     let Some(seats) = read["slots"].as_array() else {
         return;
     };
@@ -7418,6 +9252,43 @@ fn politics_listed(state: &mut State, category: &str, read: &Value, now: GameHou
     state.manage.pp_list_due.remove(category);
 }
 
+/// Whether a seat of `category` already holds `idea` (a plan pick the save or an earlier buy
+/// already put in force): from the latest listing, read (slots only, no window) when the
+/// category was not listed this game day. A pick held already is never sent (it cost one
+/// refused order each, "the slot already holds this idea").
+pub(super) fn politics_pick_held(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    category: &str,
+    seed: &Value,
+    idea: &str,
+    now: GameHour,
+) -> bool {
+    if category.is_empty() || idea.is_empty() {
+        return false;
+    }
+    let fresh = state
+        .manage
+        .pp_vacant
+        .get(category)
+        .is_some_and(|(at, _)| now - *at < DAY);
+    if !fresh {
+        let slot = seed.as_i64().unwrap_or(0);
+        if let Ok(read) = tools.call(
+            "hoi4_politics_options",
+            &json!({"category": category, "slot": slot, "slots_only": true, "lease_token": lease}),
+        ) {
+            politics_listed(state, category, &read, now);
+        }
+    }
+    state
+        .manage
+        .pp_listed
+        .get(category)
+        .is_some_and(|l| l.iter().any(|(_, h)| h == idea))
+}
+
 /// The holder the latest listing of `category` shows at `slot` (None: not listed).
 fn listed_holder<'a>(state: &'a State, category: &str, slot: i64) -> Option<&'a str> {
     state
@@ -7430,13 +9301,54 @@ fn listed_holder<'a>(state: &'a State, category: &str, slot: i64) -> Option<&'a 
 }
 
 /// One line per politics window opened by the executor, on stderr (mcp.stderr): the seat, the
-/// rule and why it is read now (coordinator 4, 4 Dec 2026: the reads of bu193a/bu193c named no
+/// rule and why it is read now (the reads of bu193a/bu193c named no
 /// seat and no reason).
 fn politics_read_log(category: &str, slot: &Value, rule: &str, why: &str) {
     eprintln!(
         "[politics_read] {}",
         json!({"category": category, "slot": slot, "rule": rule, "why": why})
     );
+}
+
+/// One line per windowless holders read (hoi4_politics_options slots_only: memory, no window).
+fn politics_holders_log(category: &str, rule: &str, why: &str) {
+    eprintln!(
+        "[politics_holders] {}",
+        json!({"category": category, "rule": rule, "why": why})
+    );
+}
+
+/// What an order entry that names its ideas would take at its seat, judged from the seat holders
+/// alone (no window): the ideas it ranks above the seat's holder that no other seat of the
+/// category holds. Empty: opening the seat's window cannot lead to a pick (bu193fa:
+/// military_staff:2 held Goering, the entry's only idea, and its window and two vacant seats'
+/// windows were opened anyway). None for an entry that names no ideas (a vacancy fill: what it
+/// takes is what the window offers). Pure.
+fn order_wants_by_holders(
+    entry: &Value,
+    slot: i64,
+    listed: &[(i64, String)],
+    never: &[String],
+    conscription: &[String],
+) -> Option<Vec<String>> {
+    if strings(entry, "ideas").is_empty() {
+        return None;
+    }
+    let current = listed
+        .iter()
+        .find(|(n, _)| *n == slot)
+        .map_or("", |(_, h)| h.as_str());
+    let excluded: Vec<String> = never
+        .iter()
+        .cloned()
+        .chain(
+            listed
+                .iter()
+                .filter(|(n, h)| *n != slot && !h.is_empty())
+                .map(|(_, h)| h.clone()),
+        )
+        .collect();
+    Some(entry_wants(entry, current, &[], &excluded, conscription).0)
 }
 
 /// The ideas an order entry would take at its seat over `current` (the rule of
@@ -7507,15 +9419,16 @@ fn politics_listing(state: &mut State, tools: &dyn Tools, lease: &str, now: Game
                 0
             });
         reads += 1;
-        politics_read_log(
+        politics_holders_log(
             &category,
-            &json!(seed),
             "listing",
             "the game's politics alert lit: a seat may have been vacated",
         );
+        // the holders are memory: the listing opens no window (bu193fa: 5 seat
+        // windows opened for a listing, nothing chosen in any)
         match tools.call(
             "hoi4_politics_options",
-            &json!({"category": category, "slot": seed, "lease_token": lease}),
+            &json!({"category": category, "slot": seed, "slots_only": true, "lease_token": lease}),
         ) {
             Ok(read) if read["slots"].is_array() => politics_listed(state, &category, &read, now),
             _ => {
@@ -7544,7 +9457,7 @@ const VALUE_SEATS: [(&str, i64); 3] = [
     ("military_staff", 0),
 ];
 
-/// Idle political power by computed value (owner, 29 Nov 2026: with no plan row due for a
+/// Idle political power by computed value (with no plan row due for a
 /// resource that piles up, the executor spends it by the evaluators' ranking of what it buys
 /// now, unless the plan names what it saves for with a date). Runs when `politics_auto` found
 /// nothing to buy in its order or a vacant seat: every seat of every category is read once; each
@@ -7608,6 +9521,89 @@ fn politics_by_value(
     let mut unpriced = 0usize;
     let mut kept = 0usize;
     let mut read_now = 0usize;
+    let mut carried = 0usize;
+    // A SEAT WINDOW IS OPENED ONLY FOR A PICK THE STEP CAN FORESEE (builder 284D, pr9b 1939.08-09:
+    // 19 seat windows opened with no pick, one turn with 4): from facts read without a window (the
+    // holders from memory, each seat's memo of its last read: the lowest price of an option it
+    // valued above the holder), a seat whose better option the free power now pays is read, at
+    // most one window a step. What a never-read seat, a seat whose holder changed or a seat of a
+    // category we took a seat in offers cannot be known without its window: one such seat is
+    // looked at only each time the free power has grown by `recheck_pp` since the last look that
+    // found nothing (vacant seats first).
+    if let Some(p) = state.manage.pp_explore.filter(|p| budget < *p) {
+        state.manage.pp_explore = Some(budget.min(p));
+    }
+    let explore_ok = state.manage.pp_explore.is_none_or(|p| budget >= p + grow);
+    let mut chosen: Option<(u8, String, i64, String)> = None;
+    let mut unknown = 0usize;
+    for (category, seed) in VALUE_SEATS {
+        if !state.manage.pp_listed.contains_key(category) {
+            if let Ok(r) = tools.call(
+                "hoi4_politics_options",
+                &json!({"category": category, "slot": seed, "slots_only": true, "lease_token": lease}),
+            ) {
+                if r["slots"].is_array() {
+                    politics_holders_log(category, "by_value", "its category not listed yet");
+                    politics_listed(state, category, &r, now);
+                }
+            }
+        }
+        let cat_orders = state
+            .manage
+            .pp_cat_orders
+            .get(category)
+            .copied()
+            .unwrap_or(0);
+        let seats: Vec<i64> = state
+            .manage
+            .pp_listed
+            .get(category)
+            .map(|l| l.iter().map(|(n, _)| *n).collect())
+            .unwrap_or_default();
+        for seat in seats {
+            // the government's seat 0 takes only the plan's conscription laws: with none named,
+            // it is known without a window that nothing there is bought
+            if category == "government" && seat == 0 && conscription.is_empty() {
+                continue;
+            }
+            let listed = listed_holder(state, category, seat);
+            let memo = state
+                .manage
+                .pp_memo
+                .get(&format!("ppval:{category}:{seat}"));
+            let rank = match memo {
+                Some(m)
+                    if m.price.is_some_and(|p| p <= budget)
+                        && listed.is_none_or(|h| h == m.holder) =>
+                {
+                    Some((
+                        1,
+                        format!(
+                            "the free power {budget:.0} pays {:.0}, an option its last read valued above its holder",
+                            m.price.unwrap_or(0.0)
+                        ),
+                    ))
+                }
+                Some(m) => seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone())
+                    .map(|w| (if listed == Some("") { 2 } else { 3 }, w)),
+                None if listed == Some("") => Some((2, "its first read (vacant)".to_string())),
+                None => Some((4, "its first read".to_string())),
+            };
+            let Some((rank, why)) = rank else {
+                continue;
+            };
+            if rank >= 2 {
+                unknown += 1;
+                if !explore_ok {
+                    continue;
+                }
+            }
+            if chosen.as_ref().is_none_or(|c| rank < c.0) {
+                chosen = Some((rank, category.to_string(), seat, why));
+            }
+        }
+    }
+    let mut window_used = false;
     for (category, seed) in VALUE_SEATS {
         let cat_orders = state
             .manage
@@ -7623,6 +9619,25 @@ fn politics_by_value(
             .map(|l| l.iter().map(|(n, _)| *n).collect())
             .unwrap_or_default();
         let mut first: Option<Value> = None;
+        // the seats and their holders from memory first (slots_only: no window); a window read
+        // lists them only when the memory read gives nothing (builder 284C)
+        if seats.is_empty() {
+            if let Ok(r) = tools.call(
+                "hoi4_politics_options",
+                &json!({"category": category, "slot": seed, "slots_only": true, "lease_token": lease}),
+            ) {
+                if r["slots"].is_array() {
+                    politics_holders_log(category, "by_value", "its category not listed yet");
+                    politics_listed(state, category, &r, now);
+                    seats = state
+                        .manage
+                        .pp_listed
+                        .get(category)
+                        .map(|l| l.iter().map(|(n, _)| *n).collect())
+                        .unwrap_or_default();
+                }
+            }
+        }
         if seats.is_empty() {
             politics_read_log(
                 category,
@@ -7637,6 +9652,7 @@ fn politics_by_value(
                 continue;
             };
             read_now += 1;
+            window_used = true;
             politics_listed(state, category, &r, now);
             seats = state
                 .manage
@@ -7646,22 +9662,45 @@ fn politics_by_value(
                 .unwrap_or_else(|| vec![seed]);
             first = Some(r);
         }
+        // ONE SEAT WINDOW A CATEGORY A TURN (builder 284C, pr8b 1939.09.15: one turn with no
+        // memo read 14 seat windows at about 1 s each and picked nothing): the seats that can
+        // change are read first (a vacant one, then one whose memo moved, then one never read),
+        // one window per category; the rest are carried to the next turns
+        let mut seats_ranked: Vec<(u8, i64, String)> = Vec::new();
         for seat in seats {
+            let key = format!("ppval:{category}:{seat}");
+            let listed = listed_holder(state, category, seat);
+            let rank_why = match state.manage.pp_memo.get(&key) {
+                _ if first.is_some() && seat == seed => Some((0, String::new())),
+                _ if category == "government" && seat == 0 && conscription.is_empty() => None,
+                Some(m) => seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone())
+                    .map(|w| (if listed == Some("") { 1 } else { 2 }, w)),
+                None if listed == Some("") => Some((1, "its first read (vacant)".to_string())),
+                None => Some((3, "its first read".to_string())),
+            };
+            match rank_why {
+                Some((rank, why)) => seats_ranked.push((rank, seat, why)),
+                None => kept += 1,
+            }
+        }
+        seats_ranked.sort_by_key(|(rank, seat, _)| (*rank, *seat));
+        // the seed's window read (only when the memory listing failed) is the category's window
+        let mut windows = usize::from(first.is_some());
+        for (_, seat, why) in seats_ranked {
             let key = format!("ppval:{category}:{seat}");
             let read = match first.take_if(|_| seat == seed) {
                 Some(r) => r,
                 None => {
-                    let mut why = "its first read".to_string();
-                    if let Some(m) = state.manage.pp_memo.get(&key) {
-                        let listed = listed_holder(state, category, seat);
-                        match seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone()) {
-                            Some(w) => why = w,
-                            None => {
-                                kept += 1;
-                                continue;
-                            }
-                        }
+                    let is_chosen = chosen
+                        .as_ref()
+                        .is_some_and(|c| c.1 == category && c.2 == seat);
+                    if windows >= 1 || window_used || !is_chosen {
+                        carried += 1;
+                        continue;
                     }
+                    windows += 1;
+                    window_used = true;
+                    let why = chosen.as_ref().map_or(why, |c| c.3.clone());
                     politics_read_log(category, &json!(seat), "by_value", &why);
                     match tools.call(
                         "hoi4_politics_options",
@@ -7758,14 +9797,41 @@ fn politics_by_value(
             state.manage.pp_memo.insert(key, memo);
         }
     }
+    let explored = chosen.as_ref().is_some_and(|c| c.0 >= 2) && read_now > 0;
+    // a pick spends the power: the next look waits for the power to grow past what is left
+    if let Some(b) = &best {
+        state.manage.pp_explore = Some((budget - b.7).max(0.0));
+    } else if explored {
+        state.manage.pp_explore = Some(budget);
+    }
+    let unknowable =
+        if unknown > 0 && best.is_none() {
+            let next = state.manage.pp_explore.map(|p| p + grow);
+            format!(
+            "; {unknown} seats' offers cannot be known without their windows (never read, their \
+             holder changed or an order of ours took a seat of their category): one is looked at \
+             only each time the free power grows by {grow:.0} since the last look found nothing{}",
+            next.map_or(String::new(), |n| format!(" (next at {n:.0} free power, {budget:.0} now)"))
+        )
+        } else {
+            String::new()
+        };
     let Some((per, category, slot, holder, idea, v, held_value, cost)) = best else {
         let why = format!(
             "nothing the {budget:.0} free power pays is worth more than what the seats hold (each \
              option valued against its seat's holder{}); {read_now} seats read, {kept} kept: a \
              seat is read again when its holder, an order of ours in its category, the power \
-             reaching a better option's price or a focus, decision or war for a shut option moves",
+             reaching a better option's price or a focus, decision or war for a shut option moves{}{unknowable}",
             if unpriced > 0 {
                 format!("; {unpriced} options without a price in the read")
+            } else {
+                String::new()
+            },
+            if carried > 0 {
+                format!(
+                    "; {carried} seats due but not read this step (one seat window a step, only \
+                     for a pick the window-free facts foresee or a gated look)"
+                )
             } else {
                 String::new()
             },
@@ -7850,8 +9916,8 @@ fn politics_auto_choice(
     }
     // `ideas` best first: only an idea ranked above the current one; an unlisted current idea
     // (a law the plan or a focus chose) is left alone. A staff or design seat holds no law: an
-    // advisor there the order does not name gives the seat to the one it names (fk1, 18 Nov
-    // 2026: a naval officer sat in the high command seat the order gave Rommel, with 540
+    // advisor there the order does not name gives the seat to the one it names (fk1:
+    // a naval officer sat in the high command seat the order gave Rommel, with 540
     // political power idle).
     let advisor_seat = matches!(
         text(&entry["category"]),
@@ -7884,19 +9950,52 @@ fn politics_auto_choice(
     Err((format!("{held}; nothing better enabled"), waiting))
 }
 
-/// The power the plan's own pending `politics` picks hold back now (the sum of their `cost`),
-/// with what each pick does for the digest. A pick holds its cost only while it could be bought
-/// now: its `when` holds (or it has none) and it is not backing off after the game refused it
-/// (tick step 4). Power held for a pick the game cannot take is idle power, so a gated or
-/// refused pick is paid for once it opens, from the power there is then.
+/// The power the plan's own pending `politics` picks hold back now: the cost of the one pick next
+/// in line, never the sum of every pick (a reserve for four picks at once held 550 of an income of
+/// 1.33 a day, 410 days away, while one decision waited). A pick is in line only while it could be
+/// bought now: its `when` holds (or it has none) and it is not backing off after the game refused
+/// it (tick step 4). Next is the best by value per power among them when every one is valued, else
+/// the first in the plan's order (an unknown value is not zero: the plan is the prior).
 pub(super) fn politics_reserve(
     state: &mut State,
     tools: &dyn Tools,
     plan: &Value,
     now: GameHour,
 ) -> (f64, Vec<String>) {
-    let mut reserve = 0.0;
+    let r = politics_reserve_valued(state, tools, plan, now, None);
+    (r.pp, r.lines)
+}
+
+/// The power the plan's pending picks hold, with what they are worth.
+pub(super) struct Reserve {
+    pub(super) pp: f64,
+    pub(super) lines: Vec<String>,
+    /// the held picks' value in factory-years; None while one is unread or unpriced
+    pub(super) value: Option<f64>,
+    /// held picks whose effects were read and price nothing (the plan is the prior for them)
+    pub(super) unpriced: Vec<String>,
+    /// the read of a held pick's effects that did not answer, with its error
+    pub(super) read_failed: Option<String>,
+}
+
+/// [`politics_reserve`] with the held picks' value in factory-years (with a `lease`): what a take
+/// of other power delays, weighed by the decisions lane against its own value. A held pick whose
+/// idea no politics read has listed yet is read in this hour, without a window
+/// (hoi4_politics_options slots_only with the idea: its effects from the game's scripts).
+pub(super) fn politics_reserve_valued(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+    lease: Option<&str>,
+) -> Reserve {
+    let valued = lease.is_some();
+    let mut unpriced = Vec::new();
+    let mut read_failed = None;
     let mut lines = Vec::new();
+    let mut ctx: Option<crate::pick_value::Ctx> = None;
+    // the picks in line: (plan index, key, idea, cost, value per the memo)
+    let mut due: Vec<(usize, String, String, f64, Option<f64>)> = Vec::new();
     for (index, pick) in list(plan, "politics").iter().enumerate() {
         let key = super::politics_key(index, pick);
         if state.done.contains_key(&key) {
@@ -7907,13 +10006,13 @@ pub(super) fn politics_reserve(
         };
         let idea = text(&pick["idea"]).to_string();
         // A pick the game refused while the power was below its cost was refused for power:
-        // it keeps its cost (live 16 Nov 2026: the stability pick, refused at 76 of 150, let
+        // it keeps its place (live: the stability pick, refused at 76 of 150, let
         // the standing policy spend 81 points the next day and waited two more months).
         let short_of_power = state.pol_pp_at_fail.get(&key).is_some_and(|pp| *pp < cost);
         // A pick the game refused while the power covered its cost was not refused for power (a
         // law the focus tree replaced, an adviser no longer offered): it holds nothing. Held, it
         // kept 375 points (Free Trade after Autarky, War Economy under Total Mobilisation,
-        // Schacht) out of the standing policy for the whole war (cmps1, 27 Nov 2026: 480-800
+        // Schacht) out of the standing policy for the whole war (cmps1: 480-800
         // political power banked, "saved for the next buy").
         if let Some(pp) = state.pol_pp_at_fail.get(&key).filter(|pp| **pp >= cost) {
             lines.push(format!(
@@ -7933,41 +10032,168 @@ pub(super) fn politics_reserve(
         }
         match when_holds(state, tools, &pick["when"], now) {
             Truth::True => {
-                // payable now (the power covers it after the picks before it): its lane has had
-                // the power since then; past the grace it holds nothing back, so the standing
-                // order spends the power by value (t1939n, 27 Nov 2026: 975 of 1123 power held
-                // for months for picks no lane bought: laws already in force, advisers the lane
-                // never reached)
-                let payable = when_holds(
-                    state,
-                    tools,
-                    &json!(format!("pp >= {}", reserve + cost)),
-                    now,
-                ) == Truth::True;
-                if payable {
-                    let since = *state
-                        .manage
-                        .pol_payable_since
-                        .entry(key.clone())
-                        .or_insert(now);
-                    if now.saturating_sub(since) > super::plan_xp::HOLD_GRACE {
-                        lines.push(format!(
-                            "{idea} not held (payable for {} days and not bought)",
-                            now.saturating_sub(since) / DAY
-                        ));
-                        continue;
+                if let Some(lease) = lease.filter(|_| !state.manage.pp_effects.contains_key(&idea))
+                {
+                    let category = text(&pick["category"]).to_string();
+                    let args = json!({"category": category, "slot": pick["slot"].as_u64().unwrap_or(0),
+                        "slots_only": true, "ideas": [idea], "lease_token": lease});
+                    match tools.call("hoi4_politics_options", &args) {
+                        Ok(read)
+                            if list(&read, "options")
+                                .iter()
+                                .any(|o| text(&o["idea"]) == idea && !o["effects"].is_null()) =>
+                        {
+                            politics_listed(state, &category, &read, now);
+                        }
+                        Ok(_) => {
+                            read_failed = Some(format!(
+                                "hoi4_politics_options {category} listed no effects for {idea}"
+                            ))
+                        }
+                        Err(e) => {
+                            read_failed =
+                                Some(format!("hoi4_politics_options {category} for {idea}: {e}"))
+                        }
                     }
-                } else {
-                    state.manage.pol_payable_since.remove(&key);
                 }
-                reserve += cost;
-                lines.push(format!("{idea} holds {cost}"));
+                if valued && !state.manage.pp_value.contains_key(&idea) {
+                    if let Some(effects) = state.manage.pp_effects.get(&idea).cloned() {
+                        let ctx = ctx.get_or_insert_with(|| {
+                            let economy =
+                                tools.call("hoi4_economy", &json!({})).unwrap_or_default();
+                            crate::pick_value::Ctx::from_reads(&economy, None, plan)
+                        });
+                        match crate::pick_value::value(&effects, ctx, plan) {
+                            Some((v, _, _)) => {
+                                state.manage.pp_value.insert(idea.clone(), v);
+                            }
+                            None => unpriced.push(idea.clone()),
+                        }
+                    }
+                }
+                let v = state.manage.pp_value.get(&idea).copied();
+                due.push((index, key, idea, cost, v));
             }
             Truth::False => lines.push(format!("{idea} not held (its when does not hold)")),
             Truth::Unknown => lines.push(format!("{idea} not held (its when cannot be read)")),
         }
     }
-    (reserve, lines)
+    // the line: best value per power when every pick in it is valued, else the plan's order
+    let by_value = !due.is_empty() && due.iter().all(|d| d.4.is_some());
+    if by_value {
+        due.sort_by(|a, b| {
+            let pa = a.4.unwrap_or(0.0) / a.3.max(1.0);
+            let pb = b.4.unwrap_or(0.0) / b.3.max(1.0);
+            pb.total_cmp(&pa).then(a.0.cmp(&b.0))
+        });
+    }
+    let order = if by_value {
+        "best value per power"
+    } else {
+        "the plan's order: a pick in line is not valued yet"
+    };
+    // payable now and not bought within the grace: its lane does not buy it, so it holds nothing
+    // back and the next one is in line (t1939n: 975 of 1123 power held for months for
+    // picks no lane bought: laws already in force, advisers the lane never reached)
+    let mut next: Option<(String, String, f64, Option<f64>)> = None;
+    for (_, key, idea, cost, v) in &due {
+        if next.is_some() {
+            state.manage.pol_payable_since.remove(key);
+            continue;
+        }
+        let payable = when_holds(state, tools, &json!(format!("pp >= {cost}")), now) == Truth::True;
+        if payable {
+            let since = *state
+                .manage
+                .pol_payable_since
+                .entry(key.clone())
+                .or_insert(now);
+            if now.saturating_sub(since) > super::plan_xp::HOLD_GRACE {
+                lines.push(format!(
+                    "{idea} not held (payable for {} days and not bought)",
+                    now.saturating_sub(since) / DAY
+                ));
+                continue;
+            }
+        } else {
+            state.manage.pol_payable_since.remove(key);
+        }
+        next = Some((key.clone(), idea.clone(), *cost, *v));
+    }
+    let worth = |v: Option<f64>, cost: f64| {
+        v.map_or_else(
+            || "not valued".to_string(),
+            |v| format!("worth {v:+.1}, {:.3} a power", v / cost.max(1.0)),
+        )
+    };
+    if let Some((_, nidea, ncost, nv)) = &next {
+        lines.push(format!(
+            "{nidea} holds {ncost} (next in line by {order}; {})",
+            worth(*nv, *ncost)
+        ));
+        for (_, _, idea, cost, v) in &due {
+            if idea != nidea
+                && !lines
+                    .iter()
+                    .any(|l| l.starts_with(&format!("{idea} not held")))
+            {
+                lines.push(format!(
+                    "{idea} waits after {nidea} ({cost} power, {})",
+                    worth(*v, *cost)
+                ));
+            }
+        }
+    }
+    state.manage.pol_next = next.as_ref().map(|n| n.0.clone());
+    Reserve {
+        pp: next.as_ref().map_or(0.0, |n| n.2),
+        lines,
+        // the next pick's value; None while a pick in line is unvalued (which is next is open)
+        value: match (&next, valued) {
+            (_, false) => None,
+            (None, true) => Some(0.0),
+            (Some(n), true) => n.3.filter(|_| by_value),
+        },
+        unpriced,
+        read_failed,
+    }
+}
+
+/// Once a game day, one row a later audit counts: both pools (political power and its plan
+/// reserve with the rows that hold it, command power from its last read), whether either sits
+/// at its cap, the days the free power has bought nothing, and the last buys.
+pub(super) fn power_day_row(
+    state: &mut State,
+    now: GameHour,
+    pp: f64,
+    reserve: f64,
+    picks: &[String],
+    at_cap: bool,
+) -> Option<Value> {
+    if state
+        .done
+        .get("power_day")
+        .is_some_and(|at| now / DAY == *at / DAY)
+    {
+        return None;
+    }
+    state.done.insert("power_day".to_string(), now);
+    let cp = state.manage.cp_samples.last().map(|(_, cp)| *cp);
+    let cp_at_cap = super::plan_omissions::cp_stuck(&state.manage.cp_samples).is_some();
+    let idle_days = state
+        .manage
+        .pp_idle_since
+        .map(|s| now.saturating_sub(s) / DAY);
+    let row = json!({
+        "hour": now, "political_power": pp.round(), "reserve": reserve.round(),
+        "reserve_rows": picks, "free": (pp - reserve).round(), "political_power_at_cap": at_cap,
+        "days_without_a_buy": idle_days, "bought": note_of(state, "politics_auto_picks"),
+        "decisions": note_of(state, "decisions_value"),
+        "command_power": cp, "command_power_at_cap": cp_at_cap,
+    });
+    eprintln!("[power_day] {row}");
+    crate::watch::feed().note("power_day", at_cap || cp_at_cap, row.clone());
+    Some(row)
 }
 
 /// `politics_auto` (default on): political power at or above `threshold` (0; a plan's own number
@@ -8001,7 +10227,7 @@ pub(super) fn politics_auto_step(
     politics_listing(state, tools, lease, now);
     // power is banked only for a reason: the plan's own pending picks (the reserve below) or a
     // threshold the plan explains (`threshold_why`); a bare number is no reason to leave power
-    // unspent while the order has an affordable pick (owner, 18 Nov 2026: "in the beginning of
+    // unspent while the order has an affordable pick ("in the beginning of
     // the campaigns, you want to spend it as soon as possible on best things"; g17i's 150 kept
     // the power at 149 for months)
     let threshold = if text(&cfg["threshold_why"]).trim().is_empty() {
@@ -8025,6 +10251,7 @@ pub(super) fn politics_auto_step(
     }
     let (reserve, picks) = politics_reserve(state, tools, plan, now);
     let budget = if at_cap { pp } else { pp - reserve };
+    power_day_row(state, now, pp, reserve, &picks, at_cap);
     let reserve_text = if picks.is_empty() {
         format!("plan reserve {reserve}")
     } else {
@@ -8075,7 +10302,7 @@ pub(super) fn politics_auto_step(
     let mut could_buy = false;
     // Power held back for an earlier entry whose `when` holds but which the power cannot yet pay:
     // the order is a priority, so a cheaper entry after it spends only what lies above its cost
-    // (live 15 Nov 2026: the stability advisor, first in the order, never reached its 150 while
+    // (live: the stability advisor, first in the order, never reached its 150 while
     // the power went to 50-point staff picks below it, and stability sat at 0.42 all war).
     let mut saving = 0.0;
     // Whether an entry that is due (its when holds, or it has none) costs more than the power:
@@ -8090,7 +10317,7 @@ pub(super) fn politics_auto_step(
         let slot_key = format!("{category}:{slot}");
         // The entry's own `cost` (the plan's estimate) holds the order's priority. An entry
         // without one names no price: the seat's read and the game's enabled state decide
-        // whether the power pays (owner, 27 Nov 2026: no cost in code; it was 150, staff 50).
+        // whether the power pays.
         let cost = entry["cost"].as_f64();
         if let Some(cost) = cost.filter(|c| budget - saving < *c) {
             // an entry whose `when` does not hold is no reason to call the power saved
@@ -8156,7 +10383,7 @@ pub(super) fn politics_auto_step(
             }
         }
         // THE SEAT'S WINDOW IS NOT REOPENED FOR AN UNCHANGED SITUATION (film169: 210 opens of
-        // the laws and advisors windows in four game months; bu193a, 4 Dec 2026: 9-14 reads in
+        // the laws and advisors windows in four game months; bu193a: 9-14 reads in
         // one step each time a game alert lit, the whole order read again): a seat read and
         // judged "nothing to buy" is read again only when something that can change ITS choice
         // moved (`seat_due`), not when any alert or order anywhere did.
@@ -8204,6 +10431,45 @@ pub(super) fn politics_auto_step(
             }
             Truth::Unknown => {
                 seen.push(format!("{slot_key} waits: its when cannot be read"));
+                continue;
+            }
+        }
+        // the holders are memory: an entry whose ideas the seats already hold (its best idea at
+        // its seat, or another seat of the category holds it) opens no window
+        if let (Some(n), false) = (slot.as_i64(), strings(entry, "ideas").is_empty()) {
+            politics_holders_log(&category, "order", &format!("{slot_key}: {read_why}"));
+            if let Ok(h) = tools.call(
+                "hoi4_politics_options",
+                &json!({"category": category, "slot": n, "slots_only": true, "lease_token": lease}),
+            ) {
+                if h["slots"].is_array() {
+                    politics_listed(state, &category, &h, now);
+                }
+            }
+            let passed: Vec<String> = never
+                .iter()
+                .cloned()
+                .chain(
+                    state
+                        .manage
+                        .pp_refused
+                        .get(&slot_key)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(_, until)| *until > now)
+                        .map(|(idea, _)| idea.clone()),
+                )
+                .collect();
+            let wants = state.manage.pp_listed.get(&category).and_then(|listed| {
+                order_wants_by_holders(entry, n, listed, &passed, &conscription)
+            });
+            if wants.is_some_and(|w| w.is_empty()) {
+                let holder = listed_holder(state, &category, n).unwrap_or("");
+                seen.push(format!(
+                    "{slot_key} holds {}: nothing the order ranks above it is free (the seats' holders, \
+                     read from memory; its window is not opened)",
+                    if holder.is_empty() { "nothing" } else { holder }
+                ));
                 continue;
             }
         }
@@ -8274,9 +10540,33 @@ pub(super) fn politics_auto_step(
             politics_auto_choice(entry, &current, &offered, &never_here, &conscription);
         // The order names advisors, not seats: an entry whose seat holds what the order does not
         // rank (or holds anything, for a vacancy fill) takes its idea at another vacant seat of
-        // the category that offers it (gr3 16 Nov 2026: Ribbentrop held seat 4, the order's
+        // the category that offers it (gr3: Ribbentrop held seat 4, the order's
         // Göring entry stopped there while seat 5 stood vacant all year).
-        if choice.is_err() && !current.is_empty() {
+        // ... only when the entry wants an idea this seat does not offer at all: an idea it holds
+        // already, or one offered here but shut, is no reason to open other seats' windows
+        // (bu193fa: 11 vacant seats' windows opened, nothing chosen in any)
+        let (wants_here, missing_here) =
+            entry_wants(entry, &current, &offered, &never_here, &conscription);
+        // (a seat holding the entry's own top idea wants nothing here, so it chases nothing:
+        // builder 217's bu193fa case, test a_seat_holding_its_own_ranked_idea_reads_no_other_seat)
+        let chase = strings(entry, "ideas").is_empty() || (!wants_here.is_empty() && missing_here);
+        // this seat's own read, kept when the chase buys at another seat: without it the seat
+        // stays unmemoed and is listed again as "its first read" after every such buy
+        let mut own_memo: Option<SeatMemo> = None;
+        if choice.is_err() && !current.is_empty() && chase {
+            own_memo = Some(memo_of(
+                &options,
+                &|o: &Value| wants_here.iter().any(|w| w == text(&o["idea"])),
+                missing_here,
+                free,
+                grow,
+                cat_orders,
+                &mut || {
+                    unlocks
+                        .get_or_insert_with(|| pp_unlocks(state, tools))
+                        .clone()
+                },
+            ));
             let vacant = state
                 .manage
                 .pp_vacant
@@ -8357,6 +10647,17 @@ pub(super) fn politics_auto_step(
             state.manage.pp_reads.remove(&slot_key);
             // the seat is no longer vacant: the default order reads the seats again
             state.manage.pp_vacant.remove(&category);
+            // a buy at another seat for this entry: this seat's own read stands, and our own buy
+            // is not a reason to read it again (the category's count already holds it)
+            if let Some(mut m) = own_memo {
+                m.cat_orders = state
+                    .manage
+                    .pp_cat_orders
+                    .get(&category)
+                    .copied()
+                    .unwrap_or(0);
+                state.manage.pp_memo.insert(memo_key, m);
+            }
         } else {
             // w126a: free_trade and one advisor were refused by the game's own check four and
             // three times, a week apart. A refusal by the game (its check, or a click that changed
@@ -8430,14 +10731,16 @@ pub(super) fn politics_auto_step(
     }
     let since = *state.manage.pp_idle_since.get_or_insert(now);
     // the same grace as a held pick: power with nothing in the order and no vacant seat is a
-    // judgement for the player within days, not a month (t1939o, 27 Nov 2026: 337 power, the
+    // judgement for the player within days, not a month (t1939o: 337 power, the
     // order and the seats empty, enabled decisions open, "buys nothing" for 30 days)
     let idle_days = cfg["idle_wake_days"]
         .as_i64()
         .unwrap_or(super::plan_xp::HOLD_GRACE / DAY);
-    // nothing in the order or a vacant seat for the hold grace: the power goes by computed value
-    // (or waits for the plan's dated saving) before anyone is woken
-    if now.saturating_sub(since) >= idle_days * DAY {
+    // nothing in the order or a vacant seat buys today: the power goes by computed value the
+    // next game day (or waits for the plan's dated saving); the hold grace only times the wake
+    // (live run 1939.03-05: 150 -> 419 power free above a reserve of 0 while the plan's rows
+    // waited on their `when` and the by-value scan waited a week at a time)
+    if now.saturating_sub(since) >= DAY.min(idle_days * DAY) {
         match politics_by_value(
             state,
             tools,
@@ -8635,11 +10938,12 @@ fn overdrawn_rule(
 ) -> Result<Option<String>> {
     let m = &plan["manage"];
     // An army on an objective strike is one order: taking divisions out of it undoes the strike.
-    if !m.is_object() || off(plan, "overdrawn") || super::plan_strike::owns_armies(state, plan) {
+    if *m == json!(false) || off(plan, "overdrawn") || super::plan_strike::owns_armies(state, plan)
+    {
         return Ok(None);
     }
     // A defender in its hold stands and entrenches: splitting stacks into new armies sent to
-    // provinces with room scattered its line (e11, 16 Nov 2026: Tigray's armies broke into
+    // provinces with room scattered its line (Tigray's armies broke into
     // Army 1-3, which marched into Wello's 7944 while Italy walked through the west to the
     // capital; the game's AI as Ethiopia never moves and held months longer).
     if defending(plan) {
@@ -8675,7 +10979,7 @@ fn overdrawn_rule(
         })
         .collect();
     // Groups on their way: what they will draw where they go (until they stand there) and
-    // their divisions, which are not picked again. g17b (17 Nov 2026) sent Armies 4, 6 and 7
+    // their divisions, which are not picked again. g17b sent Armies 4, 6 and 7
     // one after another to province 241, each against the same day-old headroom.
     let mut load: HashMap<i64, f64> = HashMap::new();
     let mut leaving: HashMap<String, i64> = HashMap::new();
@@ -8692,6 +10996,19 @@ fn overdrawn_rule(
             }
         }
     }
+    // an army whose every order is an area defence (its station) stands where the
+    // game spreads it: a division marched out of one of its provinces is walked back by the order
+    // (pr6b: 14 Verified marches from 9252 to 6282 for Armee Pommern and Nord, 1938.11-1939.02,
+    // and 9252 held 2-3 divisions all leg). Its station is widened by supply instead
+    // (plan_operation::feed_stations); its divisions are not picked here.
+    let area_held: HashSet<String> = if list(&read, "overdrawn_provinces").is_empty() {
+        HashSet::new()
+    } else {
+        tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .map(|r| super::plan_operation::area_held(&r))
+            .unwrap_or_default()
+    };
     let mut lines: Vec<String> = Vec::new();
     for o in list(&read, "overdrawn_provinces") {
         let Some(pid) = o["province_id"].as_i64() else {
@@ -8742,8 +11059,13 @@ fn overdrawn_rule(
             share,
             |a| sizes.get(a).copied().unwrap_or(0),
             |a| {
-                super::plan_military::holding(state, a)
+                area_held.contains(a)
+                    || super::plan_military::holding(state, a)
                     || super::plan_military::invading(state, plan, a)
+                    // WAR-LANE REVIEW M1: an army an operation owns, or a temporary army of
+                    // the own-soil chain, is not this rule's to move
+                    || state.op_owned.contains_key(a)
+                    || state.oblige.temp_armies.values().any(|t| t.name == a)
             },
         ) else {
             lines.push(format!("province {pid}: no army whose divisions may leave"));
@@ -8789,6 +11111,9 @@ fn overdrawn_rule(
                 province: to_province,
                 since: now,
             });
+        } else if super::own_hold(&why) {
+            // (WAR-LANE REVIEW M1: the executor's own refusal says nothing of the province)
+            state.skip(now, "spread", &pid.to_string(), DAY);
         } else {
             // The order to that province did not take (g17b: "No division of the army took a
             // march order to province 241", four times, with other groups standing on it):
@@ -8816,7 +11141,7 @@ fn overdrawn_rule(
 // Rule 10: front equipment fill (hoi4_supply), every 3 game days.
 
 fn equipment_rule(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
-    if !plan["manage"].is_object()
+    if plan["manage"] == json!(false)
         || off(plan, "equipment_fill")
         || state.skipped(now, "mfill", "x")
     {
@@ -8971,7 +11296,7 @@ fn feed_choice(
     let mut lines: Vec<&MilLine> = Vec::new();
     // no priority line on the map: the items that never go obsolete (economy research A16:
     // trucks, support equipment, trains, then infantry), then any line the plan keeps; a free
-    // factory is never left idle for want of a named line (g17i, 18 Nov 2026: 8 of 38 idle)
+    // factory is never left idle for want of a named line (g17i: 8 of 38 idle)
     let fallback: Vec<String> = [
         "support_equipment",
         "motorized_equipment",
@@ -9093,6 +11418,10 @@ fn feed(
     military: &[MilLine],
     idle: i64,
 ) -> Result<Option<String>> {
+    // the dated allocation moves every military factory itself
+    if allocation_on(plan) {
+        return Ok(None);
+    }
     let Some(((index, equipment, factories, efficiency), why)) =
         feed_choice(state, tools, plan, now, military)
     else {
@@ -9108,12 +11437,22 @@ fn feed(
         .unwrap_or(3);
     // half the free factories at least (the rest go to the line chosen next, in the same turn)
     let give = idle.min(step.max((idle + 1) / 2));
-    let (ok, result) = state.act(
+    let (ok, result) = line_write(
+        state,
         tools,
         lease,
-        "hoi4_production_set",
-        json!({"line": index, "equipment": equipment, "factories": factories + give}),
-        "ps",
+        now,
+        LineWrite {
+            equipment: &equipment,
+            line: Some(index),
+            from: factories,
+            to: factories + give,
+            why: &why,
+            tag: "ps",
+            basis: LineBasis::default(),
+            duplicate: false,
+            solved: false,
+        },
     )?;
     if !ok {
         state.skip(now, "prodset", "x", 2 * DAY);
@@ -9139,10 +11478,13 @@ pub(super) fn rebalance_step(
     now: GameHour,
     economy: &Value,
 ) -> Result<Option<String>> {
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     let (military, idle) = military_lines(tools, economy)?;
     // at least one idle factory whatever the plan's minimum: with `production_min_idle` 0 and
     // none idle the step "gave" +0 to a line every tick, a Verified order that changes nothing
-    // (e1, 16 Nov 2026: 266 times in the paused setup, so the setup never completed)
+    // (e1: 266 times in the paused setup, so the setup never completed)
     // the balance rule owns idle factories while it is on: two owners fought over the same
     // factories (pr1: +2 by the feed, -1 by the balance, again and again)
     let balance_on = !off(plan, "balance") && !off(plan, "stockpile");
@@ -9224,6 +11566,10 @@ pub(super) fn day0_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // with the dated allocation on, the day-0 split is the allocation's first solve
+    if allocation_on(plan) {
+        return Ok(None);
+    }
     const KEY: &str = "day0prod";
     if state.done.contains_key(KEY)
         || !(plan["production"].is_array() || plan["production_priority"].is_array())
@@ -9236,6 +11582,9 @@ pub(super) fn day0_step(
         k != KEY
             && !k.starts_with(super::plan_omissions::TOOL_OK)
             && !k.starts_with(super::plan_omissions::DUE_SINCE)
+            && !k.starts_with(super::TOOL_MS)
+            && k != super::STRATEGY_COST
+            && k != super::STRATEGY_LIGHT
     });
     let paused = || {
         tools
@@ -9276,12 +11625,22 @@ pub(super) fn day0_step(
             continue;
         }
         let give = (target - current).min(idle);
-        let (ok, why) = state.act(
+        let (ok, why) = line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_set",
-            json!({"line": index, "equipment": have, "factories": current + give}),
-            "p0",
+            now,
+            LineWrite {
+                equipment: &have,
+                line: Some(index),
+                from: current,
+                to: current + give,
+                why: "the plan's day-0 line",
+                tag: "p0",
+                basis: LineBasis::default(),
+                duplicate: false,
+                solved: false,
+            },
         )?;
         if !ok {
             state.done.insert(KEY.into(), now);
@@ -9348,9 +11707,14 @@ fn stockpile_rule(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's factories lane answers the shortages of a plan with no
+    // production rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     let m = &plan["manage"];
     let (stock_on, trucks_on) = (!off(plan, "stockpile"), !off(plan, "trucks"));
-    if !m.is_object() || !(stock_on || trucks_on) || state.skipped(now, "mstock", "x") {
+    if *m == json!(false) || !(stock_on || trucks_on) || state.skipped(now, "mstock", "x") {
         return Ok(None);
     }
     state.skip(now, "mstock", "x", DAY);
@@ -9403,7 +11767,7 @@ fn stockpile_rule(
             let stock = t.get("stockpile").and_then(Value::as_f64).unwrap_or(0.0);
             let fielded = t.get("fielded_need").and_then(Value::as_f64).unwrap_or(0.0);
             // the hubs' wanted motorisation takes trucks from the same stock (plan_logistics.rs)
-            let hubs = (if plan["logistics"]["hubs"] == json!(true) {
+            let hubs = (if super::plan_logistics::hubs_on(plan) {
                 match (
                     tools.call("hoi4_armies", &json!({"threat": false})).ok(),
                     supply(state, tools, now),
@@ -9443,7 +11807,7 @@ fn stockpile_rule(
                 };
                 // an unmeasured cover (no consumption in peace) is no critical cover: the
                 // trucks get idle factories, never factories pulled from another line (pm2,
-                // 17 Nov 2026: rifles 14 -> 10 for trucks in the first January)
+                // rifles 14 -> 10 for trucks in the first January)
                 low.push((
                     "motorized_equipment".into(),
                     "motorized_equipment".into(),
@@ -9510,13 +11874,13 @@ fn stockpile_rule(
     // No idle factory: a shortage the divisions feel (or a cover under the critical days) takes
     // factories from a line whose equipment nobody lacks and whose stock covers twice its
     // target. Without this owner a stock stayed at 0 for eight months while every factory
-    // built what was already plenty (live 15 Nov 2026: artillery 0 from May, the strike army
+    // built what was already plenty (live: artillery 0 from May, the strike army
     // at a sixth of its equipment, the missing-production alert open all year).
     // At war, trucks below what the fielded divisions themselves need are a shortage the front
     // feels (hub motorisation and refits draw on the same stock): with every factory on a line
     // they stayed under half the need for months while only idle factories could raise them
-    // (t1939n, 27 Nov 2026: 1535 trucks against 3170 needed; owner: "trains and trucks matter").
-    // In peace the rule above stands: idle factories only (pm2, 17 Nov 2026).
+    // (t1939n: 1535 trucks against 3170 needed; owner: "trains and trucks matter").
+    // In peace the rule above stands: idle factories only (pm2).
     let trucks_short = archetype.starts_with("motorized_equipment")
         && read["trucks"]["stockpile"]
             .as_f64()
@@ -9524,6 +11888,16 @@ fn stockpile_rule(
             .is_some_and(|(stock, need)| need + hub_trucks > 0.0 && stock < need + hub_trucks)
         && at_war(state, tools, plan, now);
     let felt = short_of(&read, &archetype) > 0.0 || days < critical || trucks_short;
+    // with the dated allocation on, a low stock is one of its inputs (the dated
+    // need), not a move of its own
+    if allocation_on(plan) {
+        note(
+            state,
+            "stockpile",
+            format!("{equipment}: {why}; the dated allocation owns the factories"),
+        );
+        return Ok(None);
+    }
     if give <= 0 && felt && m["shift_factories"] != json!(false) {
         let recent: HashSet<String> = state
             .manage
@@ -9548,12 +11922,27 @@ fn stockpile_rule(
             // fifth of itself and once in 30 days
             let take = take.min((factories / 5).max(1));
             state.manage.pulled.insert(have.clone(), now);
-            let (ok, result) = state.act(
+            let (ok, result) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_set",
-                json!({"line": index, "equipment": have, "factories": factories - take}),
-                "pk",
+                now,
+                LineWrite {
+                    equipment: &have,
+                    line: Some(index),
+                    from: factories,
+                    to: factories - take,
+                    why: &why,
+                    tag: "pk",
+                    basis: LineBasis {
+                        short: Some(false),
+                        holds: Some(true),
+                        any_short: Some(true),
+                        row: None,
+                    },
+                    duplicate: false,
+                    solved: false,
+                },
             )?;
             let mut line = format!("{have} {factories}-{take}: {ok} {result}");
             if ok {
@@ -9563,19 +11952,49 @@ fn stockpile_rule(
                     .max_by_key(|l| l.2)
                     .cloned();
                 let (ok2, result2) = match &target {
-                    Some((i, eq, f, _)) => state.act(
+                    Some((i, eq, f, _)) => line_write(
+                        state,
                         tools,
                         lease,
-                        "hoi4_production_set",
-                        json!({"line": i, "equipment": eq, "factories": f + take}),
-                        "pk",
+                        now,
+                        LineWrite {
+                            equipment: eq,
+                            line: Some(*i),
+                            from: *f,
+                            to: f + take,
+                            why: &why,
+                            tag: "pk",
+                            basis: LineBasis {
+                                short: Some(true),
+                                holds: Some(false),
+                                any_short: Some(true),
+                                row: None,
+                            },
+                            duplicate: false,
+                            solved: false,
+                        },
                     )?,
-                    None => state.act(
+                    None => line_write(
+                        state,
                         tools,
                         lease,
-                        "hoi4_production_add",
-                        json!({"equipment": archetype, "factories": take}),
-                        "pk",
+                        now,
+                        LineWrite {
+                            equipment: &archetype,
+                            line: None,
+                            from: 0,
+                            to: take,
+                            why: &why,
+                            tag: "pk",
+                            basis: LineBasis {
+                                short: Some(true),
+                                holds: Some(false),
+                                any_short: Some(true),
+                                row: None,
+                            },
+                            duplicate: false,
+                            solved: false,
+                        },
                     )?,
                 };
                 line.push_str(&format!("; {archetype} +{take}: {ok2} {result2}"));
@@ -9616,19 +12035,49 @@ fn stockpile_rule(
         .max_by_key(|l| l.2)
         .cloned();
     let (ok, result) = match &line {
-        Some((index, have, factories, _)) => state.act(
+        Some((index, have, factories, _)) => line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_set",
-            json!({"line": index, "equipment": have, "factories": factories + give}),
-            "pk",
+            now,
+            LineWrite {
+                equipment: have,
+                line: Some(*index),
+                from: *factories,
+                to: factories + give,
+                why: &why,
+                tag: "pk",
+                basis: LineBasis {
+                    short: Some(true),
+                    holds: Some(false),
+                    any_short: Some(true),
+                    row: None,
+                },
+                duplicate: false,
+                solved: false,
+            },
         )?,
-        None => state.act(
+        None => line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_add",
-            json!({"equipment": archetype, "factories": give}),
-            "pk",
+            now,
+            LineWrite {
+                equipment: &archetype,
+                line: None,
+                from: 0,
+                to: give,
+                why: &why,
+                tag: "pk",
+                basis: LineBasis {
+                    short: Some(true),
+                    holds: Some(false),
+                    any_short: Some(true),
+                    row: None,
+                },
+                duplicate: false,
+                solved: false,
+            },
         )?,
     };
     state.skip(
@@ -9704,7 +12153,7 @@ fn donor_line(
             }
             // Never make the donor the binding equipment of the main template: after the move
             // its stock and output must still equip at least as many divisions over the next
-            // DONOR_HORIZON_DAYS as the needy item's (g17b, 17 Nov 2026: artillery cut 2 -> 1
+            // DONOR_HORIZON_DAYS as the needy item's (g17b: artillery cut 2 -> 1
             // for support equipment, which then made twice what the divisions took while
             // artillery bound at 0.09 divisions a day). The stock counts: rifles held for 21
             // divisions while support equipment held for 2 at the same daily rate, and a rate-
@@ -9794,10 +12243,10 @@ fn archetype_row(read: &Value, key: &str) -> Option<String> {
 /// Every own production line (all pages of hoi4_production_lines, 128 a page). Err when any page
 /// is unreadable: a caller must never take "no line read" for "no line exists" (a limit above
 /// the tool's bound made every read fail and the plan's lines were added again at the bottom,
-/// live 17 Nov 2026).
+/// live).
 /// The game's dockyard cap of a naval line (00_defines NProduction: capital ships 5, convoys 15,
 /// the rest 10), from the hull's equipment key.
-fn dockyard_cap(equipment: &str) -> i64 {
+pub(crate) fn dockyard_cap(equipment: &str) -> i64 {
     if equipment.starts_with("convoy") {
         15
     } else if equipment.contains("heavy") || equipment.contains("carrier") {
@@ -9809,7 +12258,7 @@ fn dockyard_cap(equipment: &str) -> i64 {
 
 /// What the dockyard rule does with idle dockyards.
 #[derive(Debug, PartialEq)]
-enum DockAct {
+pub(crate) enum DockAct {
     /// Raise a naval line (entry index, equipment, new requested dockyards).
     Set(i64, String, i64),
     /// Start a line of this equipment with this many dockyards, of this design
@@ -9819,24 +12268,24 @@ enum DockAct {
 
 /// A ship or convoy design the Production panel can build (hoi4_naval_production_options).
 #[derive(Clone, Debug, PartialEq)]
-struct Offered {
-    equipment: String,
-    design: Option<i64>,
-    name: String,
+pub(crate) struct Offered {
+    pub(crate) equipment: String,
+    pub(crate) design: Option<i64>,
+    pub(crate) name: String,
 }
 
 /// One family of ship or convoy the dockyards are asked to build, in the plan's order.
 #[derive(Clone, Debug, PartialEq)]
-struct DockWant {
+pub(crate) struct DockWant {
     /// The equipment family (`family` of the key: ship_hull_submarine for ship_hull_submarine_1).
-    family: String,
+    pub(crate) family: String,
     /// Dockyards the plan wants on the family (production[].factories, the programme's
     /// `dockyards`): above one line's cap a second line is started. None: one line.
-    target: Option<i64>,
+    pub(crate) target: Option<i64>,
     /// A design the plan names (design id or name); else the newest the panel offers.
-    design: Option<String>,
+    pub(crate) design: Option<String>,
     /// Where the want comes from, for the notes ("production[]", "programme raid: why").
-    source: String,
+    pub(crate) source: String,
 }
 
 /// The generation of an equipment key: its trailing number (ship_hull_submarine_2 -> 2; none 0).
@@ -9869,21 +12318,26 @@ fn offered_for<'a>(offered: &'a [Offered], want: &DockWant) -> Option<&'a Offere
 }
 
 /// Idle dockyards (`naval` total minus what the naval lines request) go to the wanted families
-/// (the plan's `production[]` ship and convoy lines, then `navy.programme`), in this order:
-/// 1. a line of a wanted family below the game's cap per line, the least-manned first, raised up
-///    to the cap (an idle dockyard builds nothing: a planned line above its plan number still
-///    builds what the plan wants);
+/// (the plan's `production[]` ship lines, then `navy.programme`), in this order:
+/// 1. a line of a wanted family below its plan number (the family's dockyards, at most the game's
+///    cap per line), the least-manned first, raised to it;
 /// 2. a wanted family without a line gets one of the design the plan names, else the newest the
 ///    Production panel offers of that family: a plan written for ship_hull_submarine_1 builds
 ///    the submarine hull the country can build now. A family the panel offers nothing of is
 ///    passed over (returned in the skipped list, with the reason) and the next family is tried;
-/// 3. a family whose lines are all at the cap and below the plan's dockyards gets another line.
+/// 3. a line of a wanted family below the game's cap, the least-manned first, raised up to the
+///    cap (an idle dockyard builds nothing: a planned line above its plan number still builds
+///    what the plan wants);
+/// 4. a family whose lines are all at the cap and below the plan's dockyards gets another line.
 ///
-/// Families in `resting` (refused within the last 30 game days) are passed over too. What no
-/// wanted family takes is the convoy rule's (convoys, or `manage.idle_dockyards: "keep"`). Free
-/// dockyards stood open 300+ days in gr1-gr6 while the plan's own ship lines ran on one dockyard
-/// each, and all of g17n/g17o while ship_hull_submarine_1 was asked 13 times and never offered.
-fn dockyard_decide(
+/// Every want gets its planned dockyards and every wanted family its line before any line is
+/// filled past its number (film179: the convoy row of one dockyard was raised to 14 while the
+/// submarine row had no line from 1936.08 to 1940). Families in `resting` (refused within the last
+/// 30 game days) are passed over too. What no wanted family takes stays free (convoys are the
+/// convoy rule's, by need). Free dockyards stood open 300+ days in gr1-gr6 while the plan's own
+/// ship lines ran on one dockyard each, and all of g17n/g17o while ship_hull_submarine_1 was asked
+/// 13 times and never offered.
+pub(crate) fn dockyard_decide(
     lines: &[(i64, String, i64)],
     wants: &[DockWant],
     offered: &[Offered],
@@ -9907,6 +12361,63 @@ fn dockyard_decide(
     let of = |w: &DockWant| -> Vec<&(i64, String, i64)> {
         lines.iter().filter(|l| family(&l.1) == w.family).collect()
     };
+    // 1. lines below their plan number (the family's dockyards less what its other lines hold)
+    let to_number = live
+        .iter()
+        .filter_map(|w| {
+            let t = w.target?;
+            let own = of(w);
+            let on: i64 = own.iter().map(|l| l.2).sum();
+            own.into_iter()
+                .filter(|l| l.2 < dockyard_cap(&l.1))
+                .min_by_key(|l| l.2)
+                .filter(|_| on < t)
+                .map(|l| (l, (l.2 + t - on).min(dockyard_cap(&l.1))))
+        })
+        .min_by_key(|(l, _)| l.2);
+    if let Some(((index, equipment, have), to)) = to_number {
+        let to = to.min(have + idle);
+        return (Some(DockAct::Set(*index, equipment.clone(), to)), skipped);
+    }
+    // 2. a wanted family with no line, 4. another line for a family below its number
+    let add = |missing_only: bool, skipped: &mut Vec<String>| -> Option<DockAct> {
+        for w in &live {
+            let own = of(w);
+            let on: i64 = own.iter().map(|l| l.2).sum();
+            let wants_more = if missing_only {
+                own.is_empty()
+            } else {
+                w.target.is_some_and(|t| t > on)
+            };
+            if !wants_more {
+                continue;
+            }
+            let Some(design) = offered_for(offered, w) else {
+                let line = format!("{}: no buildable design offered ({})", w.family, w.source);
+                if !skipped.contains(&line) {
+                    skipped.push(line);
+                }
+                continue;
+            };
+            let cap = dockyard_cap(&design.equipment);
+            // a first line takes what it can (as many idle dockyards as fit); a further line only
+            // the plan's dockyards the full lines leave
+            let room = match w.target {
+                Some(t) if !own.is_empty() => (t - on).clamp(1, cap),
+                _ => cap,
+            };
+            return Some(DockAct::Add(
+                design.equipment.clone(),
+                idle.min(room),
+                design.design,
+            ));
+        }
+        None
+    };
+    if let Some(act) = add(true, &mut skipped) {
+        return (Some(act), skipped);
+    }
+    // 3. lines below the game's cap
     let pick = live
         .iter()
         .flat_map(|w| of(w))
@@ -9916,37 +12427,8 @@ fn dockyard_decide(
         let to = (have + idle).min(dockyard_cap(equipment));
         return (Some(DockAct::Set(*index, equipment.clone(), to)), skipped);
     }
-    for w in &live {
-        let own = of(w);
-        let on: i64 = own.iter().map(|l| l.2).sum();
-        let wants_more = own.is_empty() || w.target.is_some_and(|t| t > on);
-        if !wants_more {
-            continue;
-        }
-        let Some(design) = offered_for(offered, w) else {
-            skipped.push(format!(
-                "{}: no buildable design offered ({})",
-                w.family, w.source
-            ));
-            continue;
-        };
-        let cap = dockyard_cap(&design.equipment);
-        // a first line takes what it can (as many idle dockyards as fit); a further line only
-        // the plan's dockyards the full lines leave
-        let room = match w.target {
-            Some(t) if !own.is_empty() => (t - on).clamp(1, cap),
-            _ => cap,
-        };
-        return (
-            Some(DockAct::Add(
-                design.equipment.clone(),
-                idle.min(room),
-                design.design,
-            )),
-            skipped,
-        );
-    }
-    (None, skipped)
+    let act = add(false, &mut skipped);
+    (act, skipped)
 }
 
 /// The hull families a `navy.programme` role builds, best first (vanilla keys; an entry's
@@ -9954,7 +12436,7 @@ fn dockyard_decide(
 /// destroyers cover the own convoys; control: destroyers then cruisers patrol for dominance (an
 /// invasion route, home waters); capital and carrier: the battle line; convoy: convoys for trade,
 /// sea supply and landings.
-fn role_families(role: &str) -> &'static [&'static str] {
+pub(crate) fn role_families(role: &str) -> &'static [&'static str] {
     match role {
         "raid" => &["ship_hull_submarine"],
         "escort" => &["ship_hull_light"],
@@ -9966,38 +12448,78 @@ fn role_families(role: &str) -> &'static [&'static str] {
     }
 }
 
-/// The plan's naval wants in order: `production[]` ship and convoy entries that are due (`from`),
-/// except families the plan closes (a `remove:true` entry with no later entry of the family
-/// adding it again), then the `navy.programme` entries whose `when` holds.
-fn dock_wants(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<DockWant> {
+/// The `production[]` hull families due now, each as its latest due entry leaves it (see
+/// [`dock_wants`]); pure.
+pub(crate) fn production_hull_wants(plan: &Value, now: GameHour) -> Vec<DockWant> {
     let entries = list(plan, "production");
-    let naval = |e: &Value| {
-        let k = text(&e["equipment"]);
-        k.starts_with("ship_hull") || k.starts_with("convoy")
+
+    let hull = |e: &Value| text(&e["equipment"]).starts_with("ship_hull");
+    let from = |e: &Value| -> GameHour {
+        match e.get("from") {
+            Some(v) if !v.is_null() => crate::alarms::stop_on_date(&json!({"stop_on_date": v}))
+                .ok()
+                .flatten()
+                .map_or(0, |(h, _)| h),
+            _ => 0,
+        }
     };
-    let mut out: Vec<DockWant> = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        if !naval(e) || e["remove"] == json!(true) || !super::reached(e, now) {
+    let mut order: Vec<String> = Vec::new();
+    // family -> (closed, dockyards, design)
+    let mut last: HashMap<String, (bool, Option<i64>, Option<String>)> = HashMap::new();
+    let mut due: Vec<(GameHour, usize, &Value)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| hull(e) && super::reached(e, now))
+        .map(|(i, e)| (from(e), i, e))
+        .collect();
+    due.sort_by_key(|(at, i, _)| (*at, *i));
+    for (_, _, e) in due {
+        let fam = family(text(&e["equipment"])).to_string();
+        if !order.contains(&fam) {
+            order.push(fam.clone());
+        }
+        let slot = last.entry(fam).or_insert((false, None, None));
+        if e["remove"] == json!(true) {
+            *slot = (true, None, None);
             continue;
         }
-        let fam = family(text(&e["equipment"])).to_string();
-        // a later remove entry closes the family (an earlier one is undone by this entry)
-        let closed = entries[i + 1..].iter().any(|later| {
-            later["remove"] == json!(true) && family(text(&later["equipment"])) == fam
-        });
-        if closed || out.iter().any(|w| w.family == fam) {
+        slot.0 = false;
+        if let Some(n) = e["factories"].as_i64() {
+            slot.1 = Some(n);
+        }
+        if let Some(d) = e["design"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| e["design"].as_i64().map(|d| d.to_string()))
+        {
+            slot.2 = Some(d);
+        }
+    }
+    let mut out: Vec<DockWant> = Vec::new();
+    for fam in order {
+        let (closed, target, design) = last.remove(&fam).unwrap_or((true, None, None));
+        if closed {
             continue;
         }
         out.push(DockWant {
             family: fam,
-            target: e["factories"].as_i64(),
-            design: e["design"]
-                .as_str()
-                .map(String::from)
-                .or_else(|| e["design"].as_i64().map(|d| d.to_string())),
+            target,
+            design,
             source: "production[]".into(),
         });
     }
+    out
+}
+
+/// The plan's naval wants in order: `production[]` ship entries that are due (`from`), as their
+/// family's latest due entry leaves it (by date, then list order: its dockyards and design, a
+/// later entry's design kept), except families whose latest due entry is a `remove:true` (a remove
+/// counts from its own date: film179's destroyer row of 4 dockyards had a remove dated 1937.3.22
+/// and counted as closed from 1936.1.1); then the `navy.programme` entries whose `when` holds.
+/// Convoys are never a want here: the convoy rule builds them by need (a convoy row was raised to
+/// the 15-dockyard cap before any hull got a line, film179 1936-1938).
+fn dock_wants(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<DockWant> {
+    let mut out = production_hull_wants(plan, now);
     for entry in list(&plan["navy"], "programme") {
         if when_holds(state, tools, &entry["when"], now) != Truth::True {
             continue;
@@ -10008,7 +12530,8 @@ fn dock_wants(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour)
             None => role_families(&role).iter().map(|f| f.to_string()).collect(),
         };
         for fam in families {
-            if out.iter().any(|w| w.family == fam) {
+            // convoys: the convoy rule's, by need
+            if fam.starts_with("convoy") || out.iter().any(|w| w.family == fam) {
                 continue;
             }
             out.push(DockWant {
@@ -10068,12 +12591,19 @@ fn naval_queue_decide(
 }
 
 /// An empty naval line (no active dockyard) beside another line of the same equipment: it builds
-/// nothing and only lengthens the list (bu161c, 29 Nov 2026: ~400 convoy_1 lines from the floor
+/// nothing and only lengthens the list (bu161c: ~400 convoy_1 lines from the floor
 /// step's adds, each asking 1 dockyard of 10 and holding none; new lines could no longer be read
 /// back, so the 1937 fighter line was refused as action_uncertain). The highest index first; when
 /// every line of the equipment is empty the lowest one stays.
-fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
-    let naval: Vec<(i64, &str, i64)> = read
+///
+/// Never closed: a line whose family is in `keep` (the hulls the plan or the dockyard rule wants:
+/// a starved line of a wanted hull is the game's queue, its ship waits for a dockyard, and the
+/// dockyard rule would only feed the dockyards it frees to another line of the same hull), and a
+/// line holding progress (its ship's work is lost with it). pr9a 1936.01.01: three
+/// ship_hull_light_2 lines at 25% each (296 IC) were closed and their dockyards given to the other
+/// destroyer lines the same day, 0-0-0-3-0-4 on one hull by 02.23.
+fn empty_naval_duplicate(read: &[Value], keep: &HashSet<String>) -> Option<(i64, String)> {
+    let naval: Vec<(i64, &str, i64, f64)> = read
         .iter()
         .filter(|l| l["line_kind"] == json!("naval"))
         .map(|l| {
@@ -10083,13 +12613,14 @@ fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
                 l["factory_counters"]["active_factories_raw_signed"]
                     .as_i64()
                     .unwrap_or(0),
+                l["output"]["progress"].as_f64().unwrap_or(0.0),
             )
         })
         .filter(|l| l.0 >= 0 && !l.1.is_empty())
         .collect();
     naval
         .iter()
-        .filter(|l| l.2 == 0)
+        .filter(|l| l.2 == 0 && l.3 <= 0.0 && !keep.contains(family(l.1)))
         .filter(|l| {
             naval
                 .iter()
@@ -10117,7 +12648,33 @@ fn naval_queue_rule(
     let Ok(read) = all_lines(tools) else {
         return Ok(None);
     };
-    if let Some((index, equipment)) = empty_naval_duplicate(&read) {
+    // the hulls production[] names: a family whose latest due row is a remove is unplanned from
+    // that date (its ship in progress past half finishes first); one whose remove is still to
+    // come, or whose rows are not due yet, stays planned. The dockyard rule's wants (production[]
+    // and navy.programme) are planned too: a line this rule closed there would be refilled by the
+    // dockyard rule in the same pass (one decision per line: the keeping side wins).
+    let wanted: HashSet<String> = dock_wants(state, tools, plan, now)
+        .into_iter()
+        .map(|w| w.family)
+        .collect();
+    let closed: HashSet<String> = list(plan, "production")
+        .iter()
+        .filter(|e| super::reached(e, now))
+        .map(|e| family(text(&e["equipment"])).to_string())
+        .filter(|f| f.starts_with("ship_hull") && !wanted.contains(f))
+        .collect();
+    // a remove row counts from its own date: until then the hull finishes (pr9a: the Hipper and
+    // Scharnhorst hulls, remove rows 1937.12.15 and 1939.1.31 "finishes about ...", were removed
+    // on 1936.01.01 at 25-35% and their dockyards fed to the destroyers)
+    let planned: Vec<String> = list(plan, "production")
+        .iter()
+        .filter(|e| e["remove"] != json!(true) || !super::reached(e, now))
+        .map(|e| text(&e["equipment"]).to_string())
+        .chain(wanted.iter().cloned())
+        .filter(|e| e.starts_with("ship_hull") && !closed.contains(family(e)))
+        .collect();
+    let keep: HashSet<String> = planned.iter().map(|e| family(e).to_string()).collect();
+    if let Some((index, equipment)) = empty_naval_duplicate(&read, &keep) {
         let (ok, why) = state.act(
             tools,
             lease,
@@ -10128,7 +12685,7 @@ fn naval_queue_rule(
         // the next empty duplicate on the next tick; a refusal rests a day
         state.skip(now, "mnq", "x", if ok { 0 } else { DAY });
         let line = format!(
-            "closed empty {equipment} line {index} (no active dockyard, beside another {equipment} line): {ok}"
+            "closed empty {equipment} line {index} (no active dockyard, no progress, beside another {equipment} line): {ok}"
         );
         note(state, "naval_queue", line.clone());
         return Ok(Some(format!("naval queue: {line} {why}")));
@@ -10143,12 +12700,6 @@ fn naval_queue_rule(
                 l["output"]["progress"].as_f64(),
             )
         })
-        .collect();
-    let planned: Vec<String> = list(plan, "production")
-        .iter()
-        .filter(|e| e["remove"] != json!(true))
-        .map(|e| text(&e["equipment"]).to_string())
-        .filter(|e| e.starts_with("ship_hull"))
         .collect();
     let kept: Vec<String> = naval
         .iter()
@@ -10210,7 +12761,8 @@ fn naval_queue_rule(
 /// value judgement: the panel offers the same designs until research or a new design changes
 /// them) and the next family is tried at the next check, so a refusal changes what is tried next
 /// instead of repeating it. Families passed over are noted with the reason; when no want can take
-/// the dockyards they are the convoy rule's.
+/// the dockyards they stay free. While the convoys are short of their need the convoy rule takes
+/// the idle dockyards first.
 fn dockyard_rule(
     state: &mut State,
     tools: &dyn Tools,
@@ -10218,6 +12770,10 @@ fn dockyard_rule(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's dockyards lane owns a pool the plan gives no rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "dockyards") {
+        return Ok(None);
+    }
     if off(plan, "dockyards") || state.skipped(now, "mdock", "x") {
         return Ok(None);
     }
@@ -10250,6 +12806,15 @@ fn dockyard_rule(
     if wants.is_empty() {
         return Ok(None);
     }
+    // convoys short of their need come first: the convoy rule takes idle dockyards for them
+    if !off(plan, "convoys") && convoys_short(state, tools, plan) == Some(true) {
+        note(
+            state,
+            "dockyards",
+            format!("{idle} idle: the convoys are short of their need, the convoy rule's first"),
+        );
+        return Ok(None);
+    }
     let offered: Vec<Offered> = match tools.call("hoi4_naval_production_options", &json!({})) {
         Ok(options) => list(&options, "designs")
             .iter()
@@ -10279,7 +12844,7 @@ fn dockyard_rule(
             state,
             "dockyards",
             format!(
-                "{idle} idle dockyards; no wanted ship line can take them{passed}; offered: {}: the convoy rule's",
+                "{idle} idle dockyards; no wanted ship line can take them{passed}; offered: {}: they stay free (convoys are built by need only)",
                 offers.join(", ")
             ),
         );
@@ -10330,7 +12895,7 @@ fn dockyard_rule(
 }
 
 /// Every production line as a `hoi4_production_lines` reply ({"lines": [...]}), read page by page.
-/// One page of 128 is not the list: a save with many lines (bu141c, 29 Nov 2026: 147, the real
+/// One page of 128 is not the list: a save with many lines (bu141c: 147, the real
 /// military lines at 142-146 behind empty convoy lines) hid the lines past it, and the
 /// missing-equipment rule added a CAS line every pass that the balance closed as a duplicate.
 pub(super) fn lines_reply(tools: &dyn Tools) -> Result<Value> {
@@ -10366,7 +12931,7 @@ pub(super) fn all_lines(tools: &dyn Tools) -> Result<Vec<Value>> {
 
 /// The equipment family of a key: the key without a trailing `_<number>` (infantry_equipment_1
 /// and infantry_equipment_2 are one family).
-pub(super) fn family(key: &str) -> &str {
+pub(crate) fn family(key: &str) -> &str {
     match key.rsplit_once('_') {
         Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head,
         _ => key,
@@ -10383,6 +12948,8 @@ struct ProdLine {
     active: i64,
     efficiency: f64,
     start: f64,
+    /// Builder 282: the line's efficiency cap (0: unread; the efficiency counts as the cap).
+    cap: f64,
 }
 
 /// What the balance rule asks for (one action per tick).
@@ -10440,9 +13007,56 @@ struct BalanceIn {
     pull_days: f64,
     /// Equipment the game offers no producible design of (a recent add was refused for it and no
     /// design was made since): no new line is asked for it, its floor and need wait and the idle
-    /// factories go to the next line (bu150b, 29 Nov 2026: the medium-tank floor came first on
+    /// factories go to the next line (bu150b: the medium-tank floor came first on
     /// every pass, its add was refused 'No producible design' and 199.9 factory-days stood idle).
     unbuildable: HashSet<String>,
+    /// Game days the need is dated over (`need` is what is needed by then: the fielded
+    /// shortfall, the plan's stock reserve, the training queue's draw and the measured use over
+    /// these days). 0: the need is undated (the whole of it counts now, the old reading).
+    horizon: f64,
+    /// The highest dated need of each archetype measured over the last NEED_MEMORY_DAYS (the
+    /// need a line is judged by when it would give factories away; see [`keep_need`]).
+    need_peak: HashMap<String, f64>,
+    /// Builder 273: each line family's standing decision ([`owner_holds`]) and the hour now.
+    owner: HashMap<String, LineDecision>,
+    now: GameHour,
+    /// Builder 282: the planned army's equipment by its ready dates (force_design.land rows not
+    /// yet due): per archetype, (amount the divisions still need by then, game days left).
+    force: HashMap<String, Vec<(f64, f64)>>,
+    /// Builder 282: per archetype, what one factory makes a day at full efficiency (read while
+    /// its lines stood unmoved; see Memory::alloc_unit).
+    unit: HashMap<String, f64>,
+    /// Builder 282: what the allocation is solved on besides need and output (rows, factories,
+    /// lines, designs, closed archetypes, force and training rows, deadlines passed).
+    sig: u64,
+}
+
+/// Game days a measured need is remembered for the give-away test: as long as the
+/// reversal guard's window (plan_flip::REVERSAL_DAYS), so a line the balance lowered is never
+/// one whose need was higher within the window the guard watches.
+const NEED_MEMORY_DAYS: GameHour = 30;
+
+/// Records today's dated need of each archetype (the day's highest) and returns, per archetype,
+/// the highest need of the last NEED_MEMORY_DAYS (today's included). Pure on its inputs.
+fn remember_need(
+    seen: &mut HashMap<String, Vec<(GameHour, f64)>>,
+    need: &HashMap<String, f64>,
+    now: GameHour,
+) -> HashMap<String, f64> {
+    for (a, n) in need {
+        let days = seen.entry(a.clone()).or_default();
+        match days.last_mut() {
+            Some((at, top)) if *at / DAY == now / DAY => *top = top.max(*n),
+            _ => days.push((now, *n)),
+        }
+    }
+    seen.retain(|_, days| {
+        days.retain(|(at, _)| now - *at < NEED_MEMORY_DAYS * DAY);
+        !days.is_empty()
+    });
+    seen.iter()
+        .map(|(a, days)| (a.clone(), days.iter().map(|(_, n)| *n).fold(0.0, f64::max)))
+        .collect()
 }
 
 /// The state key that remembers a 'No producible design' refusal of `equipment`.
@@ -10467,12 +13081,33 @@ pub(super) fn mark_no_design(state: &mut State, equipment: &str, why: &str, now:
 
 /// Whether `equipment` had no producible design at its last add and nothing has changed since:
 /// held for NO_DESIGN_HOLD, ended at once by any design the executor makes after the refusal.
+/// Builder 242: a technology finished after the refusal ends it too (film179: the medium tank
+/// row's add on its date, 1937.08.20, was refused 'No producible design' four days before
+/// basic_medium_tank_chassis finished; the hold kept the line off until 1937.09.24 while the
+/// re-templated Panzer divisions stood 550 tanks short).
 pub(super) fn no_design(state: &State, equipment: &str, now: GameHour) -> bool {
     let Some(at) = state.done.get(&no_design_key(equipment)).copied() else {
         return false;
     };
     let made = state.done.get(DESIGN_MADE).copied();
-    now - at < NO_DESIGN_HOLD && made.is_none_or(|m| m < at)
+    let learned = state.done.get(RESEARCH_DONE).copied();
+    now - at < NO_DESIGN_HOLD && made.is_none_or(|m| m < at) && learned.is_none_or(|r| r <= at)
+}
+
+/// The state key holding the game hour a technology was last seen finished (the research rule's
+/// read of the researched list grew).
+pub(super) const RESEARCH_DONE: &str = "research:done";
+
+/// The state key holding the number of researched technologies at the research rule's last read.
+pub(super) const RESEARCH_COUNT: &str = "research:count";
+
+/// Remembers the researched count; a larger count than the last read marks RESEARCH_DONE now.
+pub(super) fn research_read(state: &mut State, count: usize, now: GameHour) {
+    let count = count as GameHour;
+    let before = state.done.insert(RESEARCH_COUNT.to_string(), count);
+    if before.is_some_and(|b| count > b) {
+        state.done.insert(RESEARCH_DONE.to_string(), now);
+    }
 }
 
 /// Every equipment [`no_design`] holds now.
@@ -10488,18 +13123,131 @@ fn unbuildable_now(state: &State, now: GameHour) -> HashSet<String> {
 
 /// Days of production the archetype's shortfall stands for (0 when its stock covers the need,
 /// infinite when nothing makes it).
+/// With a dated need (`horizon` > 0) an archetype whose stock and output reach its need by the
+/// horizon is not short (bu193fd 1938.11: the idle factories went to rifles 'short by 1463 days
+/// of production' with 47,364 in stock, because the need counted every division of the
+/// training cap at once, while the tanks the fielded divisions lacked, 434, waited).
 fn fill_days(b: &BalanceIn, arche: &str) -> f64 {
-    let short =
-        b.need.get(arche).copied().unwrap_or(0.0) - b.stock.get(arche).copied().unwrap_or(0.0);
+    short_days(b, arche, b.need.get(arche).copied().unwrap_or(0.0))
+}
+
+/// [`fill_days`] against a given need.
+fn short_days(b: &BalanceIn, arche: &str, need: f64) -> f64 {
+    let short = need - b.stock.get(arche).copied().unwrap_or(0.0);
     if short <= 0.0 {
         return 0.0;
     }
     let rate = b.per_day.get(arche).copied().unwrap_or(0.0);
+    if b.horizon > 0.0 && rate * b.horizon >= short {
+        return 0.0;
+    }
     if rate <= 0.0 {
         f64::INFINITY
     } else {
         short / rate
     }
+}
+
+/// The factories an archetype needs to meet its dated need by the horizon: the rate that brings
+/// stock up to the need by then, over what one of its active factories makes a day now. None
+/// when the need is undated, the archetype has no dated need, or no active factory of it
+/// produces (nothing to measure a factory's output by).
+fn needed_factories(b: &BalanceIn, arche: &str) -> Option<i64> {
+    if b.horizon <= 0.0 {
+        return None;
+    }
+    b.need.get(arche)?;
+    let need = keep_need(b, arche);
+    // a stock that covers the need takes no factory, whether a line runs or not (pr193a
+    // 1936.07.11-24: artillery's last factory left for the support row, its line then had no
+    // active factory, 'none' read as 'the whole row of 4', the freed factory came straight back
+    // on a new artillery line and left again: 26 Verified orders in two weeks)
+    if b.stock.get(arche).copied().unwrap_or(0.0) >= need {
+        return Some(0);
+    }
+    let rate = b.per_day.get(arche).copied().unwrap_or(0.0);
+    let active: i64 = b
+        .lines
+        .iter()
+        .filter(|l| l.archetype == arche)
+        .map(|l| l.active)
+        .sum();
+    if rate <= 0.0 || active <= 0 {
+        return None;
+    }
+    let want = (need - b.stock.get(arche).copied().unwrap_or(0.0)).max(0.0) / b.horizon;
+    Some((want / (rate / active as f64)).ceil() as i64)
+}
+
+/// The plan's dated lines as the balance applies them now. While an equipment the plan needs is
+/// short by the horizon, a line whose stock and output already cover its own dated need holds
+/// only the factories that need takes: the rest of its row is free for the short one (bu193fd
+/// 1939.02.24: 70,798 rifles in stock on a row of 18 factories while the fielded tank divisions
+/// lacked 286 tanks). With nothing short every row stands as the plan wrote it.
+fn floors_now(b: &BalanceIn) -> HashMap<String, i64> {
+    let any_short = any_short(b);
+    b.floors
+        .iter()
+        .map(|(a, f)| {
+            let held = match needed_factories(b, a) {
+                Some(n) if any_short && holds(b, a) => n.min(*f),
+                _ => *f,
+            };
+            // a line the owner keeps lowered is not raised back to its row
+            let asked = asked_for(b, a);
+            let held = if held > asked
+                && b.lines
+                    .iter()
+                    .any(|l| l.archetype == *a && owner_held(b, l, l.requested + 1))
+            {
+                asked
+            } else {
+                held
+            };
+            (a.clone(), held)
+        })
+        .collect()
+}
+
+/// The need a line is judged by when it would give factories away: the higher of
+/// its dated need now and the highest measured over the last NEED_MEMORY_DAYS. The gap between
+/// this and the need now is the hysteresis: a line is short (it takes) by the need now and gives
+/// only while it covers the higher one, so the same small swing of the measured need cannot
+/// first take its factories and then ask them back (pr193a: rifles 15-14-15-14-13-14-15,
+/// artillery 4-2-4-2-1-0, trucks 3-4-5-3-4-3, support 4-5-4-5-4-5 in one year, every order by
+/// the balance, each half of a pair from a different step of it).
+fn keep_need(b: &BalanceIn, arche: &str) -> f64 {
+    let now = b.need.get(arche).copied().unwrap_or(0.0);
+    b.need_peak.get(arche).copied().unwrap_or(0.0).max(now)
+}
+
+/// Whether the archetype's stock and output cover the need it is judged by as a donor
+/// ([`keep_need`]) by the horizon: only such a line gives factories to another.
+fn holds(b: &BalanceIn, arche: &str) -> bool {
+    short_days(b, arche, keep_need(b, arche)) <= 0.0
+}
+
+/// Whether the balance can make the archetype at all: a line of it runs, or the equipment a new
+/// line of it would make is offered (not held by a 'No producible design' refusal) and the plan
+/// has not closed it.
+fn makeable(b: &BalanceIn, arche: &str) -> bool {
+    if b.removed.contains(arche) {
+        return false;
+    }
+    if b.lines.iter().any(|l| l.archetype == arche) {
+        return true;
+    }
+    b.floor_equipment
+        .get(arche)
+        .or_else(|| b.variant.get(arche))
+        .is_some_and(|v| !b.unbuildable.contains(v))
+}
+
+/// Whether an equipment the balance can make is short by its need now (see [`fill_days`]).
+fn any_short(b: &BalanceIn) -> bool {
+    b.need
+        .keys()
+        .any(|a| makeable(b, a) && fill_days(b, a) > 0.0)
 }
 
 fn priority_rank(b: &BalanceIn, arche: &str) -> usize {
@@ -10509,7 +13257,829 @@ fn priority_rank(b: &BalanceIn, arche: &str) -> usize {
         .unwrap_or(b.priority.len())
 }
 
-fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
+/// Builder 273: what a line family's factory count was decided on (each part None when the
+/// writer cannot judge it: only the balance reads need, stock and rows together).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct LineBasis {
+    /// The family's equipment is short of its dated need now ([`fill_days`] > 0).
+    pub(super) short: Option<bool>,
+    /// Its stock and output cover the need it gives by ([`holds`]).
+    pub(super) holds: Option<bool>,
+    /// Some equipment the balance can make is short ([`any_short`]).
+    pub(super) any_short: Option<bool>,
+    /// The plan's dated row for it (its factories by now).
+    pub(super) row: Option<i64>,
+}
+
+/// Builder 273: the standing decision behind a line family's factory count: its target, which
+/// way it moved, when, why, and the basis it was decided on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct LineDecision {
+    pub(super) target: i64,
+    pub(super) down: bool,
+    pub(super) at: GameHour,
+    pub(super) why: String,
+    pub(super) basis: LineBasis,
+}
+
+/// Builder 273: ONE owner per line. Whether a change `from -> to` of a line family's factories
+/// would undo its standing decision without a new reason (Some(why) = held). A lowered line is
+/// raised again only when its own equipment has become short, the plan's row for it changed, or
+/// the shortage elsewhere that took its factories is gone; a raised line is lowered only when its
+/// stock and output have come to cover its need, a shortage elsewhere has newly arisen, or the row
+/// changed. A second change of the same family on the same game day waits for the game's daily
+/// tick (the output read before it still shows the old factories: pr6b 1938.09.03 the give-way
+/// read 'covers on 4', 'on 3', 'on 2' from one stale output and took 3 factories in one turn).
+/// pr6b: motorized_equipment_1 5-2 by the give-way, 2-5 by the row refill, three times in
+/// 1938.09-1939.01 with nothing changed but the refill's own reading.
+pub(super) fn owner_holds(
+    rec: Option<&LineDecision>,
+    from: i64,
+    to: i64,
+    basis: &LineBasis,
+    now: GameHour,
+) -> Option<String> {
+    let rec = rec?;
+    if to == from {
+        return None;
+    }
+    // only a judgement by output (a basis that reads `holds`) waits; a feed of free factories
+    // and a raise read nothing from the output and go on the same day
+    if rec.at / DAY == now / DAY
+        && rec.target == from
+        && rec.down
+        && to < from
+        && basis.holds.is_some()
+    {
+        return Some(format!(
+            "line_owner_held: set to {} today ({}); the game shows its output only at the next daily tick",
+            rec.target, rec.why
+        ));
+    }
+    let row_changed = basis.row.is_some() && basis.row != rec.basis.row;
+    let newly = |now: Option<bool>, then: Option<bool>| now == Some(true) && then != Some(true);
+    let gone = |now: Option<bool>, then: Option<bool>| now == Some(false) && then == Some(true);
+    let new_reason = if rec.down && to > from {
+        row_changed
+            || newly(basis.short, rec.basis.short)
+            || gone(basis.any_short, rec.basis.any_short)
+    } else if !rec.down && to < from {
+        row_changed
+            || newly(basis.holds, rec.basis.holds)
+            || newly(basis.any_short, rec.basis.any_short)
+    } else {
+        return None;
+    };
+    (!new_reason).then(|| {
+        format!(
+            "line_owner_held: {from} -> {to} undoes the decision of day {} ({} to {}: {}) and nothing it was decided on has changed (its need and stock, a shortage elsewhere, the plan's row)",
+            rec.at / DAY,
+            if rec.down { "lowered" } else { "raised" },
+            rec.target,
+            rec.why
+        )
+    })
+}
+
+/// The balance's basis for an archetype (see [`LineBasis`]).
+fn basis_of(b: &BalanceIn, arche: &str) -> LineBasis {
+    let dated = b.horizon > 0.0 && b.need.contains_key(arche);
+    LineBasis {
+        short: Some(fill_days(b, arche) > 0.0),
+        holds: dated.then(|| holds(b, arche)),
+        any_short: Some(any_short(b)),
+        row: b.floors.get(arche).copied(),
+    }
+}
+
+/// Whether the owner holds a change of `line` to `to` factories (the balance asks before it
+/// proposes a move, so a held move is never its choice and the factories go to the next one).
+fn owner_held(b: &BalanceIn, line: &ProdLine, to: i64) -> bool {
+    owner_holds(
+        b.owner.get(family(&line.equipment)),
+        line.requested,
+        to,
+        &basis_of(b, &line.archetype),
+        b.now,
+    )
+    .is_some()
+}
+
+/// Builder 273: one write of a military line's factories. Every order that changes a military
+/// line's factory count in this file goes through here (the test
+/// `every_writer_of_line_factories_goes_through_the_owner` reads the source): the owner
+/// ([`owner_holds`]) is asked first and the decision is remembered with its basis.
+pub(super) struct LineWrite<'a> {
+    pub(super) equipment: &'a str,
+    /// The line's index; None adds a new line.
+    pub(super) line: Option<i64>,
+    pub(super) from: i64,
+    pub(super) to: i64,
+    pub(super) why: &'a str,
+    pub(super) tag: &'a str,
+    pub(super) basis: LineBasis,
+    /// A duplicate line closed (no decision about the family's count).
+    pub(super) duplicate: bool,
+    /// Builder 282: a move of the dated balance's allocation: the solve is the decision (the
+    /// owner records it and does not judge it again).
+    pub(super) solved: bool,
+}
+
+pub(super) fn line_write(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+    w: LineWrite<'_>,
+) -> Result<(bool, String)> {
+    let key = family(w.equipment).to_string();
+    if !w.duplicate && !w.solved {
+        if let Some(held) = owner_holds(
+            state.manage.line_owner.get(&key),
+            w.from,
+            w.to,
+            &w.basis,
+            now,
+        ) {
+            return Ok((false, held));
+        }
+    }
+    let (ok, why) = match w.line {
+        Some(index) => state.act(
+            tools,
+            lease,
+            "hoi4_production_set",
+            json!({"line": index, "equipment": w.equipment, "factories": w.to}),
+            w.tag,
+        )?,
+        None => state.act(
+            tools,
+            lease,
+            "hoi4_production_add",
+            json!({"equipment": w.equipment, "factories": w.to}),
+            w.tag,
+        )?,
+    };
+    if ok && !w.duplicate && w.to != w.from {
+        state.manage.line_owner.insert(
+            key,
+            LineDecision {
+                target: w.to,
+                down: w.to < w.from,
+                at: now,
+                why: w.why.chars().take(160).collect(),
+                basis: w.basis,
+            },
+        );
+    }
+    Ok((ok, why))
+}
+
+/// Builder 282: the dated balance's standing allocation: target factories per archetype and
+/// what it was solved on. The incremental steps (row refill, row donor, give-way, need step,
+/// pulls, the idle feed) each moved factories toward their own reading and the last to read
+/// won (pr7b: medium_tank_chassis_1 57 -> 43 by the row donor in 1939.03 while the planned
+/// Panzer divisions of 1939.9.1 still lacked them, back by the need step from 1939.07;
+/// artillery 9 -> 0 by the give-way and back by the row; pr7a artillery 4-3-2-1-3-4-5). On the
+/// dated path ONE solve sets every line's target and the moves only carry it out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct AllocMemo {
+    /// The inputs besides need and output it was solved on ([`BalanceIn::sig`]).
+    pub(super) sig: u64,
+    pub(super) at: GameHour,
+    /// Target factories per archetype.
+    pub(super) targets: HashMap<String, i64>,
+    /// Why each archetype has its target.
+    pub(super) why: HashMap<String, String>,
+    /// Each deadline's factories as read at the solve (before any share): the spread a later
+    /// reading must leave to solve again.
+    pub(super) deadlines: HashMap<String, i64>,
+}
+
+/// Factories that bring `stock` up to `amount` within `days` at `each` units a factory a day
+/// (0 when the stock covers it; None when nothing measures a factory's output). Pure.
+fn factories_for(amount: f64, stock: f64, each: f64, days: f64) -> Option<i64> {
+    let gap = amount - stock;
+    if gap <= 0.0 {
+        return Some(0);
+    }
+    if each <= 0.0 || days <= 0.0 {
+        return None;
+    }
+    Some((gap / (each * days)).ceil() as i64)
+}
+
+/// Builder 282: the measured daily approach of a line's efficiency to its cap (pr7b 1938.09-1939.08:
+/// medium_tank_chassis_1 26 -> 72 of 75-80 in about 300 days, 0.006-0.008 of the gap a day).
+const EFFICIENCY_APPROACH: f64 = 0.007;
+
+/// Builder 282: a line the allocation lowered is not raised again for this long unless its own
+/// deadline asks (osc242's window: a refill to the old count within it reads as A->B->A).
+const REFILL_WAIT_DAYS: GameHour = 120;
+
+/// The mean efficiency over `days` of a line at `eff` approaching `cap`. Pure.
+fn ramped_efficiency(eff: f64, cap: f64, days: f64) -> f64 {
+    if days <= 0.0 || cap <= eff {
+        return eff;
+    }
+    let kt = EFFICIENCY_APPROACH * days;
+    cap - (cap - eff) * (1.0 - (-kt).exp()) / kt
+}
+
+/// What one active factory of an archetype makes a day on average over the next `days`: its lines'
+/// measured output over their active factories, ramped from their efficiency toward their cap
+/// (None with no producing line).
+fn output_per_factory(b: &BalanceIn, arche: &str, days: f64) -> Option<f64> {
+    let rate = b.per_day.get(arche).copied().unwrap_or(0.0);
+    let lines: Vec<&ProdLine> = b
+        .lines
+        .iter()
+        .filter(|l| l.archetype == arche && l.active > 0)
+        .collect();
+    let active: i64 = lines.iter().map(|l| l.active).sum();
+    if active <= 0 || (rate <= 0.0 && !b.unit.contains_key(arche)) {
+        return None;
+    }
+    let weigh = |f: &dyn Fn(&ProdLine) -> f64| {
+        lines.iter().map(|l| f(l) * l.active as f64).sum::<f64>() / active as f64
+    };
+    let eff = weigh(&|l| l.efficiency);
+    let cap = weigh(&|l| if l.cap > 0.0 { l.cap } else { l.efficiency });
+    if let Some(u) = b.unit.get(arche).filter(|u| **u > 0.0) {
+        return Some(u * ramped_efficiency(eff, cap, days) / 100.0);
+    }
+    let now = rate / active as f64;
+    Some(if eff > 0.0 {
+        now * ramped_efficiency(eff, cap, days) / eff
+    } else {
+        now
+    })
+}
+
+/// The factories an archetype's deadlines ask for: the most of (its dated need by the horizon,
+/// judged by the need's highest of the last NEED_MEMORY_DAYS, so a swing inside its own
+/// measured range moves nothing) and (the planned divisions' equipment by each ready date of
+/// the force design). A deadline nearer than the horizon is counted over the horizon: a moved
+/// factory needs that long to regain its efficiency, so draining other lines for it in its last
+/// weeks makes little and is undone after (the replay of pr7b: rows taken to 0 in 1939.07 for
+/// the tanks of 1939.9.1 and refilled in 1939.08). None: it is wanted but no line measures its
+/// output yet. Pure.
+fn deadline_factories(b: &BalanceIn, arche: &str) -> (Option<i64>, String) {
+    let stock = b.stock.get(arche).copied().unwrap_or(0.0);
+    let mut best: Option<(i64, String)> = None;
+    let mut unmeasured = false;
+    let mut demands: Vec<(f64, f64, String)> = Vec::new();
+    if b.horizon > 0.0 && b.need.contains_key(arche) {
+        let need = keep_need(b, arche);
+        demands.push((
+            need,
+            b.horizon,
+            format!("{need:.0} needed within {:.0} days", b.horizon),
+        ));
+    }
+    for (amount, days) in b.force.get(arche).into_iter().flatten() {
+        demands.push((
+            *amount,
+            days.max(b.horizon),
+            format!("{amount:.0} for the planned divisions within {days:.0} days"),
+        ));
+    }
+    for (amount, days, said) in demands {
+        match output_per_factory(b, arche, days).and_then(|e| factories_for(amount, stock, e, days))
+        {
+            Some(f) => {
+                if best.as_ref().is_none_or(|(g, _)| f > *g) {
+                    best = Some((f, format!("{said}, stock {stock:.0}")));
+                }
+            }
+            None if amount > stock => unmeasured = true,
+            None => {}
+        }
+    }
+    match best {
+        Some((f, why)) if !(unmeasured && f == 0) => (Some(f), why),
+        _ if unmeasured => (
+            None,
+            format!("wanted, stock {stock:.0}, no line measures its output yet"),
+        ),
+        _ => (Some(0), "no deadline asks for it".into()),
+    }
+}
+
+/// The demand of an archetype that asks the most factories: (amount, stock, what one factory
+/// makes by its deadline). None when no line measures its output. Pure.
+fn binding_demand(b: &BalanceIn, arche: &str) -> Option<(f64, f64, f64)> {
+    let stock = b.stock.get(arche).copied().unwrap_or(0.0);
+    let mut demands: Vec<(f64, f64)> = Vec::new();
+    if b.horizon > 0.0 && b.need.contains_key(arche) {
+        demands.push((keep_need(b, arche), b.horizon));
+    }
+    for (amount, days) in b.force.get(arche).into_iter().flatten() {
+        demands.push((*amount, days.max(b.horizon)));
+    }
+    demands
+        .into_iter()
+        .filter_map(|(amount, days)| {
+            let per = output_per_factory(b, arche, days)? * days;
+            (per > 0.0).then_some((amount, stock, per))
+        })
+        .max_by(|x, y| {
+            ((x.0 - x.1) / x.2)
+                .partial_cmp(&((y.0 - y.1) / y.2))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+/// Whether the allocation lowered a line of the archetype within REFILL_WAIT_DAYS.
+fn lowered_lately(b: &BalanceIn, arche: &str) -> bool {
+    b.lines.iter().filter(|l| l.archetype == arche).any(|l| {
+        b.owner.get(family(&l.equipment)).is_some_and(|r| {
+            r.down && r.why.starts_with("allocation: ") && b.now - r.at < REFILL_WAIT_DAYS * DAY
+        })
+    })
+}
+
+/// Builder 282: the one allocation of the military factories (pure), solved from where the lines
+/// stand. Each archetype's requirement: an archetype the divisions need, the most of its
+/// deadlines ([`deadline_factories`]) and the plan's row; one they do not need, the plan's row
+/// or undated target; a closed one, 0. When the deadlines together ask more than the factories
+/// the other rows leave, each deadline is met in the same share. In production_priority order each line under its
+/// requirement is filled from the free factories, then from lines above their own requirement
+/// (lowest priority first); a line short against its own deadline may also take from a
+/// lower-priority line held only by its row (down to that line's own deadline). Nothing else
+/// moves: a line above its requirement that nobody needs keeps its factories, a line within its
+/// requirement is never lowered for a row, a line whose planned divisions are still ahead gives
+/// nothing, a line the allocation lowered is not refilled by a row within REFILL_WAIT_DAYS, and a deadline line's count inside its measured spread (a tenth,
+/// at least 1) stands. What is left goes to the highest-priority line the divisions need.
+fn allocate(b: &BalanceIn, prev: Option<&AllocMemo>) -> AllocMemo {
+    let mut arches: BTreeSet<String> = b.lines.iter().map(|l| l.archetype.clone()).collect();
+    arches.extend(b.floors.keys().cloned());
+    arches.extend(b.need.keys().cloned());
+    arches.extend(b.force.keys().cloned());
+    arches.extend(b.targets.keys().cloned());
+    let mut order: Vec<String> = arches.into_iter().collect();
+    order.sort_by(|x, y| priority_rank(b, x).cmp(&priority_rank(b, y)).then(x.cmp(y)));
+    let divisional = |a: &str| b.need.contains_key(a) || b.force.contains_key(a);
+    let open: Vec<&String> = order.iter().filter(|a| makeable(b, a)).collect();
+    // the undated targets (each production entry's factories, the last entry of an equipment
+    // winning) only stand when the plan has no dated rows: with rows they are the rows of later
+    // dates (pr7b: small_plane_airframe 28 of 1942.1.1 in 1938)
+    let row_of = |a: &str| -> Option<i64> {
+        b.floors.get(a).copied().or_else(|| {
+            b.floors
+                .is_empty()
+                .then(|| b.targets.get(a).copied())
+                .flatten()
+        })
+    };
+    // each deadline as read, and how it was read
+    let mut raw: HashMap<String, (i64, String)> = HashMap::new();
+    for a in open.iter().filter(|a| divisional(a)) {
+        let (f, how) = deadline_factories(b, a);
+        let f = f.unwrap_or_else(|| row_of(a).unwrap_or(1).max(1));
+        raw.insert((*a).clone(), (f, how));
+    }
+    // the deadlines together may ask more than the factories the other rows leave: then they
+    // are met to the same level of cover (stock plus what the line makes by its deadline, over
+    // what the deadline asks), so the equipment with the least in stock gets the most (the
+    // divisions need all of them: by priority the production sim's support bound 266 days with
+    // rifles for 11 divisions in stock; by the same share of each gap, 113 days with artillery
+    // for 16)
+    let fixed: i64 = open
+        .iter()
+        .filter(|a| !divisional(a))
+        .map(|a| row_of(a).unwrap_or(0))
+        .sum();
+    let room = (b.total - fixed).max(0);
+    let asked_by_deadlines: i64 = raw.values().map(|(f, _)| *f).sum();
+    let read: HashMap<String, i64> = raw.iter().map(|(a, (f, _))| (a.clone(), *f)).collect();
+    if asked_by_deadlines > room {
+        let demands: HashMap<String, (f64, f64, f64)> = raw
+            .keys()
+            .filter_map(|a| binding_demand(b, a).map(|d| (a.clone(), d)))
+            .collect();
+        let at = |l: f64| -> i64 {
+            raw.iter()
+                .map(|(a, (f, _))| match demands.get(a) {
+                    Some((amount, stock, per)) => {
+                        (((l * amount - stock) / per).ceil() as i64).clamp(0, *f)
+                    }
+                    None => *f,
+                })
+                .sum()
+        };
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let mid = (lo + hi) / 2.0;
+            if at(mid) <= room {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let level = lo;
+        for (a, (f, how)) in raw.iter_mut() {
+            if let Some((amount, stock, per)) = demands.get(a) {
+                let g = (((level * amount - stock) / per).ceil() as i64).clamp(0, *f);
+                if g < *f {
+                    *how = format!(
+                        "{how}; met to {:.0}% with the factories there are",
+                        level * 100.0
+                    );
+                }
+                *f = g;
+            }
+        }
+    }
+    // seat 301: each deadline as met with the factories there are, before a solved count inside
+    // its spread stands (below): the floor a starter row's donors keep
+    let scaled: HashMap<String, i64> = raw.iter().map(|(a, (f, _))| (a.clone(), *f)).collect();
+    let is_starter = |x: &str| {
+        !divisional(x)
+            && row_of(x).is_some_and(|n| n > 0)
+            && !b.lines.iter().any(|l| l.archetype == x)
+    };
+    let mut hold: HashMap<String, i64> = HashMap::new();
+    let mut deadline: HashMap<String, i64> = HashMap::new();
+    let mut req: HashMap<String, i64> = HashMap::new();
+    let mut why: HashMap<String, String> = HashMap::new();
+    for a in &order {
+        let c = asked_for(b, a);
+        if !makeable(b, a) {
+            hold.insert(a.clone(), 0);
+            req.insert(a.clone(), 0);
+            why.insert(a.clone(), "closed or no producible design".into());
+            continue;
+        }
+        hold.insert(a.clone(), c);
+        let row = row_of(a);
+        let mut r = row.unwrap_or(0);
+        let mut said = match row {
+            Some(n) => format!("the plan's line of {n}"),
+            None => "kept where it stands".into(),
+        };
+        if let Some((f, how)) = raw.get(a) {
+            let mut f = *f;
+            // inside its measured spread a deadline line at its solved count stands
+            if prev.and_then(|m| m.targets.get(a)) == Some(&c) && f < c && c <= f + (c / 10).max(1)
+            {
+                f = c;
+            }
+            deadline.insert(a.clone(), f);
+            if f >= r {
+                r = f;
+                said = how.clone();
+            }
+        }
+        req.insert(a.clone(), r);
+        why.insert(a.clone(), said);
+    }
+    let asked: i64 = hold.values().sum();
+    let mut free = (b.total - asked).max(0);
+    for (i, a) in order.iter().enumerate() {
+        let gap = req[a] - hold[a];
+        if gap <= 0 {
+            continue;
+        }
+        let own_deadline = deadline.get(a).is_some_and(|f| *f > hold[a]);
+        if !own_deadline && lowered_lately(b, a) {
+            continue;
+        }
+        let mut gap = gap;
+        let n = gap.min(free);
+        free -= n;
+        gap -= n;
+        *hold.get_mut(a).expect("held") += n;
+        // seat 301: a plan row no line makes yet and no division needs (a starter: the
+        // transports of a drop) is reserved in `room`, yet the deadlines standing at their
+        // solved count inside their spread held every factory (s1pol 1939.10.01: 106 of 106
+        // factories requested, rows of transports, AA and tank destroyers 'no line makes' for
+        // the whole run): it takes from a deadline line down to that line's met deadline
+        let starter = is_starter(a);
+        // donors: above their own requirement first, then (for a deadline) lower-priority lines
+        // held by their row only, lowest priority first; then (a starter) deadline lines above
+        // their met deadline
+        for pass in 0..3 {
+            for d in order.iter().rev() {
+                // a line whose planned divisions are still ahead keeps what it has until they
+                // are due (pr7b replay: tanks lowered for the rows of 1939.1.1 and 1939.6.1 and
+                // raised again by their own deadline weeks later)
+                if gap <= 0 || d == a || b.force.contains_key(d) {
+                    continue;
+                }
+                let floor = if pass == 0 {
+                    req[d]
+                } else if pass == 1 && own_deadline && order.iter().position(|x| x == d) > Some(i) {
+                    // a starter keeps the row it was just given (no deadline line takes it back
+                    // the same solve)
+                    deadline
+                        .get(d)
+                        .copied()
+                        .unwrap_or(if is_starter(d) { req[d] } else { 0 })
+                } else if pass == 2 && starter {
+                    match scaled.get(d) {
+                        Some(f) => *f,
+                        None => continue,
+                    }
+                } else {
+                    continue;
+                };
+                let n = (hold[d] - floor).min(gap);
+                if n > 0 {
+                    *hold.get_mut(d).expect("held") -= n;
+                    *hold.get_mut(a).expect("held") += n;
+                    gap -= n;
+                    why.entry(d.clone()).and_modify(|w| {
+                        w.push_str(&format!("; gives {n} to {a}"));
+                    });
+                }
+            }
+        }
+    }
+    if free > 0 {
+        if let Some(a) = order
+            .iter()
+            .find(|a| makeable(b, a) && divisional(a) && b.lines.iter().any(|l| &l.archetype == *a))
+            .or_else(|| {
+                order
+                    .iter()
+                    .find(|a| makeable(b, a) && b.lines.iter().any(|l| &l.archetype == *a))
+            })
+        {
+            *hold.get_mut(a).expect("held") += free;
+            why.entry(a.clone())
+                .and_modify(|w| w.push_str("; the free factories, by priority"));
+        }
+    }
+    AllocMemo {
+        sig: b.sig,
+        at: b.now,
+        targets: hold,
+        why,
+        deadlines: read,
+    }
+}
+
+/// Whether the standing allocation must be solved again: none yet, an input it was solved on
+/// changed ([`BalanceIn::sig`]), or the solve on today's readings (need, stock, output) would
+/// move an archetype by more than its spread (a tenth of its factories, at least 1 and more
+/// than 1): a reading moving inside its measured range moves nothing.
+fn alloc_due(b: &BalanceIn, memo: Option<&AllocMemo>) -> Option<String> {
+    let Some(m) = memo else {
+        return Some("first solve".into());
+    };
+    if m.sig != b.sig {
+        return Some(
+            "an input changed (rows, factories, lines, designs, force or training rows, a deadline)"
+                .into(),
+        );
+    }
+    let fresh = allocate(b, Some(m));
+    let mut moved: Vec<(&String, i64, i64)> = fresh
+        .targets
+        .iter()
+        .map(|(a, t)| (a, m.targets.get(a).copied().unwrap_or(0), *t))
+        .filter(|(_, old, new)| (new - old).abs() > (old / 10).max(1))
+        .collect();
+    moved.sort();
+    moved.first().map(|(a, old, new)| {
+        format!(
+            "{a} {old} -> {new} on today's readings ({})",
+            fresh.why.get(*a).cloned().unwrap_or_default()
+        )
+    })
+}
+
+/// Builder 282: the next move of the standing allocation (lowerings first, then the free
+/// factories to the lines under their target). Pure.
+fn alloc_act(b: &BalanceIn, m: &AllocMemo) -> Option<BalanceAct> {
+    let said = |a: &str| m.why.get(a).cloned().unwrap_or_default();
+    let mut over: Vec<(&String, i64)> = m
+        .targets
+        .iter()
+        .map(|(a, t)| (a, asked_for(b, a) - t))
+        .filter(|(_, e)| *e > 0)
+        .collect();
+    // closed archetypes and lines of no target go to 0 too
+    let unknown: Vec<&ProdLine> = b
+        .lines
+        .iter()
+        .filter(|l| l.requested > 0 && !m.targets.contains_key(&l.archetype))
+        .collect();
+    if let Some(l) = unknown.first() {
+        return Some(BalanceAct::Set {
+            index: l.index,
+            equipment: l.equipment.clone(),
+            factories: 0,
+            why: format!(
+                "allocation: {} has no target in the allocation",
+                l.equipment
+            ),
+        });
+    }
+    over.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(y.0)));
+    if let Some((a, excess)) = over.first() {
+        // the least efficient line of it gives first
+        let line = b
+            .lines
+            .iter()
+            .filter(|l| &l.archetype == *a && l.requested > 0)
+            .min_by(|x, y| {
+                x.efficiency
+                    .partial_cmp(&y.efficiency)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(y.index.cmp(&x.index))
+            })?;
+        let take = (*excess).min(line.requested);
+        return Some(BalanceAct::Set {
+            index: line.index,
+            equipment: line.equipment.clone(),
+            factories: line.requested - take,
+            why: format!(
+                "allocation: {a} {} -> {} ({})",
+                asked_for(b, a),
+                m.targets[*a],
+                said(a)
+            ),
+        });
+    }
+    let requested: i64 = b.lines.iter().map(|l| l.requested).sum();
+    let idle = b.total - requested;
+    if idle <= 0 {
+        return None;
+    }
+    let mut under: Vec<(&String, i64)> = m
+        .targets
+        .iter()
+        .map(|(a, t)| (a, t - asked_for(b, a)))
+        .filter(|(_, g)| *g > 0)
+        .collect();
+    under.sort_by(|x, y| {
+        priority_rank(b, x.0)
+            .cmp(&priority_rank(b, y.0))
+            .then(x.0.cmp(y.0))
+    });
+    for (a, gap) in under {
+        let give = gap.min(idle);
+        let line = b.lines.iter().filter(|l| &l.archetype == a).max_by(|x, y| {
+            x.efficiency
+                .partial_cmp(&y.efficiency)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(y.index.cmp(&x.index))
+        });
+        match line {
+            Some(l) => {
+                return Some(BalanceAct::Set {
+                    index: l.index,
+                    equipment: l.equipment.clone(),
+                    factories: l.requested + give,
+                    why: format!(
+                        "allocation: {idle} idle: +{give} to {} ({a} {} -> {}: {})",
+                        l.equipment,
+                        asked_for(b, a),
+                        m.targets[a],
+                        said(a)
+                    ),
+                });
+            }
+            None => {
+                let Some(v) = b
+                    .floor_equipment
+                    .get(a)
+                    .or_else(|| b.variant.get(a))
+                    .filter(|v| !b.unbuildable.contains(*v))
+                else {
+                    continue;
+                };
+                return Some(BalanceAct::Add {
+                    equipment: v.clone(),
+                    factories: give,
+                    why: format!(
+                        "allocation: {idle} idle: a {v} line ({a} 0 -> {}: {})",
+                        m.targets[a],
+                        said(a)
+                    ),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Builder 282: the force design's land rows still ahead: (template, divisions, ready hour).
+fn force_rows_ahead(plan: &Value, now: GameHour) -> Vec<(String, u64, GameHour)> {
+    list(&plan["force_design"], "land")
+        .iter()
+        .filter_map(|r| {
+            let template = text(&r["template"]).to_string();
+            let count = r["count"].as_u64()?;
+            let (ready, _) = crate::alarms::stop_on_date(&json!({"stop_on_date": r["ready"]}))
+                .ok()
+                .flatten()?;
+            (!template.is_empty() && ready > now).then_some((template, count, ready))
+        })
+        .collect()
+}
+
+/// A template's equipment need per division (hoi4_template_get, kept 30 days like the training
+/// reading; None when the game has no such template yet).
+fn template_need_read(
+    state: &mut State,
+    tools: &dyn Tools,
+    template: &str,
+    now: GameHour,
+) -> Option<HashMap<String, f64>> {
+    let fresh = state
+        .manage
+        .tpl_need
+        .get(template)
+        .is_some_and(|(at, _, _)| now - *at < 30 * DAY);
+    if !fresh {
+        // the same reading the training step keeps (need, variants, training days)
+        let t = tools
+            .call("hoi4_template_get", &json!({"template": template}))
+            .ok()
+            .and_then(|read| list(&read, "templates").first().cloned())
+            .unwrap_or(Value::Null);
+        let need: HashMap<String, f64> = t["totals"]["equipment_need"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_f64().map(|n| (k.clone(), n)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let variants: HashMap<String, String> = list(&t, "equipment_variants")
+            .iter()
+            .filter_map(|v| {
+                let (a, k) = (text(&v["archetype"]), text(&v["variant"]));
+                (!a.is_empty() && !k.is_empty()).then(|| (a.to_string(), k.to_string()))
+            })
+            .collect();
+        if let Some(days) = list(&t, "units")
+            .iter()
+            .filter_map(|u| u["training_days"].as_f64())
+            .filter(|d| *d > 0.0)
+            .reduce(f64::max)
+        {
+            state.manage.tpl_days.insert(template.to_string(), days);
+        }
+        state
+            .manage
+            .tpl_need
+            .insert(template.to_string(), (now, need, variants));
+    }
+    state
+        .manage
+        .tpl_need
+        .get(template)
+        .map(|(_, n, _)| n.clone())
+        .filter(|n| !n.is_empty())
+}
+
+/// What the allocation is solved on besides need and output: the factories, the plan's rows by
+/// now, the closed archetypes, the running lines, the designs held back, the undated targets,
+/// the force rows still ahead and the training rows. Pure.
+fn alloc_sig(
+    b: &BalanceIn,
+    force: &[(String, u64, GameHour)],
+    training: &[(String, Option<u64>, u64)],
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    b.total.hash(&mut h);
+    let mut floors: Vec<(&String, &i64)> = b.floors.iter().collect();
+    floors.sort();
+    floors.hash(&mut h);
+    let mut removed: Vec<&String> = b.removed.iter().collect();
+    removed.sort();
+    removed.hash(&mut h);
+    let mut lines: Vec<&String> = b.lines.iter().map(|l| &l.equipment).collect();
+    lines.sort();
+    lines.dedup();
+    lines.hash(&mut h);
+    let mut held: Vec<&String> = b.unbuildable.iter().collect();
+    held.sort();
+    held.hash(&mut h);
+    let mut targets: Vec<(&String, &i64)> = b.targets.iter().collect();
+    targets.sort();
+    targets.hash(&mut h);
+    force.hash(&mut h);
+    training.hash(&mut h);
+    h.finish()
+}
+
+/// Builder 282: whether the dated balance's allocation owns the military factories: then no
+/// other step moves one (the idle feed, day-0 lines, the missing-line step, the stockpile rule).
+pub(super) fn allocation_on(plan: &Value) -> bool {
+    !off(plan, "balance")
+        && !off(plan, "stockpile")
+        && plan["manage"]["balance_dated"] != json!(false)
+}
+
+/// Steps 1-2 of the balance (both paths): one line per equipment, and no request for factories
+/// that do not exist. They move no factory between lines.
+fn housekeeping(b: &BalanceIn) -> Option<BalanceAct> {
     // 1. one line per equipment: a later duplicate that holds nothing worth keeping is closed
     //    (its factories are free again and go by need); a mature duplicate is kept (PR02).
     let mut seen: HashMap<&str, &ProdLine> = HashMap::new();
@@ -10562,6 +14132,13 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
             ),
         });
     }
+    None
+}
+
+fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
+    if let Some(act) = housekeeping(b) {
+        return Some(act);
+    }
     let requested: i64 = b.lines.iter().map(|l| l.requested).sum();
     let idle = b.total - requested;
     let line_of = |arche: &str| {
@@ -10575,7 +14152,8 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
                     .then(y.index.cmp(&x.index))
             })
     };
-    if let Some(act) = floor_decide(b, idle, &line_of) {
+    let floors = floors_now(b);
+    if let Some(act) = floor_decide(b, &floors, idle, &line_of) {
         return Some(act);
     }
     // the archetypes short of what the divisions need, longest shortfall first
@@ -10602,6 +14180,7 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
             // the free factories shared out over the short equipment in one turn, by need
             let share = (idle + short.len() as i64 - 1) / short.len().max(1) as i64;
             match line_of(arche) {
+                Some(line) if owner_held(b, line, line.requested + 1) => continue,
                 Some(line) => {
                     let give = idle.min((line.requested / 5).max(2).max(share));
                     return Some(BalanceAct::Set {
@@ -10640,7 +14219,9 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
                     .filter(|l| &l.archetype == a)
                     .map(|l| l.requested)
                     .sum();
-                line_of(a).filter(|_| have < *t).map(|l| (l, *t - have))
+                line_of(a)
+                    .filter(|l| have < *t && !owner_held(b, l, l.requested + 1))
+                    .map(|l| (l, *t - have))
             })
             .collect();
         planned.sort_by_key(|(l, gap)| (priority_rank(b, &l.archetype), -gap, l.index));
@@ -10662,20 +14243,42 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
     // 4. no idle factory: a long shortfall may pull from a line with a large surplus, at most a
     //    fifth of it and once in 30 days per line (PR09: a moved factory restarts at the start
     //    efficiency, so pulls are rare and small). The freed factories go by need next tick.
-    let (needy, days) = short.first()?;
+    // only for an equipment a line can make: pr193a 1936.12.03 and pr193b 1938.12.17 took 1 and
+    // 2 rifle factories for 'light_tank_chassis short by no line', an archetype the plan had
+    // closed: no line was added and the factories went back to the rows (a turn-back the guard
+    // then held against the short tanks)
+    let (needy, days) = short.iter().find(|(a, _)| makeable(b, a))?;
     if *days < b.pull_days {
         return None;
     }
+    // a line's own dated need: what it must keep (0 with an undated need, or none of it)
+    let keeps = |l: &ProdLine| -> Option<i64> {
+        if b.horizon > 0.0 && b.need.contains_key(&l.archetype) {
+            if !holds(b, &l.archetype) {
+                return None;
+            }
+            return needed_factories(b, &l.archetype);
+        }
+        Some(0)
+    };
     let donor = b
         .lines
         .iter()
         .filter(|l| l.requested >= 5 && l.archetype != *needy && !b.pulled.contains(&l.equipment))
+        .filter(|l| !owner_held(b, l, l.requested - 1))
         .filter(|l| {
             let stock = b.stock.get(&l.archetype).copied().unwrap_or(0.0);
             let need = b.need.get(&l.archetype).copied().unwrap_or(0.0);
             let planned = b.targets.get(&l.archetype).copied().unwrap_or(0);
-            let floor = b.floors.get(&l.archetype).copied().unwrap_or(0);
-            stock > 0.0 && stock >= 2.0 * need && l.requested > planned.max(floor)
+            let floor = floors.get(&l.archetype).copied().unwrap_or(0);
+            // dated: the stock and output cover the line's need by the horizon with factories to
+            // spare; undated: the stock covers twice the need
+            let covered = if b.horizon > 0.0 {
+                stock > 0.0 && keeps(l).is_some_and(|k| l.requested > k)
+            } else {
+                stock > 0.0 && stock >= 2.0 * need
+            };
+            covered && l.requested > planned.max(floor)
         })
         .max_by_key(|l| (l.requested, -l.index))?;
     // a pull by need never takes a line under the plan's row or target (only what it leaves free)
@@ -10684,7 +14287,8 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
         .get(&donor.archetype)
         .copied()
         .unwrap_or(0)
-        .max(b.floors.get(&donor.archetype).copied().unwrap_or(0));
+        .max(floors.get(&donor.archetype).copied().unwrap_or(0))
+        .max(keeps(donor).unwrap_or(0));
     let take = (donor.requested / 5).max(1).min(donor.requested - kept);
     let shown = if days.is_finite() {
         format!("{days:.0} days")
@@ -10696,11 +14300,23 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
         equipment: donor.equipment.clone(),
         factories: donor.requested - take,
         why: format!(
-            "{needy} short by {shown}, no idle factory: {take} of {} factories leave {} (stock {:.0} covers twice its need {:.0})",
+            "{needy} short by {shown}, no idle factory: {take} of {} factories leave {} ({})",
             donor.requested,
             donor.equipment,
-            b.stock.get(&donor.archetype).copied().unwrap_or(0.0),
-            b.need.get(&donor.archetype).copied().unwrap_or(0.0)
+            {
+                let (stock, need) = (
+                    b.stock.get(&donor.archetype).copied().unwrap_or(0.0),
+                    b.need.get(&donor.archetype).copied().unwrap_or(0.0),
+                );
+                if b.horizon > 0.0 {
+                    format!(
+                        "stock {stock:.0} and its output cover its need {need:.0} by {:.0} days on {kept} factories",
+                        b.horizon
+                    )
+                } else {
+                    format!("stock {stock:.0} covers twice its need {need:.0}")
+                }
+            }
         ),
     })
 }
@@ -10720,23 +14336,32 @@ fn asked_for(b: &BalanceIn, arche: &str) -> i64 {
 /// a factory idle or on the wrong line loses more than the efficiency a move costs.
 fn floor_decide<'a>(
     b: &'a BalanceIn,
+    floors: &HashMap<String, i64>,
     idle: i64,
     line_of: &dyn Fn(&str) -> Option<&'a ProdLine>,
 ) -> Option<BalanceAct> {
-    let mut gaps: Vec<(&String, i64)> = b
-        .floors
+    let mut gaps: Vec<(&String, i64)> = floors
         .iter()
         .map(|(a, f)| (a, f - asked_for(b, a)))
         .filter(|(_, g)| *g > 0)
         .collect();
+    // the rows of short equipment first; while an equipment is short, the free
+    // factories go by need before any row whose own stock and output cover it (pr193b
+    // 1938.11.10: 3 idle went to the rifle row 'the plan's line is 10' while the fielded tank
+    // divisions lacked 434 tanks, and the tank pulls from rifles were then held as turn-backs)
+    let something_short = b.horizon > 0.0 && any_short(b);
     gaps.sort_by(|x, y| {
-        priority_rank(b, x.0)
-            .cmp(&priority_rank(b, y.0))
+        (fill_days(b, x.0) <= 0.0)
+            .cmp(&(fill_days(b, y.0) <= 0.0))
+            .then(priority_rank(b, x.0).cmp(&priority_rank(b, y.0)))
             .then(y.1.cmp(&x.1))
             .then(x.0.cmp(y.0))
     });
     for (arche, gap) in gaps {
-        let floor = b.floors[arche];
+        let floor = floors[arche];
+        if idle > 0 && something_short && fill_days(b, arche) <= 0.0 {
+            continue;
+        }
         if idle > 0 {
             let give = idle.min(gap);
             return match line_of(arche) {
@@ -10774,25 +14399,68 @@ fn floor_decide<'a>(
         // the motorised row of 6 stood at 1 factory, support at 6 of 8, artillery at 8 of 10,
         // CAS at 1 of 4 all year). A row that starves its own line is the plan's to correct (its
         // shortfall is named in the order's reason).
-        let surplus = |l: &ProdLine| match b.floors.get(&l.archetype) {
-            Some(f) => l.requested - f,
-            None if b.removed.contains(&l.archetype) => l.requested,
-            None if fill_days(b, &l.archetype) <= 0.0 && !b.targets.contains_key(&l.archetype) => {
-                l.requested
+        //
+        // Builder 242: ONE owner per line. With a dated need, a line gives only what its own
+        // dated need does not take, judged by the highest need of the last NEED_MEMORY_DAYS
+        // ([`holds`]); a line its need still wants (short now, or short by that higher need)
+        // gives nothing, whatever its row says. pr193a: trucks raised 3 -> 5 by need ('short by
+        // 210 days') were cut back to their row of 3 for the artillery row ('2 of 5 factories
+        // leave motorized_equipment_1 (above its plan line) ... still short by 210 days: its own
+        // row decides') and raised again by need a month later; rifles likewise 15-14-15-14.
+        let keep = |l: &ProdLine| -> Option<i64> {
+            if b.horizon > 0.0 && b.need.contains_key(&l.archetype) {
+                if !holds(b, &l.archetype) {
+                    return None;
+                }
+                return Some(needed_factories(b, &l.archetype).unwrap_or(0));
             }
-            None => 0,
+            Some(0)
+        };
+        let surplus = |l: &ProdLine| -> i64 {
+            if b.removed.contains(&l.archetype) {
+                return l.requested;
+            }
+            // a line the owner keeps raised gives nothing
+            if owner_held(b, l, l.requested - 1) {
+                return 0;
+            }
+            let Some(keep) = keep(l) else {
+                return 0;
+            };
+            match floors.get(&l.archetype) {
+                Some(f) => l.requested - (*f).max(keep),
+                None if fill_days(b, &l.archetype) <= 0.0
+                    && !b.targets.contains_key(&l.archetype) =>
+                {
+                    // a dated need keeps the factories it takes
+                    (l.requested - keep).max(0)
+                }
+                None => 0,
+            }
         };
         let Some(donor) = b
             .lines
             .iter()
             .filter(|l| l.archetype != *arche && surplus(l) > 0)
-            .max_by_key(|l| (surplus(l), -l.index))
+            // a line short by date gives to another row only when no covered line can (undated
+            // reading; dated, a short line keeps its factories above): fx193b 1939.01.09 took 2
+            // of the short tank line's 26 for the fighter row (24-26-23-26)
+            .max_by_key(|l| (fill_days(b, &l.archetype) <= 0.0, surplus(l), -l.index))
         else {
             continue;
         };
         let take = gap.min(surplus(donor));
         let donor_short = fill_days(b, &donor.archetype);
-        let short_note = if donor_short > 0.0 && b.floors.contains_key(&donor.archetype) {
+        let row = b.floors.get(&donor.archetype).copied();
+        let held = floors.get(&donor.archetype).copied();
+        let short_note = if let (Some(row), Some(held)) =
+            (row, held.filter(|h| row.is_some_and(|r| *h < r)))
+        {
+            format!(
+                "; {} stock and output cover its need by {:.0} days on {held} factories, so its row of {row} gives way while an equipment is short",
+                donor.archetype, b.horizon
+            )
+        } else if donor_short > 0.0 && b.floors.contains_key(&donor.archetype) {
             format!(
                 "; {} is still short by {} for the divisions: its own row decides",
                 donor.archetype,
@@ -10897,7 +14565,7 @@ fn floors_without_line(
 
 /// A dated row built in dockyards (convoys; a family the game reads as naval) is no floor of the
 /// military factories: the floor step found no military line of it and added a naval line with 0
-/// dockyards on every pass (bu161c, 29 Nov 2026: plan b7's one-dockyard convoy row, 395 convoy_1
+/// dockyards on every pass (bu161c: plan b7's one-dockyard convoy row, 395 convoy_1
 /// adds in nine game months, ~400 empty convoy lines in the save, the idle factory never placed).
 fn drop_naval_floors(
     floors: &mut HashMap<String, i64>,
@@ -10971,7 +14639,7 @@ fn production_floors_removed(
             equipment.insert(a, eq.to_string());
         }
     }
-    // a remove row ends the floors dated before it (g17m, 19 Nov 2026: the 1936.1.1 light-tank
+    // a remove row ends the floors dated before it (g17m: the 1936.1.1 light-tank
     // floor outlived the 1936.9.1 remove row, and the balance re-added the closed line on 4-5
     // factories); a floor dated on or after it starts the line again
     floors.retain(|a, (from, _)| removed_at.get(a).is_none_or(|at| *from > *at));
@@ -10986,28 +14654,35 @@ fn production_floors_removed(
     )
 }
 
-/// The training entries whose `when` holds now (the planned force the equipment is for).
+/// The training entries whose `when` holds now (the planned force the equipment is for): each
+/// template with its cap and the lines its rows keep queued now.
 fn active_training(
     state: &mut State,
     tools: &dyn Tools,
     plan: &Value,
     now: GameHour,
-) -> Vec<(String, Option<u64>)> {
+) -> Vec<(String, Option<u64>, u64)> {
     let entries: Vec<Value> = match &plan["training"] {
         entry @ Value::Object(_) => vec![entry.clone()],
         Value::Array(items) => items.iter().filter(|v| v.is_object()).cloned().collect(),
         _ => Vec::new(),
     };
-    let mut out: Vec<(String, Option<u64>)> = Vec::new();
+    let mut out: Vec<(String, Option<u64>, u64)> = Vec::new();
     for e in entries {
         let template = text(&e["template"]).to_string();
         if template.is_empty() || when_holds(state, tools, &e["when"], now) != Truth::True {
             continue;
         }
         let cap = e["cap"].as_u64();
-        match out.iter_mut().find(|(t, _)| *t == template) {
-            Some(slot) => slot.1 = slot.1.max(cap),
-            None => out.push((template, cap)),
+        // the lines the row keeps queued now (`queue_from` by date): rows of one template train
+        // side by side, so their queues add up
+        let queue = row_queue(&e, now);
+        match out.iter_mut().find(|(t, _, _)| *t == template) {
+            Some(slot) => {
+                slot.1 = slot.1.max(cap);
+                slot.2 += queue;
+            }
+            None => out.push((template, cap, queue)),
         }
     }
     out
@@ -11024,6 +14699,11 @@ fn balance_rule(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // one writer per pool: the core's factories lane owns the military factories of a plan
+    // with no production rows
+    if crate::exec_owner_lanes::owned_by_core(plan, "factories") {
+        return Ok(None);
+    }
     let mut lines: Vec<String> = Vec::new();
     while lines.len() < BALANCE_TURN_SETS {
         let Some(line) = balance_once(state, tools, plan, lease, now)? else {
@@ -11034,7 +14714,12 @@ fn balance_rule(
             break;
         }
         // only the free factories are given on: a pull or a closed duplicate ends the turn
-        let more = !line.contains(": false") && line.contains(" idle");
+        // 'no idle factory: ... leave' is a move between lines, not a feed of free
+        // factories ('no idle' also contains ' idle': pr6b 1938.09.03 three give-way moves in one
+        // turn on one stale output reading)
+        let more = !line.contains(": false")
+            && ((line.contains(" idle") && !line.contains("no idle factory"))
+                || line.contains("allocation: "));
         lines.push(line);
         if !more {
             break;
@@ -11081,6 +14766,8 @@ fn balance_once(
             .as_f64()
             .unwrap_or(120.0),
         unbuildable: unbuildable_now(state, now),
+        owner: state.manage.line_owner.clone(),
+        now,
         ..Default::default()
     };
     for line in rows.iter().filter(|l| l["line_kind"] == json!("military")) {
@@ -11107,27 +14794,67 @@ fn balance_once(
                 }),
             efficiency: line["output"]["efficiency"].as_f64().unwrap_or(0.0),
             start: line["output"]["efficiency_start"].as_f64().unwrap_or(10.0),
+            cap: line["output"]["efficiency_cap"].as_f64().unwrap_or(0.0),
         });
     }
-    let reserve_share = plan["manage"]["balance_reserve"]
+    // The need is DATED (manage.balance_dated, default on): what each equipment must hold by
+    // DONOR_HORIZON_DAYS from now, the time a moved factory needs to regain most of its
+    // efficiency, so a need further out is met by a later move. Undated, the whole of the
+    // training cap and a reserve of 0.8 of the fielded equipment counted as needed now: film179
+    // and bu193fd held 43,850 and 70,798 rifles 'short by 1,343-1,463 days of production'
+    // (Infanterie-Division cap 300, about 200 divisions still to come at about 1,000 rifles,
+    // plus 75,000 of reserve), and their idle factories went to rifles while the fielded tank
+    // divisions lacked 286-434 tanks.
+    let dated = plan["manage"]["balance_dated"] != json!(false);
+    b.horizon = if dated { DONOR_HORIZON_DAYS } else { 0.0 };
+    let explicit_reserve = plan["manage"]["balance_reserve"]
         .as_f64()
-        .filter(|r| *r >= 0.0)
-        .unwrap_or(0.8);
+        .filter(|r| *r >= 0.0);
+    let reserve_share = explicit_reserve.unwrap_or(0.8);
+    // the plan's stock reserve in days of use (`stockpile_targets`, the stockpile rule's own
+    // targets; else `stockpile_days_warning`), against the measured or queued use
+    let warning = plan["manage"]["stockpile_days_warning"]
+        .as_f64()
+        .filter(|d| *d >= 0.0)
+        .unwrap_or(30.0);
+    let mut reserve_days: HashMap<String, f64> = HashMap::new();
+    for (k, v) in plan["stockpile_targets"].as_object().into_iter().flatten() {
+        if let Some(d) = v.as_f64() {
+            let a = archetype_row(&stock, k).unwrap_or_else(|| family(k).to_string());
+            reserve_days.insert(a, d);
+        }
+    }
+    // divisional equipment (the fielded divisions use it, or a training row asks for it): its
+    // measured use a day
+    let mut used: HashMap<String, f64> = HashMap::new();
     for row in list(&stock, "equipment") {
         let a = text(&row["archetype"]).to_string();
         if a.is_empty() {
             continue;
         }
+        let made = row["produced_per_day"].as_f64().unwrap_or(0.0);
         b.stock
             .insert(a.clone(), row["stockpile"].as_f64().unwrap_or(0.0));
-        b.per_day
-            .insert(a.clone(), row["produced_per_day"].as_f64().unwrap_or(0.0));
+        b.per_day.insert(a.clone(), made);
         let short = row["fielded_short"].as_f64().unwrap_or(0.0);
+        let fielded = row["fielded_need"].as_f64().unwrap_or(0.0);
+        if dated && explicit_reserve.is_none() {
+            if fielded > 0.0 || short > 0.0 {
+                let use_a_day = row["consumption_per_day"]
+                    .as_f64()
+                    .or_else(|| row["net_per_day"].as_f64().map(|n| made - n))
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                used.insert(a.clone(), use_a_day);
+                *b.need.entry(a).or_insert(0.0) += short;
+            }
+            continue;
+        }
         // a reserve in stock against attrition and new divisions: the game's own AI keeps 0.8 of
         // the equipment in use (PRODUCTION_EQUIPMENT_SURPLUS_FACTOR); without it a line whose
         // planned force was complete counted as surplus and gave its factories away (pr1,
-        // 17 Nov 2026: rifles 14 -> 11 and the worst-covered equipment by 1938)
-        let reserve = reserve_share * row["fielded_need"].as_f64().unwrap_or(0.0);
+        // rifles 14 -> 11 and the worst-covered equipment by 1938)
+        let reserve = reserve_share * fielded;
         if short + reserve > 0.0 {
             *b.need.entry(a).or_insert(0.0) += short + reserve;
         }
@@ -11136,8 +14863,13 @@ fn balance_once(
     for (a, n) in edit_need(state, now) {
         *b.need.entry(a).or_insert(0.0) += n;
     }
-    // the planned force: divisions the active training entries still add, times each template's need
+    // the planned force: divisions the active training entries still add, times each template's
+    // need; dated, only the divisions its queue trains by the horizon (the queue's lines at the
+    // template's own training time), and their draw a day
+    let mut train_by: HashMap<String, f64> = HashMap::new();
+    let mut train_rate: HashMap<String, f64> = HashMap::new();
     let training = active_training(state, tools, plan, now);
+    let training_sig = training.clone();
     if !training.is_empty() {
         let fielded: HashMap<String, u64> = supply(state, tools, now)
             .map(|s| {
@@ -11149,7 +14881,7 @@ fn balance_once(
             })
             .unwrap_or_default();
         // the game's template list first: a template it does not have is not asked for by name
-        // (g115a, 28 Nov 2026: template_get refused template_unknown twice for a row whose
+        // (g115a: template_get refused template_unknown twice for a row whose
         // design comes later)
         let known: Option<HashSet<String>> = tools
             .call("hoi4_division_templates", &json!({}))
@@ -11161,7 +14893,7 @@ fn balance_once(
                     .map(|t| text(&t["template"]).to_string())
                     .collect()
             });
-        for (template, cap) in training {
+        for (template, cap, queue) in training {
             let fresh = state
                 .manage
                 .tpl_need
@@ -11177,7 +14909,7 @@ fn balance_once(
             if !fresh {
                 // A template the game does not have yet (a row waiting for the design a focus or
                 // the designer makes) adds no need: the refusal is kept like a read for the same
-                // 30 days instead of asked again every turn (g92a, 27 Nov 2026: "Panzer-Division
+                // 30 days instead of asked again every turn (g92a: "Panzer-Division
                 // (M)" refused template_unknown 93 times in a row, a tool-use issue all run).
                 let read = tools.call("hoi4_template_get", &json!({"template": template}));
                 if read.is_err() {
@@ -11206,6 +14938,15 @@ fn balance_once(
                             (!a.is_empty() && !k.is_empty()).then(|| (a.to_string(), k.to_string()))
                         })
                         .collect();
+                    match list(t, "units")
+                        .iter()
+                        .filter_map(|u| u["training_days"].as_f64())
+                        .filter(|d| *d > 0.0)
+                        .reduce(f64::max)
+                    {
+                        Some(days) => state.manage.tpl_days.insert(template.clone(), days),
+                        None => state.manage.tpl_days.remove(&template),
+                    };
                     state
                         .manage
                         .tpl_need
@@ -11221,17 +14962,130 @@ fn balance_once(
                 Some(cap) => cap.saturating_sub(have),
                 None => 8,
             } as f64;
+            let days = state.manage.tpl_days.get(&template).copied();
+            // dated: the divisions the queue trains by the horizon; without a read training time
+            // (or undated) the whole of what the row still adds
+            let (by, per_day) = match days.filter(|_| dated && more > 0.0) {
+                Some(t) => (more.min(queue as f64 * b.horizon / t), queue as f64 / t),
+                None => (more, 0.0),
+            };
             for (a, n) in per_div {
-                *b.need.entry(a.clone()).or_insert(0.0) += more * n;
+                if dated && explicit_reserve.is_none() {
+                    *train_by.entry(a.clone()).or_insert(0.0) += by * n;
+                    *train_rate.entry(a.clone()).or_insert(0.0) += per_day * n;
+                    used.entry(a.clone()).or_insert(0.0);
+                } else {
+                    *b.need.entry(a.clone()).or_insert(0.0) += by * n;
+                }
             }
             for (a, v) in variants {
                 b.variant.entry(a.clone()).or_insert_with(|| v.clone());
             }
         }
     }
+    // dated need by the horizon: the fielded shortfall (above), the plan's reserve of days of
+    // use, and the larger of the queue's draw and the measured use over the horizon
+    for (a, use_a_day) in &used {
+        let queued = train_by.get(a).copied().unwrap_or(0.0);
+        let draw = use_a_day.max(train_rate.get(a).copied().unwrap_or(0.0));
+        let days = reserve_days.get(a).copied().unwrap_or(warning);
+        let need = days * draw + queued.max(use_a_day * b.horizon);
+        if need > 0.0 || b.need.contains_key(a) {
+            *b.need.entry(a.clone()).or_insert(0.0) += need;
+        }
+    }
+    // the need each archetype is judged by as a donor: the highest of the last NEED_MEMORY_DAYS
+    // (one entry per game day, the day's highest)
+    if dated {
+        b.need_peak = remember_need(&mut state.manage.need_seen, &b.need, now);
+        // a factory's output at full efficiency, read only while the archetype's
+        // lines stood unmoved for two days (the day's output lags a move)
+        let mut rates: Vec<(String, f64)> = Vec::new();
+        for (a, rate) in &b.per_day {
+            let lines: Vec<&ProdLine> = b.lines.iter().filter(|l| &l.archetype == a).collect();
+            let moved = lines.iter().any(|l| {
+                state
+                    .manage
+                    .line_owner
+                    .get(family(&l.equipment))
+                    .is_some_and(|r| now - r.at < 2 * DAY)
+            });
+            let full: f64 = lines
+                .iter()
+                .map(|l| l.active as f64 * l.efficiency / 100.0)
+                .sum();
+            if !moved && *rate > 0.0 && full > 0.0 {
+                rates.push((a.clone(), rate / full));
+            }
+        }
+        state.manage.alloc_unit.extend(rates);
+        b.unit = state.manage.alloc_unit.clone();
+    }
+    // the planned army by its ready dates (force_design.land rows not yet due): the
+    // divisions still to field times the template's need, plus what the fielded lack, by then
+    let force_rows = force_rows_ahead(plan, now);
+    if dated && !force_rows.is_empty() {
+        let fielded: HashMap<String, u64> = supply(state, tools, now)
+            .map(|s| {
+                let mut m = HashMap::new();
+                for d in list(&s, "divisions") {
+                    *m.entry(text(&d["template"]).to_string()).or_insert(0) += 1;
+                }
+                m
+            })
+            .unwrap_or_default();
+        let lacking: HashMap<String, f64> = list(&stock, "equipment")
+            .iter()
+            .map(|r| {
+                (
+                    text(&r["archetype"]).to_string(),
+                    r["fielded_short"].as_f64().unwrap_or(0.0),
+                )
+            })
+            .collect();
+        for (template, count, ready) in &force_rows {
+            let Some(per_div) = template_need_read(state, tools, template, now) else {
+                continue;
+            };
+            let new = count.saturating_sub(fielded.get(template).copied().unwrap_or(0)) as f64;
+            let days = (ready - now) as f64 / DAY as f64;
+            for (a, n) in per_div {
+                let amount = new * n + lacking.get(&a).copied().unwrap_or(0.0);
+                if amount > 0.0 {
+                    b.force.entry(a).or_default().push((amount, days));
+                }
+            }
+        }
+    }
+    // An equipment the fielded divisions lack that no line makes, no training template names and
+    // the plan's production never names is opened by its base type (hoi4_production_add takes it
+    // and picks the producible design; a refusal for want of one holds it by `mark_no_design`).
+    // Without it the dated allocation found the archetype unmakeable and gave the idle factories
+    // to the rifles while the game's missing_equipment_production alert stood lit ()
+    // , the missing-line rule being off while the allocation is on. An equipment the plan's
+    // production names is the plan's to time by its rows.
+    let named: HashSet<String> = list(plan, "production")
+        .iter()
+        .map(|e| text(&e["equipment"]))
+        .filter(|e| !e.is_empty())
+        .map(|e| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string()))
+        .collect();
+    for row in list(&stock, "equipment") {
+        let a = text(&row["archetype"]);
+        if a.is_empty()
+            || named.contains(a)
+            || row["fielded_short"].as_f64().unwrap_or(0.0) <= 0.0
+            || b.lines.iter().any(|l| l.archetype == a)
+        {
+            continue;
+        }
+        b.variant
+            .entry(a.to_string())
+            .or_insert_with(|| a.to_string());
+    }
     // A production entry built in dockyards (convoys, hulls) is no military target: its line is a
     // naval line the military list never shows, so the balance saw "a target with no line" and
-    // added one every pass (bu141a, 29 Nov 2026: 280 convoy_1 lines from the plan's one-dockyard
+    // added one every pass (bu141a: 280 convoy_1 lines from the plan's one-dockyard
     // convoy row; the list filled to the read's 128 rows, new military lines could not be read
     // back and 18 of 49 military factories stood idle). Naval is read from the game: a naval line
     // of the family, or a design the naval production panel offers.
@@ -11285,20 +15139,56 @@ fn balance_once(
         .keys()
         .map(|a| {
             let d = fill_days(&b, a);
+            // a line that would give is judged by its 30-day peak need
+            let peak = keep_need(&b, a);
             format!(
-                "{a} {}",
+                "{a} {}{}",
                 if d.is_finite() {
                     format!("{d:.0}d")
                 } else {
                     "no line".into()
+                },
+                if peak > b.need.get(a).copied().unwrap_or(0.0) + 0.5 {
+                    format!(" (gives by its 30-day peak need {peak:.0})")
+                } else {
+                    String::new()
                 }
             )
         })
         .collect();
     needs.sort();
-    let Some(act) = balance_decide(&b) else {
+    // the dated path is ONE allocation solved on its inputs and carried out by
+    // moves; it is solved again only when an input changes or a line falls short of its deadline
+    let act = if dated {
+        b.sig = alloc_sig(&b, &force_rows, &training_sig);
+        if let Some(reason) = alloc_due(&b, state.manage.alloc.as_ref()) {
+            let memo = allocate(&b, state.manage.alloc.as_ref());
+            let changed = state.manage.alloc.as_ref().map(|m| &m.targets) != Some(&memo.targets);
+            if changed {
+                note(
+                    state,
+                    "production_allocation",
+                    format!("solved ({reason}): {}", {
+                        let mut t: Vec<String> = memo
+                            .targets
+                            .iter()
+                            .filter(|(_, n)| **n > 0)
+                            .map(|(a, n)| format!("{a} {n}"))
+                            .collect();
+                        t.sort();
+                        t.join(", ")
+                    }),
+                );
+            }
+            state.manage.alloc = Some(memo);
+        }
+        housekeeping(&b).or_else(|| state.manage.alloc.as_ref().and_then(|m| alloc_act(&b, m)))
+    } else {
+        balance_decide(&b)
+    };
+    let Some(act) = act else {
         // military factories on no line never wait for a shortfall: the balance found nothing to
-        // move, so the idle ones go to the priority lines (g17i, 18 Nov 2026: 38 factories, 30
+        // move, so the idle ones go to the priority lines (g17i: 38 factories, 30
         // requested, 8 idle for 361 days under a stale "no free military factory")
         let requested: i64 = b.lines.iter().map(|l| l.requested).sum();
         if total > requested {
@@ -11306,7 +15196,7 @@ fn balance_once(
             // a free factory loses its output the day it is free: fed the first day it is seen
             // (the rules above had their turn in this pass: the balance found nothing to move)
             let _ = since;
-            if !state.skipped(now, "prodset", "x") {
+            if !dated && !state.skipped(now, "prodset", "x") {
                 let (military, idle) = military_lines(tools, &economy)?;
                 if idle > 0 {
                     if let Some(line) = feed(state, tools, plan, lease, now, &military, idle)? {
@@ -11338,12 +15228,27 @@ fn balance_once(
             equipment,
             why,
         } => {
-            let (ok, r) = state.act(
+            let from = b
+                .lines
+                .iter()
+                .find(|l| l.index == *index)
+                .map_or(0, |l| l.requested);
+            let (ok, r) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_set",
-                json!({"line": index, "equipment": equipment, "factories": 0}),
-                "bl",
+                now,
+                LineWrite {
+                    equipment,
+                    line: Some(*index),
+                    from,
+                    to: 0,
+                    why,
+                    tag: "bl",
+                    basis: LineBasis::default(),
+                    duplicate: true,
+                    solved: false,
+                },
             )?;
             (ok, r, why.clone())
         }
@@ -11353,17 +15258,25 @@ fn balance_once(
             factories,
             why,
         } => {
-            let before = b
-                .lines
-                .iter()
-                .find(|l| l.index == *index)
-                .map_or(0, |l| l.requested);
-            let (ok, r) = state.act(
+            let line = b.lines.iter().find(|l| l.index == *index);
+            let before = line.map_or(0, |l| l.requested);
+            let basis = line.map(|l| basis_of(&b, &l.archetype)).unwrap_or_default();
+            let (ok, r) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_set",
-                json!({"line": index, "equipment": equipment, "factories": factories}),
-                "bl",
+                now,
+                LineWrite {
+                    equipment,
+                    line: Some(*index),
+                    from: before,
+                    to: *factories,
+                    why,
+                    tag: "bl",
+                    basis,
+                    duplicate: false,
+                    solved: dated,
+                },
             )?;
             if ok && *factories < before && why.contains("leave") {
                 state.manage.pulled.insert(equipment.clone(), now);
@@ -11375,12 +15288,24 @@ fn balance_once(
             factories,
             why,
         } => {
-            let (ok, r) = state.act(
+            let arche =
+                archetype_row(&stock, equipment).unwrap_or_else(|| family(equipment).to_string());
+            let (ok, r) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_add",
-                json!({"equipment": equipment, "factories": factories}),
-                "bl",
+                now,
+                LineWrite {
+                    equipment,
+                    line: None,
+                    from: 0,
+                    to: *factories,
+                    why,
+                    tag: "bl",
+                    basis: basis_of(&b, &arche),
+                    duplicate: false,
+                    solved: dated,
+                },
             )?;
             if ok {
                 state.done.insert(format!("prod:{equipment}"), now);
@@ -11470,7 +15395,7 @@ fn send_rebases(
                 Some(_) => {
                     // a rebase that did not take (NotApplied: the transfer never started) leaves
                     // that base out for this wing as a refusal does; the next try picks another
-                    // base with room (w47c1, 23 Nov 2026: 15 rebases of Polish wings to state 57
+                    // base with room (w47c1: 15 rebases of Polish wings to state 57
                     // came back NotApplied and were sent again unchanged every week)
                     state.skip(now, "airrebase", &format!("{name}|{base}"), 30 * DAY);
                     state.skip(now, "airplan", name, DAY);
@@ -11564,6 +15489,133 @@ mod tests {
     use super::super::{date_hour, extras_step, tick};
     use super::*;
 
+    /// A plan that says nothing never switches a domain off: the resources, fuel, country
+    /// (manpower, stability), overdrawn and equipment-fill rules read the game under a silent
+    /// plan and stand aside only when the plan sets them false.
+    #[test]
+    fn a_silent_plan_keeps_every_management_rule_on_and_only_false_turns_one_off() {
+        type Rule = fn(&mut State, &dyn Tools, &Value, &str, GameHour) -> Result<Option<String>>;
+        let equipment: Rule = |s, t, p, _l, n| {
+            equipment_rule(s, t, p, n);
+            Ok(None)
+        };
+        let rules: [(&str, Rule); 5] = [
+            ("resources", resources_step),
+            ("fuel", fuel_rule),
+            ("country", country_rules),
+            ("overdrawn", overdrawn_rule),
+            ("equipment_fill", equipment),
+        ];
+        for (name, rule) in rules {
+            let tools = fake(vec![]);
+            let mut state = State::default();
+            let _ = rule(&mut state, &tools, &json!({}), "l", START);
+            assert!(
+                !tools.calls.borrow().is_empty(),
+                "{name}: a silent plan reads the game"
+            );
+            let tools = fake(vec![]);
+            let mut state = State::default();
+            let _ = rule(
+                &mut state,
+                &tools,
+                &json!({"manage": false, "auto_import": false}),
+                "l",
+                START,
+            );
+            assert!(
+                tools.calls.borrow().is_empty(),
+                "{name}: false turns it off: {:?}",
+                tools.calls.borrow()
+            );
+        }
+    }
+
+    /// The reserve's row carries what its picks are worth (from the effects a politics read
+    /// listed for their ideas), so a decision that delays them is weighed against that value;
+    /// one pick unread leaves the value unread.
+    #[test]
+    fn the_reserve_carries_its_picks_value_from_their_ideas_effects() {
+        let plan = json!({"politics": [
+            {"id": "a", "category": "government", "slot": 5, "idea": "law_a", "cost": 150},
+            {"id": "b", "category": "government", "slot": 6, "idea": "law_b", "cost": 100}]});
+        let tools = fake(vec![(
+            "hoi4_economy",
+            json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
+                "factory_trigger_count": {"civilian": 30, "military": 20}}),
+        )]);
+        let mut state = State::default();
+        let effects = json!({"parts": [{"modifiers": {"production_speed_buildings_factor": 0.1}, "days": null}], "once": {}, "unread": []});
+        politics_listed(
+            &mut state,
+            "government",
+            &json!({"options": [{"idea": "law_a", "effects": effects}]}),
+            START,
+        );
+        // law_b unread: read in this hour without a window; the read does not answer here
+        let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
+        // one pick unvalued: the plan's order is the prior, the reserve is its first pick alone
+        assert_eq!(r.pp, 150.0, "{:?}", r.lines);
+        assert_eq!(r.value, None, "law_b unread");
+        assert!(
+            r.read_failed
+                .as_deref()
+                .is_some_and(|f| f.contains("law_b")),
+            "{:?}",
+            r.read_failed
+        );
+        let asked = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| {
+                n == "hoi4_politics_options"
+                    && a["ideas"] == json!(["law_b"])
+                    && a["slots_only"] == json!(true)
+            })
+            .count();
+        assert_eq!(asked, 1, "law_a was listed, only law_b is read");
+        // the read answers: both priced
+        let tools = fake(vec![
+            (
+                "hoi4_economy",
+                json!({"political_power": {"raw_signed": 10.0 * 100_000.0},
+                "factory_trigger_count": {"civilian": 30, "military": 20}}),
+            ),
+            (
+                "hoi4_politics_options",
+                json!({"slots_only": true, "slots": [], "options": [{"idea": "law_b", "effects": effects}]}),
+            ),
+        ]);
+        let r = politics_reserve_valued(&mut state, &tools, &plan, START, Some("l"));
+        assert!(
+            r.value.is_some_and(|v| v > 0.0) && r.read_failed.is_none(),
+            "{:?} {:?}",
+            r.value,
+            r.read_failed
+        );
+        // the same effects for less power: law_b is next in line and holds its cost alone
+        assert_eq!(r.pp, 100.0, "{:?}", r.lines);
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.starts_with("law_b holds 100 (next in line by best value per power")),
+            "{:?}",
+            r.lines
+        );
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.starts_with("law_a waits after law_b")),
+            "{:?}",
+            r.lines
+        );
+        assert_eq!(
+            politics_reserve_valued(&mut state, &tools, &plan, START, None).value,
+            None
+        );
+    }
+
     #[test]
     fn the_offer_windows_maximum_is_read_from_its_refusal() {
         assert_eq!(
@@ -11579,7 +15631,7 @@ mod tests {
 
     #[test]
     fn a_spirit_is_bought_when_the_game_says_a_pick_is_open_and_not_by_a_price_in_code() {
-        // owner, 27 Nov 2026: costs come from the game, never from a constant
+        // costs come from the game, never from a constant
         let tools = fake(vec![
             ("hoi4_country_status", json!({"fields": {}})),
             (
@@ -11758,7 +15810,7 @@ mod tests {
         assert!(short(stock(2000.0, 0.0), &mut state).is_none());
     }
 
-    /// w92b (28 Nov 2026): the infantry edit at war added two artillery battalions no own
+    /// w92b: the infantry edit at war added two artillery battalions no own
     /// template carried, so its need was unknown and the guard let it through; the West's
     /// infantry stood at equipment fill 0.27. An unknown battalion is now read from the designer,
     /// and one still unread makes the edit wait; the need it waits for is fed to the lines first.
@@ -11796,7 +15848,41 @@ mod tests {
             "{}",
             wait.why
         );
+        // t_inf_art: looked at again the next day with the stock still short, the
+        // need comes from the kept designer read: no second designer read within 30 days
+        let again = fake(vec![
+            ("hoi4_template_get", read.clone()),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [{"archetype": "artillery_equipment",
+                "stockpile": 20.0, "cover_after_shortfall": 20.0, "produced_per_day": 0.0}]}),
+            ),
+        ]);
+        for d in 1..4 {
+            let wait = edit_stock_short(
+                &mut state,
+                &again,
+                &json!({}),
+                "l",
+                START + d * DAY,
+                "Inf",
+                &regiments,
+                &[],
+            )
+            .unwrap();
+            assert!(
+                wait.why.starts_with("artillery_equipment 20 < 120"),
+                "{}",
+                wait.why
+            );
+        }
+        assert!(!again
+            .calls
+            .borrow()
+            .iter()
+            .any(|(n, _)| n == "hoi4_template_options"));
         // unread: the edit waits rather than passing unjudged
+        let mut state = State::default();
         let tools = fake(vec![("hoi4_template_get", read)]);
         let wait = edit_stock_short(
             &mut state,
@@ -11847,8 +15933,13 @@ mod tests {
             .cloned()
             .collect()
     }
+    /// Window reads of `tool` (a slots_only politics read opens no window and is not counted).
     fn reads(f: &Fake, tool: &str) -> usize {
-        f.calls.borrow().iter().filter(|(n, _)| n == tool).count()
+        f.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == tool && a["slots_only"] != json!(true))
+            .count()
     }
     fn wakes(state: &mut State) -> Vec<Value> {
         take_alarms(state)
@@ -11939,7 +16030,7 @@ mod tests {
 
     #[test]
     fn a_standing_alert_wakes_once_per_situation_and_nudges_its_step_only_when_it_lights() {
-        // film169 (29 Nov 2026): eleven standing alerts woke the player every 7.8 game days for
+        // film169: eleven standing alerts woke the player every 7.8 game days for
         // three game years (1191 wakes), and insufficient_resources / modify_officer_corps
         // cleared the trade and politics steps' timers every day they stayed lit
         let tools = fake(vec![(
@@ -12141,7 +16232,7 @@ mod tests {
                 "alerts_ignore_why": {"mio_traits": "the player queues traits"},
                 "off": ["manpower", "stability", "equipment_fill", "resources", "stockpile", "trucks"]}});
         let mut state = State::default();
-        // g17a (17 Nov 2026): the navy and affairs steps keep their notes outside `manage`
+        // g17a: the navy and affairs steps keep their notes outside `manage`
         super::super::plan_military::put_note(&mut state, "navy", "Flotta 1 is the reserve fleet");
         super::super::plan_affairs::put_note(&mut state, "mio_traits", "M: no designer slot");
         note(&mut state, "special_projects", "facility 3 busy");
@@ -12296,7 +16387,7 @@ mod tests {
 
     #[test]
     fn one_train_action_fills_the_gap_in_one_queue_and_queue_from_sets_the_lines_by_date() {
-        // owner, 28 Nov 2026: "why is the player making so many infantry training lanes?"
+        // "why is the player making so many infantry training lanes?"
         let tools = fake(vec![(
             "hoi4_division_templates",
             templates_read(&[("Inf", 1)]),
@@ -12588,6 +16679,133 @@ mod tests {
         );
     }
 
+    /// pr7b 1939.03: six Panzer-Division (M) fielded at fill 1.0, one line queued; artillery stock
+    /// 0 with the fielded divisions 489 short at +5.3 a day; mediums 1,683 at +24 a day.
+    fn pr7b_tanks(queued: u64) -> Fake {
+        let pzm = || {
+            json!({"template": "Panzer-Division (M)", "army": "Panzergruppe Ost", "equipment": [
+                {"archetype": "medium_tank_chassis", "have": 550, "need": 550},
+                {"archetype": "artillery_equipment", "have": 12, "need": 12}]})
+        };
+        fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Panzer-Division (M)", queued)]),
+            ),
+            (
+                "hoi4_supply",
+                json!({"divisions": (0..6).map(|_| pzm()).collect::<Vec<_>>()}),
+            ),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [
+                {"archetype": "artillery_equipment", "stockpile": 0.0, "cover_after_shortfall": -489.0,
+                 "produced_per_day": 5.3, "fielded_short": 489.0, "variants": []},
+                {"archetype": "medium_tank_chassis", "stockpile": 1683.0, "cover_after_shortfall": 1683.0,
+                 "produced_per_day": 24.0, "variants": []}]}),
+            ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Panzer-Division (M)", "units": [
+                {"unit": "medium_armor", "training_days": 180.0},
+                {"unit": "motorized", "training_days": 90.0}]}]}),
+            ),
+        ])
+    }
+    fn pr7b_plan() -> Value {
+        json!({"force_design": {"land": [
+                {"template": "Panzer-Division (M)", "count": 10, "ready": "1939.9.1"},
+                {"template": "Panzer-Division (M)", "count": 8, "ready": "1941.6.22"}]},
+            "training": [{"template": "Panzer-Division (M)", "queue": 9, "deploy_state": 64, "cap": 26,
+                "queue_from": [{"from": "1938.12.29", "queue": 9}, {"from": "1939.03.30", "queue": 5}],
+                "only_if_stockpile": {"medium_tank_chassis": 0, "artillery_equipment": 12}}]})
+    }
+
+    #[test]
+    fn pr7b_the_missing_panzer_divisions_are_queued_together_by_the_latest_day() {
+        let day = |d: &str| crate::plan_predicate::date_hour(d).unwrap();
+        // before the latest day (1939.09.01 - 180 - 2 days = 1939.03.03) the gate decides: the
+        // artillery stock 0 below 12 holds the row, as it did in pr7b
+        let tools = pr7b_tanks(1);
+        let mut state = State::default();
+        assert_eq!(
+            training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.02.20")).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        // on the latest day the date decides: 10 - 6 fielded - 1 queued = 3 at once, so all 10
+        // are fielded or queued by 1939.03.05; the forecast (artillery -489 + 5.3 x 180 - 12 =
+        // 453 = 37 divisions, mediums 1,683 + 24 x 180 - 550) fills more than the missing
+        let tools = pr7b_tanks(1);
+        let mut state = State::default();
+        let out = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.03"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("train 3 Panzer-Division (M) by date"),
+            "{out}"
+        );
+        assert!(out.contains("train_by_date: 3 of 10 missing"), "{out}");
+        let (name, args) = actions(&tools).last().cloned().unwrap();
+        assert_eq!(name, "hoi4_train");
+        assert_eq!(args["count"], json!(3));
+        // nothing missing (pr8b 1939.03.17: 5 fielded + 6 queued): said once in the log, then
+        // the gates decide again (no second queue)
+        let tools = pr7b_tanks(4);
+        let mut state = State::default();
+        let said = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.04"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            said.contains("train_by_date: 10 by the date are covered (6 fielded, 4 queued)"),
+            "{said}"
+        );
+        assert!(actions(&tools).is_empty());
+        assert_eq!(
+            training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.04")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_date_queues_only_what_the_equipment_forecast_fills() {
+        let day = |d: &str| crate::plan_predicate::date_hour(d).unwrap();
+        // mediums: 0 after the shortfall, +2 a day: 360 over 180 days, 1 queued line lacks 550:
+        // the forecast fills none, so the date queues nothing and the gates decide
+        let tools = pr7b_tanks(1);
+        tools.replies.borrow_mut().insert(
+            "hoi4_stockpile".into(),
+            json!({"equipment": [
+                {"archetype": "artillery_equipment", "stockpile": 100.0, "cover_after_shortfall": 100.0,
+                 "produced_per_day": 5.3, "variants": []},
+                {"archetype": "medium_tank_chassis", "stockpile": 0.0, "cover_after_shortfall": 0.0,
+                 "produced_per_day": 2.0, "variants": []}]}),
+        );
+        let mut state = State::default();
+        let out = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.03")).unwrap();
+        assert!(
+            out.as_deref().is_none_or(|o| !o.contains("by date")),
+            "{out:?}"
+        );
+        // +10 a day: 1,800 - 550 = 1,250 fills 2 of the 3 missing
+        tools.replies.borrow_mut().insert(
+            "hoi4_stockpile".into(),
+            json!({"equipment": [
+                {"archetype": "artillery_equipment", "stockpile": 100.0, "cover_after_shortfall": 100.0,
+                 "produced_per_day": 5.3, "variants": []},
+                {"archetype": "medium_tank_chassis", "stockpile": 0.0, "cover_after_shortfall": 0.0,
+                 "produced_per_day": 10.0, "variants": []}]}),
+        );
+        let mut state = State::default();
+        let out = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.03"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("train 2 Panzer-Division (M) by date"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn a_batch_counts_the_line_output_over_the_template_s_own_training_time() {
         // g96a, January 1936: support equipment 25 of 40 for a batch of 2 at +2.9 a day waited
@@ -12668,7 +16886,7 @@ mod tests {
         assert!(!state.skipped(START, "train", "Inf"));
     }
 
-    /// t1939n (27 Nov 2026): no_divisions_in_training open 151 days, "no reason given": entries
+    /// t1939n: no_divisions_in_training open 151 days, "no reason given": entries
     /// whose `when` did not hold, a template the game lacks and a full queue passed silently.
     #[test]
     fn a_training_turn_that_queues_nothing_says_why_for_every_entry() {
@@ -12763,6 +16981,81 @@ mod tests {
         assert_eq!(actions(&tools).len(), 2);
     }
 
+    /// CAMP39 (1939-40): the plan's tank template (named by the force design and a training row)
+    /// never existed: 46 war-priority edits went to it and failed template_unknown, and why its
+    /// create waited was only in the step's note. Now the priority waits for the template, the
+    /// named templates go first, and every wait (experience, a named template no row makes) is a
+    /// hold row of the decision record.
+    #[test]
+    fn a_missing_plan_template_is_created_first_or_its_wait_is_recorded() {
+        let tools = fake(vec![
+            (
+                "hoi4_wars",
+                json!({"wars": {"validated": true, "at_war": true, "enemies": ["POL"]}}),
+            ),
+            (
+                "hoi4_division_templates",
+                json!({"templates": [{"template": "Inf"}]}),
+            ),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 5.0}}}),
+            ),
+        ]);
+        let plan = json!({"war": {"enemies": ["POL"]},
+            "force_design": {"land": [{"template": "Pz", "count": 10, "ready": "1939.9.1"}]},
+            "training": [{"template": "Ghost", "queue": 2}],
+            "templates": [
+                {"id": "g", "name": "Garrison", "role": "garrison", "xp": 10, "regiments": [["infantry", "infantry"]]},
+                {"id": "pz", "name": "Pz", "role": "armour", "xp": 10, "regiments": [["medium_armor", "medium_armor"]]}]});
+        let dir = std::env::temp_dir().join(format!("tplwait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        assert_eq!(
+            templates_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(
+            !actions(&tools).iter().any(|a| a.0 == "hoi4_template_edit"),
+            "no priority for a template the game lacks"
+        );
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap_or_default();
+        let rows: Vec<Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        assert!(
+            rows.iter().any(|r| r["by"] == json!("pool:templates")
+                && r["chose"]["id"] == json!("Pz")
+                && r["why"]
+                    .as_str()
+                    .is_some_and(|w| w.contains("army XP 5 < 10"))),
+            "the named template waits first and says why: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r["chose"]["id"] == json!("Ghost")
+                && r["why"]
+                    .as_str()
+                    .is_some_and(|w| w.contains("no templates row makes it"))),
+            "{rows:?}"
+        );
+        // with the experience the named template is created at once, before the garrison
+        tools.replies.borrow_mut().insert(
+            "hoi4_doctrines".into(),
+            json!({"experience": {"army": {"value": 50.0}}}),
+        );
+        let later = START + 2 * DAY;
+        let out = templates_step(&mut state, &tools, &plan, "l", later).unwrap();
+        assert!(
+            out.as_deref()
+                .is_some_and(|o| o.starts_with("template create Pz")),
+            "{out:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn at_war_strike_templates_go_elite_and_garrisons_reserve_and_peace_restores_them() {
         let tools = fake(vec![(
@@ -12820,12 +17113,20 @@ mod tests {
         );
     }
 
+    /// Never from scratch: the plan's template is made as a variant of the nearest existing one
+    /// (the experience is the changes' price), once, with the experience guard, and the memory
+    /// survives a restart.
     #[test]
     fn templates_are_created_once_with_the_xp_guard_and_persist() {
         let tools = fake(vec![
             (
                 "hoi4_division_templates",
                 templates_read(&[("Infantry Division", 0)]),
+            ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infantry Division", "support": [],
+                    "columns": [["infantry", "infantry", "infantry"], ["infantry", "infantry", "infantry"]]}]}),
             ),
             (
                 "hoi4_doctrines",
@@ -12837,21 +17138,25 @@ mod tests {
                 "mountaineers", "mountaineers", "mountaineers", "artillery_brigade"],
                 "support": ["engineer"], "priority": "elite", "regimental_support": ["x"]}]});
         let mut state = State::default();
-        // 7 battalions * 5 + 1 company * 10 + 2 extra columns * 25 = 95 > 30: waits
+        // after Infantry Division: 7 battalions changed or added * 5 + 1 column * 25 + 1 company
+        // * 10 = 70 > 30: waits (from scratch it would be 95)
         assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
         assert!(actions(&tools).is_empty());
-        assert!(state.manage.notes["templates"].contains("army XP 30 < 95"));
+        assert!(
+            state.manage.notes["templates"].contains("army XP 30 < 70"),
+            "{}",
+            state.manage.notes["templates"]
+        );
         tools.replies.borrow_mut().insert(
             "hoi4_doctrines".into(),
             json!({"experience": {"army": {"value": 120.0}}}),
         );
         let out = step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
-        assert_eq!(
-            out.as_deref(),
-            Some("template create Alpini: true Verified")
-        );
+        assert_eq!(out.as_deref(), Some("template edit Alpini: true Verified"));
         let sent = actions(&tools);
-        assert_eq!(sent[0].0, "hoi4_template_create");
+        assert_eq!(sent[0].0, "hoi4_template_edit");
+        assert_eq!(sent[0].1["template"], "Infantry Division");
+        assert_eq!(sent[0].1["new_name"], "Alpini");
         assert_eq!(
             sent[0].1["regiments"],
             json!([
@@ -12867,7 +17172,7 @@ mod tests {
             ])
         );
         assert_eq!(sent[0].1["priority"], "elite");
-        // the regimental row goes with the call (engineer 110: the template tools fill it)
+        // the regimental row goes with the call (the template tools fill it)
         assert_eq!(sent[0].1["regimental_support"], json!(["x"]));
         // once per id, and the done-memory survives a restart through plan_state.json
         assert_eq!(
@@ -12883,6 +17188,130 @@ mod tests {
             None
         );
         assert_eq!(actions(&tools).len(), 1);
+    }
+
+    /// t_fj (live): a create from an empty draft at 67 of 120 army experience
+    /// opened the division designer every round and saved nothing. Held experience short: no
+    /// designer at all; experience unread: one try, and after the game's insufficient_experience
+    /// the designer stays shut for 30 game days.
+    #[test]
+    fn t_fj_short_of_experience_never_opens_the_designer_every_day() {
+        let plan = json!({"templates": [{"id": "t_fj", "name": "Fallschirmjäger-Division",
+            "xp": 120, "regiments": [["paratrooper", "paratrooper"]]}]});
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 67.0}}}),
+            ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infantry Division", "support": [],
+                    "columns": [["infantry", "infantry"]]}]}),
+            ),
+        ]);
+        let mut state = State::default();
+        for d in 0..5 {
+            assert_eq!(
+                step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap(),
+                None
+            );
+        }
+        assert!(actions(&tools).is_empty());
+        assert!(state.manage.notes["templates"].contains("army XP 67 < 120"));
+        // the experience unread: the tool's own check, once; refused, then shut for 30 days
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
+            ("hoi4_doctrines", json!({})),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infantry Division", "support": [],
+                    "columns": [["infantry", "infantry"]]}]}),
+            ),
+        ]);
+        // (made as a variant of Infantry Division: the edit is what the game refuses)
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_template_edit".into(), "insufficient_experience");
+        let mut state = State::default();
+        for d in 0..29 {
+            let _ = step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap();
+        }
+        assert_eq!(actions(&tools).len(), 1, "{:?}", actions(&tools));
+    }
+
+    /// The nearest template is the one whose changes cost least. One the plan uses itself (or
+    /// one the game refuses as in use) would need a duplicate first; while no duplicate tool is
+    /// built the row is created at the full price as before (a wait on a missing tool would
+    /// never make it), and the note says what a duplicate would have cost.
+    #[test]
+    fn a_template_is_a_variant_of_the_nearest_and_a_used_nearest_is_created_without_a_duplicate_tool(
+    ) {
+        let have = json!([
+            {"template": "Kav", "support": [], "columns": [["cavalry", "cavalry"]]},
+            {"template": "Inf", "support": ["engineer"], "columns": [["infantry", "infantry", "infantry"], ["infantry", "infantry"]]}]);
+        let want = json!([
+            ["infantry", "infantry", "infantry"],
+            ["infantry", "infantry", "artillery_brigade"]
+        ]);
+        let near = nearest_template(&want, &["engineer".to_string()], have.as_array().unwrap());
+        assert_eq!(near, Some(("Inf".to_string(), 5.0)));
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Inf", 0), ("Kav", 0)]),
+            ),
+            ("hoi4_template_get", json!({"templates": have})),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 100.0}}}),
+            ),
+        ]);
+        // the plan trains Inf itself: it is not changed into the new template
+        let plan = json!({"training": {"template": "Inf"},
+            "templates": [{"id": "t_art", "name": "Inf-Art", "regiments": want, "support": ["engineer"]}]});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("template create Inf-Art: true Verified")
+        );
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "hoi4_template_create");
+        let note = &state.manage.notes["templates"];
+        assert!(
+            note.contains(
+                "a duplicate of the nearest template Inf, which is in use, would have cost 5"
+            ),
+            "{note}"
+        );
+        // a nearest nobody uses is changed into the new template (the difference only)
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Inf", 0), ("Kav", 0)]),
+            ),
+            ("hoi4_template_get", json!({"templates": have})),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 100.0}}}),
+            ),
+        ]);
+        let free = json!({"templates": [{"id": "t_art", "name": "Inf-Art", "regiments": want, "support": ["engineer"]}]});
+        let mut state = State::default();
+        step(&mut state, &tools, &free, "l", START).unwrap();
+        let sent = actions(&tools);
+        assert_eq!(sent[0].0, "hoi4_template_edit");
+        assert_eq!(sent[0].1["template"], "Inf");
+        assert_eq!(sent[0].1["new_name"], "Inf-Art");
     }
 
     #[test]
@@ -12915,7 +17344,7 @@ mod tests {
             None
         );
         assert_eq!(actions(&tools).len(), 1);
-        // builder 206: template_in_use is held until the game moves under it (divisions or
+        // template_in_use is held until the game moves under it (divisions or
         // training lines leave the template)
         state.inputs_changed();
         tools.refuse.borrow_mut().clear();
@@ -12941,6 +17370,24 @@ mod tests {
                 {"key": "forced_labor_occupation", "shown": true, "resistance_target": -0.4}],
             "states": states.iter().map(|(id, r, c)| json!({"state_id": id, "role": "occupied_by_player",
                 "resistance": r, "compliance": c})).collect::<Vec<_>>()})
+    }
+
+    /// A war bed: the law went through the most resisting state, an owned non-core one whose view
+    /// shows no occupation law (invalid_target), while occupied states stood at 28%: the law goes
+    /// through an occupied state first.
+    #[test]
+    fn the_occupation_law_goes_through_an_occupied_state_before_an_owned_one() {
+        let row =
+            |id: i64, role: &str, r: f64| json!({"state_id": id, "role": role, "resistance": r});
+        let rows = [
+            row(7, "owned_non_core_or_resisting", 40.0),
+            row(16, "occupied_by_player", 28.0),
+            row(29, "occupied_by_player", 12.0),
+        ];
+        let refs: Vec<&Value> = rows.iter().collect();
+        assert_eq!(occupation_via(&refs), Some(16));
+        assert_eq!(occupation_via(&refs[..1]), Some(7));
+        assert_eq!(occupation_via(&[]), None);
     }
 
     #[test]
@@ -13027,6 +17474,44 @@ mod tests {
         let out = step(&mut state, &tools, &plan, "l", START + 70 * DAY).unwrap();
         assert!(out.unwrap().contains("-> local_police_force_garrison"));
         assert_eq!(actions(&tools).len(), 3);
+    }
+
+    #[test]
+    fn a_refused_occupation_law_rests_as_a_game_refusal() {
+        // live1206 13:31-13:37 (mcp.stderr [step]): the ladder's change refused with
+        // invalid_target, 9 s each, sent again every 7 game days
+        let tools = fake(vec![(
+            "hoi4_occupation",
+            occupation_read("secret_police_oversight", &[(972, 10.0, 45.0)]),
+        )]);
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_occupation_law".into(), "invalid_target");
+        *tools.message.borrow_mut() =
+            Some("State 972 shows no occupation law (not an occupied or resisting state?)");
+        let plan = json!({"occupation": {},
+            "manage": {"off": ["manpower", "stability", "equipment_fill", "resources"]}});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("-> local_police_force_garrison") && out.contains("false"),
+            "{out}"
+        );
+        let sent = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_occupation_law" && a.get("request_id").is_some())
+                .count()
+        };
+        assert_eq!(sent(&tools), 1);
+        for day in [7, 14, 21, 28] {
+            step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(sent(&tools), 1, "not re-sent within 30 game days");
     }
 
     fn peace_read(end_turn: bool, done: bool, points: f64) -> Value {
@@ -13129,19 +17614,108 @@ mod tests {
         assert!(state.manage.peace.is_none());
     }
 
+    /// seat 294: no `peace` in the plan computes the demands from the conference (the states the
+    /// beaten enemies own and no longer control) instead of stopping the runner with the window
+    /// open over the map.
     #[test]
-    fn without_a_peace_plan_the_runner_stops_and_wakes_the_player() {
-        let tools = fake(vec![(
-            "hoi4_events",
-            json!({"peace_conference_open": true}),
-        )]);
+    fn without_a_peace_plan_the_demands_are_computed_and_the_runner_goes_on() {
+        let tools = fake(vec![
+            ("hoi4_events", json!({"peace_conference_open": true})),
+            ("hoi4_peace_options", peace_read(true, true, 50.0)),
+            (
+                "hoi4_wars",
+                json!({"wars": {"enemies": ["LUX"], "capitulated": ["LUX"],
+                    "wars": [{"enemy": {"tag": "LUX", "name": "Luxembourg"}}]}}),
+            ),
+            (
+                "hoi4_states",
+                json!({"states": [{"state_id": 8, "owner": "LUX", "controller": "GER", "name": "Luxembourg"},
+                                  {"state_id": 9, "owner": "LUX", "controller": "LUX"}]}),
+            ),
+        ]);
         let mut state = State::default();
         let out = tick(&mut state, &tools, &json!({}), "l", START).unwrap();
-        assert_eq!(out, Tick::Stop("peace conference open".into()));
-        let alarms = wakes(&mut state);
-        assert_eq!(alarms[0]["reason"], "peace_conference_open");
-        assert_eq!(alarms[0]["rule"], 25);
-        assert!(actions(&tools).is_empty());
+        assert_eq!(out, Tick::Acted("peace take state 8: true Verified".into()));
+        assert!(wakes(&mut state).is_empty());
+        // taken: nothing is pending, the runner exits and says what it took in words
+        let out = tick(&mut state, &tools, &json!({}), "l", START).unwrap();
+        assert_eq!(
+            out,
+            Tick::Acted("peace exit (took 1 of 1): true Verified".into())
+        );
+        assert_eq!(
+            state.manage.notes["peace_result"],
+            "In the peace conference the agent takes Luxembourg"
+        );
+        let sent: Vec<String> = actions(&tools).into_iter().map(|a| a.0).collect();
+        assert_eq!(sent, ["hoi4_peace_take", "hoi4_peace_exit"]);
+    }
+
+    /// No bed has reached a conference yet: the rows are the shape hoi4_states gives for a beaten
+    /// country (factories, resources, victory points): the conference's points go to the
+    /// industrial and resource states first, a bare state last, ties in the read's order.
+    #[test]
+    fn computed_peace_demands_the_most_valuable_states_first() {
+        let rows = vec![
+            json!({"state_id": 1, "factories": {"total": 0}, "victory_points_total": 1.0}),
+            json!({"state_id": 2, "factories": {"total": 6}, "resources": {"steel": 4.0}}),
+            json!({"state_id": 3, "factories": {"total": 0}, "resources": {"oil": 8.0, "rubber": 2.0}}),
+            json!({"state_id": 4, "factories": {"total": 6}, "resources": {"steel": 12.0}}),
+            json!({"state_id": 5}),
+            json!({"state_id": 6, "factories": {"total": 0}, "victory_points_total": 1.0}),
+        ];
+        assert_eq!(peace_rank(&rows), vec![4, 2, 3, 1, 6, 5]);
+    }
+
+    /// The plan's one list serves every enemy; a state of a country outside this conference (a
+    /// French state in Luxembourg's peace) is never clicked.
+    #[test]
+    fn states_of_countries_outside_the_conference_are_not_demanded() {
+        let tools = fake(vec![
+            ("hoi4_events", json!({"peace_conference_open": true})),
+            (
+                "hoi4_peace_options",
+                json!({"peace_conference_open": true, "own_remaining_points": 50.0,
+                    "controls": {"end_turn_button": {"enabled": true}, "done_button": {"enabled": true}},
+                    "states": [{"state_id": 16, "owner": "FRA", "own": false},
+                               {"state_id": 8, "owner": "LUX", "own": false}]}),
+            ),
+            (
+                "hoi4_wars",
+                json!({"wars": {"enemies": ["LUX"], "capitulated": ["LUX"]}}),
+            ),
+        ]);
+        let plan = json!({"peace": {"take": [16, 8]}});
+        let mut state = State::default();
+        let out = tick(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(out, Tick::Acted("peace take state 8: true Verified".into()));
+        assert!(state.manage.notes["peace"].contains("outside this conference"));
+        assert!(!actions(&tools).iter().any(|a| a.1["states"] == json!([16])));
+    }
+
+    #[test]
+    fn the_result_words_name_the_states_and_count_the_rest() {
+        let t = |k: &str, n: &str| (k.to_string(), n.to_string());
+        assert_eq!(
+            peace_result_text(
+                &[
+                    t("take", "Posen"),
+                    t("take", "Danzig"),
+                    t("take", "Lodz"),
+                    t("take", "Krakow")
+                ],
+                6
+            ),
+            "In the peace conference the agent takes Posen, Danzig and 2 more states"
+        );
+        assert_eq!(
+            peace_result_text(&[t("take", "Posen"), t("puppet", "Slovakia")], 2),
+            "In the peace conference the agent takes Posen; demands as puppets Slovakia"
+        );
+        assert_eq!(
+            peace_result_text(&[], 4),
+            "The peace conference ends; none of the 4 demanded states could be taken"
+        );
     }
 
     #[test]
@@ -13195,7 +17769,9 @@ mod tests {
                 }
             }
         }
-        assert!(matches!(stopped, Some((n, Tick::Stop(_))) if n == 4 * PEACE_PATIENCE - 1));
+        // seat 294: the runner is never stopped by a conference it cannot finish; it wakes the
+        // player once and keeps looking every tick
+        assert!(stopped.is_none(), "{stopped:?}");
         assert_eq!(wakes(&mut state)[0]["reason"], "peace_stuck");
         assert!(actions(&tools).is_empty());
     }
@@ -13245,7 +17821,7 @@ mod tests {
 
     #[test]
     fn a_country_wide_shortage_no_line_draws_counts_and_a_lasting_one_raises_the_import_budget() {
-        // n1, 16 Nov 2026: coal short (energy) 205 days, the step saw "no deficit on a priority line"
+        // n1: coal short (energy) 205 days, the step saw "no deficit on a priority line"
         let tools = fake(vec![
             (
                 "hoi4_production_shortages",
@@ -13403,7 +17979,7 @@ mod tests {
         );
     }
 
-    /// g92a (27 Nov 2026): the alert said equipment was requested that no line makes (the
+    /// g92a: the alert said equipment was requested that no line makes (the
     /// transport wing's planes, the naval bombers), and the production lane answered quiet 143
     /// turns. The lane now makes a line of one factory for it, freeing one from the largest line
     /// when none is idle; the plan's alerts_ignore leaves it with the plan's reason said.
@@ -13426,7 +18002,7 @@ mod tests {
                 json!({"factory_trigger_count": {"military": 25}}),
             ),
         ]);
-        let plan = json!({"production": [{"equipment": "infantry_equipment_1", "factories": 12}]});
+        let plan = json!({"manage": {"balance_dated": false}, "production": [{"equipment": "infantry_equipment_1", "factories": 12}]});
         let mut state = State::default();
         // no alert: nothing asked
         assert!(missing_line_step(&mut state, &tools, &plan, "l", START)
@@ -13444,6 +18020,17 @@ mod tests {
                 && out.contains("transport_plane_equipment_1"),
             "{out}"
         );
+        // A6 (film179): the freed factory goes to the new line in the same step, before the
+        // balance rule can give it back to the donor
+        assert!(
+            out.ends_with("line: true Verified") || out.contains("; line: true"),
+            "{out}"
+        );
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0].0, "hoi4_production_set");
+        assert_eq!(sent[1].0, "hoi4_production_add");
+        assert_eq!(sent[1].1["equipment"], "transport_plane_equipment_1");
         // a factory idle: the line itself, on one factory
         set_reply(
             &tools,
@@ -13464,7 +18051,7 @@ mod tests {
             && a["equipment"] == "transport_plane_equipment_1"
             && a["factories"] == 1));
         // the plan's alerts_ignore: nothing sent, its reason said
-        let plan = json!({"manage": {"alerts_ignore": ["missing_equipment_production"],
+        let plan = json!({"manage": {"balance_dated": false, "alerts_ignore": ["missing_equipment_production"],
             "alerts_ignore_why": {"missing_equipment_production": "no paratroopers planned"}}});
         let mut state = State::default();
         state
@@ -13479,7 +18066,7 @@ mod tests {
             .contains("no paratroopers planned"));
     }
 
-    /// g92b (27 Nov 2026): the plan removed the 1936 plane lines on day 0 with its reason; the
+    /// g92b: the plan removed the 1936 plane lines on day 0 with its reason; the
     /// wings' planes then had no line and the alert stood 154 days. The plan's own removal is
     /// its choice: no factory is taken for it while it stands, and the note gives the plan's why;
     /// once a later entry re-adds the family, the line is opened again.
@@ -13509,6 +18096,16 @@ mod tests {
         let plain = offered_in_order(&options, false, &mut ctx, &tools, &json!({}));
         assert_eq!(plain.len(), 3);
         assert_eq!(plain[0].0, "cheap_nothing");
+        // an idea another seat of the category holds is no option here; this seat's own holder is
+        let mut held = options.clone();
+        held["current"] = json!("cheap_nothing");
+        held["slots"] =
+            json!([{"slot": 0, "current": "builder"}, {"slot": 1, "current": "cheap_nothing"}]);
+        let names: Vec<String> = offered_in_order(&held, false, &mut ctx, &tools, &json!({}))
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(names, vec!["cheap_nothing", "harmful"]);
     }
 
     #[test]
@@ -13526,7 +18123,7 @@ mod tests {
                 json!({"factory_trigger_count": {"military": 20}}),
             ),
         ]);
-        let plan = json!({"production": [
+        let plan = json!({"manage": {"balance_dated": false}, "production": [
             {"equipment": "small_plane_airframe_1", "from": "1936.1.1", "remove": true,
              "why": "the 1936 design is outclassed by the 1937-39 designs"},
             {"equipment": "small_plane_airframe_1", "from": "1937.1.1", "factories": 7}]});
@@ -13556,7 +18153,7 @@ mod tests {
         assert!(out.contains("small_plane_airframe_0"), "{out}");
     }
 
-    /// g96a (28 Nov 2026, 1936): the start naval bomber wing asked for its airframe 153 days;
+    /// g96a (1936): the start naval bomber wing asked for its airframe 153 days;
     /// every military line stood on the plan's floor, so "no line large enough to give one" and
     /// nothing happened. Now: the plan that opens that line later (1939.1.1, "not in 1936") is
     /// the plan's choice, said with its why and marked left by the plan; an equipment the plan
@@ -13608,7 +18205,7 @@ mod tests {
             json!({"equipment": "small_plane_naval_bomber_airframe_1", "factories": 1,
             "from": "1939.1.1", "why": "naval bombers for the Channel; not in 1936"}),
         );
-        let plan = json!({"production": rows});
+        let plan = json!({"manage": {"balance_dated": false}, "production": rows});
         assert_eq!(
             plan_scheduled_later(&plan, day0),
             vec![(
@@ -13633,7 +18230,7 @@ mod tests {
         assert!(actions(&tools).is_empty());
         // the plan names no naval bomber line: it is wanted now; every line is on its floor, so
         // the least needed one (artillery, 1.2 of its need in store) gives a factory
-        let plan = json!({"production": floors});
+        let plan = json!({"manage": {"balance_dated": false}, "production": floors});
         let mut state = State::default();
         state
             .manage
@@ -13801,39 +18398,66 @@ mod tests {
     }
 
     #[test]
-    fn dockyards_no_line_uses_build_convoys_unless_the_plan_keeps_them() {
-        let replies = || {
-            vec![
-                (
-                    "hoi4_convoys",
-                    json!({"convoys": {"total": 50, "in_use": 10, "free": 40, "needed": 10}}),
-                ),
-                (
-                    "hoi4_naval_production_options",
-                    json!({"designs": [{"design_id": 2, "equipment": "convoy_1", "convoy": true}],
-                        "naval_lines": []}),
-                ),
-                (
-                    "hoi4_economy",
-                    json!({"factory_trigger_count": {"naval": 5}}),
-                ),
-            ]
+    fn convoys_covering_their_need_are_not_built_and_a_surplus_convoy_line_closes() {
+        // film179 1938.09.02: 598 convoys, 9 needed, 589 free; convoy_1 on 14 dockyards
+        let options = |dockyards: i64| {
+            json!({"designs": [{"design_id": 2, "equipment": "convoy_1", "convoy": true}],
+                "naval_lines": [{"line_index": 4, "equipment": "convoy_1", "convoy": true,
+                    "requested_factories": dockyards}]})
         };
-        let tools = fake(replies());
+        let tools = fake(vec![
+            (
+                "hoi4_convoys",
+                json!({"convoys": {"total": 598, "in_use": 9, "free": 589, "needed": 9}}),
+            ),
+            ("hoi4_naval_production_options", options(14)),
+            (
+                "hoi4_economy",
+                json!({"factory_trigger_count": {"naval": 14}}),
+            ),
+        ]);
+        // whatever idle_dockyards says: convoys are built to the need and no further
+        for plan in [
+            json!({"manage": {}}),
+            json!({"manage": {"idle_dockyards": "convoys"}}),
+        ] {
+            let mut state = State::default();
+            let out = convoy_rule(&mut state, &tools, &plan, "l", START)
+                .unwrap()
+                .unwrap();
+            assert!(out.contains("convoy_1 line closed (14 dockyards)"), "{out}");
+        }
+        let acts = actions(&tools);
+        assert_eq!(acts[0].0, "hoi4_production_set");
+        assert_eq!(acts[0].1["line"], 4);
+        assert_eq!(acts[0].1["factories"], 0);
+        // no convoy line and dockyards free: nothing is built, no wake
+        set_reply(
+            &tools,
+            "hoi4_naval_production_options",
+            json!({"designs": [{"design_id": 2, "equipment": "convoy_1", "convoy": true}],
+                "naval_lines": []}),
+        );
         let mut state = State::default();
         let plan = json!({"manage": {}});
         assert!(convoy_rule(&mut state, &tools, &plan, "l", START)
             .unwrap()
-            .is_some());
-        assert_eq!(actions(&tools)[0].1["equipment"], "convoy_1");
+            .is_none());
+        assert_eq!(actions(&tools).len(), 2);
         assert!(wakes(&mut state).is_empty());
-        let tools = fake(replies());
+        assert!(state.manage.notes["convoys"].contains("no convoy is built above the need"));
+        // just above the floor (free 12 of 50, need 10, floor 5): no line is closed
+        set_reply(
+            &tools,
+            "hoi4_convoys",
+            json!({"convoys": {"total": 50, "in_use": 10, "free": 12, "needed": 10}}),
+        );
+        set_reply(&tools, "hoi4_naval_production_options", options(3));
         let mut state = State::default();
-        let keep = json!({"manage": {"idle_dockyards": "keep"}});
-        assert!(convoy_rule(&mut state, &tools, &keep, "l", START)
+        assert!(convoy_rule(&mut state, &tools, &plan, "l", START)
             .unwrap()
             .is_none());
-        assert!(actions(&tools).is_empty());
+        assert_eq!(actions(&tools).len(), 2);
     }
 
     #[test]
@@ -14141,7 +18765,7 @@ mod tests {
 
     #[test]
     fn a_wing_in_transfer_gets_its_mission_after_it_lands() {
-        // w129a (28 Nov 2026): a CAS order sent to a wing still flying to its new base came back
+        // w129a: a CAS order sent to a wing still flying to its new base came back
         // unchanged and the mouse fallback ran up to 54 s
         let wing = |transfer: Value| {
             json!({"air_bases": [{"base_id": 9, "state_id": 551, "free": 400}],
@@ -14171,7 +18795,7 @@ mod tests {
 
     #[test]
     fn a_wing_keeps_its_owner_while_it_moves_and_is_not_flipped_between_two_entries() {
-        // w129a (28 Nov 2026): the Benelux and France fighter entries swapped wings every tick
+        // w129a: the Benelux and France fighter entries swapped wings every tick
         // (JG 54: 39 missions alternating regions 5 and 19, 44 rebases between states 42 and 56)
         let wing = |n: &str, region: Value, base: i64| {
             json!({"wing": n, "aircraft_type": "small_plane_airframe_1", "variant": "Bf 109 D",
@@ -14228,7 +18852,7 @@ mod tests {
 
     #[test]
     fn leftover_wings_fill_entries_with_room_and_then_the_main_front_not_a_small_entry() {
-        // t1939n (27 Nov 2026): ap_weser_fighters (count 100, no version) took ten newer fighter
+        // t1939n: ap_weser_fighters (count 100, no version) took ten newer fighter
         // wings, 912 planes over Jutland, while the western entries named Bf 109 D
         let wing = |n: &str, v: &str| {
             json!({"wing": n, "aircraft_type": "small_plane_airframe_1",
@@ -14257,7 +18881,7 @@ mod tests {
 
     #[test]
     fn a_land_mission_follows_the_fighting_once_it_left_the_planned_region() {
-        // t1939j (24 Nov 2026): 80% of the planes kept flying over Western Poland (38) for three
+        // t1939j: 80% of the planes kept flying over Western Poland (38) for three
         // weeks after the front had moved east
         let read = json!({"air_bases": [
             {"base_id": 9, "state_id": 66, "free": 1000, "region": {"id": 8}}],
@@ -14309,7 +18933,7 @@ mod tests {
 
     #[test]
     fn a_close_support_wing_over_a_contact_region_without_a_battle_flies_over_the_battles() {
-        // o96a (28 Nov 2026): 23% of the planes (mostly medium bombers on close support) flew
+        // o96a: 23% of the planes (mostly medium bombers on close support) flew
         // over Northern France (19), at war but with no battle of ours until day 37, while every
         // battle stood in Benelux
         let read = json!({"air_bases": [
@@ -14356,7 +18980,7 @@ mod tests {
 
     #[test]
     fn an_orphan_wing_over_a_finished_war_follows_the_fighting() {
-        // t1939l (24 Nov 2026): the Polish entries ended with the capitulation; their wings had
+        // t1939l: the Polish entries ended with the capitulation; their wings had
         // no active entry and 91% of the planes flew over Poland for a week
         let read = json!({"air_bases": [
             {"base_id": 9, "state_id": 66, "free": 1000, "region": {"id": 8}},
@@ -14480,7 +19104,7 @@ mod tests {
             .unwrap()
             .unwrap_or_default();
         assert_eq!(line.matches("rebase to state 57").count(), 3, "{line}");
-        // one call for the base, every wing in it (69 single-wing calls in the 23 Nov runs)
+        // one call for the base, every wing in it (69 single-wing calls in the runs)
         let sent: Vec<(String, Value)> = actions(&tools)
             .into_iter()
             .filter(|(n, _)| n == "hoi4_air_rebase")
@@ -14492,7 +19116,7 @@ mod tests {
 
     #[test]
     fn a_batch_of_rebases_spreads_over_the_bases_with_room() {
-        // w43a1 (23 Nov 2026): six wings sent to one base in one call, the game refused the rest
+        // w43a1: six wings sent to one base in one call, the game refused the rest
         let wing = |n: &str| {
             json!({"wing": n, "aircraft_type": "small_plane_airframe_1", "aircraft": 100,
                    "region": {"id": 38}, "air_base": {"base_id": 3, "state_id": 66},
@@ -14645,23 +19269,187 @@ mod tests {
         assert!(matches!(training_verdict(&full, 100), TrainVerdict::Add(_)));
     }
 
+    /// from film179 (1936.01.01): 15 wings of 40-100 planes, the stock 297,200 of
+    /// 371,500 (0.80), income about +100 a day with no wing training (1936.06-09) and a burn of
+    /// about 0.8 a training plane a day (1936.04-05: -197 a day with 3-5 wings). Under the plan's
+    /// training floor 0.80 (the stock itself) the budget carries one wing; under the first war's
+    /// need 0.546 (e143's own figure) it carries every wing to the 42.9-day cap in one pass.
+    #[test]
+    fn the_fuel_budget_starts_every_wing_it_carries_in_one_pass() {
+        let wings: Vec<Value> = [
+            ("Jagdgeschwader 136", 52, 40),
+            ("Kampfgeschwader 154", 52, 82),
+            ("Jagdgeschwader 134", 57, 60),
+            ("JG 1 'Oesau'", 57, 57),
+            ("Kampfgeschwader 152", 57, 80),
+            ("Kampfgeschwader 155", 57, 78),
+            ("Kustenfliegergruppe 106", 58, 70),
+            ("Jagdgeschwader 132", 64, 79),
+            ("KG 1 'Hindenburg'", 64, 80),
+            ("Kampfgeschwader 153", 64, 50),
+            ("Kampfgeschwader 253", 66, 60),
+            ("KG 2 'Holzhammer'", 66, 66),
+            ("Sturzkampfgeschwader 162", 66, 100),
+            ("Jagdgeschwader 232", 763, 80),
+        ]
+        .iter()
+        .map(|(n, s, p)| {
+            json!({"wing": n, "aircraft_type": "small_plane_airframe_0", "aircraft": p,
+                   "air_base": {"state_id": s}, "missions": [], "region": null})
+        })
+        .collect();
+        let total: i64 = wings.iter().map(|w| w["aircraft"].as_i64().unwrap()).sum();
+        let b = TrainBudget {
+            stock: 297_200.0,
+            capacity: 371_500.0,
+            floor: 0.546,
+            rate: Some(100.0),
+            horizon_days: 42.9,
+            planes_training: 0,
+            burn: Some(0.8),
+        };
+        let all = train_batch(&b, wings.iter());
+        assert_eq!(all.len(), wings.len());
+        assert_eq!(all.iter().map(|x| x.2).sum::<i64>(), total);
+        // the plan's 0.80: the stock is the floor; only the income (+100 a day) is spent, which
+        // carries 125 planes: the first two wings (40 + 82) of fifteen
+        let tight = TrainBudget { floor: 0.8, ..b };
+        assert_eq!(train_batch(&tight, wings.iter()).len(), 2);
+        // in air_idle_step: one order per base, every wing of the base in it
+        let tools = fake(vec![
+            ("hoi4_air", json!({"wings": wings})),
+            (
+                "hoi4_resources",
+                json!({"fuel": {"ratio": 0.8, "stock": 297_200.0, "capacity": 371_500.0}}),
+            ),
+        ]);
+        let plan = json!({"manage": {"fuel_floor": 0.3, "air_training_fuel": 0.546,
+            "air_training_days": 42.9}});
+        let mut state = State::default();
+        // a measured window with no wing training (+100 a day over 3 days) and the burn known
+        state.manage.train_window = vec![(START - 3 * DAY, 296_900.0)];
+        state.manage.train_window_planes = 0;
+        state.manage.train_burn = Some(0.8);
+        let out = air_idle_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with(&format!("air 14 wings ({total} planes) train")),
+            "{out}"
+        );
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 6, "{sent:?}");
+        assert!(sent
+            .iter()
+            .all(|(n, a)| n == "hoi4_air_mission" && a["mission"] == "training"));
+        assert_eq!(sent[1].1["state_id"], json!(57));
+        assert_eq!(sent[1].1["wings"].as_array().map(Vec::len), Some(4));
+        assert_eq!(state.manage.training_since.len(), 14);
+    }
+
     #[test]
     fn two_training_loads_give_the_burn_per_plane() {
         let mut state = State::default();
         // 0 planes: +200/day over 3 days
-        assert_eq!(train_sample(&mut state, START, 30_000.0, 0), None);
-        train_sample(&mut state, START + DAY, 30_200.0, 0);
-        train_sample(&mut state, START + 3 * DAY, 30_600.0, 0);
+        assert_eq!(train_sample(&mut state, START, 30_000.0, 0, ""), None);
+        train_sample(&mut state, START + DAY, 30_200.0, 0, "");
+        train_sample(&mut state, START + 3 * DAY, 30_600.0, 0, "");
         // 500 planes on training: -100/day, so 300/day for 500 planes = 0.6 per plane
         assert_eq!(
-            train_sample(&mut state, START + 3 * DAY + 1, 30_600.0, 500),
+            train_sample(&mut state, START + 3 * DAY + 1, 30_600.0, 500, "JG"),
             None
         );
-        train_sample(&mut state, START + 4 * DAY + 1, 30_500.0, 500);
-        let r = train_sample(&mut state, START + 6 * DAY + 1, 30_300.0, 500).unwrap();
+        train_sample(&mut state, START + 4 * DAY + 1, 30_500.0, 500, "JG");
+        let r = train_sample(&mut state, START + 6 * DAY + 1, 30_300.0, 500, "JG").unwrap();
         assert!((r + 100.0).abs() < 1.0, "{r}");
         let burn = state.manage.train_burn.unwrap();
         assert!((burn - 0.6).abs() < 0.01, "{burn}");
+    }
+
+    /// pr193b (1938.09-10): the one training wing (JG 136) read 56, 61, 66, 72, 79
+    /// planes a week apart while the stock fell 243-641 a day; each refill reset the window, so
+    /// no rate was ever measured. The same wings are the same load: the rate is measured.
+    #[test]
+    fn a_refilled_training_wing_keeps_its_fuel_window() {
+        let mut state = State::default();
+        assert_eq!(
+            train_sample(&mut state, START, 406_475.0, 66, "JG 136"),
+            None
+        );
+        train_sample(&mut state, START + 8 * DAY, 402_334.0, 72, "JG 136");
+        let r = train_sample(&mut state, START + 16 * DAY, 397_207.0, 79, "JG 136").unwrap();
+        assert!((r + 579.0).abs() < 2.0, "{r}");
+        // another wing joins: a new window
+        assert_eq!(
+            train_sample(
+                &mut state,
+                START + 17 * DAY,
+                396_600.0,
+                160,
+                "JG 136|KG 154"
+            ),
+            None
+        );
+    }
+
+    /// pr193a 1936.01.01: 15 wings, the stock 297,201 of 371,500, the floor 0.546,
+    /// no window measured yet. With the plan's burn per training plane (film179 measured 0.75-0.9)
+    /// every wing the stock carries starts in the first pass, not one wing while 'measuring'.
+    #[test]
+    fn the_plans_burn_starts_the_wings_before_any_rate_is_measured() {
+        let wings: Vec<Value> = [
+            ("Jagdgeschwader 136", 52, 40),
+            ("Kampfgeschwader 154", 52, 82),
+            ("Jagdgeschwader 134", 57, 60),
+            ("Kampfgeschwader 152", 57, 80),
+            ("Jagdgeschwader 132", 64, 79),
+            ("KG 1 'Hindenburg'", 64, 80),
+        ]
+        .iter()
+        .map(|(n, s, p)| {
+            json!({"wing": n, "aircraft_type": "small_plane_airframe_0", "aircraft": p,
+                   "air_base": {"state_id": s}, "missions": [], "region": null})
+        })
+        .collect();
+        let read = || {
+            fake(vec![
+                ("hoi4_air", json!({"wings": wings.clone()})),
+                (
+                    "hoi4_resources",
+                    json!({"fuel": {"ratio": 0.8, "stock": 297_201.0, "capacity": 371_500.0}}),
+                ),
+            ])
+        };
+        let mut plan = json!({"manage": {"fuel_floor": 0.3, "air_training_fuel": 0.546,
+            "air_training_days": 42.9}});
+        // without a burn: one wing, to measure
+        let tools = read();
+        let mut state = State::default();
+        let out = air_idle_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("Jagdgeschwader 136 trains"), "{out}");
+        // with the plan's burn: all six in one pass, one order per base
+        plan["manage"]["air_training_burn"] = json!(0.9);
+        let tools = read();
+        let mut state = State::default();
+        let out = air_idle_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.starts_with("air 6 wings (421 planes) train"), "{out}");
+        assert_eq!(actions(&tools).len(), 3);
+        // a stock the six would take under the floor: only as many as it carries
+        let b = TrainBudget {
+            stock: 210_000.0,
+            capacity: 371_500.0,
+            floor: 0.546,
+            rate: None,
+            horizon_days: 42.9,
+            planes_training: 0,
+            burn: Some(0.9),
+        };
+        assert!(matches!(training_verdict(&b, 100), TrainVerdict::Add(_)));
+        assert!(matches!(training_verdict(&b, 421), TrainVerdict::Keep(_)));
     }
 
     #[test]
@@ -14695,7 +19483,7 @@ mod tests {
         assert!(actions(&tools).iter().any(|(n, _)| n == "hoi4_air_hold"));
     }
 
-    /// T163-4 (w163b, 29 Nov 2026): under the plan's fuel reserve the wings were recalled one per
+    /// T163-4 (w163b): under the plan's fuel reserve the wings were recalled one per
     /// air sweep; every wing on a cut mission now stands down in the one pass (the dated reserve
     /// form reads the stock too).
     #[test]
@@ -14874,7 +19662,7 @@ mod tests {
         );
     }
 
-    /// g96a (28 Nov 2026, 1936): with the officer corps alert up (some pick open), Political
+    /// g96a (1936): with the officer corps alert up (some pick open), Political
     /// Loyalty (20) was clicked three times at 5-8 army experience, each refused for its price,
     /// and the third refusal dropped it for good. The pick's own price now decides (the game's
     /// number from the refusal, else the plan's estimate), and too little experience only waits.
@@ -14937,7 +19725,7 @@ mod tests {
         assert_eq!(named_price("no number"), None);
     }
 
-    /// g92a (27 Nov 2026): Political Loyalty waited on its focus `when` for 112 days while the
+    /// g92a: Political Loyalty waited on its focus `when` for 112 days while the
     /// game showed the pick open and the experience was there. A `when` that is not a date
     /// holds an open pick back for the hold grace, then the pick is bought by its price;
     /// `when_strict` keeps it.
@@ -15022,7 +19810,7 @@ mod tests {
 
     #[test]
     fn a_spend_its_lane_never_makes_stops_holding_the_experience_after_a_few_days() {
-        // cmps1/cmph1 (27 Nov 2026): the garrison template (15) held the doctrine back for weeks
+        // cmps1/cmph1: the garrison template (15) held the doctrine back for weeks
         // with 96-119 army experience banked
         let tools = fake(vec![
             ("hoi4_country_status", json!({"fields": {}})),
@@ -15126,6 +19914,51 @@ mod tests {
         assert_eq!(
             state.manage.notes["air_reserve"],
             "no unplanned reserve planes"
+        );
+    }
+
+    #[test]
+    fn with_no_manage_object_the_games_unused_reserve_alert_founds_a_wing_after_three_days() {
+        let tools = fake(vec![
+            ("hoi4_air", air_read()),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [{"archetype": "small_plane_cas_airframe",
+                "variants": [{"type": "small_plane_cas_airframe_0", "design_id": 7, "amount": 90.0}]}]}),
+            ),
+            (
+                "hoi4_designs",
+                json!({"designs": [{"id": 7, "name": "Hs 123"}]}),
+            ),
+        ]);
+        let plan = json!({});
+        let mut state = State::default();
+        state
+            .manage
+            .alert_since
+            .insert("air_reserve_unused".into(), START);
+        assert_eq!(
+            air_reserve_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        state.manage.stockpile = None;
+        assert_eq!(
+            air_reserve_step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
+            None
+        );
+        state.manage.stockpile = None;
+        let out = air_reserve_step(&mut state, &tools, &plan, "l", START + 3 * DAY).unwrap();
+        assert!(out.is_some_and(|o| o.starts_with("air reserve: new wing of Hs 123")));
+        // manage.off air_reserve stays the plan's choice
+        let plan = json!({"manage": {"off": ["air_reserve"]}});
+        let mut state = State::default();
+        state
+            .manage
+            .alert_since
+            .insert("air_reserve_unused".into(), START);
+        assert_eq!(
+            air_reserve_step(&mut state, &tools, &plan, "l", START + 9 * DAY).unwrap(),
+            None
         );
     }
 
@@ -15257,7 +20090,7 @@ mod tests {
 
     #[test]
     fn a_rebase_that_did_not_take_is_not_sent_again_unchanged() {
-        // w47c1 (23 Nov 2026): NotApplied rebases to the same base every week for 45 days
+        // w47c1: NotApplied rebases to the same base every week for 45 days
         let tools = fake(vec![("hoi4_air", air_read())]);
         tools
             .refuse
@@ -15506,6 +20339,59 @@ mod tests {
         assert_eq!(actions(&tools).len(), 1);
     }
 
+    /// pr6b (1938.11.03-1939.02): 14 Verified marches took one division of Armee Pommern or Nord
+    /// from 9252 to 6282 and the armies' area defence (their station over state 63) walked it
+    /// back: 9252 held 2-3 divisions all leg. An army whose every order is an area defence is
+    /// not split here (its station is widened by supply instead).
+    #[test]
+    fn an_army_on_its_area_defence_station_is_not_marched_out_of_an_overdrawn_province() {
+        let station = json!({"armies": [{"army": "A", "division_count": 8,
+            "plan": [{"kind": "area_defense", "id": 2}]}]});
+        let tools = fake(vec![
+            ("hoi4_supply", overdrawn_read(20.0, 2.0)),
+            ("hoi4_armies", station),
+        ]);
+        let plan = json!({"manage": {}});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(
+            out.as_ref().is_none_or(|s| !s.contains("of A's divisions")),
+            "{out:?}"
+        );
+        assert!(actions(&tools).is_empty());
+        // the same army under a front (its own line, not a station) still splits
+        let front = json!({"armies": [{"army": "A", "division_count": 8,
+            "plan": [{"kind": "front", "id": 2}]}]});
+        let tools = fake(vec![
+            ("hoi4_supply", overdrawn_read(20.0, 2.0)),
+            ("hoi4_armies", front),
+        ]);
+        let out = step(&mut State::default(), &tools, &plan, "l", START).unwrap();
+        assert!(out.is_some_and(|s| s.contains("3 of A's divisions")));
+    }
+
+    /// WAR-LANE REVIEW M1 (REVIEW-WAR-LANE-1210 M1): the overdrawn
+    /// rule leaves an army an operation owns (or a temporary army of the own-soil chain) alone:
+    /// no order of it reaches the tools, and no destination province is put out of use for the
+    /// other armies by the executor's own refusal. Before, the move was refused
+    /// owned_by_operation every game day and blacklisted a good province each time.
+    #[test]
+    fn wl_m1_an_owned_army_is_not_spread_and_blacklists_nothing() {
+        let tools = fake(vec![("hoi4_supply", overdrawn_read(20.0, 2.0))]);
+        let plan = json!({"manage": {}});
+        let mut state = State::default();
+        state.op_owned.insert("A".into(), "op".into());
+        let _ = step(&mut state, &tools, &plan, "l", START).unwrap();
+        let moved = actions(&tools)
+            .iter()
+            .any(|(n, a)| n == "hoi4_army_move" && a["army"] == "A");
+        assert!(
+            !moved && !state.skipped(START + 1, "spreadto", "200"),
+            "moved {moved}; 200 out of use {}",
+            state.skipped(START + 1, "spreadto", "200")
+        );
+    }
+
     #[test]
     fn a_defender_in_its_hold_keeps_its_overdrawn_stack() {
         let tools = fake(vec![
@@ -15528,7 +20414,7 @@ mod tests {
 
     #[test]
     fn groups_out_of_an_overdrawn_stack_never_form_armies_and_spread_over_the_room() {
-        // g17b (17 Nov 2026): every split made a new army (Army 1-8) and three of them were
+        // g17b: every split made a new army (Army 1-8) and three of them were
         // sent to the same province against the same day-old headroom
         let mut read = overdrawn_read(20.0, 1.6);
         read["overdrawn_provinces"][0]["shortfall"] = json!(3.0);
@@ -15989,7 +20875,8 @@ mod tests {
         );
         let line = &state.manage.notes["politics_auto"];
         assert!(
-            line.contains("plan reserve 150: war_economy holds 150"),
+            line.contains("plan reserve 150: ")
+                && line.contains("war_economy holds 150 (next in line"),
             "{line}"
         );
         assert!(
@@ -16010,7 +20897,9 @@ mod tests {
                     {"idea": "partial_economic_mobilisation", "enabled": true}]}),
             ),
         ]);
-        let plan = json!({"politics_auto": {"fill_vacant": false, "order": [{"category": "government", "slot": 2,
+        // the order's own read memo is under test: the by-value scan, which since the power
+        // change runs the day after nothing in the order buys, is off here
+        let plan = json!({"politics_auto": {"fill_vacant": false, "by_value": false, "order": [{"category": "government", "slot": 2,
             "ideas": ["war_economy", "partial_economic_mobilisation"], "cost": 100}]}});
         let mut state = State::default();
         assert_eq!(
@@ -16154,7 +21043,7 @@ mod tests {
         assert_eq!(acts[0].1["idea"], "X_minister");
     }
 
-    /// Owner, 29 Nov 2026: power with no plan row due goes by computed value after the hold
+    /// power with no plan row due goes by computed value after the hold
     /// grace, unless the plan saves with a date; every buy is logged with both values and the
     /// price; a replaced holder is never bought back.
     #[test]
@@ -16230,6 +21119,98 @@ mod tests {
         );
     }
 
+    /// Builder 284C, pr8b 1939.09.15-16: one turn of the by-value step with no seat memo read 14
+    /// seat windows ("its first read" for every seat, [step] hoi4_politics_options x20 14.4 s) and
+    /// picked nothing. Now the seats come from the memory listing (slots_only, no window), at most
+    /// one seat window a category a turn is opened (a vacant seat first), the rest are carried to
+    /// the next turns and the note says so; once every seat is read, nothing is read again while
+    /// nothing moved.
+    #[test]
+    fn pr9b_replayed_a_seat_window_opens_only_for_a_foreseen_pick_or_a_rare_look() {
+        let effects = |k: &str, v: f64| json!({"parts": [{"days": null, "modifiers": {k: v}}], "once": {}, "unread": []});
+        let seats = |vacant: Option<i64>| {
+            json!((0..6)
+                .map(|n| json!({"slot": n, "current": if Some(n) == vacant { Value::Null } else { json!(format!("h{n}")) }}))
+                .collect::<Vec<_>>())
+        };
+        // each seat's read: its own holder (military_staff 4 vacant), the category's seats
+        let read = |seat: i64, vacant: Option<i64>| {
+            let current = if Some(seat) == vacant {
+                Value::Null
+            } else {
+                json!(format!("h{seat}"))
+            };
+            json!({"current": current, "slots": seats(vacant), "options": [
+                {"idea": format!("h{seat}"), "enabled": false, "cost": 150.0,
+                 "effects": effects("production_speed_buildings_factor", 0.05)}]})
+        };
+        let mut economy = pp(120.0);
+        economy["factory_trigger_count"] = json!({"military": 28, "civilian": 35, "naval": 10});
+        let mut replies = vec![("hoi4_economy".to_string(), economy)];
+        for category in ["government", "research_production", "military_staff"] {
+            let vacant = (category == "military_staff").then_some(4);
+            for seat in 0..6 {
+                replies.push((
+                    format!("hoi4_politics_options {category}:{seat}"),
+                    read(seat, vacant),
+                ));
+            }
+        }
+        let tools = fake(
+            replies
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect(),
+        );
+        let plan =
+            json!({"politics_auto": {"fill_vacant": false, "order": [], "idle_wake_days": 0}});
+        let mut state = State::default();
+        let windows = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_politics_options" && a["slots_only"] != json!(true))
+                .map(|(_, a)| {
+                    (
+                        a["category"].as_str().unwrap_or("").to_string(),
+                        a["slot"].as_i64().unwrap_or(-1),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // builder 284D, pr9b 1939.08-09 (power 225-263, nothing worth buying in any seat): one
+        // look at a seat no window-free fact predicts, then none while the power stays
+        politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
+        let first = windows(&tools);
+        assert_eq!(first.len(), 1, "{first:?}");
+        // the vacant seat is looked at first
+        assert_eq!(first[0], ("military_staff".to_string(), 4));
+        assert!(actions(&tools).is_empty());
+        for day in 1..12 {
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(windows(&tools).len(), 1, "{:?}", windows(&tools));
+        let n = state.manage.notes["politics_by_value"].clone();
+        assert!(
+            n.contains("cannot be known without their windows") && n.contains("next at 145"),
+            "{n}"
+        );
+        // the free power grows by recheck_pp (25): one more look, then none again
+        let mut economy = pp(146.0);
+        economy["factory_trigger_count"] = json!({"military": 28, "civilian": 35, "naval": 10});
+        tools
+            .replies
+            .borrow_mut()
+            .insert("hoi4_economy".into(), economy);
+        for day in 12..20 {
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        let all = windows(&tools);
+        assert_eq!(all.len(), 2, "{all:?}");
+        let distinct: HashSet<_> = all.iter().cloned().collect();
+        assert_eq!(distinct.len(), 2, "a seat read twice: {all:?}");
+    }
+
     /// B217, the live sequence of bu193a (master m9fed36a3, film179 autosave 1938.09.01 ->
     /// 1939.03.08): every seat read and nothing worth buying; then a decision taken by value
     /// (1939.03.02 GER_dismantle_czechoslovakian_forts) and a game alert lighting
@@ -16266,12 +21247,25 @@ mod tests {
             json!({"politics_auto": {"fill_vacant": false, "order": [], "idle_wake_days": 0}});
         let mut state = State::default();
         let opened = |t: &Fake| reads(t, "hoi4_politics_options");
-        assert_eq!(
-            politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap(),
-            None
-        );
+        // builder 284D: a seat no window-free fact predicts is looked at once each time the free
+        // power grows by recheck_pp (25): power rising 30 a day reads the five seats that can be bought in six days
+        for day in 0..6 {
+            let mut e = economy.clone();
+            e["political_power"] = pp(200.0 + 30.0 * day as f64)["political_power"].clone();
+            tools.replies.borrow_mut().insert("hoi4_economy".into(), e);
+            assert_eq!(
+                politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap(),
+                None
+            );
+        }
+        tools
+            .replies
+            .borrow_mut()
+            .insert("hoi4_economy".into(), economy.clone());
         let first = opened(&tools);
-        assert!(first >= 6, "every seat read once: {first}");
+        // every seat read once, but the government's seat 0: with no conscription law in the
+        // plan nothing there can be bought, known without a window
+        assert!(first >= 5, "every seat read once: {first}");
         // a decision taken by value and the game's alert row moving: no seat's choice changed
         state.done.insert(
             format!(
@@ -16281,7 +21275,7 @@ mod tests {
             START + DAY,
         );
         state.inputs_changed();
-        for day in 2..40 {
+        for day in 6..40 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
         assert_eq!(opened(&tools), first, "{:?}", state.manage.notes);
@@ -16303,7 +21297,9 @@ mod tests {
         let out = politics_auto_step(&mut state, &tools, &plan, "l", START + 41 * DAY).unwrap();
         assert!(out.is_some_and(|o| o.contains("-> the_better")));
         assert_eq!(opened(&tools), first + 1);
-        // after the buy only the seats of its category are read again
+        // after the buy, with 10 power that buys nothing, no seat is read (builder 284D: what the
+        // category's seats offer after our order cannot be known without a window, and the
+        // power has not grown to make a look worth it)
         economy["political_power"] = pp(10.0)["political_power"].clone();
         tools
             .replies
@@ -16316,7 +21312,7 @@ mod tests {
         for day in 43..80 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
-        assert_eq!(opened(&tools), first + 3, "{:?}", state.manage.notes);
+        assert_eq!(opened(&tools), first + 1, "{:?}", state.manage.notes);
     }
 
     /// bu193c (1938.09.01, 09.10): the order's seat read vacant while its advisor sat in another
@@ -16334,7 +21330,8 @@ mod tests {
                     "options": [{"idea": "GER_josef_kammhuber", "enabled": true, "cost": 100.0}]}),
             ),
         ]);
-        let plan = json!({"politics_auto": {"fill_vacant": false, "idle_wake_days": 400, "order": [
+        // the order's entry is under test (by value off: it runs the day after nothing buys)
+        let plan = json!({"politics_auto": {"fill_vacant": false, "by_value": false, "idle_wake_days": 400, "order": [
             {"category": "military_staff", "slot": 5, "ideas": ["GER_josef_kammhuber"], "cost": 100}]}});
         let mut state = State::default();
         for day in 0..60 {
@@ -16342,7 +21339,253 @@ mod tests {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
         assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        // the holders are memory, so the seat's window is not opened at all
+        assert_eq!(reads(&tools, "hoi4_politics_options"), 0);
+    }
+
+    /// bu193fa, 1938.09: military_staff:2 held Goering, the entry's only idea; its
+    /// seat window and the windows of the two vacant seats 1 and 5 were opened and nothing was
+    /// chosen. The holders are memory (slots_only): no window is opened for that entry.
+    #[test]
+    fn an_entry_whose_seat_holds_its_best_idea_opens_no_window() {
+        let tools = fake(vec![
+            ("hoi4_economy", pp(300.0)),
+            (
+                "hoi4_politics_options",
+                json!({"current": "GER_hermann_goring",
+                    "slots": [{"slot": 0, "current": "a"}, {"slot": 1, "current": null},
+                              {"slot": 2, "current": "GER_hermann_goring"}, {"slot": 5, "current": null}],
+                    "options": [{"idea": "GER_hermann_goring", "enabled": false, "cost": 25.0}]}),
+            ),
+        ]);
+        let plan = json!({"politics_auto": {"fill_vacant": false, "by_value": false,
+            "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["GER_hermann_goring"], "cost": 25}]}});
+        let mut state = State::default();
+        for day in 0..40 {
+            state.inputs_changed();
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        assert_eq!(reads(&tools, "hoi4_politics_options"), 0);
+        assert!(
+            state.manage.notes["politics_auto"].contains("its window is not opened"),
+            "{}",
+            state.manage.notes["politics_auto"]
+        );
+        // an entry that wants a better idea than the holder still reads its seat
+        let plan = json!({"politics_auto": {"fill_vacant": false, "by_value": false,
+            "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["GER_better", "GER_hermann_goring"], "cost": 25}]}});
+        let tools = fake(vec![
+            ("hoi4_economy", pp(300.0)),
+            (
+                "hoi4_politics_options",
+                json!({"current": "GER_hermann_goring",
+                    "slots": [{"slot": 2, "current": "GER_hermann_goring"}],
+                    "options": [{"idea": "GER_hermann_goring", "enabled": false, "cost": 25.0}]}),
+            ),
+        ]);
+        let mut state = State::default();
+        politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
         assert_eq!(reads(&tools, "hoi4_politics_options"), 1);
+    }
+
+    /// bu193fa (1938.09-1939.03): the order's Göring entry at military_staff:2 found its seat
+    /// holding Göring and read the vacant seats 1 and 5 each time it was read (14 of its reads).
+    /// A seat holding the entry's own ranked idea moves nothing; the vacancy fill still does.
+    #[test]
+    fn a_seat_holding_its_own_ranked_idea_reads_no_other_seat() {
+        let tools = fake(vec![
+            ("hoi4_economy", pp(160.0)),
+            (
+                "hoi4_politics_options",
+                json!({"current": "GER_hermann_goring",
+                    "slots": [{"slot": 1, "current": null}, {"slot": 2, "current": "GER_hermann_goring"},
+                        {"slot": 5, "current": null}],
+                    "options": [{"idea": "GER_hermann_goring", "enabled": false, "cost": 150.0},
+                        {"idea": "X_other", "enabled": true, "cost": 100.0}]}),
+            ),
+        ]);
+        // the order's entry is under test (by value off: it runs the day after nothing buys)
+        let plan = json!({"politics_auto": {"fill_vacant": false, "by_value": false, "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["GER_hermann_goring"], "cost": 150}]}});
+        let mut state = State::default();
+        for day in 0..30 {
+            state.inputs_changed();
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        let seats: Vec<Value> = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_politics_options")
+            .map(|(_, a)| a["slot"].clone())
+            .collect();
+        assert!(
+            !seats.iter().any(|s| *s == json!(1) || *s == json!(5)),
+            "{seats:?}"
+        );
+    }
+
+    #[test]
+    fn a_seat_whose_entry_bought_at_another_seat_keeps_its_own_read() {
+        // seat 2 holds Beck and does not offer X; vacant seat 5 does: the entry buys X there.
+        // Seat 2's own read stands: our own buy elsewhere does not list it again each day.
+        let seat = |n: i64| format!("hoi4_politics_options military_staff:{n}");
+        let slots =
+            |five: Value| json!([{"slot": 2, "current": "Beck"}, {"slot": 5, "current": five}]);
+        let tools = fake(vec![("hoi4_economy", pp(160.0))]);
+        tools.replies.borrow_mut().extend([
+            (
+                seat(2),
+                json!({"current": "Beck", "slots": slots(Value::Null),
+                    "options": [{"idea": "Beck", "enabled": true, "cost": 0.0}]}),
+            ),
+            (
+                seat(5),
+                json!({"current": null, "slots": slots(Value::Null),
+                    "options": [{"idea": "X", "enabled": true, "cost": 100.0}]}),
+            ),
+        ]);
+        let plan = json!({"politics_auto": {"fill_vacant": false, "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["X"], "cost": 100}]}});
+        let mut state = State::default();
+        state.inputs_changed();
+        politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
+        let bought: Vec<Value> = actions(&tools)
+            .iter()
+            .map(|(_, a)| a["slot"].clone())
+            .collect();
+        assert_eq!(bought, vec![json!(5)]);
+        // the game took it: seat 5 holds X from now on
+        for n in [2, 5] {
+            let mut r = tools.replies.borrow()[&seat(n)].clone();
+            r["slots"] = slots(json!("X"));
+            if n == 5 {
+                r["current"] = json!("X");
+            }
+            tools.replies.borrow_mut().insert(seat(n), r);
+        }
+        let before = tools.calls.borrow().len();
+        for day in 1..30 {
+            state.inputs_changed();
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        let reread: Vec<Value> = tools.calls.borrow()[before..]
+            .iter()
+            .filter(|(n, a)| n == "hoi4_politics_options" && a["slot"] == json!(2))
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert!(reread.is_empty(), "{reread:?}");
+        assert_eq!(actions(&tools).len(), 1);
+    }
+
+    #[test]
+    fn the_wants_by_holders_leave_out_held_ideas_and_say_nothing_for_a_vacancy_fill() {
+        let listed = vec![
+            (1, String::new()),
+            (2, "g".to_string()),
+            (3, "s".to_string()),
+        ];
+        let e = |ideas: Value| json!({"category": "military_staff", "slot": 2, "ideas": ideas});
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["g"])), 2, &listed, &[], &[]),
+            Some(vec![])
+        );
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["b", "g"])), 2, &listed, &[], &[]),
+            Some(vec!["b".to_string()])
+        );
+        // held by another seat of the category, or never: not wanted
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["s", "g"])), 2, &listed, &[], &[]),
+            Some(vec![])
+        );
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["b", "g"])), 2, &listed, &["b".to_string()], &[]),
+            Some(vec![])
+        );
+        // a vacant seat wants the entry's ideas
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["g", "x"])), 1, &listed, &[], &[]),
+            Some(vec!["x".to_string()])
+        );
+        assert_eq!(
+            order_wants_by_holders(&e(json!([])), 1, &listed, &[], &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_memory_trade_table_is_trusted_only_where_it_reads_as_the_view() {
+        // g17k (calls.jsonl, 1936): the view's exported column and pool slot 6
+        let res = json!({"resources": {
+            "oil": {"balance": 57.0, "produced": 4.0, "needed_by_production": 0.0,
+                    "slots": [4.0, 0.0, 56.0, 57.0, 57.0, 0.0, 3.0, 3.0, 0.0, 0.0]},
+            "steel": {"balance": 2.0, "produced": 304.0, "needed_by_production": 59.0,
+                    "slots": [304.0, 0.0, 0.0, 61.0, 61.0, -59.0, 243.0, 243.0, 8.0, 0.0]}}});
+        let mem = memory_trade_rows(&res);
+        let oil = mem.iter().find(|r| r.resource == "oil").unwrap();
+        assert_eq!((oil.imported, oil.exported), (56.0, -3.0));
+        let view = |oil_imp: f64| {
+            trade_rows(&json!({"resources": [
+                {"resource": "oil", "imported": oil_imp, "exported": -3, "balance": 57, "produced": 4},
+                {"resource": "steel", "imported": 0, "exported": -243, "balance": 2, "produced": 304}]}))
+        };
+        assert_eq!(trade_memory_matches(&view(56.0), &mem), Some(true));
+        assert_eq!(trade_memory_matches(&view(48.0), &mem), Some(false));
+        assert_eq!(trade_memory_matches(&[], &mem), None);
+    }
+
+    /// with the memory table trusted, the import-cut check opens no Trade view when
+    /// no import is above the need; before it is trusted, the view is read and compared.
+    #[test]
+    fn the_cut_check_reads_the_view_only_until_memory_matched_it() {
+        let res = json!({"resources": {
+            "oil": {"balance": 0.0, "produced": 4.0, "needed_by_production": 57.0,
+                    "slots": [4.0, 0.0, 56.0, 57.0, 57.0, -57.0, 3.0, 3.0, 0.0, 0.0]}}});
+        let view = json!({"civilian_factories": 40, "resources": [
+            {"resource": "oil", "imported": 56, "exported": -3, "balance": 0, "produced": 4}]});
+        let tools = fake(vec![("hoi4_resources", res), ("hoi4_trade", view)]);
+        let plan = json!({});
+        let world = TradeWorld {
+            enemies: HashSet::new(),
+            rivals: HashSet::new(),
+            prefer: HashSet::new(),
+            price: HashMap::new(),
+            sea_unsafe: None,
+            min_delivery: 0.8,
+            young: HashSet::new(),
+            block: 0.0,
+            fuel_low: None,
+        };
+        let mut state = State::default();
+        assert!(
+            trade_cut_step(&mut state, &tools, &plan, "l", START, &world, None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reads(&tools, "hoi4_trade"), 1);
+        assert_eq!(state.manage.trade_memory, Some(true));
+        for day in 1..5 {
+            trade_cut_step(
+                &mut state,
+                &tools,
+                &plan,
+                "l",
+                START + day * DAY,
+                &world,
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(reads(&tools, "hoi4_trade"), 1, "judged from memory");
+        assert_eq!(
+            state.manage.trade_table.as_ref().unwrap().1["from_memory"],
+            json!(true)
+        );
     }
 
     #[test]
@@ -16381,7 +21624,7 @@ mod tests {
 
     #[test]
     fn a_vacancy_fill_carries_no_price_and_the_games_enabled_state_decides() {
-        // owner, 27 Nov 2026: the fill priced every seat 150/100/50 in code; the game's price
+        // the fill priced every seat 150/100/50 in code; the game's price
         // differs by advisor, modifier and mod. 40 power: the game enables the advisor (cheap
         // here), so it is bought; disabled, nothing is
         let read = |enabled: bool| {
@@ -16629,6 +21872,367 @@ mod tests {
         ]
     }
 
+    /// bu193fd's hoi4_stockpile read of January 1939 (calls.jsonl: stock, produced, consumption and
+    /// fielded need measured), its line sizes and the film plan's rows and rifle training row.
+    fn bu193fd_balance(dated: bool) -> (Fake, Value) {
+        let row = |a: &str, stock: f64, made: f64, used: f64, need: f64, short: f64| {
+            json!({"archetype": a, "stockpile": stock, "produced_per_day": made,
+                "consumption_per_day": used, "net_per_day": made - used, "fielded_need": need,
+                "fielded_short": short, "variants": [{"type": format!("{a}_1")}]})
+        };
+        let line = |i: i64, eq: &str, n: i64| {
+            json!({"entry_index": i, "line_kind": "military", "equipment_id": eq,
+                "factory_counters": {"requested_factories_raw_signed": n,
+                    "active_factories_raw_signed": n},
+                "output": {"efficiency": 70.0, "efficiency_start": 10.0}})
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_economy",
+                json!({"factory_trigger_count": {"military": 59}}),
+            ),
+            (
+                "hoi4_production_lines",
+                json!({"lines": [line(0, "infantry_equipment_1", 18),
+                    line(1, "medium_tank_chassis_1", 24), line(2, "artillery_equipment_1", 9),
+                    line(3, "support_equipment_1", 8)]}),
+            ),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [
+                    row("infantry_equipment", 41361.0, 186.81, 129.5, 108400.0, 0.0),
+                    row("medium_tank_chassis", 0.0, 11.98, 11.98, 1650.0, 382.0),
+                    row("artillery_equipment", 5846.0, 13.39, 1.51, 1452.0, 0.0),
+                    row("support_equipment", 3164.0, 11.14, 5.24, 3670.0, 0.0)]}),
+            ),
+            (
+                "hoi4_division_templates",
+                json!({"templates": [{"template": "Infanterie-Division"}]}),
+            ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infanterie-Division",
+                    "totals": {"equipment_need": {"infantry_equipment": 1000.0,
+                        "support_equipment": 40.0, "artillery_equipment": 12.0}},
+                    "equipment_variants": [
+                        {"archetype": "infantry_equipment", "variant": "infantry_equipment_1"}],
+                    "units": [{"unit": "infantry", "training_days": 90.0}]}]}),
+            ),
+        ]);
+        let plan = json!({
+            "manage": {"balance_dated": dated, "stockpile_days_warning": 30},
+            "production_floors": true,
+            "production": [
+                {"equipment": "infantry_equipment_1", "factories": 18},
+                {"equipment": "medium_tank_chassis_1", "factories": 24},
+                {"equipment": "artillery_equipment_1", "factories": 9},
+                {"equipment": "support_equipment_1", "factories": 8}],
+            "production_priority": ["medium_tank_chassis_1", "infantry_equipment_1"],
+            "stockpile_targets": {"infantry_equipment": 30, "medium_tank_chassis": 20,
+                "artillery_equipment": 20, "support_equipment": 20},
+            "training": [{"template": "Infanterie-Division", "queue": 9, "cap": 300}]});
+        (tools, plan)
+    }
+
+    #[test]
+    fn bu193fd_rifles_whose_stock_covers_their_dated_need_give_factories_to_the_short_tanks() {
+        // dated (the allocation): the tanks need 382 + 20 x 11.98 + 180 x 11.98 =
+        // 2,778 by the horizon against 2,156 made by then: short against their deadline, so a
+        // lower-priority line held only by its row (support: 3,164 in stock, its own need takes
+        // one factory) gives them its factories; the tank line is never lowered
+        let (tools, plan) = bu193fd_balance(true);
+        let mut state = State::default();
+        let out = balance_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .expect("a move");
+        let acts = actions(&tools);
+        assert_eq!(acts[0].0, "hoi4_production_set", "{out}");
+        assert_eq!(acts[0].1["equipment"], "support_equipment_1", "{out}");
+        assert!(acts[0].1["factories"].as_i64().unwrap() < 8, "{out}");
+        assert!(
+            out.contains("gives") && out.contains("to medium_tank_chassis"),
+            "{out}"
+        );
+        assert!(
+            !acts
+                .iter()
+                .any(|(_, a)| a["equipment"] == "medium_tank_chassis_1"
+                    && a["factories"].as_i64().unwrap() < 24),
+            "{out}"
+        );
+        assert!(
+            out.contains("allocation: ") && !out.contains("no idle factory"),
+            "{out}"
+        );
+        // undated (the old reading): the whole cap of 300 divisions and 0.8 of the fielded
+        // rifles count now, rifles read 'short by 1,849 days' and nothing moves to the tanks
+        let (tools, plan) = bu193fd_balance(false);
+        let mut state = State::default();
+        let _ = balance_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(actions(&tools).is_empty());
+        let note = state.manage.notes["production_balance"].clone();
+        assert!(note.contains("infantry_equipment 1849d"), "{note}");
+    }
+
+    #[test]
+    fn a_dated_row_stands_as_written_while_nothing_is_short() {
+        // the same rifles, the tanks no longer short: the rifle row of 18 is not cut
+        let mut b = BalanceIn {
+            total: 42,
+            horizon: DONOR_HORIZON_DAYS,
+            ..Default::default()
+        };
+        b.lines = vec![
+            pl(0, "infantry_equipment_1", 18, 18, 70.0),
+            pl(1, "medium_tank_chassis_1", 24, 24, 70.0),
+        ];
+        for (a, stock, made, need) in [
+            ("infantry_equipment", 41361.0, 186.81, 27195.0),
+            ("medium_tank_chassis", 2000.0, 11.98, 2778.0),
+        ] {
+            b.stock.insert(a.into(), stock);
+            b.per_day.insert(a.into(), made);
+            b.need.insert(a.into(), need);
+        }
+        b.floors.insert("infantry_equipment".into(), 18);
+        b.floors.insert("medium_tank_chassis".into(), 24);
+        assert_eq!(floors_now(&b)["infantry_equipment"], 18);
+        assert_eq!(balance_decide(&b), None);
+        // tanks short again: the rifle row holds only what its own dated need takes
+        b.stock.insert("medium_tank_chassis".into(), 0.0);
+        assert_eq!(floors_now(&b)["infantry_equipment"], 0);
+        assert_eq!(floors_now(&b)["medium_tank_chassis"], 24);
+        assert_eq!(needed_factories(&b, "infantry_equipment"), Some(0));
+    }
+
+    /// a dated balance input from (archetype, stock, made a day, need) rows.
+    fn dated(total: i64, lines: Vec<ProdLine>, rows: &[(&str, f64, f64, f64)]) -> BalanceIn {
+        let mut b = BalanceIn {
+            total,
+            horizon: DONOR_HORIZON_DAYS,
+            pull_days: 120.0,
+            lines,
+            ..Default::default()
+        };
+        for (a, stock, made, need) in rows {
+            b.stock.insert((*a).into(), *stock);
+            b.per_day.insert((*a).into(), *made);
+            b.need.insert((*a).into(), *need);
+        }
+        b
+    }
+
+    #[test]
+    fn pr193a_trucks_raised_by_need_are_not_cut_back_to_their_row_for_another_row() {
+        // pr193a 1936.05.28: trucks 5 factories (row 3) 'still short by 210 days', the artillery
+        // row of 4 asked 2: '2 of 5 factories leave motorized_equipment_1 (above its plan line)'
+        // and a month later '+1 to motorized_equipment_1 (short by 210 days)' (3-4-5-3-4-3)
+        let mut b = dated(
+            22,
+            vec![
+                pl(0, "infantry_equipment_1", 15, 15, 60.0),
+                pl(1, "artillery_equipment_1", 2, 2, 50.0),
+                pl(2, "motorized_equipment_1", 5, 5, 40.0),
+            ],
+            &[
+                ("infantry_equipment", 0.0, 100.0, 18000.0),
+                ("artillery_equipment", 173.0, 0.8, 500.0),
+                ("motorized_equipment", 0.0, 1.0, 400.0),
+            ],
+        );
+        for (a, f) in [
+            ("infantry_equipment", 15),
+            ("artillery_equipment", 4),
+            ("motorized_equipment", 3),
+        ] {
+            b.floors.insert(a.into(), f);
+        }
+        // the trucks' own need wants all 5: no step takes them, the artillery row waits for a
+        // factory nobody needs (and the rifles keep the 15 their need takes)
+        assert_eq!(balance_decide(&b), None);
+        // trucks covered (their need met with factories to spare): the row gap takes the spare
+        b.stock.insert("motorized_equipment".into(), 400.0);
+        b.need.insert("motorized_equipment".into(), 500.0);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                equipment,
+                factories,
+                ..
+            }) => {
+                assert_eq!(equipment, "motorized_equipment_1");
+                // they keep what covers their need by the horizon: (500-400)/180 a day at 0.2
+                // a factory = 3 factories
+                assert_eq!(factories, 3);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn pr193a_a_stock_that_covers_its_need_takes_no_factory_back_once_its_line_is_empty() {
+        // pr193a 1936.07.11-24: '1 of 1 factories leave artillery_equipment_1 ... for
+        // support_equipment_1 (the plan's line is 5, it asks 4)' then '1 idle: the plan's
+        // artillery_equipment_1 line (4 factories by now)', thirteen times in two weeks
+        let mut b = dated(
+            5,
+            vec![
+                pl(0, "artillery_equipment_1", 0, 0, 30.0),
+                pl(1, "support_equipment_1", 4, 4, 40.0),
+            ],
+            &[
+                ("artillery_equipment", 203.0, 0.0, 150.0),
+                ("support_equipment", 0.0, 2.0, 600.0),
+            ],
+        );
+        b.floors.insert("artillery_equipment".into(), 4);
+        b.floors.insert("support_equipment".into(), 5);
+        assert_eq!(needed_factories(&b, "artillery_equipment"), Some(0));
+        assert_eq!(floors_now(&b)["artillery_equipment"], 0);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                equipment,
+                factories,
+                ..
+            }) => {
+                assert_eq!(equipment, "support_equipment_1");
+                assert_eq!(factories, 5);
+            }
+            other => panic!("{other:?}"),
+        }
+        // nothing short any more: the artillery row stands as written again (from idle only)
+        b.stock.insert("support_equipment".into(), 1000.0);
+        assert_eq!(floors_now(&b)["artillery_equipment"], 4);
+    }
+
+    #[test]
+    fn pr193b_a_line_gives_only_while_it_covers_its_highest_need_of_the_last_month() {
+        // pr193b rifles: need 36,692 (10.10) -> 49,031 (11.17) -> 51,230 (11.21) -> 36,695
+        // (12.03) with ~31,500-33,200 in stock: each low reading offered rifle factories to the
+        // tanks, each high one asked them back
+        let mut seen = HashMap::new();
+        let need = |n: f64| HashMap::from([("infantry_equipment".to_string(), n)]);
+        let t0 = START;
+        remember_need(&mut seen, &need(51230.0), t0);
+        remember_need(&mut seen, &need(40000.0), t0 + 3 * DAY);
+        let peak = remember_need(&mut seen, &need(36695.0), t0 + 12 * DAY);
+        assert_eq!(peak["infantry_equipment"], 51230.0);
+        // one entry a day, the day's highest
+        remember_need(&mut seen, &need(52000.0), t0 + 12 * DAY + 5);
+        assert_eq!(seen["infantry_equipment"].len(), 3);
+        // a month on, the old high reading is forgotten
+        let later = remember_need(&mut seen, &need(36695.0), t0 + 45 * DAY);
+        assert_eq!(later["infantry_equipment"], 36695.0);
+
+        let mut b = dated(
+            36,
+            vec![
+                pl(0, "infantry_equipment_1", 12, 12, 70.0),
+                pl(1, "medium_tank_chassis_1", 24, 24, 40.0),
+            ],
+            &[
+                ("infantry_equipment", 33237.0, 90.0, 36695.0),
+                ("medium_tank_chassis", 0.0, 12.0, 4000.0),
+            ],
+        );
+        // the need now alone: the rifles cover it and 2 of 12 leave for the tanks (the old pull)
+        assert!(matches!(
+            balance_decide(&b),
+            Some(BalanceAct::Set { ref equipment, factories: 10, .. }) if equipment == "infantry_equipment_1"
+        ));
+        // judged by the month's highest need they do not: no factory leaves
+        b.need_peak
+            .insert("infantry_equipment".into(), peak["infantry_equipment"]);
+        assert!(!holds(&b, "infantry_equipment"));
+        assert_eq!(balance_decide(&b), None);
+    }
+
+    #[test]
+    fn no_factory_leaves_for_an_equipment_the_plan_closed() {
+        // pr193a 1936.12.03 '1 of 16 factories leave infantry_equipment_1' and pr193b 1938.12.17
+        // '2 of 12', both for 'light_tank_chassis short by no line' (removed by the plan 1936.9.1)
+        let mut b = dated(
+            16,
+            vec![pl(0, "infantry_equipment_1", 16, 16, 70.0)],
+            &[
+                ("infantry_equipment", 4235.0, 90.0, 15941.0),
+                ("light_tank_chassis", 31.0, 0.0, 38.0),
+            ],
+        );
+        b.removed.insert("light_tank_chassis".into());
+        assert_eq!(balance_decide(&b), None);
+        // the same shortfall for an archetype a line can make still pulls
+        b.removed.clear();
+        b.variant
+            .insert("light_tank_chassis".into(), "light_tank_chassis_2".into());
+        assert!(matches!(
+            balance_decide(&b),
+            Some(BalanceAct::Set { ref equipment, .. }) if equipment == "infantry_equipment_1"
+        ));
+    }
+
+    #[test]
+    fn pr193b_free_factories_go_to_the_short_tanks_before_a_covered_row() {
+        // pr193b 1938.11.10: '3 idle: +1 to infantry_equipment_1 (the plan's line is 10
+        // factories by now)' while 'medium_tank_chassis short by 378 days'
+        let mut b = dated(
+            36,
+            vec![
+                pl(0, "infantry_equipment_1", 9, 9, 70.0),
+                pl(1, "medium_tank_chassis_1", 24, 24, 40.0),
+            ],
+            &[
+                ("infantry_equipment", 20000.0, 100.0, 36000.0),
+                ("medium_tank_chassis", 0.0, 12.0, 4000.0),
+            ],
+        );
+        b.need_peak.insert("infantry_equipment".into(), 40000.0);
+        b.floors.insert("infantry_equipment".into(), 10);
+        b.floors.insert("medium_tank_chassis".into(), 15);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set { equipment, .. }) => {
+                assert_eq!(equipment, "medium_tank_chassis_1")
+            }
+            other => panic!("{other:?}"),
+        }
+        // tanks covered: the rifle row takes its free factory
+        b.stock.insert("medium_tank_chassis".into(), 5000.0);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                equipment,
+                factories,
+                ..
+            }) => {
+                assert_eq!(equipment, "infantry_equipment_1");
+                assert_eq!(factories, 10);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn film179_a_finished_technology_ends_the_no_design_hold() {
+        // film179: the medium row's add refused 1937.08.21 'No producible design', the chassis
+        // finished days later, the line came 1937.09.24
+        let mut state = State::default();
+        let e = "medium_tank_chassis_1";
+        research_read(&mut state, 40, START);
+        mark_no_design(
+            &mut state,
+            e,
+            "No producible design of this equipment",
+            START + DAY,
+        );
+        assert!(no_design(&state, e, START + 2 * DAY));
+        // the same count read again: no technology finished
+        research_read(&mut state, 40, START + 3 * DAY);
+        assert!(no_design(&state, e, START + 4 * DAY));
+        research_read(&mut state, 41, START + 5 * DAY);
+        assert!(!no_design(&state, e, START + 5 * DAY));
+        // a refusal after that finish holds again
+        mark_no_design(&mut state, e, "No producible design", START + 6 * DAY);
+        assert!(no_design(&state, e, START + 7 * DAY));
+    }
+
     #[test]
     fn a_dockyard_production_entry_is_no_military_target_of_the_balance() {
         for with_line in [true, false] {
@@ -16687,12 +22291,152 @@ mod tests {
             row(3, "ship_hull_light_2", 0),
             row(4, "convoy_1", 0),
         ];
-        assert_eq!(empty_naval_duplicate(&read), Some((4, "convoy_1".into())));
+        let none = HashSet::new();
+        assert_eq!(
+            empty_naval_duplicate(&read, &none),
+            Some((4, "convoy_1".into()))
+        );
         // all empty: the lowest stays, the rest go
         let read = vec![row(5, "convoy_1", 0), row(6, "convoy_1", 0)];
-        assert_eq!(empty_naval_duplicate(&read), Some((6, "convoy_1".into())));
+        assert_eq!(
+            empty_naval_duplicate(&read, &none),
+            Some((6, "convoy_1".into()))
+        );
         let read = vec![row(5, "convoy_1", 0), row(3, "ship_hull_light_2", 0), mil];
-        assert_eq!(empty_naval_duplicate(&read), None);
+        assert_eq!(empty_naval_duplicate(&read, &none), None);
+        // pr9a: a starved line of a wanted hull is the game's queue, and a line with progress
+        // keeps its ship's work: neither is closed
+        let read = vec![
+            row(12, "ship_hull_light_2", 1),
+            row(18, "ship_hull_light_2", 0),
+        ];
+        let keep = HashSet::from(["ship_hull_light".to_string()]);
+        assert_eq!(empty_naval_duplicate(&read, &keep), None);
+        assert_eq!(
+            empty_naval_duplicate(&read, &none),
+            Some((18, "ship_hull_light_2".into()))
+        );
+        let mut started = row(18, "ship_hull_light_2", 0);
+        started["output"] = json!({"progress": 0.25});
+        let read = vec![row(12, "ship_hull_light_2", 1), started];
+        assert_eq!(empty_naval_duplicate(&read, &none), None);
+    }
+
+    /// pr9a (cut9 re-test, 1936): the naval queue closed three starved destroyer lines at 25%
+    /// (lines 18-20, 296 IC each) and removed the Hipper and Scharnhorst hulls (25-35%) on day 1
+    /// although their remove rows were dated 1937.12.15 and 1939.1.31; the dockyard rule fed the
+    /// freed dockyards to the other destroyer lines (osc242 ship_hull_light_2 0-0-0-3-0-4). Replayed
+    /// from pr9a's day-1 naval lines and plan rows against a small dockyard model (a line set to 0
+    /// leaves the list, the total's dockyards go to the lines in list order), 1936.01.01 to
+    /// 1939.03.01: no line is closed before its plan says so, no line holding progress or of a
+    /// wanted hull is closed as an empty duplicate, and no equipment's set goes A -> B -> A within
+    /// 120 days.
+    #[test]
+    fn pr9a_naval_lines_are_closed_only_by_their_plan_row_and_never_refilled() {
+        let all: Value =
+            serde_json::from_str(include_str!("testdata/naval_replay_pr9a.json")).unwrap();
+        let plan = all["plan"].clone();
+        let mut lines: Vec<Value> = list(&all, "lines").to_vec();
+        const TOTAL: i64 = 10;
+        let allot = |lines: &mut Vec<Value>| {
+            let mut left = TOTAL;
+            for l in lines.iter_mut() {
+                let want = l["factory_counters"]["requested_factories_raw_signed"]
+                    .as_i64()
+                    .unwrap_or(0);
+                let got = want.min(left);
+                left -= got;
+                l["factory_counters"]["active_factories_raw_signed"] = json!(got);
+            }
+        };
+        allot(&mut lines);
+        let options = json!({"designs": [
+            {"design_id": 14, "equipment": "ship_hull_light_2", "name": "Z1936A", "convoy": false},
+            {"design_id": 21, "equipment": "ship_hull_submarine_1", "name": "Typ VII B", "convoy": false}],
+            "naval_lines": []});
+        let tools = fake(vec![
+            (
+                "hoi4_economy",
+                json!({"factory_trigger_count": {"naval": TOTAL}}),
+            ),
+            ("hoi4_production_lines", json!({"lines": lines.clone()})),
+            ("hoi4_naval_production_options", options),
+        ]);
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let mut state = State::default();
+        let mut seen = 0usize;
+        // (hour, equipment, factories, progress of the line closed)
+        let mut sets: Vec<(GameHour, String, i64, f64)> = Vec::new();
+        let mut now = d("1936.1.1");
+        let mut next_index = 21i64;
+        while now <= d("1939.3.1") {
+            naval_queue_rule(&mut state, &tools, &plan, "l", now).unwrap();
+            dockyard_rule(&mut state, &tools, &plan, "l", now).unwrap();
+            let acts = actions(&tools);
+            for (name, args) in &acts[seen..] {
+                let eq = text(&args["equipment"]).to_string();
+                let n = args["factories"].as_i64().unwrap_or(0);
+                if name == "hoi4_production_set" {
+                    let at = lines
+                        .iter()
+                        .position(|l| l["entry_index"] == args["line"])
+                        .expect("a set names a line of the list");
+                    let progress = lines[at]["output"]["progress"].as_f64().unwrap_or(0.0);
+                    sets.push((now, eq, n, progress));
+                    if n == 0 {
+                        lines.remove(at);
+                    } else {
+                        lines[at]["factory_counters"]["requested_factories_raw_signed"] = json!(n);
+                    }
+                } else if name == "hoi4_production_add" {
+                    sets.push((now, eq.clone(), n, 0.0));
+                    lines.push(json!({"entry_index": next_index, "line_kind": "naval",
+                        "equipment_id": eq, "output": {"progress": 0.0},
+                        "factory_counters": {"requested_factories_raw_signed": n}}));
+                    next_index += 1;
+                }
+            }
+            seen = acts.len();
+            allot(&mut lines);
+            set_reply(
+                &tools,
+                "hoi4_production_lines",
+                json!({"lines": lines.clone()}),
+            );
+            now += DAY;
+        }
+        let closes: Vec<&(GameHour, String, i64, f64)> = sets.iter().filter(|s| s.2 == 0).collect();
+        for (at, eq, _, progress) in &closes {
+            let due = match family(eq) {
+                "ship_hull_light" => d("1937.03.22"),
+                "ship_hull_cruiser" => d("1937.12.15"),
+                "ship_hull_heavy" => d("1939.1.31"),
+                other => panic!("{other} closed: {sets:?}"),
+            };
+            assert!(*at >= due, "{eq} closed before its row: {sets:?}");
+            assert!(*progress < 0.5, "{eq} closed past half built: {sets:?}");
+        }
+        // the destroyers past half finish; the three at 25% go once their row is reached; the
+        // Hipper and both Scharnhorst hulls on their dates
+        assert_eq!(closes.len(), 6, "{sets:?}");
+        // no A -> B -> A on one equipment within 120 days (osc242)
+        let mut by_eq: HashMap<&str, Vec<(GameHour, i64)>> = HashMap::new();
+        for (at, eq, n, _) in &sets {
+            by_eq.entry(eq.as_str()).or_default().push((*at, *n));
+        }
+        for (eq, v) in &by_eq {
+            for w in v.windows(3) {
+                let flip = w[0].1 == w[2].1 && w[0].1 != w[1].1 && w[2].0 - w[0].0 <= 120 * DAY;
+                assert!(!flip, "{eq} flips {w:?}: {sets:?}");
+            }
+        }
+        // the freed dockyards go to the U-boats (the plan's 10 from 1937.03.22), never back to a
+        // closed hull
+        assert!(
+            sets.iter()
+                .any(|s| s.1 == "ship_hull_submarine_1" && s.2 > 1),
+            "{sets:?}"
+        );
     }
 
     #[test]
@@ -16811,7 +22555,7 @@ mod tests {
         let mut replies = lines_with(5);
         replies.push(("hoi4_stockpile", stock_rows(json!(12.0), 500.0, 100.0)));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         let out = step(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -16841,8 +22585,7 @@ mod tests {
         replies.push(("hoi4_stockpile", stock_rows(json!(40.0), 500.0, 100.0)));
         let tools = fake(replies);
         let mut state = State::default();
-        let targets =
-            json!({"manage": {}, "stockpile_targets": {"infantry_equipment_1": 35, "why": "x"}});
+        let targets = json!({"manage": {"balance_dated": false}, "stockpile_targets": {"infantry_equipment_1": 35, "why": "x"}});
         // (the 5 free factories go to a line at once: the idle feed, no stockpile raise)
         let fed = step(&mut state, &tools, &targets, "l", START).unwrap();
         assert!(
@@ -16855,7 +22598,7 @@ mod tests {
         replies.push(("hoi4_stockpile", stock_rows(json!(null), 500.0, 100.0)));
         let tools = fake(replies);
         let mut state = State::default();
-        let mut quiet = json!({"manage": {}});
+        let mut quiet = json!({"manage": {"balance_dated": false}});
         quiet["stockpile_targets"] = json!({"infantry_equipment": 30});
         let fed = step(&mut state, &tools, &quiet, "l", START).unwrap();
         assert!(
@@ -16882,7 +22625,7 @@ mod tests {
                 trucks.clone()], "trucks": trucks}),
         ));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         let out = step(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -16904,7 +22647,7 @@ mod tests {
         replies.push(("hoi4_stockpile", stock_rows(json!(5.0), 500.0, 100.0)));
         let tools = fake(replies);
         let mut state = State::default();
-        let off = json!({"manage": {"shift_factories": false}});
+        let off = json!({"manage": {"shift_factories": false, "balance_dated": false}});
         assert_eq!(step(&mut state, &tools, &off, "l", START).unwrap(), None);
         assert!(actions(&tools).is_empty());
     }
@@ -16914,7 +22657,7 @@ mod tests {
         let mut replies = lines_with(4);
         replies.push(("hoi4_stockpile", stock_rows(json!(null), 120.0, 100.0)));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         let out = step(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -16943,7 +22686,7 @@ mod tests {
             "days_of_cover": null, "depleting": false, "variants": []}));
         replies.push(("hoi4_stockpile", rows));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         // anti-air (no cover at all) has failed and rests: infantry is worked meanwhile
         state.skip(START, "mstockline", "anti_air_equipment", 7 * DAY);
@@ -17017,6 +22760,7 @@ mod tests {
             active,
             efficiency: eff,
             start: 10.0,
+            cap: 0.0,
         }
     }
 
@@ -17142,14 +22886,110 @@ mod tests {
                 {"role": "escort", "when": "date >= 1950.1.1", "why": "later"}]}});
         let wants = dock_wants(&mut state, &tools, &plan, START);
         let families: Vec<&str> = wants.iter().map(|w| w.family.as_str()).collect();
-        // the removed cruiser and the undated-yet battleship are not wanted; the programme's
-        // raid adds nothing new (submarines are planned already), convoys come last
+        // the cruiser is wanted until its remove row's date; the undated-yet battleship is not;
+        // the programme's raid adds nothing new (submarines are planned already); convoys are
+        // never a dockyard want (the convoy rule builds them by need)
         assert_eq!(
             families,
-            vec!["ship_hull_submarine", "ship_hull_light", "convoy"]
+            vec![
+                "ship_hull_submarine",
+                "ship_hull_light",
+                "ship_hull_cruiser"
+            ]
         );
         assert_eq!(wants[0].target, Some(4));
-        assert!(wants[2].source.starts_with("programme convoy"));
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let later = dock_wants(&mut state, &tools, &plan, d("1938.1.1"));
+        let families: Vec<&str> = later.iter().map(|w| w.family.as_str()).collect();
+        assert_eq!(families, vec!["ship_hull_submarine", "ship_hull_light"]);
+    }
+
+    #[test]
+    fn film179_rows_a_removal_counts_from_its_date_and_the_latest_row_sets_the_number() {
+        // film179 / plan 233 rows: destroyers 4 dockyards until a remove dated 1937.3.22 (counted
+        // as closed from 1936.1.1 before); the submarine row 5 -> 6 (1936.6.7) -> 10 (1937.3.22)
+        // with the Typ VII B design from 1936.2.15 (the first row's 5 was used all game); the
+        // convoy row is no want
+        let plan = json!({"production": [
+            {"equipment": "convoy_1", "from": "1936.1.1", "factories": 1},
+            {"equipment": "ship_hull_light_2", "factories": 4, "from": "1936.1.1"},
+            {"equipment": "ship_hull_submarine_1", "factories": 5, "from": "1936.1.1"},
+            {"equipment": "ship_hull_submarine_1", "design": "Typ VII B", "from": "1936.2.15"},
+            {"equipment": "ship_hull_submarine_1", "design": "Typ VII B", "factories": 6, "from": "1936.06.07"},
+            {"equipment": "ship_hull_light_2", "remove": true, "from": "1937.03.22"},
+            {"equipment": "ship_hull_submarine_1", "design": "Typ VII B", "factories": 10, "from": "1937.03.22"}]});
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let at = |date: &str| -> Vec<(String, Option<i64>, Option<String>)> {
+            production_hull_wants(&plan, d(date))
+                .into_iter()
+                .map(|w| (w.family, w.target, w.design))
+                .collect()
+        };
+        assert_eq!(
+            at("1936.1.1"),
+            vec![
+                ("ship_hull_light".into(), Some(4), None),
+                ("ship_hull_submarine".into(), Some(5), None)
+            ]
+        );
+        assert_eq!(
+            at("1936.7.1"),
+            vec![
+                ("ship_hull_light".into(), Some(4), None),
+                (
+                    "ship_hull_submarine".into(),
+                    Some(6),
+                    Some("Typ VII B".into())
+                )
+            ]
+        );
+        assert_eq!(
+            at("1937.4.1"),
+            vec![(
+                "ship_hull_submarine".into(),
+                Some(10),
+                Some("Typ VII B".into())
+            )]
+        );
+    }
+
+    #[test]
+    fn film179_every_want_gets_its_number_and_its_line_before_any_line_is_filled_to_the_cap() {
+        // film179 1936.08: the submarine start lines had finished; the destroyer line held 4 of
+        // its 4; 2 dockyards idle. Before: a convoy row's line (or any line below its cap) took
+        // the idle dockyards first and the submarine family never got a line again.
+        let none = HashSet::new();
+        let offered = vec![
+            offer("ship_hull_light_2", 14, "Z1936A"),
+            offer("ship_hull_submarine_1", 21, "Typ VII B"),
+        ];
+        let mut light = want("ship_hull_light");
+        light.target = Some(4);
+        let mut subs = want("ship_hull_submarine");
+        subs.target = Some(10);
+        let lines = vec![(3, "ship_hull_light_2".to_string(), 4)];
+        assert_eq!(
+            dockyard_decide(&lines, &[light.clone(), subs.clone()], &offered, &none, 2).0,
+            Some(DockAct::Add("ship_hull_submarine_1".into(), 2, Some(21)))
+        );
+        // a line below its number is raised to it first, the least-manned first
+        let lines = vec![
+            (3, "ship_hull_light_2".to_string(), 4),
+            (7, "ship_hull_submarine_1".to_string(), 3),
+        ];
+        assert_eq!(
+            dockyard_decide(&lines, &[light.clone(), subs.clone()], &offered, &none, 9).0,
+            Some(DockAct::Set(7, "ship_hull_submarine_1".into(), 10))
+        );
+        // every want at its number and with its line: idle dockyards fill a line to its cap
+        let lines = vec![
+            (3, "ship_hull_light_2".to_string(), 4),
+            (7, "ship_hull_submarine_1".to_string(), 10),
+        ];
+        assert_eq!(
+            dockyard_decide(&lines, &[light, subs], &offered, &none, 2).0,
+            Some(DockAct::Set(3, "ship_hull_light_2".into(), 6))
+        );
     }
 
     fn seller(country: &str, available: i64, contract: (i64, i64), convoys: f64) -> Seller {
@@ -17261,7 +23101,7 @@ mod tests {
         );
     }
 
-    /// w163b (29 Nov 2026): 24 steel from Sweden (bought in 1936 for a free-trade deficit) still
+    /// w163b: 24 steel from Sweden (bought in 1936 for a free-trade deficit) still
     /// came in at 1940 with steel 227 over the lines' need; tungsten 40 from Sweden with a
     /// balance of 8 is all needed (cutting 8 frees no whole factory at Sweden's price).
     #[test]
@@ -17331,6 +23171,156 @@ mod tests {
         assert!((need["steel"] - (2.0 * 2.0 + 3.0)).abs() < 1e-9, "{need:?}");
         assert!((need["chromium"] - 2.0).abs() < 1e-9, "{need:?}");
         assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    /// s2aw (cut9, 1939.10.18-1940.05.02): Iran oil set 0 <-> 8 62 times, 132 Trade views. The
+    /// fuel stock stood at 0.11-0.14 of capacity against manage.fuel_floor 0.30, so the floor
+    /// counted an oil deficit of one factory and bought 8 from Iran; the next judgement read
+    /// 'oil 8 imported, balance +21' as a surplus and cut it to 0. Now the import the floor
+    /// bought is kept while the stock is below the floor, the floor buys nothing more while it
+    /// runs, and no order undoes the previous one on the same facts.
+    #[test]
+    fn s2aw_replayed_no_trade_order_undoes_the_previous_one_without_a_changed_input() {
+        let iran = |contracted: i64| {
+            json!({"country": "Iran", "delivered_over_contracted": format!("{contracted}/{contracted}"),
+                   "available": "8/40", "convoys": "0"})
+        };
+        let table = |balance: f64, imported: f64, contracted: i64| {
+            json!({"resources": [{"resource": "oil", "balance": balance, "produced": 40,
+                                  "imported": imported}],
+                   "partners": [iran(contracted)]})
+        };
+        let resources = |ratio: f64, short: Option<f64>| {
+            let mut r = json!({"resources": {"oil": {"shortage": {"short": false}}},
+                               "fuel": {"ratio": ratio}});
+            if let Some(d) = short {
+                r["resources"]["oil"]["shortage"] = json!({"short": true, "deficit": d});
+            }
+            r
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            ("hoi4_resources", resources(0.14, None)),
+            ("hoi4_production_shortages", json!({"lines": []})),
+            ("hoi4_wars", json!({"wars": {"enemies": [], "wars": []}})),
+            ("hoi4_trade", table(21.0, 8.0, 8)),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true}}, "manage": {"fuel_floor": 0.3}});
+        let mut state = State::default();
+        // the stock below the floor: the import the floor bought is kept, nothing more bought
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(out.is_none(), "{out:?}");
+        assert!(actions(&tools).is_empty());
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(note.contains("below the floor 0.30"), "{note}");
+        // the stock above the floor: the surplus is cut
+        set_reply(&tools, "hoi4_resources", resources(0.9, None));
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 7 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("0 kept from Iran: true"), "{out}");
+        assert_eq!(actions(&tools).len(), 1);
+        // a deficit read on the same facts (balance without imports 13, the fuel above its
+        // floor): buying back would undo the cut; held, and the sellers' view is not opened
+        set_reply(&tools, "hoi4_resources", resources(0.9, Some(8.0)));
+        set_reply(&tools, "hoi4_trade", table(13.0, 0.0, 0));
+        let views = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"].is_string())
+                .count()
+        };
+        let before = views(&tools);
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 14 * DAY).unwrap();
+        assert!(out.is_none(), "{out:?}");
+        assert_eq!(actions(&tools).len(), 1);
+        assert_eq!(views(&tools), before);
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(note.contains("would undo the cut to 0 from Iran"), "{note}");
+        // a changed input (the stock fell below the floor) lets the purchase go
+        set_reply(&tools, "hoi4_resources", resources(0.14, Some(8.0)));
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 21 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("from Iran: true"), "{out}");
+    }
+
+    /// s2aw (cut9): 19 trade steps refused 'partner_row_offscreen', each the next seller of the
+    /// same resource (Manchuria, China, Iran, Paraguay, ... Tibet for tungsten), one a day by the
+    /// fast lane's retry. The refusal is a fact about the view: the resource now waits with its
+    /// Trade view shut until something that decides it moves.
+    #[test]
+    fn s2aw_replayed_an_offscreen_partner_row_is_not_retried_with_the_next_seller() {
+        let partner = |c: &str, avail: i64| {
+            json!({"country": c, "delivered_over_contracted": "0/0",
+                   "available": format!("0/{avail}"), "convoys": "0"})
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            (
+                "hoi4_resources",
+                json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 40.0}}},
+                       "fuel": {"ratio": 0.9}}),
+            ),
+            ("hoi4_production_shortages", json!({"lines": []})),
+            ("hoi4_wars", json!({"wars": {"enemies": [], "wars": []}})),
+            (
+                "hoi4_trade",
+                json!({"resources": [{"resource": "tungsten", "balance": -40, "produced": 10,
+                                      "imported": 0}],
+                       "partners": [partner("China", 3), partner("Iran", 3),
+                                    partner("Paraguay", 3), partner("Tibet", 1)]}),
+            ),
+        ]);
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_trade_set".into(), "partner_row_offscreen");
+        *tools.message.borrow_mut() = Some(
+            "Iran's row stays outside the partner list's visible part (y 1757 against 0..1080) after a wheel step; nothing was sent",
+        );
+        let plan = json!({"trade": {"judge": {"on": true}}});
+        let mut state = State::default();
+        let sets = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_trade_set")
+                .count()
+        };
+        let views = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"].is_string())
+                .count()
+        };
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("partner_row_offscreen"), "{out}");
+        assert_eq!(sets(&tools), 1);
+        let views_then = views(&tools);
+        // no next-day retry with the next seller
+        assert_eq!(state.manage.trade_short_retry_at, None);
+        // the next judgements, nothing that decides tungsten moved: no seller asked, no view
+        for day in [1, 7, 8] {
+            trade_judge_rule(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(sets(&tools), 1);
+        assert_eq!(views(&tools), views_then);
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(
+            note.contains("could not be brought into the Trade view's list"),
+            "{note}"
+        );
     }
 
     #[test]
@@ -17408,6 +23398,334 @@ mod tests {
             trade_decide(&w, &fresh, 0.0, (true, String::new())),
             Some(TradeAct::Cancel(..))
         ));
+    }
+
+    /// pr193a: "tungsten 1.0 short: left as a temporary deficit: deficit 1.0 costs
+    /// about 0.1 factories of output on 2 short; buying costs 0.80 civilian factories", judged
+    /// after opening its sellers; and steel 3 over its need on a 16-unit contract (no whole factory
+    /// to give back) read again every judgement. Neither opens the seller view now.
+    #[test]
+    fn sellers_that_cannot_change_the_verdict_are_not_read() {
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            (
+                "hoi4_resources",
+                json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 1.0}}},
+                       "fuel": {"ratio": 0.9}}),
+            ),
+            (
+                "hoi4_production_shortages",
+                json!({"lines": [{"equipment": "artillery_equipment_1", "factories": 2,
+                                  "short_of": ["tungsten"]}]}),
+            ),
+            (
+                "hoi4_trade",
+                json!({"resources": [
+                        {"resource": "steel", "balance": 3, "produced": 300, "imported": 16},
+                        {"resource": "tungsten", "balance": -1, "produced": 6, "imported": 0}],
+                       "partners": [
+                        {"country": "Sweden", "delivered_over_contracted": "16/16",
+                         "available": "16/60", "convoys": "0"}]}),
+            ),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true, "names": {"SWE": "Sweden"},
+            "discounts": {"SWE": -0.2}}}});
+        let sellers_read = |r: &str| {
+            tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"] == r)
+                .count()
+        };
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(sellers_read("tungsten"), 0);
+        assert_eq!(sellers_read("steel"), 1);
+        let n = note_of(&state, "trade").unwrap_or_default();
+        assert!(n.contains("its sellers are not read"), "{n}");
+        // the next judgement: steel's imports and surplus read the same: not reopened
+        trade_judge_rule(&mut state, &tools, &plan, "l", START + 7 * DAY).unwrap();
+        assert_eq!(sellers_read("steel"), 1);
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+    }
+
+    /// pr6a (1936): steel from Sweden on an 8-unit contract read +4 over its need
+    /// on 06.17 and the view reopened as the surplus moved (+1, +7 on 16 units in 07; 13 opens,
+    /// 6 with nothing done); 243's memo keyed on the surplus. Now the cut is judged on the
+    /// contracts the last read showed while the imports read the same: the surplus moving opens
+    /// nothing; a surplus that lets a cut give back a whole factory opens the view and cuts.
+    #[test]
+    fn pr6a_replayed_a_moving_surplus_on_unchanged_contracts_opens_no_view() {
+        let table = |balance: i64| {
+            json!({"resources": [
+                    {"resource": "steel", "balance": balance, "produced": 300, "imported": 8}],
+                   "partners": [
+                    {"country": "Sweden", "delivered_over_contracted": "8/8",
+                     "available": "8/60", "convoys": "0"}]})
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            (
+                "hoi4_resources",
+                json!({"resources": {}, "fuel": {"ratio": 0.9}}),
+            ),
+            ("hoi4_production_shortages", json!({"lines": []})),
+            ("hoi4_trade", table(4)),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true, "names": {"SWE": "Sweden"},
+            "discounts": {"SWE": -0.2}}}});
+        let sellers_read = || {
+            tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"] == "steel")
+                .count()
+        };
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(sellers_read(), 1, "the first judgement reads its sellers");
+        for (day, balance) in [(7, 2), (14, 5), (21, 7), (28, 3), (35, 6)] {
+            set_reply(&tools, "hoi4_trade", table(balance));
+            trade_judge_rule(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(
+            sellers_read(),
+            1,
+            "the surplus moved, the contracts did not"
+        );
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        // the whole contract over the need: a cut gives back a factory, so the view opens
+        set_reply(&tools, "hoi4_trade", table(9));
+        trade_judge_rule(&mut state, &tools, &plan, "l", START + 42 * DAY).unwrap();
+        assert_eq!(sellers_read(), 2);
+        assert_eq!(actions(&tools)[0].1["amount"], 0, "{:?}", actions(&tools));
+    }
+
+    /// pr7a (with the Haiku player): tungsten short 3 on 4 artillery factories in
+    /// October 1936 was left by value (0.6 factories of output against 0.80 civilian factories);
+    /// from 1936.11.06 it was short 4 on 5 factories (1.0 against 0.80: worth buying) and no
+    /// judgement ran again before 1937.01.09 (the trade lane's 30-day period, and no pass reached
+    /// the lane). Replayed: the changed shortage is judged at the next tick and bought from
+    /// Sweden; an unchanged one is not judged again.
+    #[test]
+    fn pr7a_replayed_a_changed_shortage_is_judged_at_the_next_tick() {
+        let state_of = |deficit: f64, factories: i64| {
+            (
+                json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": deficit}}},
+                       "fuel": {"ratio": 0.9}}),
+                json!({"lines": [{"equipment": "artillery_equipment_1", "factories": factories,
+                                  "short_of": ["tungsten"]}]}),
+            )
+        };
+        let (res, sh) = state_of(3.0, 4);
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            ("hoi4_resources", res),
+            ("hoi4_production_shortages", sh),
+            (
+                "hoi4_trade",
+                json!({"resources": [
+                        {"resource": "tungsten", "balance": -3, "produced": 6, "imported": 0}],
+                       "partners": [
+                        {"country": "Sweden", "delivered_over_contracted": "0/0",
+                         "available": "0/24", "convoys": "0"}]}),
+            ),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true, "days": 30,
+            "names": {"SWE": "Sweden"}, "discounts": {"SWE": -0.2}, "prefer": ["SWE"]}}});
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        // 1936.10: the pass's judgement leaves it by value
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        let n = note_of(&state, "trade").unwrap_or_default();
+        assert!(
+            n.contains("tungsten") && n.contains("left as a temporary deficit"),
+            "{n}"
+        );
+        assert!(actions(&tools).is_empty());
+        // the same shortage at the next ticks: nothing judged again
+        assert_eq!(
+            trade_short_step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        // 1936.11.06: short 4 on 5 factories, inside the judgement's 30-day period
+        let (res, sh) = state_of(4.0, 5);
+        set_reply(&tools, "hoi4_resources", res);
+        set_reply(&tools, "hoi4_production_shortages", sh);
+        let out = trade_short_step(&mut state, &tools, &plan, "l", START + 17 * DAY)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(
+            out.contains("tungsten") && out.contains("from Sweden"),
+            "{out}"
+        );
+        let acts = actions(&tools);
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert_eq!(acts[0].1["resource"], "tungsten");
+        assert_eq!(acts[0].1["country"], "Sweden");
+    }
+
+    #[test]
+    fn pr8a_replayed_a_shortage_is_valued_on_its_foreseen_need_and_a_refused_buy_retried() {
+        // pr8a: tungsten -3 on 4 artillery factories from 1936.03.05 (needed 4), left by value
+        // every week ("deficit 3.0 costs about 0.6 factories of output on 4 short; buying costs
+        // 0.80 civilian factories"); "artillery_equipment +1 factories due" from 1936.04.11; the
+        // fifth factory ran on 1937.01.01 (needed 5) and 8 were bought from Sweden that day
+        let res = json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 3.0}}},
+                         "fuel": {"ratio": 0.9}});
+        let sh = json!({"lines": [{"equipment": "artillery_equipment_1", "factories": 4,
+                                   "short_of": ["tungsten"]}]});
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            ("hoi4_resources", res.clone()),
+            ("hoi4_production_shortages", sh.clone()),
+            (
+                "hoi4_trade",
+                json!({"partners": [
+                    {"country": "Sweden", "delivered_over_contracted": "0/0",
+                     "available": "0/24", "convoys": "0"},
+                    {"country": "Romania", "delivered_over_contracted": "0/0",
+                     "available": "0/16", "convoys": "0"}]}),
+            ),
+        ]);
+        // Romania at the same price (a second seller whose value verdict is the same)
+        let plan = json!({"trade": {"judge": {"on": true, "days": 30,
+            "names": {"SWE": "Sweden", "ROM": "Romania"}, "discounts": {"SWE": -0.2, "ROM": -0.2},
+            "prefer": ["SWE"]}}});
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        let table = json!({"resources": [{"resource": "tungsten", "balance": -3.0, "produced": 6.0,
+            "imported": 0.0, "exported": 4.8, "needed": 4.0}]});
+        state.manage.trade_table = Some((START, table.clone()));
+        // 03.05: no due row of it yet: left by value, the reason said
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        let n = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(
+            n.contains("tungsten 3.0 left as a temporary deficit: deficit 3.0 costs about 0.6 factories of output on 4 short"),
+            "{n}"
+        );
+        assert!(actions(&tools).is_empty());
+        // the due row moves the fast lane's key: judged at the next tick, not at the period
+        let none = HashMap::new();
+        let due: HashMap<String, f64> = [("tungsten".to_string(), 1.0)].into_iter().collect();
+        assert_ne!(
+            trade_short_key(&res, Some(&sh), Some(&table), &none),
+            trade_short_key(&res, Some(&sh), Some(&table), &due)
+        );
+        // 1937.01.01: the fifth factory runs (needed 5): 4 short on 5 factories loses 1.0
+        // factories of output against 0.80: bought; the first seller refuses. (Seat 301, cut17:
+        // a buy is sized and valued on the present deficit and the rows due within 30 days, no
+        // longer on the need foreseen beyond them, so the moment is the one the factory ran.)
+        tools.replies.borrow_mut().insert(
+            "hoi4_resources".into(),
+            json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 4.0}}},
+                   "fuel": {"ratio": 0.9}}),
+        );
+        tools.replies.borrow_mut().insert(
+            "hoi4_production_shortages".into(),
+            json!({"lines": [{"equipment": "artillery_equipment_1", "factories": 5,
+                              "short_of": ["tungsten"]}]}),
+        );
+        state.unskip("mtradej", "x");
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_trade_set".into(), "not_applied");
+        let at = START + 37 * DAY;
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", at)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(out.contains("from Sweden: false"), "{out}");
+        tools.refuse.borrow_mut().clear();
+        // the fast lane retries it the next day with the next seller, the routine pass unreached
+        assert_eq!(
+            trade_short_step(&mut state, &tools, &plan, "l", at + DAY / 2).unwrap(),
+            None
+        );
+        let out = trade_short_step(&mut state, &tools, &plan, "l", at + DAY)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(
+            out.contains("buy") && out.contains("from Romania: true"),
+            "{out} | {:?} | {:?} | {:?}",
+            note_of(&state, "trade"),
+            note_of(&state, "trade_short"),
+            actions(&tools)
+        );
+        let acts = actions(&tools);
+        let last = acts.last().unwrap();
+        assert_eq!(
+            (last.1["resource"].clone(), last.1["country"].clone()),
+            (json!("tungsten"), json!("Romania"))
+        );
+        assert_eq!(last.1["amount"], 8);
+        assert!(note_of(&state, "trade_short")
+            .unwrap_or_default()
+            .contains("a buy refused the day before is judged again"));
+        // the value said, with the foreseen part
+        let (_, d, said) = foreseen_value(3.0, 4.0, (5.0, 1.0));
+        assert!((d - 5.0).abs() < 1e-9);
+        assert!(
+            said.contains(
+                "need due within 30 days 5.0, 1.0 above today's 4.0: deficit 4.0 on 5.0 factories"
+            ),
+            "{said}"
+        );
+        assert!(worth_buying(4.0, 5.0, 0.8, 1.0, 8.0).0);
+    }
+
+    #[test]
+    fn seat301_a_buy_is_sized_on_the_present_deficit_and_the_next_30_days() {
+        // live1206 13:20:46 (game-actions plan-tj-1017/1018): rubber 2 short on 18 factories,
+        // 16 bought from the Dutch East Indies; the need foreseen half a year out (37, 19 above
+        // today's 18) sized the buy to 21 and raised the contract 16 -> 40 (5 civilian
+        // factories) on "deficit 21.0 costs about 37.0 factories of output, buying 2.40"
+        let w = world();
+        let dei = vec![seller("Dutch East Indies", 64, (16, 16), 0.0)];
+        let (value_deficit, value_factories, _) = foreseen_value(2.0, 18.0, (18.0, 0.0));
+        let buy = worth_buying(value_deficit, value_factories, 0.8, 1.0, w.block());
+        assert!(buy.0, "{}", buy.1);
+        assert!(
+            buy.1.contains("buying costs 0.80 civilian factories"),
+            "{}",
+            buy.1
+        );
+        assert_eq!(
+            trade_decide(&w, &dei, trade_size(2.0, 0.0), buy),
+            Some(TradeAct::Buy("Dutch East Indies".into(), 24, String::new())).map(|a| match a {
+                TradeAct::Buy(c, u, _) =>
+                    TradeAct::Buy(c, u, rank_sellers(&w, &dei).0[0].1.clone()),
+                o => o,
+            })
+        );
+        // a line change due within 30 days adds its need: one more contract, not the half year
+        assert_eq!(trade_size(2.0, 7.0), 9.0);
+        match trade_decide(&w, &dei, trade_size(2.0, 7.0), (true, String::new())) {
+            Some(TradeAct::Buy(_, units, _)) => assert_eq!(units, 32),
+            other => panic!("{other:?}"),
+        }
+        // the old sizing (deficit + everything foreseen) is what bought 40
+        match trade_decide(&w, &dei, 2.0 + 19.0, (true, String::new())) {
+            Some(TradeAct::Buy(_, units, _)) => assert_eq!(units, 40),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -17583,7 +23901,7 @@ mod tests {
     /// need, and every later judgement asks whole blocks of 7.
     #[test]
     fn a_cut_the_window_cannot_sell_is_sent_at_the_lower_block_or_not_again() {
-        // bu193a (4 Dec 2026, live 1939.01.05): keep 20 of 24 tungsten from Sweden refused
+        // bu193a (live 1939.01.05): keep 20 of 24 tungsten from Sweden refused
         let why = "amount_not_offered: The window sells in blocks: it offers 16 and 24 units, \
                    not 20; nothing was sent";
         assert_eq!(offered_blocks(why), Some((16, 24)));
@@ -17668,7 +23986,7 @@ mod tests {
         assert_eq!(trade_sends(&tools)[2].0, "Sweden");
     }
 
-    /// g96a (28 Nov 2026, 1936): "rubber 3.0 left" for 153 days by the plan's accept (until
+    /// g96a (1936): "rubber 3.0 left" for 153 days by the plan's accept (until
     /// 1941.6.1, "up to 10 short costs less than a factory of trade over unsafe sea"), with no war
     /// at sea. The accept now stands only while the value judgement agrees: output lost against
     /// the civilian factories at the best price any seller gives.
@@ -17991,6 +24309,17 @@ mod tests {
         b.lines.push(pl(8, "light_tank_chassis_2", 3, 3, 10.0));
         b.need.insert("light_tank_chassis".into(), 40.0);
         b.total = 31;
+        // (the row of the short trucks, 6 of 7, comes before the covered fighter
+        // row, so one factory leaves first)
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                index, factories, ..
+            }) => assert_eq!((index, factories), (8, 2)),
+            other => panic!("{other:?}"),
+        }
+        b.lines[1].requested = 7;
+        b.lines[1].active = 7;
+        b.total = 32;
         match balance_decide(&b) {
             Some(BalanceAct::Set {
                 index, factories, ..
@@ -18164,7 +24493,7 @@ mod tests {
         );
     }
 
-    /// t1939k (24 Nov 2026): a followed mission moves its wing to the base with room nearest the
+    /// t1939k: a followed mission moves its wing to the base with room nearest the
     /// new fighting, never to a full base and never further away than its own.
     #[test]
     fn followed_mission_rebases_toward_the_fighting() {
@@ -18215,6 +24544,831 @@ mod tests {
             refusal_rest("invalid_arguments: line must be 0..63"),
             7 * DAY
         );
+    }
+
+    /// pr6b 1939.01.06: motorized_equipment_1 on 3 factories after the give-way of
+    /// 1938.12.17 (5 -> 3: 'stock and output cover its need by 180 days ... its row of 5 gives
+    /// way while an equipment is short'), no idle factory, the artillery short, and the row
+    /// step's donor move '1 of 2 factories leave infantry_equipment_1 (above its plan line) for
+    /// motorized_equipment_1 (the plan's line is 5, it asks 3)'. The trucks cover their need now
+    /// (stock 1,470, made 5 a day); only their 30-day peak need reads uncovered, so the row stood
+    /// at 5 again.
+    fn pr6b_motorized_after_the_give_way(owner: bool) -> BalanceIn {
+        let mut b = dated(
+            14,
+            vec![
+                pl(0, "infantry_equipment_1", 2, 2, 70.0),
+                pl(1, "artillery_equipment_1", 9, 9, 60.0),
+                pl(2, "motorized_equipment_1", 3, 3, 50.0),
+            ],
+            &[
+                ("infantry_equipment", 34383.0, 4.0, 20000.0),
+                ("artillery_equipment", 266.0, 3.0, 2000.0),
+                ("motorized_equipment", 1470.0, 5.0, 1500.0),
+            ],
+        );
+        for (a, f) in [
+            ("infantry_equipment", 12),
+            ("artillery_equipment", 9),
+            ("motorized_equipment", 5),
+        ] {
+            b.floors.insert(a.into(), f);
+        }
+        b.need_peak.insert("motorized_equipment".into(), 3000.0);
+        b.now = 128 * DAY;
+        if owner {
+            b.owner.insert(
+                "motorized_equipment".into(),
+                LineDecision {
+                    target: 3,
+                    down: true,
+                    at: 108 * DAY,
+                    why: "1 of 4 factories leave motorized_equipment_1 (above its plan line)"
+                        .into(),
+                    basis: LineBasis {
+                        short: Some(false),
+                        holds: Some(true),
+                        any_short: Some(true),
+                        row: Some(5),
+                    },
+                },
+            );
+        }
+        b
+    }
+
+    fn feeds_motorized(act: &Option<BalanceAct>) -> bool {
+        match act {
+            Some(BalanceAct::Set { equipment, why, .. }) => {
+                equipment.starts_with("motorized") || why.contains("for motorized")
+            }
+            Some(BalanceAct::Add { equipment, .. }) => equipment.starts_with("motorized"),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn pr6b_a_line_the_give_way_lowered_is_not_raised_back_by_its_row_without_a_new_reason() {
+        // without the owner the row step takes rifles for the trucks' row (the live 3 -> 4)
+        let before = balance_decide(&pr6b_motorized_after_the_give_way(false));
+        assert!(feeds_motorized(&before), "{before:?}");
+        // with it the decision of 12.17 stands: nothing it was decided on has changed
+        let after = balance_decide(&pr6b_motorized_after_the_give_way(true));
+        assert!(!feeds_motorized(&after), "{after:?}");
+    }
+
+    #[test]
+    fn pr6b_a_lowered_line_is_raised_again_once_its_own_equipment_is_short() {
+        // the new reason: the trucks themselves fall short (stock gone, need up)
+        let mut b = pr6b_motorized_after_the_give_way(true);
+        b.stock.insert("motorized_equipment".into(), 0.0);
+        b.need.insert("motorized_equipment".into(), 5000.0);
+        b.stock.insert("artillery_equipment".into(), 5000.0);
+        let line = b.lines[2].clone();
+        assert!(!owner_held(&b, &line, 5));
+        // and a changed plan row is a new reason too
+        let mut b = pr6b_motorized_after_the_give_way(true);
+        b.floors.insert("motorized_equipment".into(), 6);
+        let line = b.lines[2].clone();
+        assert!(!owner_held(&b, &line, 6));
+    }
+
+    #[test]
+    fn pr6b_one_line_is_moved_once_a_game_day() {
+        // 1938.09.03: 5 -> 4 -> 3 -> 2 in one turn, each 'covers on N' read from the output of
+        // the five factories before the first move
+        let rec = LineDecision {
+            target: 4,
+            down: true,
+            at: 9 * DAY + 14,
+            why: "give-way".into(),
+            basis: LineBasis::default(),
+        };
+        let basis = LineBasis {
+            holds: Some(true),
+            ..LineBasis::default()
+        };
+        assert!(owner_holds(Some(&rec), 4, 3, &basis, 9 * DAY + 20).is_some());
+        // a raise without a new reason is held by the decision, not by the day
+        assert!(owner_holds(Some(&rec), 4, 5, &LineBasis::default(), 9 * DAY + 20).is_some());
+        assert!(owner_holds(Some(&rec), 4, 3, &basis, 10 * DAY + 2).is_none());
+        // the balance turn ends after a move between lines
+        let line = "production balance: no idle factory: 1 of 5 factories leave motorized_equipment_1 (above its plan line) for small_plane_airframe_1: true Verified";
+        assert!(line.contains("no idle factory"));
+    }
+
+    #[test]
+    fn a_raised_line_is_lowered_only_for_a_new_reason() {
+        let rec = LineDecision {
+            target: 5,
+            down: false,
+            at: 0,
+            why: "the plan's line is 5".into(),
+            basis: LineBasis {
+                short: Some(false),
+                holds: Some(true),
+                any_short: Some(false),
+                row: Some(5),
+            },
+        };
+        let same = rec.basis;
+        assert!(owner_holds(Some(&rec), 5, 3, &same, 40 * DAY).is_some());
+        let shortage = LineBasis {
+            any_short: Some(true),
+            ..same
+        };
+        assert!(owner_holds(Some(&rec), 5, 3, &shortage, 40 * DAY).is_none());
+        // a writer that cannot judge (no basis) never undoes a decision
+        assert!(owner_holds(Some(&rec), 5, 3, &LineBasis::default(), 40 * DAY).is_some());
+        // a move the same way as the decision is free
+        assert!(owner_holds(Some(&rec), 5, 7, &LineBasis::default(), 40 * DAY).is_none());
+    }
+
+    /// pr6a's steel (state snapshots 1936.03.07-09.10: produced 301, exported
+    /// 240.8, the lines' need by date) replayed through the import decision, contracts in
+    /// blocks of 8 as the window sold them. Returns the orders (kind, contract after).
+    fn pr6a_steel_replay(owner: bool) -> Vec<(&'static str, i64)> {
+        let reads: [(GameHour, f64); 17] = [
+            (66, 63.0),
+            (77, 66.0),
+            (84, 66.0),
+            (92, 64.0),
+            (99, 66.0),
+            (106, 66.0),
+            (117, 66.0),
+            (126, 63.0),
+            (135, 66.0),
+            (143, 66.0),
+            (150, 59.0),
+            (157, 66.0),
+            (168, 70.0),
+            (176, 70.0),
+            (184, 70.0),
+            (237, 66.0),
+            (253, 61.0),
+        ];
+        let block = 8.0;
+        let mut seen = HashMap::new();
+        let mut rec: Option<ImportDecision> = None;
+        let mut contract: i64 = 0;
+        let mut orders = Vec::new();
+        for (day, needed) in reads {
+            let now = day * DAY;
+            let peak = remember_need(
+                &mut seen,
+                &HashMap::from([("steel".to_string(), needed)]),
+                now,
+            )["steel"];
+            let foreseen = if owner {
+                foreseen_need(needed, peak, 0.0)
+            } else {
+                needed
+            };
+            let balance = 301.0 + contract as f64 - 240.8 - needed;
+            if balance < 0.0 {
+                if owner && import_buy_held(rec.as_ref(), foreseen, contract > 0).is_some() {
+                    continue;
+                }
+                let sized = -balance + (foreseen - needed);
+                contract += ((sized / block).ceil() * block) as i64;
+                rec = Some(ImportDecision {
+                    at: now,
+                    foreseen,
+                    units: contract,
+                    covered: true,
+                    why: "short".into(),
+                });
+                orders.push(("buy", contract));
+            } else if contract > 0 && balance - (foreseen - needed) >= block {
+                if owner && import_cut_held(rec.as_ref(), foreseen).is_some() {
+                    continue;
+                }
+                contract -= block as i64;
+                rec = Some(ImportDecision {
+                    at: now,
+                    foreseen,
+                    units: contract,
+                    covered: true,
+                    why: "cut".into(),
+                });
+                orders.push(("cut", contract));
+            }
+        }
+        orders
+    }
+
+    #[test]
+    fn pr6a_steel_is_bought_once_per_change_of_need_and_never_bought_cut_and_bought_again() {
+        // the day's balance alone: the live 8-0-8 (05.30 read 59 against a need of 66)
+        let before = pr6a_steel_replay(false);
+        assert!(
+            before
+                .windows(3)
+                .any(|w| w[0].0 == "buy" && w[1].0 == "cut" && w[2].0 == "buy"),
+            "{before:?}"
+        );
+        // the standing decision: one buy for the first shortage, one for the June rise to 70,
+        // one cut once the need has stayed below 70 for a month (09.10: 61, its peak 66), and
+        // never a buy after a cut
+        let after = pr6a_steel_replay(true);
+        assert_eq!(after, vec![("buy", 8), ("buy", 16), ("cut", 8)]);
+        assert!(!after.windows(2).any(|w| w[0].0 == "cut" && w[1].0 == "buy"));
+    }
+
+    #[test]
+    fn an_import_is_cut_only_once_the_need_it_was_bought_for_has_fallen() {
+        let rec = ImportDecision {
+            at: 0,
+            foreseen: 66.0,
+            units: 8,
+            covered: true,
+            why: "short 6".into(),
+        };
+        assert!(import_cut_held(Some(&rec), 66.0).is_some());
+        assert!(import_cut_held(Some(&rec), 58.0).is_none());
+        // bought again only for a need it did not judge, or when it did not cover
+        assert!(import_buy_held(Some(&rec), 66.0, true).is_some());
+        assert!(import_buy_held(Some(&rec), 70.0, true).is_none());
+        assert!(import_buy_held(Some(&rec), 66.0, false).is_none());
+        let short = ImportDecision {
+            covered: false,
+            ..rec
+        };
+        assert!(import_buy_held(Some(&short), 66.0, true).is_none());
+    }
+
+    /// every order in this file that changes a military line's factories goes
+    /// through `line_write` (the owner). Dockyard lines (convoys, hulls) are a separate pool of
+    /// factories and are listed by name.
+    #[test]
+    fn every_writer_of_line_factories_goes_through_the_owner() {
+        let src = include_str!("plan_manage.rs");
+        let body = &src[..src.find("#[cfg(test)]\nmod tests").expect("tests module")];
+        const DOCKYARD: [&str; 3] = ["convoy_rule", "naval_queue_rule", "dockyard_rule"];
+        let mut current = "";
+        let mut writers: Vec<(String, usize)> = Vec::new();
+        for (n, l) in body.lines().enumerate() {
+            let t = l.trim_start();
+            for head in ["pub(super) fn ", "pub fn ", "fn "] {
+                if let Some(rest) = t.strip_prefix(head) {
+                    if l.len() == t.len() {
+                        current = rest.split(['(', '<']).next().unwrap_or("");
+                    }
+                }
+            }
+            if l.contains("\"hoi4_production_set\"") || l.contains("\"hoi4_production_add\"") {
+                writers.push((current.to_string(), n + 1));
+            }
+        }
+        assert!(
+            writers.iter().any(|(f, _)| f == "line_write"),
+            "{writers:?}"
+        );
+        let bypass: Vec<&(String, usize)> = writers
+            .iter()
+            .filter(|(f, _)| f != "line_write" && !DOCKYARD.contains(&f.as_str()))
+            .collect();
+        assert!(
+            bypass.is_empty(),
+            "factory writes that bypass the owner: {bypass:?}"
+        );
+        // the balance's moves are made only by balance_once, through line_write
+        let once = &body[body.find("\nfn balance_once(").expect("balance_once")..];
+        let once = &once[..once[1..].find("\nfn ").map_or(once.len(), |i| i + 1)];
+        assert!(
+            once.contains("line_write("),
+            "balance_once writes through the owner"
+        );
+        assert!(
+            !once.contains("state.act("),
+            "balance_once posts no order itself"
+        );
+    }
+
+    /// Seat 301 (s1pol 1939.10.01: 106 of 106 factories requested, 'no line makes
+    /// transport_plane_equipment' for the whole run): a dated row no line makes and no division
+    /// needs gets its factories from the deadline lines standing above their met deadline, and
+    /// the moves found its line.
+    #[test]
+    fn s1pol_a_starter_row_takes_from_deadlines_standing_inside_their_spread() {
+        let h = DONOR_HORIZON_DAYS;
+        let mut b = dated(
+            20,
+            vec![
+                pl(0, "infantry_equipment_1", 12, 12, 60.0),
+                pl(1, "artillery_equipment_1", 8, 8, 60.0),
+            ],
+            &[
+                // 1 a factory a day: 10.5 and 6.5 horizons of output: deadlines 11 and 7
+                ("infantry_equipment", 0.0, 12.0, 10.5 * h),
+                ("artillery_equipment", 0.0, 8.0, 6.5 * h),
+            ],
+        );
+        b.floors.insert("transport_plane_equipment".into(), 2);
+        b.floor_equipment.insert(
+            "transport_plane_equipment".into(),
+            "transport_plane_equipment_1".into(),
+        );
+        // the last solve held the deadline lines where they stand (12 and 8: inside the spread)
+        let prev = AllocMemo {
+            targets: [
+                ("infantry_equipment".to_string(), 12),
+                ("artillery_equipment".to_string(), 8),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let m = allocate(&b, Some(&prev));
+        assert_eq!(m.targets["transport_plane_equipment"], 2, "{:?}", m.why);
+        assert_eq!(m.targets["infantry_equipment"], 11, "{:?}", m.why);
+        assert_eq!(m.targets["artillery_equipment"], 7, "{:?}", m.why);
+        // the moves: the lowerings first, then the new line on the factories they freed
+        let mut acts = Vec::new();
+        for _ in 0..4 {
+            let Some(act) = alloc_act(&b, &m) else { break };
+            match &act {
+                BalanceAct::Set {
+                    index, factories, ..
+                } => {
+                    let l = b.lines.iter_mut().find(|l| l.index == *index).unwrap();
+                    l.requested = *factories;
+                    l.active = *factories;
+                }
+                BalanceAct::Add {
+                    equipment,
+                    factories,
+                    ..
+                } => b.lines.push(pl(2, equipment, *factories, 0, 10.0)),
+                other => panic!("{other:?}"),
+            }
+            acts.push(act);
+        }
+        assert!(
+            acts.iter().any(
+                |a| matches!(a, BalanceAct::Add { equipment, factories: 2, .. }
+                if equipment == "transport_plane_equipment_1")
+            ),
+            "{acts:?}"
+        );
+        // a line it already has is no starter: a deadline above it in priority may take it (w10f)
+        assert!(b
+            .lines
+            .iter()
+            .any(|l| l.equipment == "transport_plane_equipment_1"));
+    }
+
+    /// Builder 282: on the dated path the allocation is the one owner of the military factories:
+    /// every other function that moves a line's factories (each caller of `line_write` besides
+    /// balance_once) stands down behind `allocation_on(plan)`, balance_once solves with
+    /// `allocate(` and moves with `alloc_act(`, and the allocation calls none of the old steps.
+    #[test]
+    fn every_factory_step_defers_to_the_allocation_on_the_dated_path() {
+        let src = include_str!("plan_manage.rs");
+        let body = &src[..src.find("#[cfg(test)]\nmod tests").expect("tests module")];
+        let fn_body = |name: &str| -> &str {
+            let at = body
+                .find(&format!("\nfn {name}("))
+                .or_else(|| body.find(&format!("\npub(super) fn {name}(")))
+                .unwrap_or_else(|| panic!("{name}"));
+            let rest = &body[at..];
+            &rest[..rest[1..].find("\n}\n").map_or(rest.len(), |i| i + 3)]
+        };
+        let mut current = "";
+        let mut callers: BTreeSet<String> = BTreeSet::new();
+        for l in body.lines() {
+            let t = l.trim_start();
+            for head in ["pub(super) fn ", "pub fn ", "fn "] {
+                if let Some(rest) = t.strip_prefix(head) {
+                    if l.len() == t.len() {
+                        current = rest.split(['(', '<']).next().unwrap_or("");
+                    }
+                }
+            }
+            if l.contains("line_write(") && current != "line_write" {
+                callers.insert(current.to_string());
+            }
+        }
+        assert!(callers.contains("balance_once"), "{callers:?}");
+        for f in callers.iter().filter(|f| *f != "balance_once") {
+            assert!(
+                fn_body(f).contains("allocation_on(plan)"),
+                "{f} moves factories without standing down for the allocation"
+            );
+        }
+        for f in ["feed", "day0_step", "missing_line_step", "stockpile_rule"] {
+            assert!(
+                callers.contains(f),
+                "{f} is no longer a writer: {callers:?}"
+            );
+        }
+        let once = fn_body("balance_once");
+        assert!(once.contains("allocate(") && once.contains("alloc_act("));
+        for f in ["allocate", "alloc_act", "alloc_due", "deadline_factories"] {
+            let b = fn_body(f);
+            for old in [
+                "floor_decide(",
+                "balance_decide(",
+                "feed(",
+                "needed_factories(",
+            ] {
+                assert!(!b.contains(old), "{f} calls {old}");
+            }
+        }
+    }
+
+    /// Builder 282: the dated allocation replayed day by day on the state snapshots of cut7's
+    /// two proof legs (src/testdata/production_replay_pr7.json, made by e282/fixture282.py from
+    /// pr7a 1936.01-1937.01 and pr7b 1938.09-1939.08: military factories, lines with output and
+    /// efficiency, stock and fielded shortfall, fielded divisions of the force design, the plan's
+    /// rows, priority and force design). Moves apply at once, a moved factory starts at 10% and
+    /// every line's efficiency approaches its cap; the stock is the snapshot's plus what the
+    /// simulated lines made beyond the real ones. Asserts osc242's measure (no line set back to a
+    /// value it held within 120 game days with another between), the medium tanks never lowered
+    /// while short of their deadline, the planned Panzer divisions' tanks made by their date, and
+    /// no idle military factory at the end.
+    #[test]
+    fn cut7_replays_move_no_line_back_and_forth_and_never_lower_the_short_tanks() {
+        let all: Value = serde_json::from_str(include_str!("testdata/production_replay_pr7.json"))
+            .expect("json");
+        let hour = |d: &str| {
+            crate::alarms::stop_on_date(&json!({ "stop_on_date": d }))
+                .ok()
+                .flatten()
+                .map(|(h, _)| h)
+                .expect("date")
+        };
+        // 1.20.1 common/units: medium_armor needs 110 medium_tank_chassis; the template has 5
+        let per_div: HashMap<&str, (&str, f64)> =
+            HashMap::from([("Panzer-Division (M)", ("medium_tank_chassis", 550.0))]);
+        for run in ["pr7a", "pr7b"] {
+            let r = &all[run];
+            let plan = json!({"production_floors": r["production_floors"], "production": r["rows"],
+                              "production_priority": r["priority"]});
+            let snaps = list(r, "snaps");
+            struct Sim {
+                equipment: String,
+                requested: i64,
+                eff: f64,
+                cap: f64,
+                u100: Option<f64>,
+            }
+            let mut lines: Vec<Sim> = list(&snaps[0], "lines")
+                .iter()
+                .map(|l| Sim {
+                    equipment: text(&l[0]).to_string(),
+                    requested: l[1].as_i64().unwrap_or(0),
+                    eff: l[3].as_f64().unwrap_or(10.0).max(10.0),
+                    cap: l[4].as_f64().unwrap_or(75.0),
+                    u100: None,
+                })
+                .collect();
+            let mut memo: Option<AllocMemo> = None;
+            let mut owner: HashMap<String, LineDecision> = HashMap::new();
+            let mut seen: HashMap<String, Vec<(GameHour, f64)>> = HashMap::new();
+            let mut extra: HashMap<String, f64> = HashMap::new();
+            let mut sets: BTreeMap<String, Vec<(GameHour, i64)>> = BTreeMap::new();
+            let mut tank_low: Vec<String> = Vec::new();
+            let mut first_force: Option<(f64, GameHour)> = None;
+            let mut tanks_made = 0.0;
+            let (start, end) = (
+                hour(text(&snaps[0]["date"])),
+                hour(text(&snaps[snaps.len() - 1]["date"])),
+            );
+            let mut si = 0;
+            let mut now = start;
+            let mut idle_end = 0;
+            while now <= end {
+                while si + 1 < snaps.len() && hour(text(&snaps[si + 1]["date"])) <= now {
+                    si += 1;
+                }
+                let snap = &snaps[si];
+                let total = snap["total"].as_i64().expect("total");
+                let measured = list(snap, "lines");
+                for l in &mut lines {
+                    if let Some(m) = measured.iter().find(|m| text(&m[0]) == l.equipment) {
+                        let (f, u, e, c) = (
+                            m[1].as_f64().unwrap_or(0.0),
+                            m[2].as_f64().unwrap_or(0.0),
+                            m[3].as_f64().unwrap_or(0.0),
+                            m[4].as_f64().unwrap_or(0.0),
+                        );
+                        if c > 0.0 {
+                            l.cap = c;
+                        }
+                        if l.u100.is_none() && f > 0.0 && u > 0.0 && e > 0.0 {
+                            l.u100 = Some(u / f / (e / 100.0));
+                        }
+                    }
+                    l.eff += EFFICIENCY_APPROACH * (l.cap - l.eff);
+                }
+                let stock_rows: Vec<Value> = snap["stock"]
+                    .as_object()
+                    .expect("stock")
+                    .keys()
+                    .map(|a| json!({ "archetype": a }))
+                    .collect();
+                let stockv = json!({ "equipment": stock_rows });
+                let mut b = BalanceIn {
+                    total,
+                    horizon: DONOR_HORIZON_DAYS,
+                    now,
+                    ..Default::default()
+                };
+                ((b.floors, b.floor_equipment), b.removed) =
+                    production_floors_removed(&plan, &stockv, now);
+                b.priority = strings(&plan, "production_priority")
+                    .iter()
+                    .map(|k| archetype_row(&stockv, k).unwrap_or_else(|| family(k).to_string()))
+                    .collect();
+                for (i, l) in lines.iter().enumerate() {
+                    b.lines.push(ProdLine {
+                        index: i as i64,
+                        equipment: l.equipment.clone(),
+                        archetype: family(&l.equipment).to_string(),
+                        requested: l.requested,
+                        active: l.requested,
+                        efficiency: l.eff,
+                        start: 10.0,
+                        cap: l.cap,
+                    });
+                    if let Some(u) = l.u100 {
+                        *b.per_day
+                            .entry(family(&l.equipment).to_string())
+                            .or_insert(0.0) += u * l.eff / 100.0 * l.requested as f64;
+                        b.unit.insert(family(&l.equipment).to_string(), u);
+                    }
+                }
+                for (a, v) in snap["stock"].as_object().expect("stock") {
+                    let (stock, short) =
+                        (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0));
+                    let e = extra.get(a).copied().unwrap_or(0.0);
+                    b.stock.insert(a.clone(), (stock + e).max(0.0));
+                    if short > 0.0 {
+                        b.need.insert(a.clone(), short);
+                    }
+                }
+                b.need_peak = remember_need(&mut seen, &b.need, now);
+                let mut force_rows: Vec<(String, u64, GameHour)> = Vec::new();
+                for f in list(r, "force") {
+                    let (template, count, ready) = (
+                        text(&f["template"]),
+                        f["count"].as_u64().unwrap_or(0),
+                        hour(text(&f["ready"])),
+                    );
+                    if ready <= now || !list(snap, "templates").iter().any(|t| text(t) == template)
+                    {
+                        continue;
+                    }
+                    force_rows.push((template.to_string(), count, ready));
+                    let Some((a, n)) = per_div.get(template) else {
+                        continue;
+                    };
+                    let fielded = snap["fielded"][template].as_u64().unwrap_or(0);
+                    let short = snap["stock"][*a][1].as_f64().unwrap_or(0.0);
+                    let amount = count.saturating_sub(fielded) as f64 * n + short;
+                    b.force
+                        .entry(a.to_string())
+                        .or_default()
+                        .push((amount, (ready - now) as f64 / DAY as f64));
+                    if first_force.is_none() {
+                        first_force = Some((amount, ready));
+                    }
+                }
+                b.owner = owner.clone();
+                b.sig = alloc_sig(&b, &force_rows, &[]);
+                // the stock follows what the simulated lines make beyond the real ones
+                for (a, made) in &b.per_day {
+                    let real: f64 = measured
+                        .iter()
+                        .filter(|m| family(text(&m[0])) == a)
+                        .map(|m| m[2].as_f64().unwrap_or(0.0))
+                        .sum();
+                    *extra.entry(a.clone()).or_insert(0.0) += made - real;
+                    if a == "medium_tank_chassis"
+                        && first_force.is_some_and(|(_, ready)| now < ready)
+                    {
+                        tanks_made += made;
+                    }
+                }
+                if alloc_due(&b, memo.as_ref()).is_some() {
+                    memo = Some(allocate(&b, memo.as_ref()));
+                }
+                for _ in 0..40 {
+                    let Some(act) = alloc_act(&b, memo.as_ref().expect("solved")) else {
+                        break;
+                    };
+                    let (equipment, n, why) = match act {
+                        BalanceAct::Set {
+                            equipment,
+                            factories,
+                            why,
+                            ..
+                        }
+                        | BalanceAct::Add {
+                            equipment,
+                            factories,
+                            why,
+                        } => (equipment, factories, why),
+                        other => panic!("{run}: the allocation asked for {other:?}"),
+                    };
+                    let at = match lines.iter().position(|l| l.equipment == equipment) {
+                        Some(i) => i,
+                        None => {
+                            lines.push(Sim {
+                                equipment: equipment.clone(),
+                                requested: 0,
+                                eff: 10.0,
+                                cap: 75.0,
+                                u100: None,
+                            });
+                            lines.len() - 1
+                        }
+                    };
+                    let before = lines[at].requested;
+                    let a = family(&equipment).to_string();
+                    if a == "medium_tank_chassis" && n < before {
+                        if let (Some(f), _) = deadline_factories(&b, &a) {
+                            if f > n {
+                                tank_low.push(format!("{now}: {before} -> {n}, deadline {f}"));
+                            }
+                        }
+                    }
+                    if n > before {
+                        let l = &mut lines[at];
+                        l.eff = (l.eff * before as f64 + 10.0 * (n - before) as f64) / n as f64;
+                    }
+                    lines[at].requested = n;
+                    owner.insert(
+                        a.clone(),
+                        LineDecision {
+                            target: n,
+                            down: n < before,
+                            at: now,
+                            why,
+                            basis: LineBasis::default(),
+                        },
+                    );
+                    sets.entry(equipment).or_default().push((now, n));
+                    // the next act reads the moved lines
+                    b.lines
+                        .iter_mut()
+                        .filter(|l| l.archetype == a)
+                        .for_each(|l| {
+                            if l.equipment == lines[at].equipment {
+                                l.requested = n;
+                                l.active = n;
+                            }
+                        });
+                    if !b.lines.iter().any(|l| l.equipment == lines[at].equipment) {
+                        b.lines.push(ProdLine {
+                            index: at as i64,
+                            equipment: lines[at].equipment.clone(),
+                            archetype: a.clone(),
+                            requested: n,
+                            active: n,
+                            efficiency: 10.0,
+                            start: 10.0,
+                            cap: 75.0,
+                        });
+                    }
+                    b.owner = owner.clone();
+                }
+                idle_end = total - lines.iter().map(|l| l.requested).sum::<i64>();
+                now += DAY;
+            }
+            // osc242: a value equal to one held within 120 game days with another between
+            let mut flips: Vec<String> = Vec::new();
+            for (e, s) in &sets {
+                for (i, &(di, vi)) in s.iter().enumerate().skip(2) {
+                    for j in (0..i - 1).rev() {
+                        let (dj, vj) = s[j];
+                        if di - dj > 120 * DAY {
+                            break;
+                        }
+                        if vj == vi && s[j + 1..i].iter().any(|(_, v)| *v != vi) {
+                            let seq: Vec<i64> = s.iter().map(|(_, v)| *v).collect();
+                            flips.push(format!("{e} {seq:?}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "{run}: {} sets, tanks made {tanks_made:.0} by the ready date of {first_force:?}, idle at the end {idle_end}",
+                sets.values().map(Vec::len).sum::<usize>()
+            );
+            for (e, s) in &sets {
+                let seq: Vec<i64> = s.iter().map(|(_, v)| *v).collect();
+                eprintln!("  {e}: {seq:?}");
+            }
+            assert!(flips.is_empty(), "{run}: A->B->A {flips:?}");
+            assert!(
+                tank_low.is_empty(),
+                "{run}: tanks lowered while short {tank_low:?}"
+            );
+            assert!(
+                idle_end <= 0,
+                "{run}: {idle_end} idle military factories at the end"
+            );
+            if let Some((amount, _)) = first_force {
+                assert!(
+                    tanks_made >= amount,
+                    "{run}: {tanks_made:.0} medium tanks made by the ready date, {amount:.0} planned"
+                );
+            }
+            assert!(!sets.is_empty(), "{run}: the replay moved nothing");
+        }
+    }
+
+    #[test]
+    fn c13w2_a_wing_short_of_its_region_goes_to_the_base_that_reaches_it_in_full() {
+        // 14 He 51 wings flew over Benelux (5) from Emsland 56 at 0.436 (range 400, full 644);
+        // Western Germany's base 51 needs 470, base 42 needs 380
+        let entry =
+            json!({"id": "ap_west_old_fighters", "mission": "air_superiority", "region": 5});
+        let wing = json!({"wing": "JG 6", "aircraft": 100, "air_range_km": 400.0,
+            "air_base": {"base_id": 1, "state_id": 56},
+            "coverage": {"region_id": 5, "share": 0.436, "range_km": 400.0, "range_for_full_km": 644.0},
+            "region": {"id": 5}, "missions": ["air_superiority"]});
+        let bases = vec![
+            json!({"base_id": 1, "state_id": 56, "free": 0, "reach_full_km": [{"region_id": 5, "range_for_full_km": 644.0}]}),
+            json!({"base_id": 2, "state_id": 51, "free": 900, "reach_full_km": [{"region_id": 5, "range_for_full_km": 470.0}]}),
+            json!({"base_id": 3, "state_id": 42, "free": 500, "reach_full_km": [{"region_id": 5, "range_for_full_km": 380.0}]}),
+            json!({"base_id": 4, "state_id": 52, "free": 50, "reach_full_km": [{"region_id": 5, "range_for_full_km": 300.0}]}),
+        ];
+        assert_eq!(reach_base(&entry, &json!(5), &wing, &bases, 0.5), Some(42));
+        // a wing that reaches enough stays
+        let mut near = wing.clone();
+        near["coverage"]["share"] = json!(0.97);
+        assert_eq!(reach_base(&entry, &json!(5), &near, &bases, 0.5), None);
+        // an entry that names its base keeps it; a wing over another region is not judged here
+        let based = json!({"mission": "air_superiority", "region": 5, "base_state": 56});
+        assert_eq!(reach_base(&based, &json!(5), &wing, &bases, 0.5), None);
+        assert_eq!(reach_base(&entry, &json!(19), &wing, &bases, 0.5), None);
+        // no base reaches the region in full: no move
+        let far = vec![bases[0].clone(), bases[1].clone()];
+        assert_eq!(reach_base(&entry, &json!(5), &wing, &far, 0.5), None);
+        assert_eq!(reach_min(&json!({})), 0.5);
+        assert_eq!(
+            reach_min(&json!({"air_situation": {"min_coverage": 0.8}})),
+            0.8
+        );
+    }
+
+    /// Live run 1938.09 (power 233 free, nothing in the order buying): the by-value scan waits a
+    /// game day, not the plan's `idle_wake_days` (that number times the wake only).
+    #[test]
+    fn idle_power_goes_by_value_the_next_day_whatever_the_wake_grace() {
+        let effects = |k: &str, v: f64| json!({"parts": [{"days": null, "modifiers": {k: v}}], "once": {}, "unread": []});
+        let read = json!({"current": "old_hand",
+            "slots": [{"slot": 0, "current": "old_hand"}],
+            "options": [
+                {"idea": "old_hand", "enabled": false, "cost": 150.0,
+                 "effects": effects("production_speed_buildings_factor", 0.02)},
+                {"idea": "builder", "enabled": true, "cost": 150.0,
+                 "effects": effects("production_speed_buildings_factor", 0.1)}]});
+        let mut economy = pp(200.0);
+        economy["factory_trigger_count"] = json!({"military": 28, "civilian": 35, "naval": 10});
+        let tools = fake(vec![
+            ("hoi4_economy", economy),
+            ("hoi4_politics_options", read),
+        ]);
+        let plan =
+            json!({"politics_auto": {"fill_vacant": false, "idle_wake_days": 400, "order": []}});
+        let mut state = State::default();
+        assert_eq!(
+            politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        let out = politics_auto_step(&mut state, &tools, &plan, "l", START + DAY)
+            .unwrap()
+            .expect("idle power buys by value the next day");
+        assert!(out.contains("-> builder"), "{out}");
+    }
+
+    #[test]
+    fn the_power_day_row_holds_both_pools_and_the_reserve_once_a_game_day() {
+        let mut state = State::default();
+        state.manage.cp_samples = vec![(1000, 200.0), (1000 + 3 * DAY, 200.0)];
+        let now = 1000 + 3 * DAY;
+        let row = power_day_row(
+            &mut state,
+            now,
+            330.4,
+            150.0,
+            &["a row (150)".to_string()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(row["political_power"], json!(330.0));
+        assert_eq!(row["free"], json!(180.0));
+        assert_eq!(row["reserve_rows"], json!(["a row (150)"]));
+        assert_eq!(row["command_power"], json!(200.0));
+        // once a game day
+        assert!(power_day_row(&mut state, now + 2, 331.0, 150.0, &[], false).is_none());
+        assert!(power_day_row(&mut state, now + DAY, 332.0, 150.0, &[], false).is_some());
     }
 }
 

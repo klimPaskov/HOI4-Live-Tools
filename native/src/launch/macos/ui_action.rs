@@ -120,6 +120,8 @@ pub(super) fn run_bounded(
     }
     let observed: RefCell<Option<Value>> = RefCell::new(None);
     let refused: RefCell<Option<Error>> = RefCell::new(None);
+    let stopped: RefCell<Option<Value>> = RefCell::new(None);
+    let popup_account: RefCell<Option<super::popup::Account>> = RefCell::new(None);
     let mut settle = || {
         let seen = observed.borrow().clone();
         if seen.as_ref().is_some_and(|v| v.get("refused").is_some()) {
@@ -129,6 +131,13 @@ pub(super) fn run_bounded(
         Ok(match outcome {
             // A retried request never proves the original was not sent.
             Outcome::Unchanged(detail) if retry => Outcome::Diverged(detail),
+            Outcome::Diverged(detail) if seen.is_none() => match stopped.borrow().clone() {
+                Some(mut why) => {
+                    why["settle"] = detail;
+                    Outcome::Unchanged(why)
+                }
+                None => Outcome::Diverged(detail),
+            },
             other => other,
         })
     };
@@ -140,7 +149,19 @@ pub(super) fn run_bounded(
                 "A retried request is never dispatched again",
             ));
         }
-        match (job.dispatch)(process, &bounded_keys) {
+        // a transaction against popups: one arriving mid-way is handled by its owner and the
+        // order restarts from its first step only while the game shows no effect of it (popup.rs)
+        let screen = super::popup::Game {
+            process,
+            keys: &bounded_keys,
+        };
+        let (driven, popups) = super::popup::transaction(
+            &screen,
+            || (job.dispatch)(process, &bounded_keys),
+            || matches!((job.settle)(process, None), Ok(Outcome::Unchanged(_))),
+        );
+        *popup_account.borrow_mut() = Some(popups);
+        match driven {
             Ok(seen) => {
                 *observed.borrow_mut() = Some(seen);
                 Ok(())
@@ -151,7 +172,17 @@ pub(super) fn run_bounded(
                 *refused.borrow_mut() = Some(error);
                 Ok(())
             }
-            Err(Fail::Failed(error)) => Err(error),
+            // an open event stops the order (the notices are cleared before its clicks): the
+            // settle still reads, and a Diverged verdict with nothing seen is the order not
+            // applied (war beds: 17 commander traits recorded Diverged, every one an
+            // events_open refusal)
+            Err(Fail::Failed(error)) => {
+                if before_order_input(&error) {
+                    *stopped.borrow_mut() =
+                        Some(json!({"refused": error.code, "message": error.message}));
+                }
+                Err(error)
+            }
         }
     };
     let receipt = actions.execute(id, &epoch, job.action.clone(), &mut settle, &mut dispatch)?;
@@ -159,7 +190,27 @@ pub(super) fn run_bounded(
         return Err(error);
     }
     let seen = observed.borrow().clone();
-    Ok(result(job.kind, receipt, seen))
+    let mut out = result(job.kind, receipt, seen);
+    let account = popup_account.borrow_mut().take();
+    if let Some(a) = account.filter(|a| *a != Default::default()) {
+        out["popups"] = super::popup::account_json(&a);
+    }
+    Ok(out)
+}
+
+/// A dispatch failure that stops the order before any of its own input: an open event (raised by
+/// the notice clearing that runs before the order's clicks). Pure.
+fn before_order_input(error: &Error) -> bool {
+    error.code == "events_open"
+}
+
+impl super::popup::Interrupted for Fail {
+    fn error(&self) -> Option<&Error> {
+        match self {
+            Fail::Failed(e) => Some(e),
+            Fail::Refused(_) => None,
+        }
+    }
 }
 
 /// Verdict for a single boolean effect that only this action can create
@@ -176,6 +227,13 @@ pub(super) fn effect(seen: Option<&Value>, key: &str, detail: Value) -> Outcome 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_event_stops_the_order_before_its_input() {
+        let e = Error::events_open(&["news.234".to_string()], "Answer the open event(s) first");
+        assert!(before_order_input(&e));
+        assert!(!before_order_input(&Error::new("input_busy", "x")));
+    }
 
     #[test]
     fn effect_maps_the_observed_flag() {

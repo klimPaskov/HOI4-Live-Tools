@@ -227,6 +227,38 @@ class Game:
                 return tid
         return None
 
+    # the effects that give a war goal, a claim, an annexation, a puppet, a declaration, a pact, a faction or a
+    # guarantee: a focus (or the events it fires) with one is "dated" and never starts before the plan's time for it
+    DATED_EFFECTS = ("create_wargoal", "declare_war_on", "annex_country", "puppet", "release_puppet",
+                     "add_state_claim", "add_claim_by", "add_claim", "transfer_state", "give_guarantee",
+                     "create_faction", "add_to_faction", "join_faction", "diplomatic_relation", "start_civil_war",
+                     "set_state_controller", "set_state_owner", "set_province_controller")
+    EVENT_KEYS = ("country_event", "news_event", "state_event")
+
+    def dated_effects(self, reward, war_with=None, depth=0, seen=()):
+        """The sorted names of the dated effects in a reward block, through the events it fires (depth 2)."""
+        out = {"will_lead_to_war_with"} if war_with else set()
+        stack = [reward] if isinstance(reward, list) else []
+        while stack:
+            for k, v in stack.pop():
+                kl = (k or "").lower()
+                if kl in self.DATED_EFFECTS:
+                    out.add(kl)
+                elif kl in self.EVENT_KEYS and depth < 2:
+                    eid = v if isinstance(v, str) else (get1(v, "id") if isinstance(v, list) else None)
+                    if eid and eid not in seen:
+                        try:
+                            from .derive import _event_body
+                            body = _event_body(self, eid)
+                        except Exception:  # noqa: BLE001 - an unreadable event adds nothing
+                            body = None
+                        for ok, ov in body or []:
+                            if ok in ("option", "immediate") and isinstance(ov, list):
+                                out.update(self.dated_effects(ov, None, depth + 1, seen + (eid,)))
+                elif isinstance(v, list):
+                    stack.append(v)
+        return sorted(out)
+
     def focus_trees(self):
         """tree id -> {focus id -> {"prereq": [set], "exclusive": set, "cost": str}}"""
 
@@ -255,7 +287,9 @@ class Game:
                         avail = get1(fv, "available")
                         script_only = isinstance(avail, list) and never_true(avail)
                         focuses[fid] = {"prereq": prereq, "exclusive": exclusive, "cost": get1(fv, "cost", "1"),
-                                        "script_only": script_only}
+                                        "script_only": script_only,
+                                        "dated": self.dated_effects(get1(fv, "completion_reward"),
+                                                                    get1(fv, "will_lead_to_war_with"))}
                     trees[tid] = focuses
             return trees
 

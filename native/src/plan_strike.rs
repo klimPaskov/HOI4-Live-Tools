@@ -8,7 +8,7 @@
 //! on one province, so a planned offensive takes the border states and then stands (Italy 1936:
 //! seven of Ethiopia's victory points by March, nothing more to July). One march order on a
 //! victory-point province the army stands beside took each of them in days, and Ethiopia
-//! capitulated four weeks ahead of the game's own AI (live 15 Nov 2026).
+//! capitulated four weeks ahead of the game's own AI (live).
 //!
 //! Plan key `war.strike` (absent or false: the war step is unchanged). `true` or an object:
 //!   after_vp    victory points of the enemies the player must hold before the strike step takes
@@ -48,13 +48,13 @@
 //!               divisions out, `close_days` after one that stood or a second worn one) and its
 //!               next march order replaces the attack; with no other objective the attack goes
 //!               on. A halted division returns to the front line its army still holds, which
-//!               lies far behind an advance (live 15 Nov 2026: halted armies walked back to the
+//!               lies far behind an advance (live: halted armies walked back to the
 //!               border they had started from)
 //!   stack       4: at most this many divisions of the army strike from one province (the
 //!               freshest, those beside the objective first). Combat width lets only a few fight
 //!               from one direction and a deep stack starves: whole-army strikes stood 7-15
 //!               deep at 40-60% supply while the game's own AI never put more than four in one
-//!               province and kept 75-100% (live 15 Nov 2026). 0: no limit
+//!               province and kept 75-100% (live). 0: no limit
 //!   widen       true: while a strike runs, the divisions it left over take the enemy
 //!               provinces beside the army, two at a time (those touching the objective first:
 //!               a second direction for the next strike), and rejoin their army when the
@@ -71,7 +71,7 @@
 //!               `cover_counts`) while that state touches enemy land; a guard formation holds
 //!               them with every division and stands still where nothing faces it (a front line
 //!               follows the advance: a guard walked into unfed land and starved, and a strike
-//!               army left two colonies empty and lost one, live 15 Nov 2026). 0: no posts
+//!               army left two colonies empty and lost one, live). 0: no posts
 //!
 //! Land that fed fewer than two divisions when own divisions last stood in it is remembered:
 //! left-over divisions do not widen into it, an assembly there takes two divisions, and the way
@@ -89,7 +89,7 @@
 //!
 //! A row that was held and is lost again comes first: the army drops its strike or march and
 //! retakes it (an advance that leaves its victory points empty is cut off behind its back:
-//! live 15 Nov 2026 two towns behind three armies fell and their supply with them). Keep a
+//! live two towns behind three armies fell and their supply with them). Keep a
 //! guard army on the border the advance leaves behind. A province of the player's own states
 //! that an enemy holds beside the army comes before every row.
 //!
@@ -246,7 +246,7 @@ struct World<'a> {
     /// victory points of the player's own states an enemy holds (province, points)
     lost_own_vp: Vec<(i64, f64)>,
     /// The army nearest each own victory point the enemy holds: only it turns back to retake it
-    /// (qc3, 19 Nov 2026: all five formations left the Vistula for one Silesian point and Poland
+    /// (qc3: all five formations left the Vistula for one Silesian point and Poland
     /// retook 30 of the 50 points it had lost).
     retaker: HashMap<i64, String>,
     /// province with own divisions -> (supply it receives, supply its divisions draw)
@@ -634,7 +634,7 @@ impl World<'_> {
 }
 
 /// The victory point of each enemy-controlled state that decides who controls it: the state's
-/// largest (live 15 Nov 2026: a state turned to the player with its largest victory point
+/// largest (live: a state turned to the player with its largest victory point
 /// alone, and stayed the enemy's while it held that point, however many smaller ones were
 /// lost). Losing states, not only points, is what some countries' surrender rules count.
 fn decisive(
@@ -712,7 +712,7 @@ fn thin(
         let out: Vec<&Division> = here[..here.len() - keep].to_vec();
         let wanted: f64 = out.iter().map(|d| d.need.max(need)).sum();
         // Beside the stack only: a destination three provinces back emptied the front and the
-        // towns it had taken were lost (live 15 Nov 2026).
+        // towns it had taken were lost (live).
         // Beside the stack first; one step further only when nothing beside it has room (an
         // unfed stretch two provinces deep kept a whole army starving where it stood).
         let ring = {
@@ -727,7 +727,7 @@ fn thin(
         // The roomiest province takes as many of them as it feeds, the most worn first: when
         // no province near an unfed stretch had room for the whole surplus, nobody left and
         // ten divisions sat at a tenth of their supply until their equipment was gone (live
-        // 16 Nov 2026, Gojjam in July, the stockpile full behind them).
+        // Gojjam in July, the stockpile full behind them).
         let Some(to) = ring
             .into_iter()
             .filter_map(|p| world.supply.get(&p).map(|s| (p, s.0 - s.1)))
@@ -826,7 +826,7 @@ fn posts(
         if *guard && exposed.is_empty() {
             // Nothing to face: a guard holds the covered own states where it stands, on land
             // that feeds it. Divisions standing where own divisions starved go, one stack an
-            // order, to the nearest fed province of a covered state (live 15 Nov 2026: a guard
+            // order, to the nearest fed province of a covered state (live: a guard
             // with nothing exposed held a captured corridor at 12-19% supply for three months).
             let mut starving: Vec<&Division> = Vec::new();
             for d in free {
@@ -906,7 +906,7 @@ fn posts(
             .unwrap_or_default();
         for (s, n) in exposed {
             // A state the enemy is taking needs more than its watch: two more than the land
-            // it has lost, within the formation's budget (live 15 Nov 2026: one post stood in
+            // it has lost, within the formation's budget (live: one post stood in
             // a colony while the enemy took fifteen of its provinces around it).
             let lost = world.lost_in(s);
             let need = if *guard { per_guard } else { n };
@@ -1049,7 +1049,7 @@ fn choose(
         }
     }
     // An own victory point the enemy holds, anywhere in reach (MAX_RETAKE_COST): retaken before
-    // every row, the largest first. g17k (19 Nov 2026): Koenigsberg fell in week one and stood
+    // every row, the largest first. g17k: Koenigsberg fell in week one and stood
     // Polish all war; Poland kept fighting on the German points it held.
     let mut lost: Vec<(i64, f64)> = world.lost_own_vp.clone();
     lost.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1151,7 +1151,7 @@ fn choose(
         return Some(Order::Strike(leg, why));
     }
     // No victory point in reach: the nearest enemy-held province over held land. An army at
-    // war with enemy land in front never stands idle (g17j3, 19 Nov 2026: 74 divisions in
+    // war with enemy land in front never stands idle (g17j3: 74 divisions in
     // Poland and the armour in the West stood "idle (no objective open now)" for weeks).
     world
         .nearest_enemy(&here, closed)
@@ -1198,7 +1198,7 @@ fn graph(memory: &mut Memory, tools: &dyn Tools, states: &[i64]) {
 
 /// An army's strike, march or rest whose objective lies in no state of the enemies fought now and
 /// in no own state (an objective of a war that is over, or land a third country holds) is
-/// forgotten: the army chooses again from this war's objectives. g17n (23 Nov 2026): Panzergruppe
+/// forgotten: the army chooses again from this war's objectives. g17n: Panzergruppe
 /// Ost kept a Polish objective "for 256 days" after Poland capitulated and stood in Slovakia on the
 /// day of the war in the West.
 fn forget_finished(
@@ -1390,7 +1390,7 @@ pub(super) fn step(
     }
     // Land that fed fewer than two divisions (the fewest that can attack) when own divisions
     // last stood in it: an advance, a widening or a post does not go there unless it must
-    // (live 15-16 Nov 2026: three armies starved for months in a corridor at province supply 0).
+    // (live: three armies starved for months in a corridor at province supply 0).
     let one_need = {
         let mut needs: Vec<f64> = divisions
             .iter()
@@ -1503,8 +1503,8 @@ pub(super) fn step(
                 || (memory.flank.contains_key(id) && !rejoined.iter().any(|r| r == id))
         };
         // Posts: each state a formation covers keeps its divisions while the rest strike (a
-        // strike army that went north left Somaliland and Jubaland to the enemy, live 15 Nov
-        // 2026; a guard's front line followed the advance into unfed land). A division already
+        // strike army that went north left Somaliland and Jubaland to the enemy, live;
+        // a guard's front line followed the advance into unfed land). A division already
         // standing in the state takes the post where it stands; else the nearest is sent.
         let cover = if knobs.cover > 0 {
             covers(plan, &layout, knobs.cover)
@@ -1569,7 +1569,7 @@ pub(super) fn step(
             });
         }
         // One order a tick, the armies in turn after the one that had the last (an army whose
-        // order keeps failing held every other army back for two weeks: live 15 Nov 2026).
+        // order keeps failing held every other army back for two weeks: live).
         let names: Vec<&String> = by_army.keys().collect();
         let start = memory
             .turn
@@ -1658,7 +1658,7 @@ pub(super) fn step(
                         // Worn out, no halt order: the attack goes on as it stands (the enemy
                         // wears too) and no new order is sent while the divisions recover; then
                         // the army chooses again. A second worn strike on it closes the
-                        // objective (live 15 Nov 2026: the script that won kept its attacks;
+                        // objective (live: the script that won kept its attacks;
                         // the step that turned away at once took nothing after March).
                         changes.push((
                             name.clone(),
@@ -1720,7 +1720,7 @@ pub(super) fn step(
                     .find(|p| world.memory.had.contains(p) && !world.held(*p));
                 // Only own land the army may strike now: a province closed for it is passed over
                 // by the choice too, so dropping the order for it re-sent the same order every
-                // few hours (live 16 Nov 2026: an assembly march re-sent 41 times in 3 weeks
+                // few hours (live: an assembly march re-sent 41 times in 3 weeks
                 // while a lost own province beside the army was closed for it).
                 let own_beside = world.lost_own.iter().any(|p| {
                     *p != objective
@@ -1941,7 +1941,7 @@ pub(super) fn step(
                 continue;
             };
             // The whole army strikes (a strike sized to the supply of one province beside the
-            // objective sent two divisions at Harar for a month, live 15 Nov 2026; the stack is
+            // objective sent two divisions at Harar for a month, live; the stack is
             // thinned to what its province feeds once the strike is over). Another army joins
             // an objective others strike only with what the land around it still feeds.
             let mut sent = movers.clone();

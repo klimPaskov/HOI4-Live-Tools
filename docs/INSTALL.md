@@ -4,14 +4,13 @@
 
 | Release | State | What it gives you |
 | --- | --- | --- |
-| **1.5.0-beta.2** (4 December 2026) | **the latest pre-release** | testing mode by default with its test tools; the native runtime for HOI4 **1.20.1.0** (macOS on Apple silicon, Linux x86_64); the in-game command module (macOS); the Python server (Windows) |
-| **1.4.2** (14 November 2026) | the latest stable release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
+| **1.5.0** (20 December 2026) | **the latest release** | testing mode by default with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen (unit-tested, not yet confirmed in a live check); the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
+| **1.4.2** (14 November 2026) | the previous release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
 
-This documentation describes 1.5.0-beta.2, whose native runtime reads HOI4 1.20.1.0 ([Game versions](GAME_VERSIONS.md)). GitHub never treats a pre-release as
-the "latest" release, so its install commands name the version. 1.4.2 is described at the
+This documentation describes 1.5.0, whose native runtime reads HOI4 1.20.3.0 on macOS and 1.20.1.0 on Linux (on Windows the Python server reads 1.20.3.0: unit-tested, not yet confirmed in a live check) ([Game versions](GAME_VERSIONS.md)). Its install commands name the version. 1.4.2 is described at the
 [end of this page](#the-stable-release-142).
 
-## Install 1.5.0-beta.2
+## Install 1.5.0
 
 HOI4 Live Tools installs per user, without administrator rights, into one folder. The same installer runs on every
 system; what it installs depends on the system (see [Status](STATUS.md)).
@@ -31,14 +30,14 @@ install, [Testing a mod or scenario](MOD_TESTING.md) is the place to start; camp
 
 ### macOS
 
-**You need:** a Mac with Apple silicon (M1 or later), Hearts of Iron IV **1.20.1.0** from Steam, Python 3.9+
+**You need:** a Mac with Apple silicon (M1 or later), Hearts of Iron IV **1.20.3.0** from Steam, Python 3.9+
 (python.org, or Apple's command-line tools: `xcode-select --install`), about 16 GB of memory, and a display that can
 show a 1920x1080 window (an external monitor, or a "More Space" display setting on a large laptop screen).
 
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.sh | sh
+curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
 ```
 
 Then, once:
@@ -68,7 +67,7 @@ the Windows OCR component for English (installed with an English display languag
 **Install** (PowerShell):
 
 ```powershell
-irm https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.ps1 | iex
+irm https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.ps1 | iex
 ```
 
 The Python server starts in testing mode; a client passes nothing for it (`HOI4_LIVE_MODE=campaign` starts a
@@ -85,18 +84,18 @@ by its own launcher under its own X display, and no MCP client is registered for
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.sh | sh
+curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
 ```
 
 The launcher and its requirements: [The owned Linux launcher](OWNED_LINUX_LAUNCHER.md).
 
 ### Manual install from the release files
 
-From the [1.5.0-beta.2 release page](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.5.0-beta.2):
+From the [1.5.0 release page](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.5.0):
 
-- `hoi4-live-tools-1.5.0-beta.2.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
+- `hoi4-live-tools-1.5.0.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
   install.py`) in that folder. On macOS and Linux it also downloads the native archive of the same release.
-- `hoi4-live-native-1.5.0-beta.2-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
+- `hoi4-live-native-1.5.0-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
   macOS archive also holds `libhoi4live_inproc.dylib`, the in-game command module, and its `MODULE.md`).
 - `SHA256SUMS.txt`: check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`),
   and its build provenance with `gh attestation verify <file> --repo klimPaskov/HOI4-Live-Tools`.

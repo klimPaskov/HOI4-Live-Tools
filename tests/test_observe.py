@@ -130,7 +130,7 @@ class FindingFixtures(unittest.TestCase):
                           if f["code"] == "army_without_order"], ["low"])
 
     def test_arrows_that_do_not_execute_and_an_army_outside_its_groups_front(self):
-        # t1939n (27 Nov 2026): Army Group 2's front executing, its 37 divisions on idle arrows;
+        # t1939n: Army Group 2's front executing, its 37 divisions on idle arrows;
         # Armee Süd on an area defence inside the group
         idle = {"id": 109, "target_states": [977], "divisions": 37, "executing": False}
         empty = {"id": 112, "target_states": [977], "divisions": 0, "executing": False}
@@ -151,7 +151,7 @@ class FindingFixtures(unittest.TestCase):
         self.assertFalse([f for f in peace if f["code"] in ("arrow_not_executing", "army_outside_group_front")])
 
     def test_armies_on_holds_at_war_are_named_with_their_loans(self):
-        # w96d (28 Nov 2026): Army 1 (24) and Armee West Sued (18) on area defences at home all war
+        # w96d: Army 1 (24) and Armee West Sued (18) on area defences at home all war
         hold = [{"kind": "area_defense", "states": [3], "offensives": []}]
         land = {"armies": [army("Army 1", 24, hold), army("Armee West Sued", 18, hold),
                            army("Army 6", 24, [front([978, 42], 24)])],
@@ -198,9 +198,14 @@ class FindingFixtures(unittest.TestCase):
         saving = snap("1940.06.01.00", politics={"political_power": 540.0, "affordable": law,
                                                  "saving_for": {"name": "war_economy", "cost": 600}})
         self.assertNotIn("political_power_unspent", codes(F.findings(saving, prev)))
-        # being spent (falling): not a finding
+        # falling but still above the price with the pick open: still a finding (1939.03.21:
+        # 793 -> 683 read as "being spent" and closed while the pick stayed open)
         spent = snap("1940.06.01.00", politics={"political_power": 400.0, "affordable": law})
-        self.assertNotIn("political_power_unspent", codes(F.findings(spent, prev)))
+        hit = [f for f in F.findings(spent, prev) if f["code"] == "political_power_unspent"]
+        self.assertIn("political power 400 banked, -80 in 14 days", hit[0]["text"])
+        # spent below every affordable price: not a finding
+        low = snap("1940.06.01.00", politics={"political_power": 120.0, "affordable": law})
+        self.assertNotIn("political_power_unspent", codes(F.findings(low, prev)))
         # nothing affordable and no game mark: not a finding
         none = snap("1940.06.01.00", politics={"political_power": 540.0})
         self.assertNotIn("political_power_unspent", codes(F.findings(none, prev)))
@@ -603,7 +608,7 @@ class Battles(unittest.TestCase):
         self.assertFalse(s["battles"]["readable"])
 
     def test_attacks_lost_at_less_organisation_than_the_defender_read_attacking_exhausted(self):
-        # w129a (28 Nov 2026): France attacked at organisation 26-36, 4-7 of 6-11 attacks lost
+        # w129a: France attacked at organisation 26-36, 4-7 of 6-11 attacks lost
         def row(win, ours, theirs):
             return {"province": 1, "we": "attacker", "winning": win, "our_org": ours,
                     "their_org": theirs, "our_planning": 0.12, "enemy": ["FRA"]}
@@ -629,7 +634,7 @@ class Battles(unittest.TestCase):
 
 class WarCadence(unittest.TestCase):
     def test_a_war_day_without_a_war_turn_is_an_issue_with_its_cause(self):
-        # p141b (29 Nov 2026): 51 of 84 war days without an acting war turn
+        # p141b: 51 of 84 war days without an acting war turn
         from hoi4_live.observe import findings as Fd
         from hoi4_live.observe import issue_rules
         def snap(silent):
@@ -653,7 +658,7 @@ class WarCadence(unittest.TestCase):
 
 class EquipmentShort(unittest.TestCase):
     def test_a_short_archetype_names_what_its_lines_make_not_an_unread_net(self):
-        # t1939n (27 Nov 2026): "+0.0/day" for support equipment whose line made 4.25 a day
+        # t1939n: "+0.0/day" for support equipment whose line made 4.25 a day
         from hoi4_live.observe import findings as Fd
         row = {"archetype": "support_equipment", "fielded_short": 126.0, "stockpile": 0.0,
                "net_per_day": None, "produced_per_day": 4.25, "production_lines": 1}

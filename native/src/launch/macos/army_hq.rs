@@ -1,5 +1,5 @@
 //! Army headquarters (deployable generals, HOI4 1.20): whether the mechanic is in force in the running game, and
-//! what it is worth, read from the game's own files (engineer 110, 28 Nov 2026).
+//! what it is worth, read from the game's own files.
 //!
 //! The game's rule (1.20.1.0, `common/defines/00_defines.lua` NMilitary): an army's planning cap and planning speed
 //! are scaled by how far its deployed army HQ stands behind the front (`PLANNING_CAP_COMMS_SCALING`,
@@ -36,7 +36,7 @@ pub(super) const TOOL: &str = "hoi4_army_hq";
 pub(super) const ENGINE_GATE_DLC: &str = "Thunder at Our Gates";
 
 /// The NMilitary defines of the mechanic, in the order they are reported; then the defines of a
-/// battle plan's attack the executor reads from the same answer (war engineer 146): the planning
+/// battle plan's attack the executor reads from the same answer: the planning
 /// a division gains a day and loses a day while executing, and the organisation share below which
 /// the game's own plan does not attack with a division in each execution mode (NAI
 /// PLAN_ATTACK_MIN_ORG_FACTOR_LOW / _MED / _HIGH for careful / balanced / rush).

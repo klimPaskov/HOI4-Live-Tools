@@ -81,7 +81,7 @@ pub(crate) fn own_production(r: &Reader<'_>, base: u64) -> Result<(u64, u64)> {
     }
     production_in(r, base, gs, tag)
 }
-/// engineer 132: the country and production status of any country by its tag index (the same join as the own one):
+/// the country and production status of any country by its tag index (the same join as the own one):
 /// another country's design list is what the licence dialog shows of it.
 pub(crate) fn production_of(r: &Reader<'_>, base: u64, tag: i32) -> Result<(u64, u64)> {
     let g = game::layout(r);
@@ -174,7 +174,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let project = subtract(project, 0, 0)?;
     // `project` is the construction POOL (civilian factories left after consumer goods and
     // trade), not spare capacity: the queue's lines already use part of it. Idle = pool minus
-    // the factories working on queued projects (seen 1 Nov 2026: pool 22, all 22 on lines).
+    // the factories working on queued projects (pool 22, all 22 on lines).
     let lines = r
         .i32(country + 8)
         .ok()

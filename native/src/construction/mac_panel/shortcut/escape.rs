@@ -63,7 +63,11 @@ fn target(
     let mut edges = Vec::new();
     owned(r, base + 0x37eda08, gui, &mut edges)?;
     typed(r, gui, base + 0x36a5810, &mut edges)?;
-    let graphics = edge(r, gui + 0x98, &mut edges)?;
+    let graphics = edge(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x98)?,
+        &mut edges,
+    )?;
     typed(r, graphics, base + 0x35e5b58, &mut edges)?;
     typed(r, button, base + 0x36b9738, &mut edges)?;
     owned(r, button + 0x58, gui, &mut edges)?;

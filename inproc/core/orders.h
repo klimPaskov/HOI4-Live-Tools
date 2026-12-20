@@ -42,6 +42,15 @@ typedef struct {
      * front tool's loop (1.20.1.0 0x1025bc25b; one site in 1.19.4.1, 1.20.0.0 and 1.20.1.0). 0 = not found. */
     uint32_t div_get_slot, div_alive_off, div_sub_off;
     uint64_t div_ui_site;
+    /* NewFront's line builder (called first by COrderNewFrontCommand's execution with the target provinces and the
+     * parent order P): unless P's byte nf_own_line_off is set (then every province is kept by its theatre), the line is
+     * built from a front of P's: when P's byte nf_parts_off is set, from the first of the orders whose ids P lists at
+     * nf_parts_list_off (count at +0xc) that P's OWN group's lookup finds; else from P itself. An order of P's listing
+     * none its group finds makes no line: the post is taken and nothing is created (live: an army group's offensive
+     * queued and never executed). nf_part_of_off: the id of the order P belongs to (the front tool draws from that
+     * order instead when P is a part). Read from the builder and the front tool; 0 = not found (no pre-check). */
+    uint64_t nf_builder;
+    uint32_t nf_own_line_off, nf_parts_off, nf_parts_list_off, nf_part_of_off;
     char evidence[480];
 } orders_facts;
 
@@ -109,5 +118,13 @@ int orders_free_divisions(const orders_facts *f, orders_rd rd, uint64_t parent, 
  * bound to (front handle, section) (its id, 0 none): the read-backs of assign/unassign and new_root */
 int32_t orders_holder(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t group, uint64_t div);
 int32_t orders_root_on(const orders_facts *of, const fronts_facts *ff, orders_rd rd, uint64_t vt, uint64_t group, uint64_t front_handle,
-                       int32_t section);
+                       int32_t section, const int32_t *old, int nold);
+/* review 1210 S1-1: the ids of the group's top orders before a post (-1: unreadable or more than max) */
+/* NewFront's line source for parent order `o` (nf_* facts): writes ",\"line_source\":{...}" into line. Returns 1 when
+ * the game's execution has a front to draw the new line from (or the builder is unknown on this build), 0 when it
+ * provably has none (the parent lists parts and in_group finds none of them in the parent's own group: why is set),
+ * -1 when the parent is unreadable. in_group(ctx, id): the group's own lookup by order id (the game's function). */
+int orders_line_source(const orders_facts *f, orders_rd rd, uint64_t o, int (*in_group)(void *ctx, int32_t id), void *ctx,
+                       char *line, size_t n, char *why, size_t wn);
+int orders_top_ids(const orders_facts *of, orders_rd rd, uint64_t vt, uint64_t group, int32_t *ids, int max);
 #endif

@@ -38,6 +38,8 @@ static uint64_t order(uint64_t at, int kind, int id, int exec, uint64_t group, c
     return at;
 }
 
+static int in_group_none(void *c, int32_t id) { (void)c; (void)id; return 0; }
+static int in_group_42(void *c, int32_t id) { (void)c; return id == 42; }
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     int fd = open(argv[1], O_RDONLY); struct stat st;
@@ -123,7 +125,55 @@ int main(int argc, char **argv) {
     q(S2, VSE);
     q(FRONT + ff.root_front_off, 0x0000123400001269ULL); d(FRONT + ff.root_section_off, 7);
     CHECK("the root bound to (front handle, section) is found by the new_root read-back",
-          orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 7) == 190 && orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 4) == 0);
+          orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 7, NULL, 0) == 190 &&
+          orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 4, NULL, 0) == 0);
+    {   /* review 1210 S1-1: a root that stood there before the post is no proof of a new one */
+        int32_t ids[64];
+        int k = orders_top_ids(&f, rd, VT, G, ids, 64);
+        CHECK("top ids before a post", k == 1 && ids[0] == 190);
+        CHECK("new_root read-back: the root that stood there before is not the new root",
+              orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 7, ids, k) == 0);
+        CHECK("top ids: more than max is unreadable, not cut", orders_top_ids(&f, rd, VT, G, ids, 0) == -1);
+    }
+    /* review 1210 S1-1 (a): an order's list holds the membership base (division + div_sub_off); the holder read-back is
+     * asked with that base, and the bare division pointer is not in any list */
+    {   uint64_t DIV = 0x7100000, base = DIV + f.div_sub_off;
+        q(BASE + 0x8100 + 8 * 3, base); /* the front's 4th entry */
+        CHECK("holder: a division found by its membership base", f.div_sub_off && orders_holder(&f, rd, VT, G, base) == 190);
+        CHECK("holder: the bare division pointer is in no list", orders_holder(&f, rd, VT, G, DIV) == 0);
+    }
+    {   /* review 1210 S3-2: a list past a read cap says truncated (never a part read as the whole) */
+        array(FRONT, f.divs_off, f.divs_cnt, BASE + 0x8100, 1025);
+        n = orders_tree_json(&f, rd, VT, G, out, sizeof out);
+        CHECK("a division list past the cap says truncated", strstr(out, "\"truncated\":true,\"capped\":true") != NULL);
+        array(FRONT, f.divs_off, f.divs_cnt, BASE + 0x8100, 4);
+        n = orders_tree_json(&f, rd, VT, G, out, sizeof out);
+        CHECK("within the caps: not truncated", strstr(out, "\"truncated\":false,\"capped\":false") != NULL);
+    }
+    {   /* NewFront's line source: a parent divided into parts that its own group does not hold makes no line (an army
+         * group's offensive taken and never executed); a part the group holds, or an undivided parent, does */
+        char line[200], why[200];
+        CHECK("the line builder and its parent fields were found on this build",
+              f.nf_builder && f.nf_own_line_off && f.nf_parts_off == f.nf_own_line_off + 1 && f.nf_parts_list_off && f.nf_part_of_off);
+        int32_t parts[2] = {41, 42};
+        put(BASE + 0x9000, parts, sizeof parts);
+        array(FRONT, f.nf_parts_list_off, f.nf_parts_list_off + 0xc, BASE + 0x9000, 2);
+        mem[FRONT - BASE + f.nf_own_line_off] = 0; mem[FRONT - BASE + f.nf_parts_off] = 1; d(FRONT + f.nf_part_of_off, 0);
+        int r = orders_line_source(&f, rd, FRONT, in_group_none, NULL, line, sizeof line, why, sizeof why);
+        CHECK("divided parent, no part in the group: refused before posting, with the reason and the facts",
+              r == 0 && strstr(why, "group_front_divided") && strstr(line, "\"from_parts\":true,\"parts\":2,\"parts_in_group\":0"));
+        r = orders_line_source(&f, rd, FRONT, in_group_42, NULL, line, sizeof line, why, sizeof why);
+        CHECK("divided parent, a part in the group: the line is drawn from it", r == 1 && strstr(line, "\"parts_in_group\":1,\"first_part\":42"));
+        mem[FRONT - BASE + f.nf_parts_off] = 0;
+        r = orders_line_source(&f, rd, FRONT, in_group_none, NULL, line, sizeof line, why, sizeof why);
+        CHECK("undivided parent: drawn from the parent itself", r == 1 && strstr(line, "\"from_parts\":false"));
+        mem[FRONT - BASE + f.nf_own_line_off] = 1; mem[FRONT - BASE + f.nf_parts_off] = 1;
+        r = orders_line_source(&f, rd, FRONT, in_group_none, NULL, line, sizeof line, why, sizeof why);
+        CHECK("own-line parent: kept by theatre, never refused here", r == 1 && strstr(line, "\"by_theatre\":true"));
+        mem[FRONT - BASE + f.nf_own_line_off] = 0;
+        array(FRONT, f.nf_parts_list_off, f.nf_parts_list_off + 0xc, BASE + 0x9000, 5000);
+        CHECK("a parts count past 4096 is unreadable", orders_line_source(&f, rd, FRONT, in_group_none, NULL, line, sizeof line, why, sizeof why) == -1);
+    }
     printf(bad ? "ORDERS FAILED\n" : "ORDERS ALL PASS\n");
     return bad ? 1 : 0;
 }

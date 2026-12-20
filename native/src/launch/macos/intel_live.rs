@@ -3,7 +3,7 @@
 //! wait for a locked operative slot, and the own intel networks per target country with the
 //! strength of every covered state. Pure read: no input, never pauses.
 //!
-//! Mapped live on macOS 1.19.4.1 (14 November 2026, Italy 1936) by watching the objects change
+//! Mapped live on macOS 1.19.4.1 (Italy 1936) by watching the objects change
 //! while the agency was created, upgraded, an operative recruited and sent to build a network:
 //!
 //! * `CIntelligenceAgency` (country `+0xd68`): candidates array `+0x18`, finished upgrades
@@ -56,7 +56,7 @@ const LEADER_NAME: u64 = 0x20;
 const LEADER_NATIONALITIES: u64 = 0xd88;
 const LEADER_CODENAME: u64 = 0xe48;
 const LEADER_MISSION: u64 = 0xea0;
-/// Index of the operation instance id the operative is assigned to (live 14 Nov 2026).
+/// Index of the operation instance id the operative is assigned to (live).
 const LEADER_OPERATION: u64 = 0xda4;
 const MISSION_TYPE: &str = "17COperativeMission";
 const MISSION_OBJECT: u64 = 0x10;
@@ -352,7 +352,7 @@ pub(super) fn networks(r: &Reader<'_>, image: u64, gs: u64, own_tag: i32) -> Res
         }
         let mut operatives = Vec::new();
         for p in entries(r, n + g(NETWORK_LOCATIONS)?, 16, LIMIT)? {
-            // {i32 kind, i32 index} character id, then the state id (live 14 Nov 2026).
+            // {i32 kind, i32 index} character id, then the state id (live).
             operatives.push((r.i32(p + 4)?, r.i32(p + 8)?));
         }
         out.push(Network {
@@ -374,7 +374,7 @@ const GROUP_KEY: u64 = 0x18;
 
 /// Ruling ideology group of `country` (`fascism`, ...): `CPoliticalStatus` (country `+0xd38`),
 /// ruling `CPoliticalParty` `+0xd0`, its `CIdeologyGroup` `+0x18`, whose key is at `+0x18`
-/// (read live 14 November 2026: Italy 1936 `fascism`).
+/// (read live: Italy 1936 `fascism`).
 pub(super) fn ruling_ideology(r: &Reader<'_>, country: u64) -> Result<String> {
     let politics = object(
         r,
@@ -405,7 +405,7 @@ pub(super) fn operative_json(index: usize, o: &Operative) -> Value {
     })
 }
 
-/// The agency's decryption state (`agency +0x128`, engineer 133, from CStartStopDecryptionCommand's own code on
+/// The agency's decryption state (`agency +0x128`, from CStartStopDecryptionCommand's own code on
 /// 1.19.4.1, 1.20.0.0 and 1.20.1.0): its record array `+0x28` (size `+0x34`), one 0x38-byte record per country it ever
 /// worked on: target tag `+0x8`, days the active bonus still runs `+0xc`, bonus active `+0x10`, decrypting `+0x12`,
 /// progress `+0x18` (the game's fixed point; the cipher is broken when it reaches the target's encryption, which the
@@ -515,7 +515,7 @@ pub(super) struct Operation {
 }
 
 /// `CCountryOperationManager` at country +0x1308 holds the country's operations as an array of
-/// `COperationInstance*` at +0x10 (live 14 Nov 2026: one entry while a preparation ran, none
+/// `COperationInstance*` at +0x10 (live: one entry while a preparation ran, none
 /// after its refund). An instance: `COperation*` +0x48 (key +0x450), owner country +0x50, target
 /// tag id +0x58, operatives +0xd8 as 8-byte character ids `{kind, index}`.
 const OPERATION_MANAGER: u64 = 0x1308;
@@ -527,7 +527,7 @@ const INSTANCE_OWNER: u64 = 0x50;
 const INSTANCE_TARGET: u64 = 0x58;
 const INSTANCE_OPERATIVES: u64 = 0xd8;
 const INSTANCE_ID: u64 = 0xc;
-/// 1 with Commence when ready ticked, 0 without (live 14 Nov 2026, both seen).
+/// 1 with Commence when ready ticked, 0 without (live, both seen).
 const INSTANCE_AUTO_COMMENCE: u64 = 0x40;
 const OPERATION_KEY: u64 = 0x450;
 

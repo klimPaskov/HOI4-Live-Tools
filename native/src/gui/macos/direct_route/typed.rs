@@ -209,16 +209,33 @@ pub struct Guards {
     singleton: Option<(u64, u8)>,
 }
 fn guards(r: &Reader<'_>, base: u64, gui: u64, gfx: u64) -> Result<Guards> {
-    let current = pair(r, gfx + 0x40)?;
-    let processed = pair(r, gfx + 0x48)?;
-    let tg = pair(r, gfx + 0x1c0)?;
-    let te = pair(r, gfx + 0x1c8)?;
-    let canvas = ints(r, gfx + 0x170)?;
-    let (_, _, source) = r.array_header(gfx + 0x50)?;
-    let (_, _, route) = r.array_header(gfx + 0x28)?;
-    let skip = r.byte(gui + 0x130)?;
-    let conditional = r.byte(gui + 0x12)?;
-    let focus = r.u64(gui + 0x138)?;
+    let current = pair(
+        r,
+        gfx + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x40)?,
+    )?;
+    let processed = pair(
+        r,
+        gfx + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x48)?,
+    )?;
+    let tg = pair(
+        r,
+        gfx + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x1c0)?,
+    )?;
+    let te = pair(
+        r,
+        gfx + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x1c8)?,
+    )?;
+    let canvas = ints(
+        r,
+        gfx + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x170)?,
+    )?;
+    let (_, _, source) =
+        r.array_header(gfx + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x50)?)?;
+    let (_, _, route) =
+        r.array_header(gfx + crate::xlayout::mac_field(&crate::xlayout::MAC_GRAPHICS, 0x28)?)?;
+    let skip = r.byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x130)?)?;
+    let conditional = r.byte(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x12)?)?;
+    let focus = r.u64(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x138)?)?;
     let up = r.byte(base + 0x37ed958)?;
     let up_object = r.u64(base + 0x37ed9b0)?;
     let post = r.u64(base + 0x37ed910)?;
@@ -355,13 +372,16 @@ pub fn observe(
     }
     if root
         != gfx
-            .checked_add(0x1e0)
+            .checked_add(crate::xlayout::mac_field(
+                &crate::xlayout::MAC_GRAPHICS,
+                0x1e0,
+            )?)
             .ok_or_else(|| invalid("Root overflow"))?
     {
         return Err(invalid("Original embedded root association required"));
     }
     if r.u64(gui)? != base + 0x36a5810
-        || r.u64(gui + 0x98)? != gfx
+        || r.u64(gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x98)?)? != gfx
         || r.u64(gfx)? != base + 0x35e5b58
     {
         return Err(invalid("Original exact GUI/graphics join required"));

@@ -1,0 +1,58 @@
+{
+ "at_war": true,
+ "date": "1936.06.01.12",
+ "issues": [
+  {
+   "class": "gameplay",
+   "code": "own_state_enemy_held",
+   "first_seen": "1936.06.01.12",
+   "id": "I4001",
+   "key": "own_state_enemy_held:4001",
+   "lane": "war",
+   "numbers": {},
+   "overdue": false,
+   "severity": "high",
+   "state": "open",
+   "text": "own state Capital is held by BBB"
+  },
+  {
+   "class": "gameplay",
+   "code": "own_state_enemy_held",
+   "first_seen": "1936.06.01.12",
+   "id": "I4002",
+   "key": "own_state_enemy_held:4002",
+   "lane": "war",
+   "numbers": {},
+   "overdue": false,
+   "severity": "high",
+   "state": "open",
+   "text": "own state Twin Rivers is held by BBB"
+  },
+  {
+   "class": "gameplay",
+   "code": "own_state_enemy_held",
+   "first_seen": "1936.06.01.12",
+   "id": "I4003",
+   "key": "own_state_enemy_held:4003",
+   "lane": "war",
+   "numbers": {},
+   "overdue": false,
+   "severity": "high",
+   "state": "open",
+   "text": "own state Plains is held by CCC"
+  },
+  {
+   "class": "gameplay",
+   "code": "own_state_enemy_held",
+   "first_seen": "1936.06.01.12",
+   "id": "I4004",
+   "key": "own_state_enemy_held:4004",
+   "lane": "war",
+   "numbers": {},
+   "overdue": false,
+   "severity": "high",
+   "state": "open",
+   "text": "own state Isle is held by CCC"
+  }
+ ]
+}

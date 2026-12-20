@@ -1,5 +1,5 @@
 //! `hoi4_operation_start`: prepare an intelligence operation against a target with ordinary
-//! input, the way a player does it. Route (1.19.4.1, mapped live 14 Nov 2026): Shift+W agency
+//! input, the way a player does it. Route (1.19.4.1, mapped live): Shift+W agency
 //! view, the Operations tab, the operation's row (`operation_view_entry`, its name from the
 //! localisation) and its `btn_select_button` (Prepare); the overview window
 //! (`operation_overview_window`) then shows one `operatives_grid` slot per required operative.
@@ -32,7 +32,7 @@ use std::time::Duration;
 
 /// ANSI virtual key code of `w` (Shift+W opens the intelligence agency view).
 const KEY_W: u16 = 13;
-/// Overview window fields (macOS 1.19.4.1, live 14 Nov 2026).
+/// Overview window fields (macOS 1.19.4.1, live).
 const OVERVIEW_TARGET: u64 = 0x1380;
 const OVERVIEW_OPERATION: u64 = 0x13c0;
 /// `COperation` key string.
@@ -171,7 +171,7 @@ fn slot_buttons(r: &Reader<'_>, i: u64) -> Result<Vec<Rect>> {
     let mut out = Vec::new();
     // operation_operative_view_entry: the slot is clicked where its portrait background lies.
     // The background itself is flagged hidden (the game draws the empty portrait over it) but
-    // keeps its laid-out place (live 14 Nov 2026), so the entry window's visibility decides.
+    // keeps its laid-out place (live), so the entry window's visibility decides.
     for item in pk::items(r, i, grid)? {
         if !gui_tree::visible(r, item.frame)? {
             continue;
@@ -179,7 +179,7 @@ fn slot_buttons(r: &Reader<'_>, i: u64) -> Result<Vec<Rect>> {
         if let Some(b) = pk::find(r, i, item.frame, "portrait_overlay_bg", 3)? {
             // operationoverview.gui: the overlay sits at x=50 of the entry, the empty portrait
             // (operative_portrait_pos x=15, a 54 px wide portrait window) is centred 8 px to its
-            // left at the same height (checked against the drawn slots, 14 Nov 2026).
+            // left at the same height (checked against the drawn slots).
             let o = pk::rect(r, i, b)?;
             out.push(Rect {
                 x: o.x - 8 - o.w / 2,
@@ -296,7 +296,7 @@ fn open_overview(process: &dyn Process, keys: &dyn GameInput, plan: &StartPlan) 
 
 /// Fill every operative slot with the planned operatives (by name), in order. The selection
 /// list stays open after a pick and offers the remaining operatives for the next empty slot
-/// (live 14 Nov 2026), so a pick is proven by its row leaving the list.
+/// (live), so a pick is proven by its row leaving the list.
 fn assign_operatives(process: &dyn Process, keys: &dyn GameInput, plan: &StartPlan) -> Driven {
     let slots = settled(process, "operative slots", slot_buttons)?;
     if slots.len() < plan.operatives.len() {
@@ -388,7 +388,7 @@ pub(super) fn start(process: &dyn Process, keys: &dyn GameInput, plan: &StartPla
             })?;
             pause(200);
         }
-        // The button's state word reads 3 on an enabled Prepare too (live 14 Nov 2026), so it is
+        // The button's state word reads 3 on an enabled Prepare too (live), so it is
         // not taken as disabled: the memory readback of the operation decides.
         pk::click(process, keys, "prepare operation", |r, i| {
             let root = pk::open_root(r, i, &pk::OPERATION_OVERVIEW)?;

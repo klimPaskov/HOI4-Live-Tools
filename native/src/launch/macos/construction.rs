@@ -153,7 +153,7 @@ pub(super) fn queued(process: &dyn Process, key: &str, state: i32) -> Result<i64
     let mut attempt = 0;
     let observed = loop {
         match construction::target_snapshot::observe(process, key, state) {
-            Err(e) if e.code == "torn_read" && attempt < 8 => {
+            Err(e) if e.code == "torn_read" && attempt < 8 && !crate::image::on_image() => {
                 attempt += 1;
                 crate::phase::sleep(Duration::from_millis(10 * attempt));
             }
@@ -179,7 +179,7 @@ pub(super) fn leave(process: &dyn Process, keys: &dyn GameInput) {
 /// Click building `key`'s button and wait for the construction manager to name it. When the
 /// selection still names nothing after the wait, the button is found again and clicked once
 /// more: on a loaded machine the first click can land while the panel is still settling
-/// (live 16 Nov 2026: eight arms_factory orders refused in a month under heavy swapping, none
+/// (live: eight arms_factory orders refused in a month under heavy swapping, none
 /// in the runs before). A selection naming another building is not retried.
 fn click_building(process: &dyn Process, keys: &dyn GameInput, key: &str) -> Result<()> {
     let mut last = None;
@@ -269,7 +269,7 @@ pub(super) const PROVINCE_BUILDINGS: [&str; 4] =
 /// Screen points to click for a building: the given province, or every province of the state
 /// that projects on screen (nearest the centre first). State buildings fall back to the screen
 /// centre when the map data is unavailable. A state's centre can lie outside the state (long
-/// coastal states such as Eritrea: an infrastructure click there was refused live, 6 Nov 2026),
+/// coastal states such as Eritrea: an infrastructure click there was refused live),
 /// while a click on any of its own provinces places a state building in it.
 fn aim_points(
     process: &dyn Process,
@@ -292,7 +292,7 @@ const PROVINCE_ZOOM_EVENTS: usize = 4;
 const PROVINCE_PAN_TAPS: usize = 6;
 
 /// The Find view centres a state, not a province, and comes in close: in a large state the
-/// named province can lie outside the open map (Massawa in Eritrea, 14 Nov 2026: refused every
+/// named province can lie outside the open map (Massawa in Eritrea: refused every
 /// time as not on screen). The camera zooms out around the open map's centre until the
 /// province is inside it (one wheel event at a time, a few at most), then the arrow keys pan
 /// the rest.
@@ -444,7 +444,7 @@ pub(super) fn add(
         wait(process, "open construction", open)?;
     }
     // The panel fills its building grids a moment after it opens; an empty read right after
-    // opening is not a refusal (seen live 1 Nov 2026), so wait up to 2 s for the button.
+    // opening is not a refusal (seen live), so wait up to 2 s for the button.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
         if read(process, |r, i| button(r, i, key))?.is_some() {
@@ -484,7 +484,7 @@ pub(super) fn add(
         let mut point = 0;
         for click in 0..count.min(20) {
             if click > 0 {
-                // A click right after a placement was ignored by 1.19.4 (gate1194, 1 Nov 2026):
+                // A click right after a placement was ignored by 1.19.4 (gate1194):
                 // the queue never grew while a fresh call on the same state worked.
                 crate::phase::sleep(Duration::from_millis(600));
             }

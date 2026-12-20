@@ -17,27 +17,58 @@ import os
 import threading
 import time
 
+from . import assumptions as assume
 from . import budget as bd
 from . import horizon as hz
 from . import ledger as ld
 from . import store as st
 from . import triggers as tg
 from . import update as up
+from .keys import refused as pk_refused
 from .state import StateBuilder
 
 READ_EVERY = 15
 ROLLBACK_DAYS = 10
 ROLLBACK_MARGIN = 3
 FAILURE_KINDS = ("autopilot_step_failed",)
+# Blocked small orders (a construction item, a trait pick, a production line given up) wait to go in one update
+# with the next ones, at most this many game days, unless a weightier trigger fires first (J3b: 42 of 47 updates
+# were single blocked orders, and they took the hour's model calls)
+BLOCKED_BATCH_DAYS = 5
 FAILURE_REASONS = ("refused", "order_given_up")
+
+
+def read_series_signals(run_dir, date=None):
+    """The campaign series' actionable rows the triggers act on (series.TRIGGER_IDS, RUN/analytics/signals.json); each
+    read is a row in RUN/analytics/signals_read.jsonl (reader planner.triggers)."""
+    from ..analytics import series
+    d = os.path.join(run_dir, "analytics")
+    try:
+        with open(os.path.join(d, series.SIGNALS), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return []
+    rows = [r for r in doc.get("signals") or [] if isinstance(r, dict) and r.get("id") in series.TRIGGER_IDS
+            and r.get("suggests") not in (None, "hold", "track")]
+    try:
+        with open(os.path.join(d, "signals_read.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"reader": "planner.triggers", "date": date, "series_date": doc.get("date"),
+                                "ids": [r["id"] for r in rows]}) + "\n")
+    except OSError:
+        pass
+    return rows
 
 
 def _reads(plan, snap):
     enemies = sorted(set((plan.get("war") or {}).get("enemies") or []) | set(snap.get("wars") or []))
+    # hoi4_wars: capitulations, surrender progress, fronts and contact states (warfacts.from_wars)
     out = [("hoi4_overview", {}), ("hoi4_economy", {}), ("hoi4_armies", {"threat": False}), ("hoi4_war_stats", {}),
+           ("hoi4_wars", {}),
            ("hoi4_production_lines", {}), ("hoi4_technology_list", {"available": True, "limit": 100}),
            ("hoi4_research", {"limit": 100})]
-    out += [("hoi4_states", {"query": tag}) for tag in enemies[:4]]
+    # the own country's states too: the next objective is picked from what borders them (adapt.next_objective)
+    own = [snap["player"]] if snap.get("player") else []
+    out += [("hoi4_states", {"query": tag}) for tag in own + enemies[:4]]
     keys = hz.planned_focuses(plan)[:32]
     if keys:
         out.append(("hoi4_focus_available", {"focuses": keys}))
@@ -63,9 +94,14 @@ class PlannerWorker:
         self.seq = 0
         self.last_read = None
         self.thread = None
+        self.fast = None        # the default-only lane beside a model update in flight
         self.watch = None
         self.events_log = []
-        self.counts = {"ticks": 0, "updates": 0, "applied": 0, "rejected": 0, "no_change": 0, "rollbacks": 0, "triggers": {}}
+        self.counts = {"ticks": 0, "updates": 0, "applied": 0, "rejected": 0, "no_change": 0, "rollbacks": 0, "triggers": {},
+                       "batched": 0}
+        self.held = []          # blocked small-order triggers waiting for their batch
+        self.model_queue = []   # triggers that need the model (tg.MODEL_LANE) seen while its lane was busy
+        self.updater.now = self.state.snapshot     # the stale-answer guard judges an answer by the state read now
         self.hour = None
 
     def attach(self, facts, tools=None):
@@ -85,11 +121,56 @@ class PlannerWorker:
         if not err and isinstance(feed, dict):
             self.seq = feed.get("seq", self.seq)
             self.state.feed("hoi4_observe", feed)
+        self.state.series_signals = read_series_signals(self.run_dir, snap.get("date"))
 
     def plan_state(self):
         return up.read_json(os.path.join(self.run_dir, "plan_state.json"))
 
     # ------------------------------------------------------------------ tick
+    canary_thread = None
+    pushed = []
+
+    def push_event(self, ev):
+        """An event from the supervisor (goals met, a goal deadline passed): taken with the next step."""
+        ev = dict(ev)
+        ev.setdefault("day", None)
+        self.pushed = self.pushed + [ev]
+    _desk = None
+
+    def directive_desk(self):
+        if self._desk is None:
+            from .directives import Directives
+            prop = self.updater.proposer
+            model = None
+            if prop is not None and getattr(prop, "name", None) == "model":
+                def model(folder):
+                    return prop.propose(folder, False).get("patch")
+            self._desk = Directives(self.run_dir, model=model, note=self.note, background=self.background)
+            self.updater.on_directive = lambda did, result: self._desk.applied(did, result)
+        return self._desk
+
+    def start_canary(self):
+        """Once per run, in a stream run with a model proposer: the fallback's format check (fallback.canary) in a
+        background thread, so a fallback that cannot hold the answer shape is known in the first minutes."""
+        if self.canary_thread is not None:
+            return
+        prop = self.updater.proposer
+        if prop is None or getattr(prop, "name", None) != "model" or not hasattr(prop, "ensure_fallback"):
+            self.canary_thread = False
+            return
+        from . import fallback as fb
+        if not fb.is_stream(self.run_dir):
+            self.canary_thread = False
+            return
+        f = prop.ensure_fallback(self.run_dir)
+
+        def run():
+            doc = f.canary()
+            if not doc.get("ok"):
+                self.note("planner: the fallback model failed its canary at run start (%s)" % doc.get("why"))
+        self.canary_thread = threading.Thread(target=run, daemon=True)
+        self.canary_thread.start()
+
     def busy(self):
         return self.thread is not None and self.thread.is_alive()
 
@@ -99,45 +180,133 @@ class PlannerWorker:
             return None
         self.last_read = now
         self.counts["ticks"] += 1
+        self.start_canary()
         self.read()
         return self.step()
 
     def step(self, wait=False):
-        """Evaluate the triggers on the state read so far and start an update when one fires."""
+        """Evaluate the triggers on the state read so far and start an update when one fires. The update runs in the
+        background (the game and the executor never wait for it); while a model update is in flight, an urgent
+        trigger gets its computed default at once in a second, default-only lane and goes to the model with the
+        next update (F4, 13 Dec: nothing in the run waits for the planner)."""
         snap = self.state.snapshot()
-        events = self.state.take_events()
-        self.events_log = (self.events_log + events)[-400:]
+        events = self.state.take_events() + self.pushed
+        self.pushed = []
         if snap.get("day") is None:
+            keep = [e for e in events if e.get("day") is None and e.get("kind") in ("goals_met", "goal_impossible")]
+            self.pushed = keep + self.pushed   # pushed events wait for a dated picture
+            self.events_log = (self.events_log + events)[-400:]
             return None
+        for e in events:
+            if e.get("day") is None:
+                e["day"] = snap["day"]
         pstate = self.plan_state()
         if pstate and isinstance(pstate.get("game_hour"), int):
             self.ledger.from_executor(pstate, ld.hour_to_day_from(pstate["game_hour"], snap["day"]))
+        plan, _ = self.store.read()
+        # the plan's keys the game refuses (the executor's memory): urgent, the planner must re-plan them
+        events = events + [{"kind": "plan_key_refused", "day": snap["day"], "detail": k}
+                           for k in pk_refused(plan, pstate, done=up.done_set(snap, pstate))]
+        # a person's directives (inbox and the runtime's request_revision "direct: ..."), typed and assessed
+        events = events + self.directive_desk().step(plan, snap, events)
+        # the plan's own assumptions, re-checked from every picture (goals met, a ground that no longer holds)
+        events = events + assume.watch(plan, snap, self.triggers.m.setdefault("assume", assume.fresh_memory()))
+        self.events_log = (self.events_log + events)[-400:]
         self.check_rollback(snap)
         plan, _ = self.store.read()
         h = hz.estimate(plan, snap, self.costs, pstate)
         fired = self.triggers.evaluate(plan, snap, h, events)
         self._save_memory()
-        if not fired or self.busy():
-            return None
-        self.triggers.fired(fired, snap["day"])
+        now = self.clock()
         for t in fired:
-            self.counts["triggers"][t["kind"]] = self.counts["triggers"].get(t["kind"], 0) + 1
-        self._save_memory()
+            t.setdefault("seen_at", now)
+        self.read_offers(plan, snap, fired)
+        if self.busy():
+            # a capitulation or an idle army needs the model, not only the computed default: queued for the model
+            # lane, asked the moment the update in flight ends (the fast lane still gives its default now)
+            need = [t for t in fired if t["kind"] in tg.MODEL_LANE]
+            known = {t["id"] for t in self.model_queue}
+            self.model_queue += [t for t in need if t["id"] not in known]
+            self.model_queue = tg.ranked(self.model_queue)      # urgent first, whatever order they arrived in
+            if need and not self.updater.inflight_urgent:
+                # a routine update is in flight: its gate stops (update.overtaken) and the lane is free for these
+                self.updater.overtake = sorted({t["kind"] for t in need})
+            urgent = [t for t in fired if t["kind"] in tg.URGENT]
+            if urgent and not self.fast_busy():
+                self.triggers.fired(urgent, snap["day"])
+                self._save_memory()
+                self.updater.deferred += [t for t in urgent if t["id"] not in {d["id"] for d in self.updater.deferred}]
+                self.counts["fast"] = self.counts.get("fast", 0) + 1
+                if self.background and not wait:
+                    self.fast = threading.Thread(target=self._update, args=(urgent, snap, h, pstate, False),
+                                                 daemon=True)
+                    self.fast.start()
+                    return urgent
+                return self._update(urgent, snap, h, pstate, False)
+            return None
+        # answers that came back stale and triggers queued while the model lane was busy are asked now
+        queued, self.model_queue = self.model_queue + list(self.updater.reask), []
+        self.updater.reask = []
+        if queued:
+            have = {t["id"] for t in fired}
+            fired = fired + [dict(t, queued=True) for t in queued if t["id"] not in have and not have.add(t["id"])]
+            self.counts["requeued"] = self.counts.get("requeued", 0) + len(queued)
+        if fired:
+            self.triggers.fired(fired, snap["day"])
+            for t in fired:
+                self.counts["triggers"][t["kind"]] = self.counts["triggers"].get(t["kind"], 0) + 1
+            self._save_memory()
+        # blocked small orders are held and go together: with the next weightier trigger, or when the oldest
+        # has waited BLOCKED_BATCH_DAYS
+        small = [t for t in fired if t["kind"] in tg.SMALL]
+        if small:
+            for t in small:
+                t.setdefault("held_day", snap["day"])
+            known = {t["id"] for t in self.held}
+            self.held += [t for t in small if t["id"] not in known]
+            self.counts["batched"] += len(small)
+        weighty = [t for t in fired if t["kind"] not in tg.SMALL]
+        due = self.held and snap["day"] - min(t["held_day"] for t in self.held) >= BLOCKED_BATCH_DAYS
+        if not (weighty or due or self.updater.deferred and fired):
+            return None
+        fired, self.held = tg.ranked(weighty + self.held), []
         if self.background and not wait:
             self.thread = threading.Thread(target=self._update, args=(fired, snap, h, pstate), daemon=True)
             self.thread.start()
             return fired
         return self._update(fired, snap, h, pstate)
 
-    def _update(self, fired, snap, h, pstate):
+    OFFER_KINDS = ("regime_changed", "key_refused", "slot_idle", "goal_impossible", "goals_met", "state_lost",
+                   "assumption_broken")
+
+    def read_offers(self, plan, snap, fired):
+        """What the game offers now, read once a game day when an update must re-plan keys (offers.py); read-only
+        tools only, no input, never a pause."""
+        if not any(t.get("kind") in self.OFFER_KINDS for t in fired):
+            return None
+        got = self.updater.offers
+        if isinstance(got, dict) and str(got.get("read_at"))[:10] == str(snap.get("date"))[:10]:
+            return got
+        from . import offers as of
         try:
-            entry = self.updater.run(fired, snap, h, pstate)
+            self.updater.offers = of.read(self.call, plan, snap, self.updater.facts)
+        except Exception as exc:  # noqa: BLE001 - without offers the re-plan uses the refusals alone
+            self.updater.offers = {"read_at": snap.get("date"), "why": {"all": str(exc)[:200]}}
+        return self.updater.offers
+
+    def fast_busy(self):
+        return self.fast is not None and self.fast.is_alive()
+
+    def _update(self, fired, snap, h, pstate, model=True):
+        try:
+            entry = self.updater.run(fired, snap, h, pstate, model=model)
         except Exception as exc:  # noqa: BLE001 - a failed update leaves the plan in force untouched
             entry = {"error": str(exc)[:300], "triggers": [t["id"] for t in fired], "date": snap.get("date")}
             with open(os.path.join(self.dir, "journal.jsonl"), "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
         self.counts["updates"] += 1
-        self.triggers.updated(snap["day"])          # the schedule counts from the last update, applied or not
+        if model:
+            self.triggers.updated(snap["day"])          # the schedule counts from the last update, applied or not
         if entry.get("version"):
             self.counts["applied"] += 1
             self.watch = {"version": entry["version"], "day": snap["day"],
@@ -183,6 +352,11 @@ class PlannerWorker:
             self.ledger.add(snap["day"], "update", "v%d" % w["version"], "rolled_back", why)
             self.note("plan rolled back to v%s as v%d: %s" % (done[1], done[0], why))
         return done
+
+    def stop_requested(self):
+        """Why the run must stop (a test run whose model usage ran out: fallback.STOP_FILE), or None."""
+        prop = self.updater.proposer
+        return getattr(prop, "stop_requested", None) if prop is not None else None
 
     # ------------------------------------------------------------------ records
     def _save_memory(self):

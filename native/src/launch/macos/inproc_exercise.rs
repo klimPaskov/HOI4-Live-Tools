@@ -1,4 +1,4 @@
-//! Army exercises through the in-process module (engineer 136, family `exercise`): COrderSetTrainingCommand, the
+//! Army exercises through the in-process module (family `exercise`): COrderSetTrainingCommand, the
 //! command the battle plan bar's exercise button posts (Shift+click: stop at the training maximum; the card's stop
 //! button: stop), one per army or army group, checked by the game's own "can do" before it is posted. The mouse path
 //! missed armies at speed (live 129, g129a: "the exercise click did not show on its card", the plan bar showing no

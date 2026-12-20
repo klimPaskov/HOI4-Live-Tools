@@ -69,6 +69,9 @@ pub(super) struct Request<'a> {
     /// Up-front fence deadline in seconds (never renewed).
     pub seconds: u64,
     pub action: Value,
+    /// The dispatch goes by the game's own commands only (no key, no click): the input preflight is skipped, so
+    /// the call also runs inside a hoi4_orders batch, where every input method is refused.
+    pub keyless: bool,
 }
 pub(super) type PlanFn<'a, P> = &'a dyn Fn(&dyn Process) -> Result<P>;
 pub(super) type SettleFn<'a, P> = &'a dyn Fn(&dyn Process, Option<&P>) -> Result<Outcome>;
@@ -88,6 +91,7 @@ pub(super) fn run<P: Serialize + DeserializeOwned>(
         token,
         seconds,
         action,
+        keyless,
     } = request;
     let Env {
         process,
@@ -113,7 +117,7 @@ pub(super) fn run<P: Serialize + DeserializeOwned>(
     let fenced: &dyn Process = &fence;
     let retry = actions.receipt_exists(id);
     let planned = if retry { None } else { Some(plan(fenced)?) };
-    if !retry {
+    if !retry && !keyless {
         bounded.preflight()?;
     }
     let info = RefCell::new(Value::Null);
@@ -342,7 +346,7 @@ pub(super) fn click(keys: &dyn GameInput, rect: Rect) -> Result<()> {
 /// Confirmation dialogs with `accept_button` and `decline_button` that a fleet or faction action may
 /// raise: `CAcceptCommandDialog`, `CConfirmCancelNavyActivityDialog`, `CDefaultConfirmationPopUpWindow`,
 /// `CGenericDefaultConfirmationPopUpWindow`, `CDismantleFactionDialog`, `CConfirmDeleteUnits`
-/// ("Delete task force", seen on Linux 5 November 2026) (vtables from the RTTI map).
+/// ("Delete task force", seen on Linux) (vtables from the RTTI map).
 pub(super) const CONFIRM_VTABLES: [u64; 6] = [
     0x363b690, 0x363b9d8, 0x367fd40, 0x358ff80, 0x3661350, 0x36998b0,
 ];

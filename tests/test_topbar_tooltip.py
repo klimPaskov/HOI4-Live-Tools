@@ -44,6 +44,8 @@ class ParseTests(unittest.TestCase):
 class GlyphTests(unittest.TestCase):
     def test_lone_digits_in_the_game_font(self):
         gd = config.get().game_dir
+        if glyphs.bitmap_fonts_absent(gd):
+            self.skipTest("this game build ships no bitmap fonts (TrueType text)")
         fnt = glyphs.font(gd) if gd else None
         if fnt is None:
             self.skipTest("game fonts not installed")
@@ -58,6 +60,8 @@ class GlyphTests(unittest.TestCase):
 class BarTests(unittest.TestCase):
     def test_read_bar(self):
         gd = config.get().game_dir
+        if glyphs.bitmap_fonts_absent(gd):
+            self.skipTest("this game build ships no bitmap fonts (TrueType text)")
         if glyphs.font(gd) is None:
             self.skipTest("complete top-bar reading requires installed game font hoi_18mbs")
         self._check_bar(gd, missing=[])

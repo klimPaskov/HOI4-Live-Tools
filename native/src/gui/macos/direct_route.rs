@@ -14,7 +14,5 @@ mod typed;
 mod witness;
 
 // Provisional internal APIs have no public caller or input registration yet.
-#[allow(unused_imports)]
 pub(crate) use typed::{observe, TypedObservation};
-#[allow(unused_imports)]
 pub(crate) use witness::Witness;

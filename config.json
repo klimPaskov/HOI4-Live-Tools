@@ -3,7 +3,7 @@
   "user_dir": "auto",
   "dlc_source_dir": "auto",
   "artifacts_dir": "artifacts",
-  "mode": "test",
+  "mode": "play",
   "play_mode": "fair",
   "save_prefix": "hoi4live_",
   "lock": {
@@ -64,10 +64,11 @@
       "claude": {
         "launcher": "claude-code",
         "binary": "claude",
-        "strategist": {"model": "sonnet", "effort": "xhigh", "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]},
+        "tiers": {"strong": "opus", "fast": "sonnet"},
+        "strategist": {"tier": "strong", "effort": "xhigh", "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]},
         "critic": {"model": "sonnet", "effort": "high", "tools": ["Read", "Write", "Glob", "Grep", "Bash"]},
         "player": {"model": "haiku", "effort": "medium", "tools": ["Read", "Bash", "mcp__hoi4-live"]},
-        "planner": {"model": "haiku", "effort": "medium", "tools": ["Read", "Write"]},
+        "planner": {"tier": "fast", "alternate": ["strong", "fast"], "effort": "medium", "tools": ["Read", "Write"]},
         "researcher": {"model": "sonnet", "effort": "high", "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "WebSearch", "WebFetch"]},
         "revision": {"quick_effort": "xhigh", "full_effort": "xhigh"}
       },

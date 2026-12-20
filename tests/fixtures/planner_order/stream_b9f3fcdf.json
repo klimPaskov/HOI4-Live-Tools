@@ -1,0 +1,6643 @@
+{
+"_source": {
+"control": "v1203-bundle4a-fdf8a997-loop-chain36-1330/CHAIN36-from-19360101-fresh/full/game-actions.jsonl (planner off)",
+"run": "c10b-b9f3fcdf-1757p63751-1 (stream, planner on): plans/plan.v2.json, planner/update-{1,2}/packet.full.json, planner/update-{1,12,22}/patch.json, game-actions.jsonl",
+"tree": "hoi4facts focus_tree 1.20.3 with dated effects"
+},
+"control_order": [
+"GER_remilitarize_the_rhineland",
+"GER_fuhrerprinzip",
+"GER_ascension_of_todt",
+"GER_the_four_year_plan",
+"GER_construct_the_reichsautobahn",
+"GER_kdf_wagen_factories",
+"GER_autarky_efforts",
+"GER_bribe_senior_officers",
+"GER_party_chancellor_hess",
+"GER_coal_liquefaction",
+"GER_reorganize_the_wehrmacht",
+"GER_accelerate_the_rearmament_program",
+"GER_concentrated_armament_program",
+"GER_autonomy_in_the_kriegsschulen",
+"GER_ascension_of_goebbels",
+"GER_develop_modern_maneuver_warfare",
+"GER_adopt_new_panzer_doctrine",
+"GER_advanced_panzer_research",
+"GER_panzer_troops_school",
+"GER_develop_heraeus_facilities",
+"GER_ascension_of_todt",
+"GER_establish_production_targets",
+"GER_institute_price_controls",
+"GER_establish_buna_werke",
+"GER_all_terrain_military_motorcycle",
+"GER_anschluss",
+"GER_ascension_of_goebbels",
+"GER_demand_sudetenland",
+"GER_reassert_eastern_claims",
+"GER_first_vienna_award",
+"GER_fate_of_czechoslovakia",
+"GER_ascension_of_todt",
+"GER_establish_the_reichswerke",
+"GER_danzig_or_war",
+"GER_molotov_ribbentrop_pact"
+],
+"model": {
+"update-1": {
+"ops": [
+{
+"items": [
+"GER_the_four_year_plan",
+"GER_ascension_of_todt",
+"GER_rally_the_industrialists",
+"GER_remilitarize_the_rhineland",
+"GER_reorganize_the_wehrmacht",
+"GER_anschluss",
+"GER_reassert_eastern_claims",
+"GER_danzig_or_war",
+"GER_molotov_ribbentrop_pact",
+"GER_around_maginot",
+"GER_anti_comintern_pact",
+"GER_war_with_the_ussr",
+"GER_demand_sudetenland",
+"GER_first_vienna_award",
+"GER_fate_of_czechoslovakia",
+"GER_form_organization_todt",
+"GER_party_chancellor_hess",
+"GER_optimize_reich_labour_service",
+"GER_construct_the_reichsautobahn",
+"GER_ascension_of_goebbels",
+"GER_ministry_of_public_enlightenment",
+"GER_fund_the_film_department",
+"GER_propaganda_master",
+"GER_kdf_wagen_factories",
+"GER_develop_heraeus_facilities",
+"GER_accelerate_the_rearmament_program",
+"GER_concentrated_armament_program",
+"GER_establish_production_targets",
+"GER_autarky_efforts",
+"GER_institute_price_controls",
+"GER_coal_liquefaction",
+"GER_establish_buna_werke",
+"GER_bribe_senior_officers",
+"GER_autonomy_in_the_kriegsschulen",
+"GER_zentrale_planung",
+"GER_develop_modern_maneuver_warfare",
+"GER_adopt_new_panzer_doctrine",
+"GER_panzer_troops_school",
+"GER_advanced_panzer_research",
+"GER_armament_rationalization",
+"GER_create_rustungsstab",
+"GER_operation_weserubung",
+"GER_innovative_warfare",
+"GER_war_with_france",
+"GER_the_swiss_gold",
+"GER_all_terrain_military_motorcycle",
+"GER_fortify_the_vaterland",
+"GER_strengthen_the_kriegsmarine",
+"GER_expanding_the_luftwaffe",
+"GER_aeronautical_research_institute",
+"GER_dive_bombers",
+"GER_instill_auftragstaktik",
+"GER_panzergrenadier",
+"GER_nationalize_ford_factories",
+"GER_salvage_captured_equipment",
+"GER_expand_kummersdorfs_capacity",
+"GER_combined_arms",
+"GER_improve_the_logistics_system",
+"GER_operation_sea_lion"
+],
+"key": "focus_path",
+"op": "replace_tail"
+}
+],
+"summary": "Focus slot idle after GER_fuhrerprinzip: put the economy chain (Four Year Plan, Todt, Rally the Industrialists) at the head of focus_path, rest kept in order"
+},
+"update-12": {
+"ops": [
+{
+"items": [
+"GER_the_four_year_plan",
+"GER_expand_the_truppenschulen",
+"GER_advanced_panzer_research",
+"GER_all_terrain_military_motorcycle",
+"GER_instill_auftragstaktik",
+"GER_panzer_troops_school",
+"GER_expanding_the_luftwaffe",
+"GER_anti_comintern_pact",
+"GER_strengthen_the_kriegsmarine",
+"GER_fortify_the_vaterland",
+"GER_uplift_the_rosenberg_office",
+"GER_utilize_the_nordliche_gesellschaft",
+"GER_support_a_coup_in_liechtenstein"
+],
+"key": "focus_path",
+"op": "replace_tail"
+}
+],
+"summary": "focus path without the exclusive economic growth focus"
+},
+"update-22": {
+"ops": [
+{
+"items": [
+"GER_autarky_efforts",
+"GER_accelerate_the_rearmament_program",
+"GER_construct_the_reichsautobahn"
+],
+"key": "focus_path",
+"op": "replace_tail"
+}
+],
+"summary": "fill idle focus slot with offered economy focuses"
+}
+},
+"plan": {
+"_route_focus_schedule": [
+{
+"id": "GER_develop_modern_maneuver_warfare",
+"start": "1936.01.01"
+},
+{
+"id": "GER_remilitarize_the_rhineland",
+"start": "1936.02.05"
+},
+{
+"id": "GER_adopt_new_panzer_doctrine",
+"start": "1936.03.12"
+},
+{
+"id": "GER_fortify_the_vaterland",
+"start": "1936.04.16"
+},
+{
+"id": "GER_legion_condor",
+"start": "1936.05.21"
+},
+{
+"id": "GER_the_four_year_plan",
+"start": "1936.06.25"
+},
+{
+"id": "GER_accelerate_the_rearmament_program",
+"start": "1936.07.30"
+},
+{
+"id": "GER_construct_the_reichsautobahn",
+"start": "1936.09.03"
+},
+{
+"id": "GER_anti_comintern_pact",
+"start": "1936.10.08"
+},
+{
+"id": "GER_autarky_efforts",
+"start": "1936.11.12"
+},
+{
+"id": "GER_institute_price_controls",
+"start": "1936.12.17"
+},
+{
+"id": "GER_fuhrerprinzip",
+"start": "1937.01.21"
+},
+{
+"id": "GER_party_chancellor_bormann",
+"start": "1937.02.25"
+},
+{
+"id": "GER_coal_liquefaction",
+"start": "1937.03.11"
+},
+{
+"id": "GER_establish_buna_werke",
+"start": "1937.04.15"
+},
+{
+"id": "GER_establish_the_reichswerke",
+"start": "1937.05.20"
+},
+{
+"id": "GER_ascension_of_todt",
+"start": "1937.06.24"
+},
+{
+"id": "GER_expanding_the_luftwaffe",
+"start": "1937.07.08"
+},
+{
+"id": "GER_establish_production_targets",
+"start": "1937.08.12"
+},
+{
+"id": "GER_ascension_of_goebbels",
+"start": "1937.09.16"
+},
+{
+"id": "GER_advanced_panzer_research",
+"start": "1937.09.30"
+},
+{
+"id": "GER_kdf_wagen_factories",
+"start": "1937.12.09"
+},
+{
+"id": "GER_reorganize_the_wehrmacht",
+"start": "1938.01.13"
+},
+{
+"id": "GER_anschluss",
+"start": "1938.02.17"
+},
+{
+"id": "GER_the_triumphant_will",
+"start": "1938.04.28"
+},
+{
+"id": "GER_concentrated_armament_program",
+"start": "1938.06.02"
+},
+{
+"id": "GER_panzer_troops_school",
+"start": "1938.07.07"
+},
+{
+"id": "GER_demand_sudetenland",
+"start": "1938.08.11"
+},
+{
+"id": "GER_first_vienna_award",
+"start": "1938.10.20"
+},
+{
+"id": "GER_fate_of_czechoslovakia",
+"start": "1938.11.24"
+},
+{
+"id": "GER_reassert_eastern_claims",
+"start": "1939.02.02"
+},
+{
+"id": "GER_build_the_rur_dam",
+"start": "1939.03.09"
+},
+{
+"id": "GER_molotov_ribbentrop_pact",
+"start": "1939.05.18"
+},
+{
+"id": "GER_danzig_or_war",
+"start": "1939.06.22"
+},
+{
+"id": "GER_form_rome_berlin_axis",
+"start": "1939.08.31"
+},
+{
+"id": "GER_aeronautical_research_institute",
+"start": "1939.10.05"
+},
+{
+"id": "GER_bribe_senior_officers",
+"start": "1939.11.09"
+},
+{
+"id": "GER_subjugate_romanian_economy",
+"start": "1939.12.14"
+},
+{
+"id": "GER_develop_heraeus_facilities",
+"start": "1940.01.18"
+},
+{
+"id": "GER_operation_weserubung",
+"start": "1940.03.29"
+},
+{
+"id": "GER_around_maginot",
+"start": "1940.04.26"
+},
+{
+"id": "GER_war_with_france",
+"start": "1940.05.24"
+},
+{
+"id": "GER_dive_bombers",
+"start": "1940.05.24"
+},
+{
+"id": "GER_combined_arms",
+"start": "1940.06.28"
+},
+{
+"id": "GER_befriend_japan",
+"start": "1940.08.02"
+},
+{
+"id": "GER_form_the_jagdwaffe",
+"start": "1940.09.06"
+},
+{
+"id": "GER_war_with_the_ussr",
+"start": "1940.10.11"
+},
+{
+"id": "GER_develop_the_knickebein",
+"start": "1940.12.20"
+},
+{
+"id": "GER_instill_auftragstaktik",
+"start": "1941.01.24"
+},
+{
+"id": "GER_establish_the_afrikakorps",
+"start": "1941.02.28"
+},
+{
+"id": "GER_strengthen_the_kriegsmarine",
+"start": "1941.04.04"
+},
+{
+"id": "GER_re_establish_the_seekriegsleitung",
+"start": "1941.05.09"
+},
+{
+"id": "GER_panzergrenadier",
+"start": "1941.06.13"
+},
+{
+"id": "GER_subsidize_hoesch_benzin",
+"start": "1941.08.22"
+},
+{
+"id": "GER_uplift_the_rosenberg_office",
+"start": "1941.09.26"
+},
+{
+"id": "GER_zentrale_planung",
+"start": "1941.10.31"
+},
+{
+"id": "GER_armament_rationalization",
+"start": "1942.01.09"
+},
+{
+"id": "GER_expand_kummersdorfs_capacity",
+"start": "1942.03.20"
+},
+{
+"id": "GER_defense_of_the_reich",
+"start": "1942.04.24"
+},
+{
+"id": "GER_construct_the_kammhuber_line",
+"start": "1942.07.03"
+},
+{
+"id": "GER_trade_interdiction",
+"start": "1942.08.07"
+},
+{
+"id": "GER_wolfpack_tactics",
+"start": "1942.09.11"
+},
+{
+"id": "GER_u_boat_efforts",
+"start": "1942.10.16"
+},
+{
+"id": "GER_seize_foreign_industries",
+"start": "1942.11.20"
+},
+{
+"id": "GER_autarky_achieved",
+"start": "1942.12.25"
+},
+{
+"id": "GER_demands_to_sweden",
+"start": "1943.03.05"
+},
+{
+"id": "GER_nationalize_ford_factories",
+"start": "1943.04.09"
+},
+{
+"id": "GER_atlantic_naval_bases",
+"start": "1943.05.14"
+},
+{
+"id": "GER_ascension_of_himmler",
+"start": "1943.06.18"
+},
+{
+"id": "GER_army_indoctrination",
+"start": "1943.07.02"
+},
+{
+"id": "GER_strafbataillon",
+"start": "1943.08.06"
+},
+{
+"id": "GER_rocketry_innovations",
+"start": "1943.11.27"
+},
+{
+"id": "GER_aerodynamic_research_institute",
+"start": "1944.01.01"
+},
+{
+"id": "GER_create_rustungsstab",
+"start": "1944.05.23"
+},
+{
+"id": "GER_totaler_krieg",
+"start": "1944.08.01"
+}
+],
+"focus_deadlines": {
+"GER_anschluss": "1938.10.21",
+"GER_anti_comintern_pact": "1941.3.24",
+"GER_around_maginot": "1940.4.19",
+"GER_danzig_or_war": "1939.7.28",
+"GER_demand_sudetenland": "1938.12.30",
+"GER_fate_of_czechoslovakia": "1939.5.19",
+"GER_first_vienna_award": "1939.3.10",
+"GER_molotov_ribbentrop_pact": "1939.9.1",
+"GER_reassert_eastern_claims": "1939.2.3",
+"GER_remilitarize_the_rhineland": "1938.7.8",
+"GER_reorganize_the_wehrmacht": "1938.8.12",
+"GER_war_with_the_ussr": "1941.6.2"
+},
+"focus_fallback": [
+"GER_establish_the_skijager",
+"GER_form_the_jagdwaffe",
+"GER_develop_the_knickebein",
+"GER_fallschirmjager",
+"GER_expand_the_reichsautobahn_east",
+"GER_expand_the_reichsautobahn_south",
+"GER_rocketry_innovations",
+"GER_form_rome_berlin_axis",
+"GER_torpedobomber",
+"GER_experimental_rotorcrafts",
+"GER_influence_the_baltics",
+"GER_autonomous_organization_todt",
+"GER_legion_condor",
+"GER_establish_the_reichswerke",
+"GER_the_triumphant_will",
+"GER_build_the_rur_dam",
+"GER_subjugate_romanian_economy",
+"GER_befriend_japan",
+"GER_establish_the_afrikakorps",
+"GER_re_establish_the_seekriegsleitung",
+"GER_subsidize_hoesch_benzin",
+"GER_uplift_the_rosenberg_office",
+"GER_defense_of_the_reich",
+"GER_construct_the_kammhuber_line",
+"GER_trade_interdiction",
+"GER_wolfpack_tactics",
+"GER_u_boat_efforts",
+"GER_seize_foreign_industries",
+"GER_autarky_achieved",
+"GER_demands_to_sweden",
+"GER_atlantic_naval_bases",
+"GER_ascension_of_himmler",
+"GER_strafbataillon",
+"GER_aerodynamic_research_institute",
+"GER_totaler_krieg"
+],
+"focus_harmless": [
+"GER_remilitarize_the_rhineland",
+"GER_reorganize_the_wehrmacht",
+"GER_anschluss",
+"GER_reassert_eastern_claims",
+"GER_danzig_or_war",
+"GER_molotov_ribbentrop_pact",
+"GER_around_maginot",
+"GER_anti_comintern_pact",
+"GER_war_with_the_ussr",
+"GER_demand_sudetenland",
+"GER_first_vienna_award",
+"GER_fate_of_czechoslovakia",
+"GER_the_four_year_plan",
+"GER_fuhrerprinzip",
+"GER_ascension_of_todt",
+"GER_form_organization_todt",
+"GER_party_chancellor_hess",
+"GER_optimize_reich_labour_service",
+"GER_construct_the_reichsautobahn",
+"GER_ascension_of_goebbels",
+"GER_ministry_of_public_enlightenment",
+"GER_fund_the_film_department",
+"GER_propaganda_master",
+"GER_kdf_wagen_factories",
+"GER_develop_heraeus_facilities",
+"GER_accelerate_the_rearmament_program",
+"GER_concentrated_armament_program",
+"GER_establish_production_targets",
+"GER_autarky_efforts",
+"GER_institute_price_controls",
+"GER_coal_liquefaction",
+"GER_establish_buna_werke",
+"GER_bribe_senior_officers",
+"GER_autonomy_in_the_kriegsschulen",
+"GER_zentrale_planung",
+"GER_develop_modern_maneuver_warfare",
+"GER_adopt_new_panzer_doctrine",
+"GER_armament_rationalization",
+"GER_create_rustungsstab",
+"GER_operation_weserubung",
+"GER_innovative_warfare",
+"GER_war_with_france",
+"GER_the_swiss_gold",
+"GER_advanced_panzer_research",
+"GER_all_terrain_military_motorcycle",
+"GER_fortify_the_vaterland",
+"GER_strengthen_the_kriegsmarine",
+"GER_expanding_the_luftwaffe",
+"GER_aeronautical_research_institute",
+"GER_panzer_troops_school",
+"GER_dive_bombers",
+"GER_instill_auftragstaktik",
+"GER_panzergrenadier",
+"GER_nationalize_ford_factories",
+"GER_salvage_captured_equipment",
+"GER_expand_kummersdorfs_capacity",
+"GER_combined_arms",
+"GER_improve_the_logistics_system",
+"GER_establish_the_skijager",
+"GER_form_the_jagdwaffe",
+"GER_develop_the_knickebein",
+"GER_fallschirmjager",
+"GER_expand_the_reichsautobahn_east",
+"GER_expand_the_reichsautobahn_south",
+"GER_rocketry_innovations",
+"GER_form_rome_berlin_axis",
+"GER_torpedobomber",
+"GER_experimental_rotorcrafts",
+"GER_influence_the_baltics",
+"GER_build_the_rur_dam",
+"GER_autonomous_organization_todt",
+"GER_establish_the_reichswerke",
+"GER_trade_interdiction",
+"GER_wolfpack_tactics",
+"GER_u_boat_efforts",
+"GER_expand_the_truppenschulen"
+],
+"focus_path": [
+"GER_remilitarize_the_rhineland",
+"GER_reorganize_the_wehrmacht",
+"GER_anschluss",
+"GER_reassert_eastern_claims",
+"GER_danzig_or_war",
+"GER_molotov_ribbentrop_pact",
+"GER_around_maginot",
+"GER_anti_comintern_pact",
+"GER_war_with_the_ussr",
+"GER_demand_sudetenland",
+"GER_first_vienna_award",
+"GER_fate_of_czechoslovakia",
+"GER_the_four_year_plan",
+"GER_fuhrerprinzip",
+"GER_ascension_of_todt",
+"GER_form_organization_todt",
+"GER_party_chancellor_hess",
+"GER_optimize_reich_labour_service",
+"GER_construct_the_reichsautobahn",
+"GER_ascension_of_goebbels",
+"GER_ministry_of_public_enlightenment",
+"GER_fund_the_film_department",
+"GER_propaganda_master",
+"GER_kdf_wagen_factories",
+"GER_develop_heraeus_facilities",
+"GER_accelerate_the_rearmament_program",
+"GER_concentrated_armament_program",
+"GER_establish_production_targets",
+"GER_autarky_efforts",
+"GER_institute_price_controls",
+"GER_coal_liquefaction",
+"GER_establish_buna_werke",
+"GER_bribe_senior_officers",
+"GER_autonomy_in_the_kriegsschulen",
+"GER_zentrale_planung",
+"GER_develop_modern_maneuver_warfare",
+"GER_adopt_new_panzer_doctrine",
+"GER_panzer_troops_school",
+"GER_advanced_panzer_research",
+"GER_armament_rationalization",
+"GER_create_rustungsstab",
+"GER_operation_weserubung",
+"GER_innovative_warfare",
+"GER_war_with_france",
+"GER_the_swiss_gold",
+"GER_all_terrain_military_motorcycle",
+"GER_fortify_the_vaterland",
+"GER_strengthen_the_kriegsmarine",
+"GER_expanding_the_luftwaffe",
+"GER_aeronautical_research_institute",
+"GER_dive_bombers",
+"GER_instill_auftragstaktik",
+"GER_panzergrenadier",
+"GER_nationalize_ford_factories",
+"GER_salvage_captured_equipment",
+"GER_expand_kummersdorfs_capacity",
+"GER_combined_arms",
+"GER_improve_the_logistics_system",
+"GER_operation_sea_lion"
+],
+"focus_when": {
+"GER_accelerate_the_rearmament_program": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_the_four_year_plan"
+]
+},
+"GER_adopt_new_panzer_doctrine": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_develop_modern_maneuver_warfare"
+]
+},
+"GER_advanced_panzer_research": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_adopt_new_panzer_doctrine"
+]
+},
+"GER_aeronautical_research_institute": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_expanding_the_luftwaffe"
+]
+},
+"GER_all_terrain_military_motorcycle": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_the_prussian_legacy",
+"focus_completed:GER_adopt_new_panzer_doctrine"
+]
+}
+]
+},
+"GER_anschluss": {
+"all": [
+"date >= 1938.5.26",
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"focus_completed:GER_heed_von_neuraths_concerns"
+]
+}
+]
+},
+"GER_anti_comintern_pact": {
+"all": [
+"date >= 1939.2.1",
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.8.10",
+"date > 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_demand_sudetenland",
+"date <= 1938.9.16",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1938.11.23"
+]
+},
+"date > 1938.12.28",
+"date >= 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.9.14",
+"date > 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_first_vienna_award",
+"date <= 1938.12.30",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.3.10"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.3.15"
+]
+},
+"date > 1939.4.19",
+"date >= 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1939.2.3",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.4.14"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19"
+]
+},
+"date > 1939.5.24",
+"date >= 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1939.2.22",
+"date > 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.3.29",
+"date > 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1941.1.18"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1941.1.18"
+]
+},
+"focus_completed:GER_remilitarize_the_rhineland"
+]
+},
+"GER_armament_rationalization": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_zentrale_planung"
+]
+},
+"GER_around_maginot": {
+"all": [
+"date >= 1939.12.13",
+{
+"any": [
+"focus_completed:GER_demand_sudetenland",
+"date <= 1938.9.23",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1938.11.30"
+]
+},
+"date > 1938.12.28",
+"date >= 1940.2.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_first_vienna_award",
+"date <= 1939.1.6",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.3.17"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.3.22"
+]
+},
+"date > 1939.4.19",
+"date >= 1940.2.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1939.2.10",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.4.21"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.26"
+]
+},
+"date > 1939.5.24",
+"date >= 1940.2.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.31",
+"date > 1940.2.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_for_slovakia",
+"focus_completed:GER_danzig_or_war"
+]
+}
+]
+},
+"GER_ascension_of_goebbels": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.4.20",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.25",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.29",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.11.16",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.24",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.6.14",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.2.7",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1941.1.4",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.2.8",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_fuhrerprinzip"
+]
+},
+"GER_ascension_of_todt": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.4.20",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.25",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.29",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.11.16",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.24",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.6.14",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.2.7",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1941.1.4",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.2.8",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_fuhrerprinzip"
+]
+},
+"GER_autarky_efforts": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_the_four_year_plan"
+]
+},
+"GER_autonomous_organization_todt": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_autonomy_in_the_kriegsschulen": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_bribe_senior_officers"
+]
+},
+"GER_bribe_senior_officers": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_build_the_rur_dam": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_coal_liquefaction": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_autarky_efforts"
+]
+},
+"GER_combined_arms": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_advanced_panzer_research",
+"focus_completed:GER_dive_bombers"
+]
+},
+"GER_concentrated_armament_program": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_accelerate_the_rearmament_program"
+]
+},
+"GER_construct_the_reichsautobahn": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_prioritize_economic_growth",
+"focus_completed:GER_the_four_year_plan"
+]
+}
+]
+},
+"GER_create_rustungsstab": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_zentrale_planung"
+]
+},
+"GER_danzig_or_war": {
+"all": [
+"date >= 1939.5.8",
+{
+"any": [
+"focus_completed:GER_demand_sudetenland",
+"date <= 1938.8.12",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1938.10.19"
+]
+},
+"date > 1938.12.28",
+"date >= 1939.5.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_first_vienna_award",
+"date <= 1938.11.25",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.2.3"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.2.8"
+]
+},
+"date > 1939.4.19",
+"date >= 1939.5.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1938.12.30",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.3.10"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.3.15"
+]
+},
+"date > 1939.5.24",
+"date >= 1939.5.3"
+]
+},
+"focus_completed:GER_reassert_eastern_claims"
+]
+},
+"GER_demand_sudetenland": {
+"all": [
+"date >= 1938.7.22",
+"divisions:Infanterie-Division >= 66",
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1939.1.18",
+"date > 1939.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.21",
+{
+"all": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1939.1.18"
+]
+},
+"date > 1939.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.22",
+"date > 1939.8.11"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_anschluss"
+]
+},
+"GER_develop_heraeus_facilities": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_kdf_wagen_factories"
+]
+},
+"GER_develop_modern_maneuver_warfare": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_develop_the_knickebein": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_dive_bombers": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_aeronautical_research_institute"
+]
+},
+"GER_establish_buna_werke": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_coal_liquefaction"
+]
+},
+"GER_establish_production_targets": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_accelerate_the_rearmament_program"
+]
+},
+"GER_establish_the_skijager": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_expand_kummersdorfs_capacity": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_advanced_panzer_research",
+"focus_completed:GER_panzer_troops_school"
+]
+},
+"GER_expand_the_reichsautobahn_east": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_expand_the_reichsautobahn_south": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_expanding_the_luftwaffe": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_experimental_rotorcrafts": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_fallschirmjager": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_fate_of_czechoslovakia": {
+"all": [
+"divisions:Infanterie-Division >= 68",
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1939.1.18",
+"date > 1939.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.21",
+{
+"all": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1939.1.18"
+]
+},
+"date > 1939.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.22",
+"date > 1939.8.11"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_first_vienna_award"
+]
+},
+"GER_first_vienna_award": {
+"all": [
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1939.2.22",
+"date > 1939.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.11.25",
+{
+"all": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1939.2.22"
+]
+},
+"date > 1939.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.3.29",
+"date > 1939.8.11"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_demand_sudetenland"
+]
+},
+"GER_form_organization_todt": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_ascension_of_todt"
+]
+},
+"GER_form_rome_berlin_axis": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_form_the_jagdwaffe": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_fortify_the_vaterland": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_develop_modern_maneuver_warfare"
+]
+},
+"GER_fuhrerprinzip": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_fund_the_film_department": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_ministry_of_public_enlightenment"
+]
+},
+"GER_improve_the_logistics_system": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_panzergrenadier"
+]
+},
+"GER_influence_the_baltics": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_innovative_warfare": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_army_indoctrination",
+"focus_completed:GER_autonomy_in_the_kriegsschulen"
+]
+},
+"tech_researched:advanced_machine_tools"
+]
+},
+"GER_instill_auftragstaktik": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_the_prussian_legacy",
+"focus_completed:GER_adopt_new_panzer_doctrine"
+]
+}
+]
+},
+"GER_institute_price_controls": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_autarky_efforts"
+]
+},
+"GER_kdf_wagen_factories": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_construct_the_reichsautobahn"
+]
+},
+"GER_ministry_of_public_enlightenment": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_ascension_of_goebbels"
+]
+},
+"GER_molotov_ribbentrop_pact": {
+"all": [
+"date >= 1939.1.1",
+{
+"any": [
+"focus_completed:GER_demand_sudetenland",
+"date <= 1938.9.16",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1938.11.23"
+]
+},
+"date > 1938.12.28",
+"date >= 1939.6.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.9.14",
+"date > 1939.6.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_first_vienna_award",
+"date <= 1938.12.30",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.3.10"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.3.15"
+]
+},
+"date > 1939.4.19",
+"date >= 1939.6.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1939.2.3",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.4.14"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19"
+]
+},
+"date > 1939.5.24",
+"date >= 1939.6.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1939.2.22",
+"date > 1939.6.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.3.29",
+"date > 1939.6.28"
+]
+},
+"focus_completed:GER_reorganize_the_wehrmacht"
+]
+},
+"GER_nationalize_ford_factories": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_panzergrenadier"
+]
+},
+"GER_operation_sea_lion": {
+"all": [
+"at_war_with:SOV",
+"at_war_with:USA",
+"at_war_with:ENG"
+]
+},
+"GER_operation_weserubung": {
+"all": [
+"date >= 1939.10.1",
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.4.6",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.11",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.15",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.11.2",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.10",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.31",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.24",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.21",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.25",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_optimize_reich_labour_service": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_party_chancellor_hess",
+"focus_completed:GER_party_chancellor_bormann"
+]
+}
+]
+},
+"GER_panzer_troops_school": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_adopt_new_panzer_doctrine"
+]
+},
+"GER_panzergrenadier": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_instill_auftragstaktik"
+]
+},
+"GER_party_chancellor_hess": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.4.20",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.25",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.29",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.11.16",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.24",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.6.14",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.2.7",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1941.1.4",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.2.8",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_fuhrerprinzip"
+]
+},
+"GER_propaganda_master": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_fund_the_film_department"
+]
+},
+"GER_reassert_eastern_claims": {
+"all": [
+{
+"any": [
+"focus_completed:GER_demand_sudetenland",
+"date <= 1938.9.16",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1938.11.23"
+]
+},
+"date > 1938.12.28",
+"date >= 1939.3.29"
+]
+},
+{
+"any": [
+"focus_completed:GER_first_vienna_award",
+"date <= 1938.12.30",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.3.10"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.3.15"
+]
+},
+"date > 1939.4.19",
+"date >= 1939.3.29"
+]
+},
+{
+"any": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1939.2.3",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.4.14"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19"
+]
+},
+"date > 1939.5.24",
+"date >= 1939.3.29"
+]
+},
+"focus_completed:GER_anschluss"
+]
+},
+"GER_reorganize_the_wehrmacht": {
+"all": [
+"focus_completed:GER_remilitarize_the_rhineland"
+]
+},
+"GER_rocketry_innovations": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_salvage_captured_equipment": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_the_prussian_legacy",
+"focus_completed:GER_adopt_new_panzer_doctrine"
+]
+}
+]
+},
+"GER_strengthen_the_kriegsmarine": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_the_four_year_plan": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_the_swiss_gold": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+},
+"focus_completed:GER_war_with_france"
+]
+},
+"GER_torpedobomber": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.3.30",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.5.4",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.6.8",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.10.26",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.4.3",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.5.24",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1940.1.17",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.12.14",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1941.1.18",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_war_with_france": {
+"all": [
+"date >= 1940.1.1",
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+}
+]
+},
+"GER_war_with_the_ussr": {
+"all": [
+"date >= 1940.9.15",
+"focus_completed:GER_molotov_ribbentrop_pact",
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.7.6",
+"date > 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_demand_sudetenland",
+"date <= 1938.8.12",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1938.10.19"
+]
+},
+"date > 1938.12.28",
+"date >= 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.8.10",
+"date > 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_first_vienna_award",
+"date <= 1938.11.25",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.2.3"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.2.8"
+]
+},
+"date > 1939.4.19",
+"date >= 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_fate_of_czechoslovakia",
+"date <= 1938.12.30",
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.3.10"
+]
+},
+{
+"all": [
+"focus_completed:GER_around_maginot",
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.3.15"
+]
+},
+"date > 1939.5.24",
+"date >= 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1939.1.18",
+"date > 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.22",
+"date > 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1941.2.22"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1941.2.22"
+]
+},
+"focus_completed:GER_anti_comintern_pact"
+]
+},
+"GER_zentrale_planung": {
+"all": [
+{
+"any": [
+"focus_completed:GER_remilitarize_the_rhineland",
+"date <= 1938.2.23",
+"date > 1938.7.8"
+]
+},
+{
+"any": [
+"focus_completed:GER_reorganize_the_wehrmacht",
+"date <= 1938.3.30",
+"date > 1938.8.12"
+]
+},
+{
+"any": [
+"focus_completed:GER_anschluss",
+"date <= 1938.5.4",
+"date > 1938.10.21"
+]
+},
+{
+"any": [
+"focus_completed:GER_reassert_eastern_claims",
+"date <= 1938.9.21",
+"date > 1939.2.3"
+]
+},
+{
+"any": [
+"focus_completed:GER_danzig_or_war",
+"date <= 1939.2.27",
+"date > 1939.7.28"
+]
+},
+{
+"any": [
+"focus_completed:GER_molotov_ribbentrop_pact",
+"date <= 1939.4.19",
+"date > 1939.9.1"
+]
+},
+{
+"any": [
+"focus_completed:GER_around_maginot",
+"date <= 1939.12.13",
+"date > 1940.4.19"
+]
+},
+{
+"any": [
+"focus_completed:GER_anti_comintern_pact",
+"date <= 1940.11.9",
+"date > 1941.3.24"
+]
+},
+{
+"any": [
+"focus_completed:GER_war_with_the_ussr",
+"date <= 1940.12.14",
+"date > 1941.6.2"
+]
+},
+{
+"any": [
+"focus_completed:GER_concentrated_armament_program",
+"focus_completed:GER_establish_production_targets"
+]
+},
+{
+"any": [
+"at_war_with:FRA",
+"at_war_with:ENG"
+]
+}
+]
+}
+}
+},
+"run_order": [
+"GER_remilitarize_the_rhineland",
+"GER_fuhrerprinzip",
+"GER_ascension_of_todt",
+"GER_reorganize_the_wehrmacht",
+"GER_anschluss",
+"GER_reassert_eastern_claims",
+"GER_influence_the_baltics",
+"GER_party_chancellor_hess",
+"GER_bribe_senior_officers",
+"GER_autonomy_in_the_kriegsschulen",
+"GER_develop_modern_maneuver_warfare",
+"GER_adopt_new_panzer_doctrine",
+"GER_all_terrain_military_motorcycle",
+"GER_ascension_of_goebbels",
+"GER_advanced_panzer_research",
+"GER_the_four_year_plan",
+"GER_anti_comintern_pact",
+"GER_war_with_the_ussr",
+"GER_ascension_of_todt",
+"GER_demand_sudetenland",
+"GER_danzig_or_war",
+"GER_around_maginot",
+"GER_construct_the_reichsautobahn",
+"GER_autarky_efforts",
+"GER_accelerate_the_rearmament_program",
+"GER_war_with_france",
+"GER_ascension_of_goebbels",
+"GER_concentrated_armament_program",
+"GER_establish_production_targets",
+"GER_kdf_wagen_factories",
+"GER_develop_heraeus_facilities",
+"GER_ascension_of_todt",
+"GER_expand_the_truppenschulen",
+"GER_expanding_the_luftwaffe",
+"GER_panzer_troops_school",
+"GER_molotov_ribbentrop_pact"
+],
+"tree": {
+"GER_accelerate_the_rearmament_program": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_the_four_year_plan"
+]
+]
+},
+"GER_adopt_new_panzer_doctrine": {
+"dated": [],
+"exclusive": [
+"GER_the_prussian_legacy"
+],
+"prereq": [
+[
+"GER_develop_modern_maneuver_warfare"
+]
+]
+},
+"GER_advanced_panzer_research": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_adopt_new_panzer_doctrine"
+]
+]
+},
+"GER_aerodynamic_research_institute": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_construct_the_kammhuber_line",
+"GER_establish_night_fighter_squadrons",
+"GER_solve_the_logistical_bottlenecks"
+],
+[
+"GER_rocketry_innovations"
+]
+]
+},
+"GER_aeronautical_research_institute": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_expanding_the_luftwaffe"
+]
+]
+},
+"GER_all_terrain_military_motorcycle": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_adopt_new_panzer_doctrine",
+"GER_the_prussian_legacy"
+]
+]
+},
+"GER_anschluss": {
+"dated": [
+"add_state_claim",
+"annex_country",
+"create_wargoal",
+"diplomatic_relation",
+"give_guarantee"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_heed_von_neuraths_concerns",
+"GER_reorganize_the_wehrmacht"
+]
+]
+},
+"GER_anti_comintern_pact": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_remilitarize_the_rhineland"
+]
+]
+},
+"GER_armament_rationalization": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_zentrale_planung"
+]
+]
+},
+"GER_army_indoctrination": {
+"dated": [],
+"exclusive": [
+"GER_autonomy_in_the_kriegsschulen"
+],
+"prereq": [
+[
+"GER_bribe_senior_officers"
+]
+]
+},
+"GER_around_maginot": {
+"dated": [
+"add_to_faction",
+"create_wargoal",
+"will_lead_to_war_with"
+],
+"exclusive": [
+"GER_influence_the_benelux"
+],
+"prereq": [
+[
+"GER_danzig_for_slovakia",
+"GER_danzig_or_war"
+]
+]
+},
+"GER_ascension_of_goebbels": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_fuhrerprinzip"
+]
+]
+},
+"GER_ascension_of_himmler": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_fuhrerprinzip"
+]
+]
+},
+"GER_ascension_of_todt": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_fuhrerprinzip"
+]
+]
+},
+"GER_atlantic_naval_bases": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_re_establish_the_seekriegsleitung"
+]
+]
+},
+"GER_autarky_achieved": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_seize_foreign_industries"
+],
+[
+"GER_subsidize_hoesch_benzin"
+],
+[
+"GER_establish_buna_werke"
+]
+]
+},
+"GER_autarky_efforts": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_the_four_year_plan"
+]
+]
+},
+"GER_autonomous_organization_todt": {
+"dated": [],
+"exclusive": [
+"GER_plenipotentiary_of_armaments",
+"GER_plenipotentiary_of_the_four_year_plan"
+],
+"prereq": [
+[
+"GER_form_organization_todt"
+]
+]
+},
+"GER_autonomy_in_the_kriegsschulen": {
+"dated": [],
+"exclusive": [
+"GER_army_indoctrination"
+],
+"prereq": [
+[
+"GER_bribe_senior_officers"
+]
+]
+},
+"GER_befriend_czechoslovakia": {
+"dated": [
+"add_to_faction"
+],
+"exclusive": [
+"GER_demand_sudetenland"
+],
+"prereq": [
+[
+"GER_war_preparations"
+]
+]
+},
+"GER_befriend_japan": {
+"dated": [
+"diplomatic_relation"
+],
+"exclusive": [
+"GER_befriend_china"
+],
+"prereq": [
+[
+"GER_anti_comintern_pact"
+]
+]
+},
+"GER_bribe_senior_officers": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_remilitarize_the_rhineland"
+]
+]
+},
+"GER_build_the_rur_dam": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_construct_the_reichsautobahn",
+"GER_currency_reforms"
+]
+]
+},
+"GER_coal_liquefaction": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_autarky_efforts"
+]
+]
+},
+"GER_combined_arms": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_advanced_panzer_research"
+],
+[
+"GER_dive_bombers"
+]
+]
+},
+"GER_concentrated_armament_program": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_accelerate_the_rearmament_program"
+]
+]
+},
+"GER_construct_the_kammhuber_line": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_defense_of_the_reich"
+]
+]
+},
+"GER_construct_the_reichsautobahn": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_prioritize_economic_growth",
+"GER_the_four_year_plan"
+]
+]
+},
+"GER_create_rustungsstab": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_zentrale_planung"
+]
+]
+},
+"GER_currency_reforms": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_prioritize_economic_growth"
+]
+]
+},
+"GER_danzig_for_slovakia": {
+"dated": [
+"annex_country",
+"create_wargoal",
+"transfer_state"
+],
+"exclusive": [
+"GER_danzig_or_war"
+],
+"prereq": [
+[
+"GER_fate_of_czechoslovakia",
+"GER_integrate_czechoslovakia"
+]
+]
+},
+"GER_danzig_or_war": {
+"dated": [
+"add_state_claim",
+"create_wargoal",
+"declare_war_on",
+"diplomatic_relation",
+"transfer_state",
+"will_lead_to_war_with"
+],
+"exclusive": [
+"GER_danzig_for_slovakia"
+],
+"prereq": [
+[
+"GER_reassert_eastern_claims"
+]
+]
+},
+"GER_defense_of_the_reich": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_develop_the_knickebein",
+"GER_reorganize_the_luftwaffe"
+]
+]
+},
+"GER_demand_sudetenland": {
+"dated": [
+"add_state_claim",
+"add_to_faction",
+"create_wargoal",
+"diplomatic_relation",
+"give_guarantee",
+"transfer_state",
+"will_lead_to_war_with"
+],
+"exclusive": [
+"GER_befriend_czechoslovakia"
+],
+"prereq": [
+[
+"GER_anschluss"
+]
+]
+},
+"GER_demands_to_sweden": {
+"dated": [
+"create_wargoal"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_operation_weserubung"
+]
+]
+},
+"GER_develop_heraeus_facilities": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_kdf_wagen_factories"
+]
+]
+},
+"GER_develop_modern_maneuver_warfare": {
+"dated": [],
+"exclusive": [],
+"prereq": []
+},
+"GER_develop_the_knickebein": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_form_the_jagdwaffe"
+]
+]
+},
+"GER_dive_bombers": {
+"dated": [],
+"exclusive": [
+"GER_tactical_bombers",
+"GER_uralbomber_program"
+],
+"prereq": [
+[
+"GER_aeronautical_research_institute"
+]
+]
+},
+"GER_establish_buna_werke": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_coal_liquefaction"
+]
+]
+},
+"GER_establish_night_fighter_squadrons": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_defense_of_the_reich"
+]
+]
+},
+"GER_establish_production_targets": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_accelerate_the_rearmament_program"
+]
+]
+},
+"GER_establish_the_afrikakorps": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_instill_auftragstaktik"
+]
+]
+},
+"GER_establish_the_reichswerke": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_autarky_efforts"
+]
+]
+},
+"GER_establish_the_skijager": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_instill_auftragstaktik"
+]
+]
+},
+"GER_expand_kummersdorfs_capacity": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_advanced_panzer_research"
+],
+[
+"GER_panzer_troops_school"
+]
+]
+},
+"GER_expand_the_reichsautobahn_east": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_kdf_wagen_factories"
+]
+]
+},
+"GER_expand_the_reichsautobahn_south": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_kdf_wagen_factories"
+]
+]
+},
+"GER_expand_the_truppenschulen": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_autonomy_in_the_kriegsschulen"
+]
+]
+},
+"GER_expanding_the_luftwaffe": {
+"dated": [],
+"exclusive": [],
+"prereq": []
+},
+"GER_experimental_rotorcrafts": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_form_the_jagdwaffe"
+]
+]
+},
+"GER_fallschirmjager": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_expanding_the_luftwaffe"
+]
+]
+},
+"GER_fate_of_czechoslovakia": {
+"dated": [
+"add_claim_by",
+"add_state_claim",
+"add_to_faction",
+"annex_country",
+"create_wargoal",
+"puppet",
+"transfer_state",
+"will_lead_to_war_with"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_first_vienna_award"
+]
+]
+},
+"GER_first_vienna_award": {
+"dated": [
+"transfer_state"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_demand_sudetenland"
+]
+]
+},
+"GER_form_organization_todt": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_ascension_of_todt"
+]
+]
+},
+"GER_form_rome_berlin_axis": {
+"dated": [
+"add_to_faction"
+],
+"exclusive": [
+"GER_invade_italy"
+],
+"prereq": [
+[
+"GER_fate_of_czechoslovakia",
+"GER_integrate_czechoslovakia"
+]
+]
+},
+"GER_form_the_jagdwaffe": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_expanding_the_luftwaffe"
+]
+]
+},
+"GER_fortify_the_vaterland": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_develop_modern_maneuver_warfare"
+]
+]
+},
+"GER_fuhrerprinzip": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_remilitarize_the_rhineland"
+]
+]
+},
+"GER_fund_the_film_department": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_ministry_of_public_enlightenment"
+]
+]
+},
+"GER_heed_von_neuraths_concerns": {
+"dated": [],
+"exclusive": [
+"GER_reorganize_the_wehrmacht"
+],
+"prereq": [
+[
+"GER_remilitarize_the_rhineland"
+]
+]
+},
+"GER_improve_the_logistics_system": {
+"dated": [],
+"exclusive": [
+"GER_defend_the_vaterland"
+],
+"prereq": [
+[
+"GER_panzergrenadier"
+]
+]
+},
+"GER_influence_the_baltics": {
+"dated": [],
+"exclusive": [
+"GER_expand_claims_in_baltic"
+],
+"prereq": [
+[
+"GER_reassert_eastern_claims"
+]
+]
+},
+"GER_influence_the_benelux": {
+"dated": [],
+"exclusive": [
+"GER_around_maginot"
+],
+"prereq": [
+[
+"GER_danzig_for_slovakia",
+"GER_danzig_or_war"
+]
+]
+},
+"GER_innovative_warfare": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_army_indoctrination",
+"GER_autonomy_in_the_kriegsschulen"
+]
+]
+},
+"GER_instill_auftragstaktik": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_adopt_new_panzer_doctrine",
+"GER_the_prussian_legacy"
+]
+]
+},
+"GER_institute_price_controls": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_autarky_efforts"
+]
+]
+},
+"GER_integrate_czechoslovakia": {
+"dated": [
+"add_state_claim",
+"annex_country",
+"create_wargoal",
+"will_lead_to_war_with"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_befriend_czechoslovakia"
+]
+]
+},
+"GER_invade_italy": {
+"dated": [
+"add_state_claim",
+"create_wargoal",
+"will_lead_to_war_with"
+],
+"exclusive": [
+"GER_form_rome_berlin_axis"
+],
+"prereq": [
+[
+"GER_around_maginot",
+"GER_influence_the_benelux"
+]
+]
+},
+"GER_kdf_wagen_factories": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_construct_the_reichsautobahn"
+]
+]
+},
+"GER_legion_condor": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_oppose_hitler",
+"GER_oppose_hitler_ww",
+"GER_remilitarize_the_rhineland"
+]
+]
+},
+"GER_ministry_of_public_enlightenment": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_ascension_of_goebbels"
+]
+]
+},
+"GER_molotov_ribbentrop_pact": {
+"dated": [
+"add_state_claim",
+"diplomatic_relation"
+],
+"exclusive": [
+"GER_anti_soviet_pact"
+],
+"prereq": [
+[
+"GER_reorganize_the_wehrmacht"
+]
+]
+},
+"GER_nationalize_ford_factories": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_panzergrenadier"
+]
+]
+},
+"GER_operation_sea_lion": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_invade_italy",
+"GER_war_with_france"
+]
+]
+},
+"GER_operation_weserubung": {
+"dated": [
+"create_wargoal",
+"will_lead_to_war_with"
+],
+"exclusive": [
+"GER_utilize_the_nordliche_gesellschaft"
+],
+"prereq": [
+[
+"GER_danzig_or_war"
+]
+]
+},
+"GER_oppose_hitler": {
+"dated": [
+"start_civil_war"
+],
+"exclusive": [
+"GER_remilitarize_the_rhineland"
+],
+"prereq": []
+},
+"GER_oppose_hitler_ww": {
+"dated": [
+"start_civil_war"
+],
+"exclusive": [
+"GER_remilitarize_the_rhineland"
+],
+"prereq": []
+},
+"GER_optimize_reich_labour_service": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_party_chancellor_bormann",
+"GER_party_chancellor_hess"
+]
+]
+},
+"GER_panzer_troops_school": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_adopt_new_panzer_doctrine"
+]
+]
+},
+"GER_panzergrenadier": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_instill_auftragstaktik"
+]
+]
+},
+"GER_party_chancellor_bormann": {
+"dated": [],
+"exclusive": [
+"GER_party_chancellor_hess"
+],
+"prereq": [
+[
+"GER_fuhrerprinzip"
+]
+]
+},
+"GER_party_chancellor_hess": {
+"dated": [],
+"exclusive": [
+"GER_party_chancellor_bormann"
+],
+"prereq": [
+[
+"GER_fuhrerprinzip"
+]
+]
+},
+"GER_prioritize_economic_growth": {
+"dated": [],
+"exclusive": [
+"GER_the_four_year_plan"
+],
+"prereq": []
+},
+"GER_propaganda_master": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_fund_the_film_department"
+]
+]
+},
+"GER_re_establish_the_seekriegsleitung": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_strengthen_the_kriegsmarine"
+]
+]
+},
+"GER_reassert_eastern_claims": {
+"dated": [
+"add_claim_by",
+"create_wargoal",
+"transfer_state",
+"will_lead_to_war_with"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_anschluss"
+]
+]
+},
+"GER_remilitarize_the_rhineland": {
+"dated": [
+"add_to_faction",
+"start_civil_war"
+],
+"exclusive": [
+"GER_oppose_hitler",
+"GER_oppose_hitler_ww"
+],
+"prereq": []
+},
+"GER_reorganize_the_luftwaffe": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_form_the_jagdwaffe"
+]
+]
+},
+"GER_reorganize_the_wehrmacht": {
+"dated": [],
+"exclusive": [
+"GER_heed_von_neuraths_concerns"
+],
+"prereq": [
+[
+"GER_remilitarize_the_rhineland"
+]
+]
+},
+"GER_rocketry_innovations": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_dive_bombers",
+"GER_tactical_bombers",
+"GER_uralbomber_program"
+]
+]
+},
+"GER_salvage_captured_equipment": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_adopt_new_panzer_doctrine",
+"GER_the_prussian_legacy"
+]
+]
+},
+"GER_seize_foreign_industries": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_establish_the_reichswerke"
+]
+]
+},
+"GER_solve_the_logistical_bottlenecks": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_reorganize_the_luftwaffe"
+]
+]
+},
+"GER_strafbataillon": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_army_indoctrination"
+]
+]
+},
+"GER_strengthen_the_kriegsmarine": {
+"dated": [],
+"exclusive": [],
+"prereq": []
+},
+"GER_subjugate_romanian_economy": {
+"dated": [
+"add_to_faction",
+"create_wargoal",
+"diplomatic_relation"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_danzig_for_slovakia",
+"GER_danzig_or_war"
+]
+]
+},
+"GER_subsidize_hoesch_benzin": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_coal_liquefaction"
+]
+]
+},
+"GER_tactical_bombers": {
+"dated": [],
+"exclusive": [
+"GER_dive_bombers",
+"GER_uralbomber_program"
+],
+"prereq": [
+[
+"GER_aeronautical_research_institute"
+]
+]
+},
+"GER_the_four_year_plan": {
+"dated": [],
+"exclusive": [
+"GER_prioritize_economic_growth"
+],
+"prereq": []
+},
+"GER_the_prussian_legacy": {
+"dated": [],
+"exclusive": [
+"GER_adopt_new_panzer_doctrine"
+],
+"prereq": [
+[
+"GER_develop_modern_maneuver_warfare"
+]
+]
+},
+"GER_the_swiss_gold": {
+"dated": [],
+"exclusive": [
+"GER_operation_tannenbaum"
+],
+"prereq": [
+[
+"GER_war_with_france"
+]
+]
+},
+"GER_the_triumphant_will": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_anschluss"
+]
+]
+},
+"GER_torpedobomber": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_develop_the_knickebein"
+]
+]
+},
+"GER_totaler_krieg": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_create_rustungsstab"
+],
+[
+"GER_armament_rationalization"
+]
+]
+},
+"GER_trade_interdiction": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_strengthen_the_kriegsmarine"
+]
+]
+},
+"GER_u_boat_efforts": {
+"dated": [],
+"exclusive": [
+"GER_panzerschiff_raiders"
+],
+"prereq": [
+[
+"GER_wolfpack_tactics"
+]
+]
+},
+"GER_uplift_the_rosenberg_office": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_heed_von_neuraths_concerns",
+"GER_reorganize_the_wehrmacht"
+]
+]
+},
+"GER_uralbomber_program": {
+"dated": [],
+"exclusive": [
+"GER_dive_bombers",
+"GER_tactical_bombers"
+],
+"prereq": [
+[
+"GER_aeronautical_research_institute"
+]
+]
+},
+"GER_war_preparations": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_heed_von_neuraths_concerns"
+]
+]
+},
+"GER_war_with_france": {
+"dated": [
+"create_wargoal"
+],
+"exclusive": [],
+"prereq": [
+[
+"GER_around_maginot",
+"GER_operation_weserubung"
+]
+]
+},
+"GER_war_with_the_ussr": {
+"dated": [
+"create_wargoal",
+"will_lead_to_war_with"
+],
+"exclusive": [
+"GER_alliance_with_the_ussr"
+],
+"prereq": [
+[
+"GER_anti_comintern_pact"
+]
+]
+},
+"GER_wolfpack_tactics": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_trade_interdiction"
+]
+]
+},
+"GER_zentrale_planung": {
+"dated": [],
+"exclusive": [],
+"prereq": [
+[
+"GER_concentrated_armament_program",
+"GER_establish_production_targets"
+]
+]
+}
+},
+"updates": {
+"update-1": {
+"date": "1936.02.08",
+"focus": "GER_fuhrerprinzip",
+"focuses_done": [
+"GER_remilitarize_the_rhineland"
+],
+"offers_focus": [],
+"triggers": [
+"slot_idle"
+]
+},
+"update-2": {
+"date": "1936.05.10",
+"focus": "GER_anschluss",
+"focuses_done": [
+"GER_remilitarize_the_rhineland",
+"GER_fuhrerprinzip",
+"GER_ascension_of_todt",
+"GER_reorganize_the_wehrmacht"
+],
+"offers_focus": [],
+"triggers": [
+"checkpoint_due",
+"slot_idle",
+"schedule"
+]
+}
+}
+}

@@ -138,6 +138,14 @@ class PlanSchemaCoverage(unittest.TestCase):
         observed = _deref(self.schema["properties"]["force_design"], self.schema)["properties"]["observed"]
         self.assertEqual(set(observed["properties"]) >= {"date", "divisions", "economy", "army_xp"}, True)
 
+    def test_air_war_missions_takes_a_boolean_or_operations(self):
+        # air.war_missions "operations" (plan_run.rs default_war_missions_on)
+        node = {"type": "object", "properties": {"air": _lookup(self.schema, "air")}}
+        for ok in (True, False, "operations"):
+            self.assertEqual(schema_check.validate({"air": {"war_missions": ok}}, node, self.schema), [], ok)
+        for bad in ("always", 1, None):
+            self.assertNotEqual(schema_check.validate({"air": {"war_missions": bad}}, node, self.schema), [], bad)
+
     def test_done_memory_lists_have_a_required_id(self):
         for k in ("construction_plan", "politics", "doctrines", "decision_rules"):
             items = _deref(_deref(self.schema["properties"][k], self.schema)["items"], self.schema)
@@ -459,8 +467,10 @@ class CoverageKeys(unittest.TestCase):
                 "exercise_fill": 0.9, "command_power_max": 80, "cp_trait_prefer": [],
                 # plan_manage.rs: idle wings train, fuel cuts missions, unplanned reserve founds wings
                 "air_training": True, "air_training_why": "", "air_training_fuel": 0.5, "fuel_days_floor": 30,
-                # engineer 125: training stops after the game's cap (facts.py air-training); null: no limit
+                # training stops after the game's cap (facts.py air-training); null: no limit
                 "air_training_days": None,
+                # the plan's burn per training plane until the run measures one
+                "air_training_burn": None, "air_training_burn_why": "",
                 # plan_military.rs: fleet training held below the training fuel floor (g141a)
                 "fleet_training_fuel": None, "fleet_training_resume": None,
                 # plan_seams.rs: fuel-burning armies leave the exercises below the floor (bu141a)
@@ -473,7 +483,13 @@ class CoverageKeys(unittest.TestCase):
                 # plan_run.rs: the game's bulk paths, each off until its live probe passes
                 "bulk": [],
                 # plan_manage.rs: equipment the missing-equipment response leaves without a line
-                "unproduced_ok": [], "unproduced_ok_why": {}}
+                "unproduced_ok": [], "unproduced_ok_why": {},
+                # plan_manage.rs: the balance meets a need further out than the donor horizon later
+                "balance_dated": True,
+                # plan_invasion_assess.rs: the invasion launch rule's thresholds
+                "invasion_assess": {},
+                # plan_template_gain.rs: absent = on with the defaults named in each key
+                "template_gain": {}}
         for k, v in want.items():
             self.assertEqual(m[k]["default"], v, k)
         for k in ("casualty_ratio_max", "casualty_window_days", "casualty_min_losses", "casualty_rest_days"):

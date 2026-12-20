@@ -1,4 +1,4 @@
-"""Idle days per sink: a run's idleness as one table (owner, 27 Nov 2026: political power, each
+"""Idle days per sink: a run's idleness as one table (political power, each
 experience pool, research slots, factories, dockyards, wings, task forces, manpower, leaders, MIO
 points, alerts).
 
@@ -57,7 +57,7 @@ SINKS = (
 ALERTS = "game alerts (any)"
 
 # A failing order keeps its sink idle: a tool fault of the executor counts for the sink the tool
-# fills (g115a, 28 Nov 2026: three focus starts failed while no focus ran and the idle table showed
+# fills (g115a: three focus starts failed while no focus ran and the idle table showed
 # the focus row at 0). Exact names first, then prefixes.
 TOOL_FAULT_CODES = ("tool_failing", "refusal_retried_unchanged", "invalid_arguments", "precondition_unmet",
                     "readback_no_change")
@@ -81,7 +81,7 @@ TOOL_SINKS = (
 )
 
 
-# Reads under a sink's prefix: a read that fails is a tool fault, never an idle sink (bu161e, 29 Nov
+# Reads under a sink's prefix: a read that fails is a tool fault, never an idle sink (bu161e
 # 2026: hoi4_production_shortages refused invalid_array from 257 production lines on, 42 times in a
 # row, and the "military factories" row counted 162 idle days while every factory was on a line).
 READ_TOOLS = ("hoi4_production_lines", "hoi4_production_shortages", "hoi4_production_controls",
@@ -100,9 +100,22 @@ def tool_sink(tool):
     return None
 
 
+# idle rows (idle_rows.py `idle:<fact>`) -> sink
+IDLE_FACT_SINK = {"focus": "focus", "research_slot": "research slots", "military_factories": "military factories",
+                  "dockyards": "dockyards", "civilian_factories": "civilian factories",
+                  "political_power": "political power", "officer_corps": "officer corps",
+                  "doctrine": "army experience", "operatives": "intelligence", "deployment": "manpower",
+                  "air_wings": "air wings", "fleets": "task forces", "armies": "armies without orders"}
+
+
 def sink_of(issue):
     """The sink an issue counts for, or None."""
     code = str(issue.get("code") or "")
+    if code.startswith("idle:"):
+        fact = code.split(":")[1]
+        if fact == "experience":
+            return f"{issue.get('subject') or 'army'} experience"
+        return IDLE_FACT_SINK.get(fact)
     name = R.alert_name(code) or code.split(":", 1)[0]
     subject = issue.get("subject")
     if name in TOOL_FAULT_CODES:
@@ -130,8 +143,7 @@ def _finding_sink(f):
 
 
 def by_sink(findings):
-    """One line per sink from a snapshot's findings (owner, 29 Nov 2026: "I see a lot of things
-    still being idle"): what is unspent (the finding's own words), what use is due now or why the
+    """One line per sink from a snapshot's findings: what is unspent (the finding's own words), what use is due now or why the
     plan holds it, and who acts (the owning lane), sorted by cost: due before held, then the
     severity, then the longest open. A sink with only held findings reads "held by the plan"."""
     rows = {}

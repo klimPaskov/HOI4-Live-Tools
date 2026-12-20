@@ -117,7 +117,7 @@ class MonitorTest(unittest.TestCase):
 
 
     def test_planning_at_the_declaration_counts_only_attacking_armies(self):
-        # s7n (24 Nov 2026): the Westwall hold (area defence, a front with no offensive) was
+        # s7n: the Westwall hold (area defence, a front with no offensive) was
         # counted as an attacker with 0 planning
         det = Detector(str(self.tmp))
         armies = [
@@ -204,7 +204,7 @@ class MonitorTest(unittest.TestCase):
         assert it["severity"] == "low" and it["escalate"] is False
 
     def test_game_alerts_go_to_the_lane_that_owns_them(self):
-        # t1939k (24 Nov 2026): with the game_alert: prefix every alert fell to the "alerts" lane
+        # t1939k: with the game_alert: prefix every alert fell to the "alerts" lane
         # no executor lane owns; doctrines, MIO traits, officer corps, decisions, operatives and
         # dockyards stayed flagged through the war
         want = {"doctrines_available": "extras", "mio_traits": "mio_traits",
@@ -363,7 +363,7 @@ class MonitorTest(unittest.TestCase):
 
 
     def test_a_missed_checkpoint_goes_to_the_lane_of_its_first_must(self):
-        # t1939n (27 Nov 2026): missed focus checkpoints sat in lane "gate" with no reason given
+        # t1939n: missed focus checkpoints sat in lane "gate" with no reason given
         assert R.checkpoint_lane(["focus_completed:GER_danzig_or_war"]) == "focus"
         assert R.checkpoint_lane(["capitulated:POL", "focus_completed:x"]) == "war"
         assert R.checkpoint_lane(["something_new:1"]) == "gate"
@@ -376,7 +376,7 @@ class MonitorTest(unittest.TestCase):
         assert det.issues["checkpoint_missed:cp_f"]["lane"] == "focus"
 
     def test_a_doctrine_counted_done_that_the_game_does_not_hold_is_named(self):
-        # build-up 1 (29 Nov 2026): Grand Battleplan counted done from 1936.12, Mobile Warfare read all along
+        # build-up 1: Grand Battleplan counted done from 1936.12, Mobile Warfare read all along
         plan = {"doctrines": [
             {"id": "gbp", "folder": "land", "grand_doctrine": "grand_battleplan", "subdoctrine": "grand_assault",
              "track": "operations"},
@@ -425,7 +425,7 @@ class MonitorTest(unittest.TestCase):
 
 
     def test_an_answer_reaches_the_issue_and_a_leave_is_its_written_reason(self):
-        # cmps1/cmph1 (27 Nov 2026): 24 answers were logged in escalations.jsonl and reached no one
+        # cmps1/cmph1: 24 answers were logged in escalations.jsonl and reached no one
         tmp_path = self.tmp
         _, it = overdue_issue(tmp_path)
         env = {"result": '{"kind":"leave","why":"the attack ends tomorrow"}',
@@ -469,7 +469,7 @@ class MonitorTest(unittest.TestCase):
         assert "Silent lanes past their deadline (FAIL while any): 0" in text
 
     def test_each_idle_row_shows_its_lanes_turns_and_answers_and_counts_the_right_issues(self):
-        # g92b, 27 Nov 2026: every military factory worked while missing_equipment_production stood
+        # g92b: every military factory worked while missing_equipment_production stood
         # open; decisions_available lit for unwanted decisions; the naval HQ admiral sat in task forces
         from hoi4_live.observe.escalation import gate_packet
         from hoi4_live.observe.idle_days import sink_of
@@ -506,7 +506,7 @@ class MonitorTest(unittest.TestCase):
         assert "Logistical Focus" in row
 
     def test_an_equipment_the_plan_leaves_with_its_why_is_listed_apart_from_idle_days(self):
-        # g96a, 28 Nov 2026: the naval bomber line the plan opens on 1939.1.1 counted 153 idle days
+        # g96a: the naval bomber line the plan opens on 1939.1.1 counted 153 idle days
         from hoi4_live.observe.escalation import gate_packet
         from hoi4_live.observe.findings import from_omissions
         det = Detector(str(self.tmp), write=False)
@@ -535,7 +535,7 @@ class MonitorTest(unittest.TestCase):
         assert rows["equipment without a line"][1] == 10
 
     def test_a_declaration_gate_lists_equipment_fill_per_army(self):
-        # w92b, 28 Nov 2026: a template edit at war left the West's infantry at fill 0.27
+        # w92b: a template edit at war left the West's infantry at fill 0.27
         from hoi4_live.observe.escalation import gate_packet
         det = Detector(str(self.tmp), write=False)
         land = {"armies": [{"army": "1. Armee"}, {"army": "6. Armee", "equipment_fill_min": 0.9}],
@@ -758,7 +758,7 @@ class MonitorTest(unittest.TestCase):
 
 class LaneTurnsAtTheGate(unittest.TestCase):
     def test_a_starved_lane_is_listed_first_with_its_turns(self):
-        # t1939o (27 Nov 2026): decisions, resources and intelligence had no turn in 56 days
+        # t1939o: decisions, resources and intelligence had no turn in 56 days
         from hoi4_live.observe import escalation as E
         line = E.lane_turns_line({"lane_turns": [
             {"lane": "production", "turns": 9, "days_since": 0, "silent": False},
@@ -770,7 +770,7 @@ class LaneTurnsAtTheGate(unittest.TestCase):
         self.assertEqual(E.lane_turns_line({}), "")
 
     def test_the_pace_and_the_starved_lanes_show(self):
-        # e93 (28 Nov 2026): ticks and lane turns per game day, each lane's rate, starved lanes fail
+        # ticks and lane turns per game day, each lane's rate, starved lanes fail
         from hoi4_live.observe import escalation as E
         snap = {"lane_turns": [
             {"lane": "production", "turns": 30, "per_day": 2.5, "input": False, "days_since": 0,
@@ -787,7 +787,7 @@ class LaneTurnsAtTheGate(unittest.TestCase):
         self.assertEqual([r["lane"] for r in E.starved_lanes(snap)], ["decisions"])
 
     def test_a_war_step_idle_past_its_limit_is_a_fail_line_with_what_ran_instead(self):
-        # p101b (28 Nov 2026): 353 game hours between two war turns of op_poland
+        # p101b: 353 game hours between two war turns of op_poland
         from hoi4_live.observe import escalation as E
         snap = {"lane_turns": [
             {"lane": "production", "turns": 3, "days_since": 0, "silent": False},

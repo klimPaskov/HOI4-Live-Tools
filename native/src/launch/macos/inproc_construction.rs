@@ -1,4 +1,4 @@
-//! Construction through the in-process module (engineer 82, family `construction`): the construction view's own three
+//! Construction through the in-process module (family `construction`): the construction view's own three
 //! posts, each checked by the game's own "can do" before it is posted.
 //! - add: the map click in construction mode, AddConstruction(mode 2, own tag, the building reference, count 1), one
 //!   command per click: a state building names the state, a province building (supply hub, naval base, bunker, coastal
@@ -34,7 +34,7 @@ pub(super) fn add(
     let vals = [i64::from(location), location_kind(province), clicks];
     match request("construction.add", &[template], &[], &vals, None).and_then(|r| ch.post_raw(r)) {
         Ok(reply) => routed(reply, "this building here now"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
@@ -45,7 +45,7 @@ pub(super) fn remove(ch: &mut Channel, line: &InprocLine) -> Routed {
         .and_then(|r| ch.post_raw(r))
     {
         Ok(reply) => routed(reply, "removing this construction line"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
@@ -62,7 +62,7 @@ pub(super) fn move_line(ch: &mut Channel, lines: &[InprocLine], from: usize, to:
         .and_then(|r| ch.post_raw(r))
     {
         Ok(reply) => routed(reply, "moving this construction line"),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

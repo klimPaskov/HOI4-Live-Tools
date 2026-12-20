@@ -456,6 +456,19 @@ fn escape_waits_for_the_view_it_closed_and_never_reaches_the_menu() {
 }
 
 #[test]
+fn a_view_that_closes_by_itself_is_waited_for_not_escaped() {
+    let mut reads = 0;
+    let shut = closes_on_its_own(Duration::from_secs(5), &mut || {
+        reads += 1;
+        Ok(reads > 3)
+    })
+    .unwrap();
+    assert!(shut);
+    assert_eq!(reads, 4);
+    assert!(!closes_on_its_own(Duration::from_millis(30), &mut || Ok(false)).unwrap());
+}
+
+#[test]
 fn escape_closes_each_open_view_once() {
     let game = Keys::default();
     game.game().views = 2;
@@ -633,4 +646,85 @@ fn a_moving_or_paused_clock_after_our_key_is_no_stall() {
     let quiet = Keys::default();
     let (_, watch) = quiet.watched(OPEN);
     assert_eq!(watch.key_stall(Duration::ZERO), None);
+}
+
+/// hoi4_design_create after Save (c13n, and 72 of 75 saved designs since bu4b, each
+/// self_pause:true): Save closes the designer itself, the designer still reads as open for a
+/// few reads, and the tidy-up pressed Escape for it, then for the selection list and the
+/// Production panel; one Escape too many reached the free map and opened the game menu. The
+/// design tools now close through `escape_close` (design_ui.rs close and leave): one Escape per
+/// layer that has visibly changed, none with the menu up.
+#[test]
+fn after_save_the_designer_that_closed_itself_costs_no_escape_to_the_free_map() {
+    // what the old tidy-up did: an Escape for each layer read as open, on its own wait
+    let game = Keys::default();
+    game.game().views = 2; // selection list and Production panel; the designer has just gone
+    game.game().stale = 2; // and still reads as open
+    game.game().lag = 1;
+    escape_on_a_timer(&game, 4);
+    assert!(
+        game.game().paused,
+        "the model reproduces the save path's self-pause"
+    );
+    // now: the tidy-up first waits until the designer Save closed reads as closed
+    // (design_edit.rs saved_designer_settles, design_ui.rs leave's settled read), then closes
+    // through escape_close
+    let game = Keys::default();
+    game.game().views = 2;
+    game.game().stale = 2;
+    game.game().lag = 3;
+    while game.game().stale > 0 {
+        let _ = game.game().look();
+    }
+    let pressed = close(&game, 4, Duration::from_secs(30));
+    assert_eq!(pressed, 2);
+    assert!(!game.game().paused && !game.game().menu);
+    assert_eq!(game.game().views, 0);
+}
+
+/// An order the module serves by command sends no input: the screen preparation held for it is dropped unrun (the
+/// execution bench paid 1.4 s of zoom and 0.5 s of army screen on such orders). An action that does send input gets
+/// it once, before its first input, and a preparation that fails stops that input.
+#[test]
+fn the_screen_preparation_runs_only_before_the_first_input() {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    let game = Keys::default();
+    let (keys, _watch) = game.watched(OPEN);
+    let runs = Arc::new(AtomicU32::new(0));
+    let held = |runs: &Arc<AtomicU32>, ok: bool| -> Box<dyn FnOnce() -> Result<()>> {
+        let runs = runs.clone();
+        let sent = sent_on_this_thread();
+        Box::new(move || {
+            // before the input that ran it is counted (and before it is sent)
+            assert_eq!(sent_on_this_thread(), sent);
+            runs.fetch_add(1, Relaxed);
+            if ok {
+                Ok(())
+            } else {
+                Err(crate::error::Error::new(
+                    "view_blocked",
+                    "a window over the map",
+                ))
+            }
+        })
+    };
+    // by command: nothing sent, the preparation dropped unrun
+    prepare_before_input(Some(held(&runs, true)));
+    assert!(preparation_held());
+    prepare_before_input(None);
+    assert!(!preparation_held());
+    assert_eq!(runs.load(Relaxed), 0);
+    // by input: once, before the first click; the next inputs do not run it again
+    prepare_before_input(Some(held(&runs, true)));
+    keys.click((1920, 1080), 10.0, 10.0).unwrap();
+    keys.scroll((1920, 1080), (5.0, 5.0), -120).unwrap();
+    assert_eq!(runs.load(Relaxed), 1);
+    assert!(!preparation_held());
+    // a preparation that fails: the input is not sent, the action answers its error
+    let before = sent_on_this_thread();
+    prepare_before_input(Some(held(&runs, false)));
+    let err = keys.click((1920, 1080), 10.0, 10.0).unwrap_err();
+    assert_eq!(err.code, "view_blocked");
+    assert_eq!(sent_on_this_thread(), before);
+    assert_eq!(runs.load(Relaxed), 2);
 }

@@ -29,6 +29,12 @@ impl Mem {
             .push((address, vec![0; size as usize + 8]));
         address
     }
+    /// Map `size` zeroed bytes at a fixed `address` (an image global).
+    pub fn map(&self, address: u64, size: u64) {
+        self.pages
+            .borrow_mut()
+            .push((address, vec![0; size as usize + 8]));
+    }
     fn with<T>(&self, address: u64, size: usize, f: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
         let mut pages = self.pages.borrow_mut();
         for (start, data) in pages.iter_mut() {

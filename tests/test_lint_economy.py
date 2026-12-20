@@ -179,7 +179,7 @@ class Germany(unittest.TestCase):
         self.assertEqual(f[0]["severity"], "error")
 
     def test_the_ai_is_no_yardstick(self):
-        # the owner's rule (never copy the game AI; LINT-NOISE 29 Nov): the factories and divisions against the
+        # the owner's rule (never copy the game AI; LINT-NOISE): the factories and divisions against the
         # AI's baseline stay in facts.ai_baseline as context, and no finding is drawn from them
         self.assertFalse(self.rules(self.lopsided, "plan.ai_baseline"))
         below = self.lopsided["facts"]["ai_baseline"]["below"]

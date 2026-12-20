@@ -514,10 +514,15 @@ fn enemy_argument_accepts_tag_list_and_array_and_validates() {
         ["FRA".to_string(), "BEL".into()].into()
     );
     assert_eq!(m(json!({"enemy": ["CZE"]})).unwrap().len(), 1);
+    // any number of tags: a war with a whole alliance names every member
+    let many: Vec<String> = (0..16).map(|i| format!("T{i:02}")).collect();
+    assert_eq!(m(json!({ "enemy": many })).unwrap().len(), 16);
+    // none named: empty, filled in with every enemy at war by the tool
+    for none in [json!({}), json!({"enemy": []}), json!({"enemy": null})] {
+        assert!(m(none).unwrap().is_empty());
+    }
     for bad in [
-        json!({}),
         json!({"enemy": "pol"}),
-        json!({"enemy": []}),
         json!({"enemy": 5}),
         json!({"enemy": ["POLL"]}),
     ] {

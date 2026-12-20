@@ -1,4 +1,4 @@
-//! The continuous focus through the in-process module (engineer 133, family `cfocus`), each the command the continuous
+//! The continuous focus through the in-process module (family `cfocus`), each the command the continuous
 //! focus palette posts, checked by the game's own "can do" before it is posted:
 //! * `cfocus.set`: CSetContinuousFocusCommand(own tag, the focus): the module takes the focus from the game's own
 //!   continuous focus database by its id (exactly a CContinuousNationalFocus); the game decides whether the palette is
@@ -206,7 +206,7 @@ pub(super) fn reached(active: Option<&str>, ask: &Ask) -> bool {
 fn post(ch: &mut Channel, req: Value, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
