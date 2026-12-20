@@ -265,6 +265,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(snap["read"]["sources"]["enemies"], "hoi4_wars")
         self.assertEqual(snap["army_groups"], [{"name": "Gruppo", "commander": "Z"}])
 
+    @unittest.skipIf(os.name == "nt", "the broker is a Unix socket (macOS and Linux only)")
     def test_reads_pass_the_plan_enemies_and_go_through_a_broker_socket(self):
         import socket
         import threading

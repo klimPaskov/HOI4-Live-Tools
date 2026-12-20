@@ -53,6 +53,7 @@ class SimConsult(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "not_consulted")
         self.assertIn("not consulted", sim_consult.gate(self.run))
 
+    @unittest.skipIf(os.name == "nt", "the stand-in runtime is a #! script; the native runtime runs on macOS and Linux only")
     def test_a_consulted_template_passes_and_is_recorded_for_the_scorer(self):
         rows = sim_consult.consult(self.run, "/game", exe=self.exe)
         self.assertEqual(rows[0]["status"], "consulted", rows[0])
