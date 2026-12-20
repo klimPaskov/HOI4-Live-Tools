@@ -383,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // the capture segment is POSIX shared memory; Windows has no module
     fn a_segment_round_trips_what_a_module_would_write() {
         let mut s = Segment::create(8, 4096).expect("shm");
         let list = vec![(0x1000u64, 0x1004u64), (0x2000, 0x2010)];

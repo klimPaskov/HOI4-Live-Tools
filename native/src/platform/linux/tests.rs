@@ -110,8 +110,21 @@ fn production_verifier_refuses_the_test_executable() {
     let executable = std::env::current_exe().unwrap();
     assert_eq!(
         verify_executable(&executable).unwrap_err().code,
-        "unsupported_build"
+        refusal_of_the_test_executable()
     );
+}
+
+/// The production verifier refuses the test executable: as an unknown build, or (a debug test
+/// binary past the 256 MiB executable bound, as on CI) before hashing, as an invalid ELF.
+fn refusal_of_the_test_executable() -> &'static str {
+    let size = std::fs::metadata(std::env::current_exe().unwrap())
+        .unwrap()
+        .len();
+    if size > 256 << 20 {
+        "invalid_elf"
+    } else {
+        "unsupported_build"
+    }
 }
 
 #[test]
