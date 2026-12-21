@@ -9,7 +9,7 @@ description = "Cross-platform stdio MCP tools for Hearts of Iron IV observation 
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "PolyForm-Noncommercial-1.0.0" }
-authors = [{ name = "Klim Pashkov" }]
+authors = [{ name = "Hoops McCann" }]
 keywords = ["hoi4", "hearts-of-iron-iv", "mcp", "modding", "testing", "agents"]
 classifiers = [
   "Operating System :: Microsoft :: Windows",
