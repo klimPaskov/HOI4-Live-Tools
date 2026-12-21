@@ -381,15 +381,21 @@ pub fn verify_executable(path: &Path) -> Result<()> {
 fn executable_bytes(path: &Path, expected: &ExpectedBuild) -> Result<Vec<u8>> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > 256 << 20 {
+    // The generated-child fixture is the test binary itself: larger than the game's image bound.
+    let bound: u64 = match expected {
+        ExpectedBuild::VerifiedGame => 256 << 20,
+        #[cfg(test)]
+        ExpectedBuild::GeneratedChild { .. } => 1 << 30,
+    };
+    if !metadata.is_file() || metadata.len() > bound {
         return Err(Error::new(
             "invalid_elf",
             "Executable exceeds bound or is not a file",
         ));
     }
     let mut bytes = Vec::new();
-    file.take((256 << 20) + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 256 << 20 {
+    file.take(bound + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > bound {
         return Err(Error::new("invalid_elf", "Executable exceeds bound"));
     }
     let hash = format!("{:x}", Sha256::digest(&bytes));

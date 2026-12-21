@@ -45,11 +45,6 @@ jobs:
         run: |
           cargo test --manifest-path native/Cargo.toml --locked --lib platform::windows::native::child_tests:: -- --nocapture --test-threads=1
       - if: runner.os == 'Linux'
-        # The generated-child tests verify the test binary itself as the game image; without debug info it stays
-        # under the verifier's 256 MiB executable bound.
-        env:
-          CARGO_PROFILE_TEST_DEBUG: '0'
-          CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
           if [ "$(cat /proc/sys/kernel/yama/ptrace_scope)" = "1" ]; then
             cargo test --manifest-path native/Cargo.toml --locked --lib \

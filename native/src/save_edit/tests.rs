@@ -569,6 +569,14 @@ fn r_q21_the_registry_verdict_is_kept_until_the_save_or_the_registry_changes() {
     assert!(registered_body(&save, &reg));
     // the save changes (the game saved over it): computed again, no longer listed
     std::fs::write(&save, MINI.replace("12.500", "13.500")).unwrap();
+    // same length: the key's modification time is what changes, and a coarse file system (Windows) can give the
+    // rewrite the previous timestamp; move it on so the change is one the key sees
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&save)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
     assert!(!registered_body(&save, &reg));
     // nothing changed: the kept verdict
     assert!(!registered_body(&save, &reg));
