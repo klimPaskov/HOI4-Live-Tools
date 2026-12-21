@@ -660,7 +660,7 @@ impl GameInput for X11Input<'_> {
             Ok(image) => image.data,
             // X refuses a window's image with BadMatch while any part of it lies off screen. A
             // window manager frame can do that: openbox kept a 1 px border on the undecorated game
-            // window, which sat at (1, 1) on a 1920x1080 screen (5 November 2026).
+            // window, which sat at (1, 1) on a 1920x1080 screen.
             Err(_) => self.capture_visible(w, h)?,
         };
         if data.len() != width * height * 4 {

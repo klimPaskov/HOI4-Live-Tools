@@ -11,7 +11,7 @@ REQUIRED = ("id", "version", "domain", "definition", "unit", "kind", "entity", "
             "sources")
 IMPORTER_SOURCES = ("snapshot", "calls")
 IMPORTER_AGGS = ("one", "sum", "max", "wmean")
-IMPORTER_OPS = ("value", "len", "sum_values")
+IMPORTER_OPS = ("value", "len", "sum_values", "war_value")
 IMPORTER_DERIVES = ("ic_mil", "ic_nav", "line_ic", "ic_per_effective_factory")
 DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "registry.json")
 

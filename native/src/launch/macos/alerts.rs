@@ -2,7 +2,7 @@
 //! Read-only. Each alert window under the top bar root (interface manager +0x188, root +0x68)
 //! is a `global_alerticon_window` whose `icon` button draws one frame of
 //! GFX_global_alert_icons (70 frames); the button's sprite holds the frame plus one at +0x34
-//! (mapped live 5 November 2026: every label below was read from the game tooltip of its icon).
+//! (mapped live: every label below was read from the game tooltip of its icon).
 use super::ui::read;
 use crate::{
     error::{Error, Result},
@@ -97,7 +97,7 @@ pub(super) fn label(frame: u32) -> Option<(&'static str, &'static str)> {
             "insufficient_resources",
             "resources missing for production (the tooltip names them): hoi4_trade / hoi4_trade_set or hoi4_auto_import",
         ),
-        // Read from the hovered tooltip (17 Nov 2026, Germany 1936): "Outdated equipment in
+        // Read from the hovered tooltip (Germany 1936): "Outdated equipment in
         // production" over the start naval queue's Type II and Z1934 lines.
         34 => (
             "outdated_equipment_in_production",
@@ -125,7 +125,7 @@ pub(super) fn label(frame: u32) -> Option<(&'static str, &'static str)> {
         // Named from the sprite strip of 1.20.1 (gfx/interface/alerts/global_alert_icons.dds):
         // frame 3 a division with a down arrow (the game's alert_deployment_ready), frames
         // 60-62 the raid crosshairs of the 1.20 raids (alert_raid_available, _launchable,
-        // _detected in the executable's alert table). t1939o (27 Nov 2026): frame 60 stood
+        // _detected in the executable's alert table). t1939o: frame 60 stood
         // unlabelled 56 days. Hover to confirm.
         3 => (
             "deployment_ready",
@@ -141,7 +141,7 @@ pub(super) fn label(frame: u32) -> Option<(&'static str, &'static str)> {
         ),
         62 => ("raid_detected", "an enemy raid on us is detected"),
         // Named from the 1.20.1 sprite strip against the executable's alert names and the
-        // game's alert texts (tools 165, 29 Nov 2026: w163b showed frames 4, 15, 17 and 49
+        // game's alert texts (tools 165: w163b showed frames 4, 15, 17 and 49
         // unnamed for 108 days at war). Hover to confirm; each names its owning lane.
         4 => (
             "division_no_equipment",

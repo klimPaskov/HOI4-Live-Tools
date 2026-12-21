@@ -129,7 +129,7 @@ pub(crate) struct Layout {
     building_line_vtable: u64,
     railway_line_vtable: u64,
     /// The railway line's province path (a CPdxArray<int>: data, capacity +8, count +0xc) and its
-    /// levels (from, then to +4), as the line's own set-up writes them (engineer 159).
+    /// levels (from, then to +4), as the line's own set-up writes them.
     // read by the macOS railway command only
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     railway_path: u64,
@@ -204,7 +204,7 @@ const LINUX: Layout = Layout {
 const MACOS: Layout = Layout {
     building_line_vtable: 0x358c690,
     railway_line_vtable: 0x358d1f8,
-    // engineer 159: the line's set-up (1.19.4.1 at 0x1014785a0, 1.20.1 at 0x10147afd0, the same code) copies the path
+    // the line's set-up (1.19.4.1 at 0x1014785a0, 1.20.1 at 0x10147afd0, the same code) copies the path
     // to +0x80 (count +0x8c) and stores the from level at +0x74, the to level at +0x78
     railway_path: 0x80,
     railway_levels: 0x74,
@@ -223,7 +223,7 @@ const MACOS: Layout = Layout {
     state_controller: 0xc4,
     state_id: 0x40,
     state_status: 0x110,
-    // macOS 1.19.4.1 (17 Nov 2026): i32, 2 in Belgium and 1 in Beja (their history's
+    // macOS 1.19.4.1: i32, 2 in Belgium and 1 in Beja (their history's
     // add_extra_state_shared_building_slots), 0 in the other 1079 states.
     state_extra_slots: 0x7d0,
     province_vtable: 0x357f020,
@@ -402,7 +402,7 @@ pub(crate) fn lines_in(
         members: entries,
     })
 }
-/// engineer 82: the building template of `key` in the game's building database (the object the construction view's
+/// the building template of `key` in the game's building database (the object the construction view's
 /// click hands to the add-construction command; the in-process module checks its exact class again) and whether the
 /// game places it on a province: its province count (+0x26c) is above 0, the test the game's own reference
 /// constructors make (1.20 0x100db7dc0 / 0x100db7f30), so a mod's own province buildings route the same way.
@@ -411,7 +411,7 @@ pub(crate) fn template_placement(r: &Reader<'_>, base: u64, key: &str) -> Result
     Ok((address, r.i32(address + 0x26c)? > 0))
 }
 
-/// engineer 82: one own construction line as the construction view's move reads it (1.20 0x10204cc20, the same code
+/// one own construction line as the construction view's move reads it (1.20 0x10204cc20, the same code
 /// on 1.19.4.1): the line's kind (the game's own numbers: 1 a building, 2 a railway), its level count, the byte the
 /// move stores (+0x70: placed by hand), its building template, whether that template is a real one (+0x18), whether
 /// the line is active (+0x80 > 0: the building line's own "can be grouped" virtual reads it; a railway never groups).
@@ -426,7 +426,7 @@ pub(crate) struct InprocLine {
     pub(crate) active: bool,
 }
 
-/// engineer 82: the own construction queue in queue order for the in-process module. A queue with a line of a kind
+/// the own construction queue in queue order for the in-process module. A queue with a line of a kind
 /// this reader does not know is refused (the view's rule needs every neighbour's kind).
 pub(crate) fn inproc_queue(r: &Reader<'_>, base: u64) -> Result<Vec<InprocLine>> {
     let (_, production) = economy::own_production(r, base)?;
@@ -454,7 +454,7 @@ pub(crate) fn inproc_queue(r: &Reader<'_>, base: u64) -> Result<Vec<InprocLine>>
     Ok(out)
 }
 
-/// engineer 159: one queued railway line of the own construction queue: its province path in the order it was laid and
+/// one queued railway line of the own construction queue: its province path in the order it was laid and
 /// the levels it raises that path from and to.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -465,7 +465,7 @@ pub(crate) struct RailwayLine {
     pub(crate) to_level: i32,
 }
 
-/// engineer 159: the railway lines of the own construction queue, in queue order (the railway command's read-back and
+/// the railway lines of the own construction queue, in queue order (the railway command's read-back and
 /// its duplicate guard). Fails with `read_bound` on a build whose railway line is not mapped.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn railway_lines(r: &Reader<'_>, base: u64) -> Result<Vec<RailwayLine>> {
@@ -493,7 +493,7 @@ pub(crate) fn railway_lines(r: &Reader<'_>, base: u64) -> Result<Vec<RailwayLine
     Ok(out)
 }
 
-/// engineer 82: the "placed by hand" byte the construction view computes for a move of line `from` to index `to`
+/// the "placed by hand" byte the construction view computes for a move of line `from` to index `to`
 /// (1.20 0x10204cc20; 1.19.4.1 0x102049bd0): false when the line lands next to a line it groups with (an active line of
 /// the same building that is not placed by hand), else true; a line that cannot group (a railway, an inactive line)
 /// gets false, and a line moved onto its own place keeps its byte.

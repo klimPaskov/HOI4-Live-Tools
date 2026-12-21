@@ -1,4 +1,4 @@
-//! Idle sinks (owner, 29 Nov 2026): when the plan has no row due for a resource that piles up,
+//! Idle sinks: when the plan has no row due for a resource that piles up,
 //! the lane that spends it falls back to the evaluators' ranking of what the resource can buy
 //! now, unless the plan names what it is saving for with a date; every such spend is logged
 //! with its reason and value, and a sink no evaluator ranks is held with that reason (nothing
@@ -71,6 +71,7 @@ pub(super) fn rank(plan: &Value, pool: &str, folder: &str) -> Vec<Ranked> {
 }
 
 /// Why `pool` has no ranking (`idle_sinks.<pool>.held`), else the default reason.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn held_reason(plan: &Value, pool: &str) -> String {
     match text(&plan["idle_sinks"][pool]["held"]) {
         "" => format!(

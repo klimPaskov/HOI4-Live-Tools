@@ -833,7 +833,7 @@ pub(super) fn typed_matches(shown: &str, typed: &str) -> bool {
 /// a stray Space would toggle the game's pause.
 /// The template name as typed: the name edit box's own text (inside the `divisions` dropdown),
 /// else the designer's working copy. In the designer opened from a template's Edit button the
-/// working copy does not follow the edit box while typing (live 6 Nov 2026), so the box is read.
+/// working copy does not follow the edit box while typing (live), so the box is read.
 fn typed_name(r: &Reader<'_>, image: u64) -> Result<String> {
     let from_box = (|| -> Result<Option<String>> {
         let dd = dropdown_widget(r, image)?;
@@ -864,7 +864,7 @@ pub(super) fn set_name(process: &dyn Process, keys: &dyn GameInput, name: &str) 
     let dd = settled(process, "name box", |r, i| Ok(dropdown(r, i)?.expand))?;
     let (x, y) = dd.center();
     // The name box sits beside the template dropdown's expand arrow: left of it on some layouts,
-    // right of it in the designer opened from a template's Edit (live 6 Nov 2026). Its rectangle
+    // right of it in the designer opened from a template's Edit (live). Its rectangle
     // is not read, so try points on both sides until the first Backspace proves the focus.
     let mut length = current.chars().count();
     if length > 0 {
@@ -883,7 +883,7 @@ pub(super) fn set_name(process: &dyn Process, keys: &dyn GameInput, name: &str) 
         .flatten()
         .filter(|rect| rect.w > 10 && rect.h > 5);
         // The dropdown's own rectangles read wrong in the designer opened from a template's Edit
-        // (the arrow read at 721,241 while drawn near 470,294; live 6 Nov 2026), while its
+        // (the arrow read at 721,241 while drawn near 470,294; live), while its
         // priority buttons read right: the name box centre lies (-250, -38) from
         // priority_button_1's corner in divisiondesignerview.gui (name at 175,62 size 185x20;
         // priority_button_1 at 517,110).
@@ -912,7 +912,7 @@ pub(super) fn set_name(process: &dyn Process, keys: &dyn GameInput, name: &str) 
         points.extend([110.0, -90.0, -150.0, -50.0, 60.0, 170.0]);
         let name_y = edit.map(|rect| rect.center().1).unwrap_or(y);
         // The first point is also tried a little lower: the estimate sits on the box's top edge
-        // (y 251 while the box spans about 249..276 on screen, live 6 Nov 2026).
+        // (y 251 while the box spans about 249..276 on screen, live).
         let mut tries: Vec<(f64, f64)> = Vec::new();
         for (n, dx) in points.into_iter().enumerate() {
             if n == 0 && edit.is_some() {

@@ -27,6 +27,12 @@ pub(crate) fn window() -> Duration {
         Duration::from_millis(3_000)
     }
 }
+/// Least number of reads before a window closes without proof: a machine slow enough that the window
+/// passes during one or two reads (a loaded host, a stalled reader) still reads the game a third time.
+/// It bounds, never extends without end: past the window at most `MIN_READS` reads more are made, so the
+/// worst case is the window plus `MIN_READS` times the read's own bound (each read is a bounded memory
+/// read with its own timeout) plus `MIN_READS` polls.
+pub(crate) const MIN_READS: u32 = 3;
 fn poll() -> Duration {
     Duration::from_millis(if cfg!(test) { 5 } else { 20 })
 }
@@ -66,7 +72,7 @@ pub(crate) enum Settled<S> {
     Diverged(S, String),
     Unconfirmed(String),
 }
-/// Observe until the game shows an outcome or `end` passes. Sends nothing. The close reason
+/// Observe until the game shows an outcome or `end` passes (after at least `MIN_READS` reads). Sends nothing. The close reason
 /// names how the observation ended and the last remark any observation left.
 pub(crate) fn settle<S>(end: Instant, mut probe: impl FnMut(Instant) -> Seen<S>) -> Settled<S> {
     let started = Instant::now();
@@ -96,10 +102,10 @@ pub(crate) fn settle<S>(end: Instant, mut probe: impl FnMut(Instant) -> Seen<S>)
             }
         }
         let now = Instant::now();
-        if now >= end {
+        if now >= end && polls >= MIN_READS {
             break "target not observed";
         }
-        crate::phase::sleep(poll().min(end - now));
+        crate::phase::sleep(poll().min(end.saturating_duration_since(now)));
     };
     Settled::Unconfirmed(bounded(
         &format!(
@@ -206,15 +212,38 @@ mod tests {
             settle(far, |_| Seen::Diverged(7, "changed\nunder it".into())),
             Settled::Diverged(7, why) if why == "changedunder it"
         ));
-        // Readable but never the target: closes when the end passes.
+        // Readable but never the target: closes when the end passes, after the least number of reads.
         let Settled::Unconfirmed(why) = settle(Instant::now(), |_| Seen::<()>::Pending("x".into()))
         else {
             panic!("closed")
         };
         assert!(
-            why.starts_with("target not observed (polls=1 ") && why.ends_with("; x"),
+            why.starts_with(&format!("target not observed (polls={MIN_READS} "))
+                && why.ends_with("; x"),
             "{why}"
         );
+        // A host so slow that the window passes inside the first read still reads the game three times, and the
+        // effect that shows on the third read is verified.
+        let mut slow = 0;
+        let got = settle(Instant::now() + Duration::from_millis(1), |_| {
+            slow += 1;
+            std::thread::sleep(Duration::from_millis(5));
+            if slow < 3 {
+                Seen::Pending(String::new())
+            } else {
+                Seen::Reached(slow)
+            }
+        });
+        assert!(matches!(got, Settled::Reached(3)));
+        // The minimum is a bound, not an open wait: past the end exactly MIN_READS reads are made, whatever each
+        // read costs (worst case: MIN_READS times the read's own bound, plus MIN_READS polls).
+        let mut reads = 0;
+        let _ = settle(Instant::now(), |_| {
+            reads += 1;
+            std::thread::sleep(Duration::from_millis(20));
+            Seen::<()>::Pending(String::new())
+        });
+        assert_eq!(reads, MIN_READS);
         // Unreadable closes after one window even with a far end; a stop closes at once.
         let started = Instant::now();
         assert!(matches!(

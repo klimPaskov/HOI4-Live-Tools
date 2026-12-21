@@ -11,7 +11,7 @@
 //!   the read's own mean); provinces without a read count at the mean of the read ones;
 //! - HOLD: the hostile divisions our country sees facing it (`hoi4_wars` border rows, spread over
 //!   the facing provinces of each state), times `hold_ratio`: a stretch the enemy masses against
-//!   is never left with one division (o96a, 28 Nov 2026: one German division in Luxembourg
+//!   is never left with one division (o96a: one German division in Luxembourg
 //!   against 18 French ones).
 //!
 //! cap = max(min(width, supply), min(hold, supply)), at least one while it faces an enemy
@@ -23,7 +23,7 @@
 //! SIDEWAYS (`sideways`): at war a battle whose reserve outnumbers its engaged divisions holds
 //! divisions that fight nowhere; the surplus (reserve beyond the engaged) moves to the stretch
 //! with the most room (cap minus its divisions) that is not the battle's own (`hoi4_army_plan
-//! assign {order, divisions}`), the freshest first. o96a (28 Nov 2026): 20 of 24 reserve
+//! assign {order, divisions}`), the freshest first. o96a: 20 of 24 reserve
 //! divisions sat behind two full Ardennes forest battles (3488: 9 engaged and 11 in reserve) while
 //! 7-18 fit divisions stood on the line beside enemy provinces nobody attacked.
 //!
@@ -90,7 +90,7 @@ pub(super) fn feed(read: &Value) -> Feed {
 /// are read) a province's supply is what is left of it after the divisions of every other army
 /// standing there have drawn their share of its demand (`supply - demand x others / divisions`,
 /// never below zero); without, the province's whole supply. Each unit read the whole supply of
-/// the provinces it shares: w169b (29 Nov 2026, 1940.05.09) Panzergruppe Ost's front 150 read
+/// the provinces it shares: w169b (1940.05.09) Panzergruppe Ost's front 150 read
 /// "supply 20", Armee West Süd's front 17 "supply 18" and the group front 157 stood on the same
 /// two Rhineland provinces (9575, 11435: 18.6 supply, 31 divisions of five armies, demand 50):
 /// every unit saw room for about twenty, and the start line went to war at 25-36% of its need.
@@ -223,7 +223,7 @@ pub(super) fn rooms(
             let fight = supply.map_or(width, |c| width.min(c));
             // THE HOLD NEVER STARVES THE LINE: the divisions held against a massing enemy are
             // never more than the supply reaching the stretch feeds (a stack beyond its supply
-            // loses the organisation it was put there to defend with). w155a (29 Nov 2026):
+            // loses the organisation it was put there to defend with). w155a:
             // op_france's two Saar provinces read "57 of 58 (width 12, supply 16, hold 58)" for
             // months: 61 divisions stood there at 10-16% of their need and went to war at
             // organisation 17-24 against the 39-47 of the group fed in the north
@@ -337,7 +337,7 @@ pub(super) fn piles(battles: &Value, ours: &HashSet<String>) -> Vec<Pile> {
 /// The own provinces holding more of `ours` than their battles take (`caps`: province -> the
 /// divisions its battles take, `ground::province_caps`), as piles whose surplus is the standing
 /// divisions beyond the cap (no march or attack under way: `heading_province` empty), from a
-/// `hoi4_supply` read, the fullest first. w96a (28 Nov 2026, W+1): 10 divisions in 9522 for 4,
+/// `hoi4_supply` read, the fullest first. w96a (W+1): 10 divisions in 9522 for 4,
 /// 9 in 11470 for 2. Pure.
 pub(super) fn overstacked(
     read: &Value,
@@ -387,7 +387,7 @@ type Waiting = Vec<(String, f64, Option<i64>)>;
 /// DEAD FRONTS: at war a stretch that faces no enemy province (`facing` 0) while our divisions
 /// stand on it holds divisions that fight nowhere; they are piles whose whole count is surplus
 /// (engaged 0), so `sideways` sends them to the stretch with most room. `root_of`: the stretch
-/// of an own province. p101a (28 Nov 2026): four second fronts read 'width 0, hold 0, 0 enemy
+/// of an own province. p101a: four second fronts read 'width 0, hold 0, 0 enemy
 /// provinces' and kept 1-9 divisions each (22 in all) through 33 days of the war on Poland,
 /// while the fronts facing the Poles had room. Standing divisions only (no march under way),
 /// the most divisions first. Pure.
@@ -432,11 +432,11 @@ pub(super) fn dead_fronts(
     out
 }
 
-/// FRONTS OVER THEIR CAP (engineer 104): at war a stretch holding more divisions than its cap by
+/// FRONTS OVER THEIR CAP: at war a stretch holding more divisions than its cap by
 /// `slack` or more, while it faces an enemy, is a pile whose surplus is the count beyond its cap
 /// (the standing divisions on it may go), so `sideways` sends them to the stretch with room. The
 /// battles' reserves and the province stacks see only what stands on one battle or one province:
-/// w101c (28 Nov 2026, W+5.8 to W+10): Panzergruppe Ost stood 18 on its Luxembourg front 59 (cap
+/// w101c (W+5.8 to W+10): Panzergruppe Ost stood 18 on its Luxembourg front 59 (cap
 /// 5-7, one forest province attacked from one side) while its front 60 read 6 of 33-38, and the
 /// only move in five days was 1 division off a 4-for-3 battle. The fullest first. Pure.
 pub(super) fn over_rooms(
@@ -509,7 +509,7 @@ pub(super) struct Push {
 /// divisions do not attack it: the fit idle divisions there (standing, no march under way, in no
 /// battle, organisation at least FIT_ORG of the best of their template among ours) of the one army
 /// that has most of them, at most what the spare width takes and `most`. The battle that has
-/// stood longest first. o96a (28 Nov 2026): 3-7 of the 7-11 enemy provinces in reach attacked,
+/// stood longest first. o96a: 3-7 of the 7-11 enemy provinces in reach attacked,
 /// fit divisions on the line beside full battles. `skip`: provinces pushed lately. `armies`: whose
 /// divisions may go.
 #[allow(clippy::too_many_arguments)]
@@ -657,7 +657,7 @@ pub(super) fn stuck_push(
 /// standing on the line) attack an enemy province beside them that no battle of ours attacks, at
 /// most what one direction of its width takes (`width` of a division) and `most`: the province
 /// with the most of them first (the better ground on a tie), the one army with most of them
-/// there. `enemy`: the enemy provinces; `skip`: provinces pushed lately. w101a (28 Nov 2026, W+10):
+/// there. `enemy`: the enemy provinces; `skip`: provinces pushed lately. w101a (W+10):
 /// province 3488 held 21 divisions for a width of 7; 4 of the 7 enemy provinces in reach were
 /// attacked; the stuck push never fired (every long battle read "winning: attacker" or full).
 #[allow(clippy::too_many_arguments)]
@@ -817,8 +817,8 @@ pub(super) struct Move {
 /// SIDEWAYS: a pile's surplus (reserve beyond the engaged; at most `most`) goes to the stretch
 /// with the most free room that is not the pile's own (`root_of` a province), the freshest
 /// divisions first. A front facing no enemy goes first; else the pile that can send the most (the
-/// first on a tie): one move per refinement cool-down, so it is the largest one (w101c, 28 Nov
-/// 2026: a 4-for-3 battle sent 1 while the front beside it stood 18 for 7). None while no other
+/// first on a tie): one move per refinement cool-down, so it is the largest one (w101c:
+/// a 4-for-3 battle sent 1 while the front beside it stood 18 for 7). None while no other
 /// stretch has room. Pure.
 pub(super) fn sideways(
     piles: &[Pile],
@@ -1265,7 +1265,7 @@ mod tests {
     #[test]
     fn at_war_a_front_over_its_cap_sends_its_surplus_to_the_front_with_room_the_largest_move_first()
     {
-        // w101c W+8 (28 Nov 2026): Army 7's Luxembourg front 59 stood 18 for a cap of 5 (one
+        // w101c W+8: Army 7's Luxembourg front 59 stood 18 for a cap of 5 (one
         // forest province, attacked from one side), its front 60 6 of 33; the battle at 9575 held
         // 4 in reserve behind 3 engaged; the only move went 1 off that battle
         let mut divs: Vec<Value> = (0..18)

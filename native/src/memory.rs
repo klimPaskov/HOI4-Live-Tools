@@ -104,6 +104,15 @@ pub trait ReadMemory {
         }
         Ok(results)
     }
+    /// Copy many independent chunks; a chunk that cannot be read is None (the others still come).
+    /// The image capture (crate::image) calls it once per capture; platforms override it with a
+    /// faster route (macOS: a read-only mirror of the game's regions).
+    fn read_chunks(&self, requests: &[(u64, usize)]) -> Vec<Option<Vec<u8>>> {
+        requests
+            .iter()
+            .map(|&(a, n)| self.read(a, n).ok().filter(|b| b.len() == n))
+            .collect()
+    }
 }
 /// Base of the address range a generated runtime gives a game address its migration map could not
 /// resolve (`scripts/macos_build_variant.py`): a read there is refused as `layout_disabled` with the
@@ -150,6 +159,11 @@ impl<'a> Reader<'a> {
                     self.calls.get()
                 );
             }
+            crate::xlayout::trail(|| crate::xlayout::Hop::ReadError {
+                address,
+                size,
+                code: "read_bound",
+            });
             return Err(Error::new(
                 "read_bound",
                 "Invalid address or snapshot read budget",
@@ -161,10 +175,17 @@ impl<'a> Reader<'a> {
             if std::env::var_os("HOI4_TRACE_READS").is_some_and(|v| v == "1") {
                 eprintln!("[{}] address=0x{address:x} size={size}", e.code);
             }
+            crate::xlayout::trail(|| crate::xlayout::Hop::ReadError {
+                address,
+                size,
+                code: e.code,
+            });
         })?;
         if data.len() != size {
             return Err(Error::new("short_read", "Incomplete process read"));
         }
+        // JV1c: the call's hop record (crate::xlayout::with_read_record), on builds other than the key build
+        crate::xlayout::trail(|| crate::xlayout::Hop::read(address, size, &data));
         Ok(data)
     }
     pub fn string_abi(&self) -> StringAbi {
@@ -429,6 +450,52 @@ mod tests {
             torn,
             calls: Cell::new(0),
         })
+    }
+    /// R-q20 bench (run with `--ignored --nocapture`): a field resolution plus an 8-byte read, as every reader
+    /// does, inside a call's record and notes, on 1.20.2 (fields moved) against 1.20.1 (none moved).
+    #[test]
+    #[ignore]
+    fn bench_a_read_on_a_moved_build_costs_what_it_costs_on_1201() {
+        use crate::xlayout::{macos_field, with_field_notes, with_read_record, Class};
+        const VARIANT: Class = Class::new("CEquipmentVariant", 0x357d1b8);
+        let m = cxx(&[7; 64], &[], false);
+        let r = Reader::new(&m);
+        let run = |build: &str| {
+            let t = std::time::Instant::now();
+            let n = 200_000u32;
+            let _ = with_read_record(build, || {
+                with_field_notes(|| {
+                    for i in 0..n {
+                        let off = macos_field(
+                            build,
+                            &VARIANT,
+                            [0xe8, 0x2d8, 0x10, 0x28][(i % 4) as usize],
+                        )
+                        .unwrap();
+                        r.bytes.set(0);
+                        let _ = r.read(0x10000 + (off % 32), 8).unwrap();
+                    }
+                })
+            });
+            t.elapsed().as_nanos() as f64 / f64::from(n)
+        };
+        let (mut new, mut old) = (f64::MAX, f64::MAX);
+        for _ in 0..5 {
+            new = new.min(run("AA9181B3-50A3-3503-86DE-218522A08B7A"));
+            old = old.min(run("B8BF4554-DC8D-3381-B277-9F4E6230CBA5"));
+        }
+        let field = |build: &str| {
+            let t = std::time::Instant::now();
+            for i in 0..200_000u64 {
+                let _ = macos_field(build, &VARIANT, [0xe8, 0x2d8, 0x10, 0x28][(i % 4) as usize]);
+            }
+            t.elapsed().as_nanos() as f64 / 200_000.0
+        };
+        let (f_new, f_old) = (
+            field("AA9181B3-50A3-3503-86DE-218522A08B7A"),
+            field("B8BF4554-DC8D-3381-B277-9F4E6230CBA5"),
+        );
+        eprintln!("ns per field+read (best of 5): 1.20.2 {new:.0}, 1.20.1 {old:.0}; field alone 1.20.2 {f_new:.0}, 1.20.1 {f_old:.0}");
     }
     struct Msvc(Fake);
     impl ReadMemory for Msvc {

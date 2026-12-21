@@ -14,7 +14,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 mod catalog;
-/// engineer 75: an own focus's address by key (the in-process focus pick).
+/// an own focus's address by key (the in-process focus pick).
 pub(crate) use catalog::address as focus_address;
 mod completion;
 mod search;
@@ -885,7 +885,7 @@ pub fn command_selected_detail(
 #[cfg(test)]
 mod key_tests {
     /// Vanilla keys carry a hyphen (ETH_the_second_italo-ethiopian_war): refusing it stopped
-    /// the focus step of an Ethiopia run on every tick once that focus was active (e4, 16 Nov).
+    /// the focus step of an Ethiopia run on every tick once that focus was active (e4).
     #[test]
     fn a_focus_key_with_a_hyphen_is_valid() {
         assert!(super::validate_key("ETH_the_second_italo-ethiopian_war").is_ok());

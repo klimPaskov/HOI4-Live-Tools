@@ -1,0 +1,379 @@
+{
+"runs": {
+"w26e1": {
+"moves": [
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:00001321",
+"00001269:000016c1",
+"00001269:00001917",
+"00001269:00002a54",
+"00001269:00002a55",
+"00001269:00001916",
+"00001269:0000191a",
+"00000033:000003ed",
+"00000033:000003ee",
+"00001269:000016c0",
+"00001269:00001919",
+"00001269:000019a9"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00001269:00001312"
+],
+"province_id": 3367,
+"state_id": 64
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:00000009"
+],
+"province_id": 11219,
+"state_id": 64
+},
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:000016bf"
+],
+"province_id": 6298,
+"state_id": 59
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000f"
+],
+"province_id": 3258,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000b"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:00002089"
+],
+"province_id": 3340,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:000023a0"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Panzergruppe Ost",
+"divisions": [
+"00000033:00000007",
+"00000033:00000008"
+],
+"province_id": 374,
+"state_id": 59
+},
+{
+"army": "Armee Mitte",
+"divisions": [
+"00001269:000019aa",
+"00001269:000019ab"
+],
+"province_id": 563,
+"state_id": 42
+}
+],
+"strike": "acted: own soil 61: strike on 321 (6.0 enemy counted, 12 needed; in contact 2, can reach 140 by hoi4_reach, can give 63, committed 12) (default): staged first: 12 would stand on [9388] in 13 h (0 on them now; 13 h a province unmeasured: the plan's over supply, supply 92 %) against 24 h of battle; stage Armee West Nord -> 9388 (12 divisions): true Verified; staging on [9388] until H+24 (12 division"
+},
+"w28r1": {
+"moves": [
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:00001321",
+"00001269:000016c1",
+"00001269:00001917",
+"00001269:00002a54",
+"00001269:00002a55",
+"00001269:00001916",
+"00001269:0000191a",
+"00000033:000003ed",
+"00000033:000003ee",
+"00001269:000016c0",
+"00001269:00001919",
+"00001269:000019a9"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00001269:00001312"
+],
+"province_id": 3367,
+"state_id": 64
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:00000009"
+],
+"province_id": 11219,
+"state_id": 64
+},
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:000016bf"
+],
+"province_id": 6298,
+"state_id": 59
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000f"
+],
+"province_id": 3258,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000b"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:00002089"
+],
+"province_id": 3340,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:000023a0"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Panzergruppe Nord",
+"divisions": [
+"00000033:00000001",
+"00001269:0000131c"
+],
+"province_id": 349,
+"state_id": 62
+}
+],
+"strike": "acted: own soil 61: strike on 321 (6.0 enemy counted, 12 needed; in contact 2, can reach 140 by hoi4_reach, can give 63, committed 12) (default): staged first: 12 would stand on [9388] in 13 h (0 on them now; 13 h a province unmeasured: the plan's over supply, supply 92 %) against 24 h of battle; stage Armee West Nord -> 9388 (12 divisions): true Verified; staging on [9388] until H+24 (12 division"
+},
+"w28r2": {
+"moves": [
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:00001321",
+"00001269:000016c1",
+"00001269:00001917",
+"00001269:00002a54",
+"00001269:00002a55",
+"00001269:00001916",
+"00001269:0000191a",
+"00000033:000003ed",
+"00000033:000003ee",
+"00001269:000016c0",
+"00001269:00001919",
+"00001269:000019a9"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00001269:00001312"
+],
+"province_id": 3367,
+"state_id": 64
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:00000009"
+],
+"province_id": 11219,
+"state_id": 64
+},
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:000016bf"
+],
+"province_id": 6298,
+"state_id": 59
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000f"
+],
+"province_id": 3258,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000b"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:00002089"
+],
+"province_id": 3340,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:000023a0"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Panzergruppe Nord",
+"divisions": [
+"00000033:00000001",
+"00001269:0000131c"
+],
+"province_id": 349,
+"state_id": 62
+}
+],
+"strike": "acted: own soil 61: strike on 321 (6.0 enemy counted, 12 needed; in contact 2, can reach 140 by hoi4_reach, can give 63, committed 12) (default): staged first: 12 would stand on [9388] in 13 h (0 on them now; 13 h a province unmeasured: the plan's over supply, supply 92 %) against 24 h of battle; stage Armee West Nord -> 9388 (12 divisions): true Verified; staging on [9388] until H+24 (12 division"
+},
+"w28r3": {
+"moves": [
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:00001321",
+"00001269:000016c1",
+"00001269:00001917",
+"00001269:00002a54",
+"00001269:00002a55",
+"00001269:00001916",
+"00001269:0000191a",
+"00000033:000003ed",
+"00000033:000003ee",
+"00001269:000016c0",
+"00001269:00001919",
+"00001269:000019a9"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00001269:00001312"
+],
+"province_id": 3367,
+"state_id": 64
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:00000009"
+],
+"province_id": 11219,
+"state_id": 64
+},
+{
+"army": "Armee West Nord",
+"divisions": [
+"00001269:000016bf"
+],
+"province_id": 6298,
+"state_id": 59
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000f"
+],
+"province_id": 3258,
+"state_id": 62
+},
+{
+"army": "Armee Pommern",
+"divisions": [
+"00000033:0000000b"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:00002089"
+],
+"province_id": 3340,
+"state_id": 62
+},
+{
+"army": "Armee S\u00fcd",
+"divisions": [
+"00001269:000023a0"
+],
+"province_id": 9388,
+"state_id": 62
+},
+{
+"army": "Panzergruppe Nord",
+"divisions": [
+"00000033:00000001",
+"00001269:0000131c"
+],
+"province_id": 349,
+"state_id": 62
+},
+{
+"army": "Panzergruppe Ost",
+"divisions": [
+"00000033:00000007",
+"00000033:00000008"
+],
+"province_id": 563,
+"state_id": 42
+}
+],
+"strike": "acted: own soil 61: strike on 321 (6.0 enemy counted, 12 needed; in contact 2, can reach 140 by hoi4_reach, can give 63, committed 12) (default): staged first: 12 would stand on [9388] in 13 h (0 on them now; 13 h a province unmeasured: the plan's over supply, supply 92 %) against 24 h of battle; stage Armee West Nord -> 9388 (12 divisions): true Verified; staging on [9388] until H+24 (12 division"
+}
+},
+"source": "first-tick strike row and Verified army moves within 60 s of the first, from issue_outcomes.jsonl and game-actions.jsonl of live L3 runs on the W18B save (w26e1 the full pass; w28r1..3 the round-26 binary)"
+}

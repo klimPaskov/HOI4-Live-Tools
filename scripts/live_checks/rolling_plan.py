@@ -147,7 +147,7 @@ def main(argv=None):
     check("no_pause", not paused, {"paused_samples": len(paused), "samples": len(samples)})
     pace = []
     # Over a minute (four samples), not 15 s: dates read in whole days put +-1 day (17% at speed 3) on a
-    # 15-second pair, more than the 15% the check allows (Part C, 16 Nov 2026: min 20 vs median 24 d/min).
+    # 15-second pair, more than the 15% the check allows (Part C: min 20 vs median 24 d/min).
     for a, b in zip(samples, samples[4:]):
         if a.get("date") and b.get("date") and b["t"] > a["t"]:
             pace.append((day(b["date"]) - day(a["date"])) / ((b["t"] - a["t"]) / 60.0))

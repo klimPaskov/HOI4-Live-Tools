@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -45,18 +46,44 @@ from hoi4facts import schema_check  # noqa: E402
 
 SCHEMA_PATH = os.path.join(ROOT, "skills", "hoi4-campaign-playbook", "plan.schema.json")
 PLAN_RUN = os.path.join(ROOT, "native", "src", "plan_run.rs")
-# The runner's child modules read plan keys too (plan_manage.rs: continuous management;
-# plan_military.rs: army groups, navy, invasions, casualty and air superiority rules;
-# plan_predicate.rs: the predicate evaluator; plan_affairs.rs: designs, diplomacy, faction, trade,
-# MIOs, intelligence, research bonuses; plan_war.rs: the war-step rules; plan_strike.rs: objective strikes; plan_seams.rs: steps written
-# ahead of their tools). Missing files are skipped.
-EXECUTOR_SOURCES = [PLAN_RUN] + [os.path.join(ROOT, "native", "src", name)
-                                 for name in ("plan_manage.rs", "plan_military.rs", "plan_predicate.rs",
-                                              "plan_affairs.rs", "plan_war.rs", "plan_route.rs",
-                                              "plan_seams.rs", "plan_encircle.rs", "plan_strike.rs", "plan_operation.rs",
-                                              "plan_ship.rs", "plan_speed.rs", "plan_omissions.rs",
-                                              "plan_divisions.rs", "plan_logistics.rs", "plan_air.rs",
-                                              "plan_airborne.rs", "plan_volunteers.rs")]
+# The runner's child modules read plan keys too: every native/src/plan_*.rs the build compiles
+# outside tests, found by name (never a hand-kept list: a moved step function must stay in view).
+# A file is test-only when its name ends in _tests.rs or a `#[cfg(test)]` line declares its module.
+def _executor_sources():
+    src = os.path.join(ROOT, "native", "src")
+    names = sorted(n for n in os.listdir(src) if n.startswith("plan_") and n.endswith(".rs")) \
+        if os.path.isdir(src) else []
+    test_only = set()
+    for n in names:
+        lines = open(os.path.join(src, n), encoding="utf-8").read().splitlines()
+        for k, line in enumerate(lines):
+            m = re.match(r'\s*#\[path = "([^"]+)"\]', line)
+            if m and any(x.strip() == "#[cfg(test)]" for x in lines[max(0, k - 2):k]):
+                test_only.add(os.path.basename(m.group(1)))
+    keep = [n for n in names if n != "plan_run.rs" and not n.endswith("_tests.rs") and n not in test_only]
+    out = [PLAN_RUN] + [os.path.join(src, n) for n in keep]
+    # every other runtime source that reads the plan: the executor core and its lanes (exec_*.rs), the resource
+    # owners (owners.rs) and the unit lane's module tree (exec_units/); test-only files out as above, and the
+    # modules a `#[cfg(test)]` line declares in a module's mod.rs
+    if os.path.isdir(src):
+        more = sorted(n for n in os.listdir(src) if (n.startswith("exec_") or n == "owners.rs") and n.endswith(".rs"))
+        out += [os.path.join(src, n) for n in more if not n.endswith("_tests.rs") and n not in test_only]
+        for sub in sorted(n for n in os.listdir(src) if n.startswith("exec_") and os.path.isdir(os.path.join(src, n))):
+            d = os.path.join(src, sub)
+            mod = os.path.join(d, "mod.rs")
+            tests = set()
+            if os.path.exists(mod):
+                lines = open(mod, encoding="utf-8").read().splitlines()
+                for k, line in enumerate(lines):
+                    m = re.match(r"\s*(?:pub )?mod (\w+);", line)
+                    if m and any(x.strip() == "#[cfg(test)]" for x in lines[max(0, k - 2):k]):
+                        tests.add(m.group(1) + ".rs")
+            out += [os.path.join(d, n) for n in sorted(os.listdir(d))
+                    if n.endswith(".rs") and not n.endswith("_tests.rs") and n not in tests]
+    return out
+
+
+EXECUTOR_SOURCES = _executor_sources()
 # Sources searched for a key's name when no read pattern finds it (helpers with their own variables).
 LITERAL_SOURCES = EXECUTOR_SOURCES + [os.path.join(ROOT, "native", "src", name)
                                       for name in ("plan_formations.rs", "alarms.rs", "watch.rs",
@@ -72,7 +99,9 @@ TOOL_SOURCES = [os.path.join(ROOT, "scripts", *parts) for parts in (
     ("validate_plan.py",))] + [os.path.join(ROOT, "hoi4_live", "play", "reconcile.py")]
 # The rolling planner: what reads a planner key.
 PLANNER_SOURCES = [os.path.join(ROOT, "hoi4_live", "planner", name) for name in (
-    "targets.py", "triggers.py", "horizon.py", "patch.py", "packet.py", "menus.py")]
+    "targets.py", "triggers.py", "horizon.py", "patch.py", "packet.py", "menus.py", "adapt.py", "assumptions.py",
+    "directives.py", "strategic.py", "wake.py", "warfacts.py")] + [
+    os.path.join(ROOT, "hoi4_live", "analytics", "series.py")]
 OWNERS = ("executor", "player", "lint", "planner", "text")
 TEXT_KEYS = ("why", "note")
 # Definitions whose inner keys are grammar, not plan keys of their own (the predicate tree, a date).
@@ -108,7 +137,7 @@ ENTRY_VARS = {
     "incoming_proposals": (["incoming_step", "incoming_answer"], ["rule"]),
     "trade": (["trade_step"], ["item"]),
     "army_group": (["army_group_step", "marshals"], ["entry", "e"]),
-    "invasions": (["invasion_step", "invasion_fleet", "invasion_claims"], ["entry", "e"]),
+    "invasions": (["invasion_lane", "invasion_fleet", "invasion_claims", "landing_owned"], ["entry", "e"]),
 }
 # Plan objects the child modules read through a local variable in a helper: function -> {variable: key path}.
 NESTED_VARS = {
@@ -132,6 +161,10 @@ NESTED_VARS = {
 LANDING = {}
 # Fields the executor still reads that the schema deliberately leaves out.
 KNOWN_GAPS = {
+    "_formations": "written by the executor into the plan it runs (formations tasks and nearest armies), "
+                   "never authored; an underscore key is the runtime's own",
+    "_formations.nearest": "see _formations",
+    "_formations.tasks": "see _formations",
     "doctrines[].doctrine": "old {doctrine, track} entry, still read for one release; plans use the new "
                             "shape {id, folder, grand_doctrine?, track?, subdoctrine?, xp}",
     "templates[].regimental": "alias of regimental_support the templates step also skips; plans write "
@@ -142,14 +175,24 @@ KNOWN_GAPS = {
 def _code(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    text = text.split("#[cfg(test)]", 1)[0]
+    # the tests module ends the code; a single #[cfg(test)] item (a test-only helper) does not (827a82e9 put one at
+    # plan_manage.rs:1272 and the rest of the file, training_step included, fell out of the scan)
+    # a test module inside the file (closed by its own top-level brace) is cut out alone: the code after it is read
+    text = re.sub(r"#\[cfg\(test\)\]\s*\nmod \w+ \{\n.*?\n\}\n", "", text, flags=re.S)
+    text = re.split(r"#\[cfg\(test\)\]\s*\n\s*mod \w+", text, 1)[0]
     return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
 
 
 def _functions(code):
     """{function name: body} (a body runs to the next top-level fn)."""
     parts = re.split(r"^(?:pub(?:\(\w+\))? )?fn (\w+)", code, flags=re.M)
-    return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+    out = {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+    # the code before the first top-level fn (impl blocks: a Params::from_plan there reads the plan too)
+    # (each method its own body, so one method's variable never borrows another's keys)
+    pre = re.split(r"^\s+(?:pub(?:\(\w+\))? )?fn (\w+)", parts[0], flags=re.M)
+    for i in range(1, len(pre), 2):
+        out["%s#%x" % (pre[i], zlib.crc32(pre[i + 1].encode()))] = pre[i + 1]
+    return out
 
 
 def executor_functions():
@@ -180,6 +223,10 @@ def consumed_keys():
             keys.add(a + "." + b)
         for a, b in re.findall(r'\b(?:strings|list)\(&plan\["(\w+)"\], "(\w+)"\)', body):
             keys.add(a + "." + b)
+        for var, top, sub in re.findall(r'let (\w+) = &plan\["(\w+)"\]\["(\w+)"\];', body):
+            keys.add(top + "." + sub)
+            for k in re.findall(r"\b%s\[\"(\w+)\"\]" % var, body):
+                keys.add(top + "." + sub + "." + k)
         for var, top in re.findall(r'let (\w+) = &plan\["(\w+)"\];', body):
             for k in re.findall(r"\b%s\[\"(\w+)\"\]" % var, body):
                 keys.add(top + "." + k)

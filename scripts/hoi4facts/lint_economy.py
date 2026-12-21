@@ -307,6 +307,15 @@ def _dynamic_consumer_goods(lint):
                 continue
             tot["factor" if k == "consumer_goods_factor" else "expected"] += val
             rows.append({"modifier": m, "key": k, "value": val, "how": how})
+    changes = g.cached("economy:varchanges:" + "|".join(sorted(names)), lambda: _variable_changes(g, names)) \
+        if names else {}
+    return tot, rows, {k: sorted(set(v))[:6] for k, v in changes.items()}
+
+
+def _variable_changes(g, names):
+    """{variable: [files that change it]} over the game's script folders: depends on the game files only, so it is
+    read once per game (it re-read and regex-searched every on_action, effect, focus, decision and event file on
+    every lint)."""
     changes = {}
     if names:
         try:
@@ -325,7 +334,7 @@ def _dynamic_consumer_goods(lint):
                     if re.search(r"(add_to|subtract_from|set|multiply)_variable\s*=\s*\{[^}]*\b" + re.escape(n) + r"\b",
                                  text) or re.search(r"\b" + re.escape(n) + r"\s*=\s*-?[\w.]+", text):
                         changes.setdefault(n, []).append(rels.get(path) or os.path.basename(path))
-    return tot, rows, {k: sorted(set(v))[:6] for k, v in changes.items()}
+    return changes
 
 
 def baseline_floors(lint):
@@ -362,6 +371,10 @@ def economy(lint, tl):
     owned = [s for s in w.owned_states(tag)]
     civ = sum(st[s]["buildings"].get("industrial_complex", 0) for s in owned)
     mil = sum(st[s]["buildings"].get("arms_factory", 0) for s in owned)
+    snap = getattr(w, "snapshot", None)
+    if snap:
+        from .start_snapshot import factory_total
+        civ, mil = factory_total(snap, "civilian", civ), factory_total(snap, "military", mil)
     cg_ideas, cg_src = calcmod.consumer_goods(w, tag)
     if getattr(lint, "_econ_dyn", None) is None:
         lint._econ_dyn = _dynamic_consumer_goods(lint)
@@ -636,7 +649,7 @@ def baseline(lint, tl, table, fc=None, lev=()):
                                  "forecast_checked_until": (fc or {}).get("war"), "why": why,
                                  "constraints": [{"constraint": c, "confirmed": True, "how": h} for c, h in held]
                                  + [{"constraint": c, "confirmed": False, "how": h} for c, h in refused]}
-    # The game's own AI is no yardstick (the owner's rule: never copy the game AI, LINT-NOISE 29 Nov): the
+    # The game's own AI is no yardstick (the owner's rule: never copy the game AI, LINT-NOISE): the
     # numbers above stay in facts.ai_baseline as context and no finding is drawn from them. What a plan must
     # reach is judged against its own needs (production.need_*, force.readiness, force.breakthrough).
 

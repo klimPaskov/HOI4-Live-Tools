@@ -78,6 +78,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             launch::bind_management(&directory, &config)?;
             return Ok(());
         }
+        #[cfg(target_os = "macos")]
+        Some("--start-probe") => {
+            // every read of the start and input path, one JSON line each on stdout (read-only; no tool served)
+            let session = PathBuf::from(
+                args.next()
+                    .ok_or("--start-probe requires a session manifest")?,
+            );
+            let directory = args.next().map(PathBuf::from);
+            if args.next().is_some() {
+                return Err("Unexpected extra argument".into());
+            }
+            if let Some(d) = &directory {
+                launch::macos::adopt_run_channel(d);
+            }
+            let process = platform::open(&session)?;
+            for line in launch::macos::start_probe::records(&*process, "on demand") {
+                println!("{line}");
+            }
+            return Ok(());
+        }
         Some("--bind-input") => {
             let directory =
                 PathBuf::from(args.next().ok_or("--bind-input requires run directory")?);
@@ -141,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("--help") => {
-            eprintln!("hoi4-live-native [--session OWNED_RUN_MANIFEST]\nStdio MCP; observations by default.\n--doctor: will memory access work on this computer, and the one step to take if not (macOS: --doctor --sign signs this binary).\n--supported-builds: the game builds this runtime reads, as JSON.\nmacOS: --attach PID RUN_DIRECTORY writes RUN_DIRECTORY/session.json for a game you started yourself (same user, supported build); then --session RUN_DIRECTORY/session.json --mac-input RUN_DIRECTORY.\nmacOS 15+: --record OWNED_SESSION RECORDING_CONFIG (owned window only; no input).\nLinux: --serve PRIVATE_CONFIG / --connect RUN_DIRECTORY / --close RUN_DIRECTORY.\nOptional: --bind-input RUN_DIRECTORY PRIVATE_INPUT_CONFIG (ordinary clock keys; optional owned ID research preview).\nLinux: --bind-management RUN_DIRECTORY BINDING (full management tools; needs a verified layout for the running build).\nExplicit: --close-window RUN_DIRECTORY PRIVATE_WINDOW_CONFIG (one WM close attempt; no signal fallback).\nWindows: --windows-serve PRIVATE_CONFIG (owned game, private user folder; no layout or input yet) / --windows-restore RUN_DIRECTORY (restores the redirected launcher settings).\nWindows/macOS launch/input adapters unverified.");
+            eprintln!("hoi4-live-native [--session OWNED_RUN_MANIFEST]\nStdio MCP; observations by default.\n--doctor: will memory access work on this computer, and the one step to take if not (macOS: --doctor --sign signs this binary).\n--supported-builds: the game builds this runtime reads, as JSON.\nmacOS: --start-probe SESSION [RUN_DIRECTORY]: every read of the start and input path, checked (and compared with the in-process module), one JSON line each.\nmacOS: --attach PID RUN_DIRECTORY writes RUN_DIRECTORY/session.json for a game you started yourself (same user, supported build); then --session RUN_DIRECTORY/session.json --mac-input RUN_DIRECTORY.\nmacOS 15+: --record OWNED_SESSION RECORDING_CONFIG (owned window only; no input).\nLinux: --serve PRIVATE_CONFIG / --connect RUN_DIRECTORY / --close RUN_DIRECTORY.\nOptional: --bind-input RUN_DIRECTORY PRIVATE_INPUT_CONFIG (ordinary clock keys; optional owned ID research preview).\nLinux: --bind-management RUN_DIRECTORY BINDING (full management tools; needs a verified layout for the running build).\nExplicit: --close-window RUN_DIRECTORY PRIVATE_WINDOW_CONFIG (one WM close attempt; no signal fallback).\nWindows: --windows-serve PRIVATE_CONFIG (owned game, private user folder; no layout or input yet) / --windows-restore RUN_DIRECTORY (restores the redirected launcher settings).\nWindows/macOS launch/input adapters unverified.");
             return Ok(());
         }
         Some(_) => return Err("Unknown argument".into()),
@@ -157,6 +177,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().is_some() {
         return Err("Unexpected extra argument".into());
     }
+    // J3c: a runtime started by the user flow's supervisor has no in-process environment; the run's launcher
+    // names the module's channel in RUN/inproc.json (before any thread starts)
+    #[cfg(target_os = "macos")]
+    if let Some(directory) = &mac_input {
+        launch::macos::adopt_run_channel(directory);
+    }
     let (process, unavailable) = match session {
         Some(p) => match platform::open(&p) {
             Ok(process) => (Some(process), None),
@@ -169,10 +195,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(target_os = "macos")]
     let process = process.map(std::sync::Arc::<dyn platform::Process + Send + Sync>::from);
+    // F91 (live zvr): at the main menu there is no game to bind input to; the server
+    // comes up in menu mode (the reader only, rebinding at each call) instead of exiting.
+    #[cfg(target_os = "macos")]
+    let mut menu: Option<launch::macos::menu::MenuMode> = None;
     #[cfg(target_os = "macos")]
     let commands = match (&mac_input, &process) {
         (Some(directory), Some(process)) => {
-            Some(launch::macos::MacClock::bind(process.clone(), directory)?)
+            match launch::macos::MacClock::bind(process.clone(), directory) {
+                Ok(c) => {
+                    if launch::macos::start_probe::wanted() {
+                        launch::macos::start_probe::report(&**process, Some(directory), "start");
+                    }
+                    Some(c)
+                }
+                Err(e) if launch::macos::menu::no_game_yet(&e) => {
+                    menu = Some(launch::macos::menu::MenuMode::new(
+                        process.clone(),
+                        directory,
+                        e,
+                    ));
+                    None
+                }
+                Err(e) => {
+                    // the start fails by name: which step, which address, which code (never a bare Debug line)
+                    eprintln!("{}", launch::macos::menu::start_failure_line(&e));
+                    // every read of the start path at once, so one launch names every wrong offset on it
+                    launch::macos::start_probe::report(&**process, Some(directory), &e.message);
+                    std::process::exit(1);
+                }
+            }
         }
         (Some(_), None) => return Err("--mac-input requires an open owned session".into()),
         _ => None,
@@ -206,11 +258,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let (server, stop) = (&server, &stop);
                     scope.spawn(move || watch_loop(server, commands, stop));
                 }
+                // the executor core, hosted for the whole run (a plan-run call attaches to it);
+                // HOI4_CORE_HOST=0 keeps the core inside plan-run calls
+                if std::env::var("HOI4_CORE_HOST").map_or(true, |v| v != "0") {
+                    let (server, stop) = (&server, &stop);
+                    scope.spawn(move || {
+                        hoi4_live_native::protocol::core_host(server, commands, stop)
+                    });
+                }
                 let served = hoi4_live_native::framing::serve_lanes_idle(
                     stdin.lock(),
                     io::stdout(),
                     |m| hoi4_live_native::framing::is_read_call(m, &reads),
-                    |message| server.handle_with_commands(message, Some(commands)),
+                    |message| {
+                        // the player's input-route calls take the process's one input lane
+                        let p = &message["params"];
+                        let input = message["method"] == "tools/call"
+                            && p["name"].as_str().is_some_and(|n| {
+                                hoi4_live_native::exec_loop::is_input_call(n, &p["arguments"])
+                            });
+                        if input {
+                            hoi4_live_native::exec_loop::with_input(|| {
+                                server.handle_with_commands(message, Some(commands))
+                            })
+                        } else {
+                            server.handle_with_commands(message, Some(commands))
+                        }
+                    },
                     4,
                     || autopilot_step(&server, commands),
                 );
@@ -223,6 +297,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         if let Some(commands) = &commands {
             return server.handle_with_commands(message, Some(commands));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &menu {
+            return server.handle_with_commands(message, Some(menu));
         }
         server.handle(message)
     })?;

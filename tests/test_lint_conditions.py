@@ -118,6 +118,27 @@ class Coverage(unittest.TestCase):
         self.assertTrue(lc._covered({"kind": "stability"}, "F", 100, [(110, "stability >= 0.5")]))
 
 
+class Unmeasurable(unittest.TestCase):
+    class L:
+        def __init__(self, plan):
+            self.plan, self.findings = plan, []
+
+        def list_of(self, key):
+            return self.plan.get(key) or []
+
+        def add(self, *f):
+            self.findings.append(f)
+
+    def test_a_checkpoint_atom_the_planner_cannot_measure_is_reported(self):
+        from hoi4facts import lint_conditions as lc
+        lt = self.L({"checkpoints": [
+            {"id": "ok", "must": ["tech_researched:artillery1", "divisions:total >= 100", "controls_state:5"]},
+            {"id": "bad", "must": ["divisions:Infanterie-Division >= 115", "tech_researched:x"]}]})
+        lc.unmeasurable(lt)
+        self.assertEqual([f[2] for f in lt.findings], ["checkpoints[bad]"])
+        self.assertIn("divisions:Infanterie-Division >= 115", lt.findings[0][3])
+
+
 class StopDate(unittest.TestCase):
     class L:
         def __init__(self, plan):
@@ -214,7 +235,7 @@ class GermanyConditions(unittest.TestCase):
         self.assertEqual(lt.facts["focus"]["holds"], {k: "date >= 1937.6.1"})
 
     def test_a_focus_when_guard_is_read_per_day_as_the_lane_reads_it(self):
-        # LINT-NOISE (29 Nov): b8's guards any(focus done, date <= T) were read as "held until T" (the latest date
+        # LINT-NOISE: b8's guards any(focus done, date <= T) were read as "held until T" (the latest date
         # atom), so the lint started the key at T or never; the lane starts it while the guard is true
         plan = copy.deepcopy(self.plan)
         k = plan["focus_path"][0]
@@ -253,7 +274,7 @@ class GermanyConditions(unittest.TestCase):
         self.assertTrue(any("GER_hermann_goring" in x["message"] and x["severity"] == "error" for x in f), f)
 
     def test_a_pick_the_start_already_holds_is_an_error_and_a_new_one_is_not(self):
-        # t1939n (27 Nov 2026): laws and an adviser the bookmark already gives held 450 power
+        # t1939n: laws and an adviser the bookmark already gives held 450 power
         plan = copy.deepcopy(self.plan)
         plan["politics"] = [
             {"id": "a", "category": "government", "slot": 0, "idea": "limited_conscription", "cost": 150},
@@ -275,7 +296,20 @@ class GermanyConditions(unittest.TestCase):
         out = lint_plan.lint(plan, self.game)
         f = [x for x in out["findings"] if x["rule"] == "diplomacy.borders_unheld"]
         self.assertTrue(f)
-        self.assertIn("accept_widening declares anyway", f[0]["message"])
+        self.assertIn("accept_widening accepts the joiners, not an empty border", f[0]["message"])
+
+    def test_a_dated_declaration_names_border_wait_days(self):
+        # the executor reports a dated row's wait late past its expect date plus war.border_wait_days and declares
+        # it with the borders empty only on its latest date
+        plan = copy.deepcopy(self.plan)
+        plan["diplomacy"][0]["expect"] = "1939.09.01"
+        plan.setdefault("war", {})["border_wait_days"] = 5
+        out = lint_plan.lint(plan, self.game)
+        f = [x for x in out["findings"] if x["rule"] == "diplomacy.borders_unheld"]
+        self.assertTrue(f)
+        self.assertIn("war.border_wait_days (5)", f[0]["message"])
+        self.assertIn("on its latest date", f[0]["message"])
+        self.assertNotIn("the declaration waits;", f[0]["message"])
 
     def test_stop_date(self):
         self.assertTrue(self.hits("plan.stop_date"))

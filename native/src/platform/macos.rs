@@ -11,6 +11,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::ffi::CStr;
 mod authorization;
+mod mirror;
 /// Read-only facts about memory access for `--doctor`.
 pub fn memory_access_facts() -> crate::doctor::MacFacts {
     authorization::memory_access_facts()
@@ -166,6 +167,8 @@ pub struct MacProcess {
     session: Session,
     task: MachPort,
     base: u64,
+    /// The read-only region mirror the image capture copies from (mirror.rs).
+    mirror: mirror::Mirror,
 }
 impl MacProcess {
     pub fn open(path: &std::path::Path) -> Result<Self> {
@@ -208,6 +211,7 @@ impl MacProcess {
             session,
             task,
             base: 0,
+            mirror: Default::default(),
         };
         process.base = process.find_image()?;
         // Ownership again after attaching, so the port belongs to the same process.
@@ -345,6 +349,7 @@ pub fn attached_session(pid: i32) -> Result<Session> {
 }
 impl Drop for MacProcess {
     fn drop(&mut self) {
+        self.mirror.clear();
         // SAFETY: releases the send right obtained from task_for_pid.
         unsafe {
             mach_port_deallocate(mach_task_self_, self.task);
@@ -362,10 +367,48 @@ impl Process for MacProcess {
         Some(&self.session.game)
     }
 }
+/// A failed process read names itself: the address, the length, the kernel's answer and how much
+/// arrived, and where the address lies against the image (an image offset is a global or vtable of
+/// the build's layout; anything else is heap). Pure.
+pub(crate) fn read_failure(
+    address: u64,
+    size: usize,
+    kern_return: i32,
+    got: u64,
+    base: u64,
+) -> Error {
+    let image_offset = address.checked_sub(base).filter(|_| base != 0);
+    let place = match image_offset {
+        Some(o) => format!("image+0x{o:x}"),
+        None => "outside the image".to_string(),
+    };
+    Error::new(
+        "read_failed",
+        format!(
+            "Process memory read failed at 0x{address:x} ({place}), {size} bytes: kern_return {kern_return}, {got} read"
+        ),
+    )
+    .with_data(serde_json::json!({
+        "address": format!("0x{address:x}"),
+        "size": size,
+        "kern_return": kern_return,
+        "read": got,
+        "image_base": format!("0x{base:x}"),
+        "image_offset": image_offset.map(|o| format!("0x{o:x}")),
+    }))
+}
 impl ReadMemory for MacProcess {
     fn read(&self, address: u64, size: usize) -> Result<Vec<u8>> {
+        // c10: through the read-only region mirror (a memcpy) when the region is mirrorable and was
+        // checked within mirror::VALID_FOR; the mach read otherwise (mirror.rs)
+        if mirror::enabled() {
+            if let Some(v) = self.mirror.read(self.task, address, size) {
+                return Ok(v);
+            }
+        }
         let mut buffer = vec![0u8; size];
         let mut got = 0u64;
+        let began = std::time::Instant::now();
         // SAFETY: buffer is valid for `size` bytes; the kernel copies at most that.
         let kr = unsafe {
             mach_vm_read_overwrite(
@@ -376,19 +419,63 @@ impl ReadMemory for MacProcess {
                 &mut got,
             )
         };
+        mirror::note_slow(
+            "mach_read",
+            std::time::Duration::ZERO,
+            began.elapsed(),
+            size as u64,
+        );
         if kr != 0 || got != size as u64 {
-            return Err(Error::new("read_failed", "Process memory read failed"));
+            return Err(read_failure(address, size, kr, got, self.base));
         }
         Ok(buffer)
     }
     fn string_abi(&self) -> StringAbi {
         StringAbi::LibCxx
     }
+    fn read_chunks(&self, requests: &[(u64, usize)]) -> Vec<Option<Vec<u8>>> {
+        if !mirror::enabled() {
+            return requests
+                .iter()
+                .map(|&(a, n)| self.read(a, n).ok())
+                .collect();
+        }
+        self.mirror.read_chunks(self.task, requests)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_read_names_its_address_length_answer_and_place() {
+        let e = read_failure(0x1_0100_0040, 8, 1, 0, 0x1_0000_0000);
+        assert_eq!(e.code, "read_failed");
+        assert!(
+            e.message.contains("0x101000040")
+                && e.message.contains("image+0x1000040")
+                && e.message.contains("8 bytes"),
+            "{}",
+            e.message
+        );
+        let d = e.data.unwrap();
+        assert_eq!(
+            (
+                d["size"].as_u64(),
+                d["kern_return"].as_i64(),
+                d["read"].as_u64()
+            ),
+            (Some(8), Some(1), Some(0))
+        );
+        assert_eq!(d["image_offset"], "0x1000040");
+        let heap = read_failure(0x10, 4, 0, 2, 0x1_0000_0000);
+        assert!(
+            heap.message.contains("outside the image"),
+            "{}",
+            heap.message
+        );
+        assert!(heap.data.unwrap()["image_offset"].is_null());
+    }
     struct OwnedChild(std::process::Child);
     impl Drop for OwnedChild {
         fn drop(&mut self) {

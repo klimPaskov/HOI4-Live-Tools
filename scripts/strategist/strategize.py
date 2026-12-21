@@ -51,6 +51,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -289,6 +290,7 @@ def freeze(run_dir, report):
         or meta.get("models"),
         "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "lint_summary": report.get("lint_summary"),
+        "lookback": {k: v for k, v in (report.get("lookback") or {}).items() if k != "path"} or None,
         "review": report.get("review"),
     })
     plan["_meta"] = meta
@@ -440,6 +442,71 @@ def decision_rows(path):
         return []
 
 
+def dossier_cache_dir(args, spec):
+    """Where a finished run keeps its dossier and work pack for the next plan of the same request and game build:
+    HOI4_LIVE_DOSSIER_CACHE, else ~/.cache/hoi4-live/dossiers, one folder per tag, start date, mode, game version
+    (launcher-settings.json of --game) and game arguments (game, user folder, mods)."""
+    root = os.environ.get("HOI4_LIVE_DOSSIER_CACHE") or os.path.join(os.path.expanduser("~"), ".cache", "hoi4-live",
+                                                                       "dossiers")
+    version = None
+    if getattr(args, "game", None):
+        version = (read_json(os.path.join(args.game, "launcher-settings.json"), {}) or {}).get("rawVersion")
+    key = hashlib.sha256(json.dumps(game_args(args)).encode("utf-8")).hexdigest()[:10]
+    name = "%s-%s-%s-%s-%s" % (spec["tag"], str(spec["start_date"]).replace(".", "_"), spec.get("mode", "fair"),
+                               re.sub(r"[^A-Za-z0-9_.]+", "_", version or "game"), key)
+    return os.path.join(root, name)
+
+
+def ensure_dossier(args, runner, run_dir, spec, start_at, report):
+    """The dossier on any entry: kept as it is when the plan's _meta.dossier_hash holds (or no plan names one);
+    rebuilt when that hash no longer matches; when missing, restored with its pack from the dossier cache
+    (dossier_cache_dir) or built. Returns a failure text or None."""
+    dossier = os.path.join(run_dir, "dossier")
+    manifest = os.path.join(dossier, "manifest.json")
+    present = os.path.exists(os.path.join(dossier, "dossier.md")) and os.path.exists(manifest)
+    want = ((read_json(os.path.join(run_dir, "plan.json"), {}) or {}).get("_meta") or {}).get("dossier_hash")
+    cache = dossier_cache_dir(args, spec)
+    report["dossier_cache"] = cache
+    if present and want and sha256(manifest) != want:
+        log("the dossier no longer matches the plan's dossier_hash: rebuilt")
+        report["steps"].append({"step": "dossier_changed", "plan_hash": want, "hash": sha256(manifest)})
+        present = False
+    elif present and not (runner.dry and start_at in ("dossier", "decisions")):
+        return None
+    if not present and not runner.dry and not want and os.path.exists(os.path.join(cache, "dossier", "dossier.md")):
+        for part in ("dossier", "pack"):
+            if os.path.isdir(os.path.join(cache, part)):
+                shutil.rmtree(os.path.join(run_dir, part), ignore_errors=True)
+                shutil.copytree(os.path.join(cache, part), os.path.join(run_dir, part))
+        report["steps"].append({"step": "dossier_cache", "from": cache})
+        log("dossier and pack reused from %s" % cache)
+        return None
+    code, out = runner.run([sys.executable, os.path.join(ROOT, "scripts", "hoi4facts", "facts.py")]
+                           + game_args(args) + ["--mode", spec.get("mode", "fair"),
+                           "dossier", "build", "--tag", spec["tag"], "--date", spec["start_date"],
+                           "--out", dossier])
+    report["steps"].append({"step": "dossier", "exit": code})
+    return None if code == 0 else "dossier build failed:\n" + out[-3000:]
+
+
+def keep_dossier(run_dir, report):
+    """A finished run keeps its dossier and work pack in the dossier cache (report["dossier_cache"]); returns
+    the folder or None."""
+    cache = report.get("dossier_cache")
+    if not cache or not os.path.exists(os.path.join(run_dir, "dossier", "dossier.md")):
+        return None
+    try:
+        for part in ("dossier", "pack"):
+            if os.path.isdir(os.path.join(run_dir, part)):
+                shutil.rmtree(os.path.join(cache, part), ignore_errors=True)
+                shutil.copytree(os.path.join(run_dir, part), os.path.join(cache, part))
+    except OSError as e:
+        log("dossier not kept (%s)" % e)
+        return None
+    report["dossier_kept"] = cache
+    return cache
+
+
 def strategize(args, runner=None):
     runner = runner or Runner(args.dry_run)
     run_dir = os.path.abspath(args.run)
@@ -449,19 +516,16 @@ def strategize(args, runner=None):
     started = time.time()
 
     start_at = getattr(args, "from_step", None) or "dossier"
-    # 1. dossier (deterministic; the strategist re-uses it)
+    # 1. dossier (deterministic; the strategist re-uses it), on every entry
     dossier = os.path.join(run_dir, "dossier")
-    if start_at in ("dossier", "decisions") and (runner.dry or not os.path.exists(os.path.join(dossier, "dossier.md"))):
-        code, out = runner.run([sys.executable, os.path.join(ROOT, "scripts", "hoi4facts", "facts.py")]
-                               + game_args(args) + ["--mode", spec.get("mode", "fair"),
-                               "dossier", "build", "--tag", spec["tag"], "--date", spec["start_date"],
-                               "--out", dossier])
-        report["steps"].append({"step": "dossier", "exit": code})
-        if code != 0:
-            return finish(run_dir, report, "dossier build failed:\n" + out[-3000:], started)
+    failed = ensure_dossier(args, runner, run_dir, spec, start_at, report)
+    if failed:
+        return finish(run_dir, report, failed, started)
 
     # The levers no tool carries yet, from the gap register: the strategist plans and reports them, never drops them.
     write_blocked_levers(run_dir)
+    # What earlier runs of this country tried and what worked by measured effect (RUN/lookback.md, a page).
+    report["lookback"] = write_lookback(run_dir, spec, getattr(args, "runs", None), getattr(args, "learned", None))
 
     # 1b. work pack (deterministic, cached): the facts every plan needs, the schema digest and the lint rules,
     # computed once by code so no model call spends turns fetching them (scripts/strategist/pack.py)
@@ -479,6 +543,18 @@ def strategize(args, runner=None):
         report["steps"].append({"step": "computed", "exit": code, "seconds": round(time.time() - t0)})
         if code != 0:
             log("computed decisions failed (the strategist plans from the playbook and the facts): %s" % out[-500:])
+
+    # 1b''. the battle model gate: the template choice must have been checked by hoi4_sim (scripts/strategist/
+    # sim_consult.py, run inside computed.py; RUN/sim/template_<role>.json). Not consulted: no plan.
+    if not runner.dry:
+        sys.path.insert(0, HERE)
+        import sim_consult
+        if sim_consult.gate(run_dir) and args.game:  # a resumed run whose computed step predates the model
+            runner.run([sys.executable, os.path.join(HERE, "sim_consult.py"), "--run", run_dir, "--game", args.game])
+        why = sim_consult.gate(run_dir)
+        report["steps"].append({"step": "sim_gate", "exit": 1 if why else 0, "reason": why})
+        if why:
+            return finish(run_dir, report, why, started)
 
     # Reuse a reviewed plan made for the same request: the gates decide whether it still holds on this install.
     reused = None
@@ -589,6 +665,36 @@ def write_blocked_levers(run_dir):
     return path
 
 
+def write_lookback(run_dir, spec, runs=None, learned=None):
+    """RUN/lookback.md: the lookback ledger for the run's country (hoi4_live/planner/lookback.py): the earlier runs'
+    measured effects, what the game did, admitted lessons, the owner's principles and the measured tool gaps.
+    The earlier runs are under `runs` (--runs, else HOI4_LIVE_RUNS, else the folder holding the run) and the lessons
+    in `learned` (--learned, else HOI4_LIVE_LEARNED, else learned/ beside the runs): a planning run kept apart from
+    the runs finds none without them. Returns {"path", "runs", "postmortems", "lessons_admitted", "roots", "store"}
+    plus "warning" when no earlier run was found; {"error"} when it cannot be built (the plan goes on)."""
+    sys.path.insert(0, ROOT)
+    try:
+        from hoi4_live.planner import lookback
+        roots = [os.path.abspath(r) for r in runs] if runs else lookback.roots_for(run_dir)
+        store = os.path.abspath(learned) if learned else (
+            lookback.store_for(roots[0] + os.sep + "x") if runs and not os.environ.get("HOI4_LIVE_LEARNED")
+            else lookback.store_for(run_dir))
+        led = lookback.write_for_run(run_dir, spec["tag"], roots=roots, store=store)
+    except Exception as e:  # noqa: BLE001 - a missing record never stops planning
+        log("lookback not written (%s)" % e)
+        return {"error": str(e)}
+    finally:
+        sys.path.pop(0)
+    meta = led["meta"]
+    out = {"path": os.path.join(run_dir, "lookback.md"), "runs": len(meta["runs"]), "postmortems": meta["postmortems"],
+           "lessons_admitted": meta["lessons_admitted"], "roots": roots, "store": store}
+    if not meta["runs"]:
+        out["warning"] = ("lookback: 0 earlier runs of %s under %s; pass --runs (or HOI4_LIVE_RUNS) and --learned"
+                          % (spec["tag"], os.pathsep.join(roots)))
+        log("WARNING " + out["warning"])
+    return out
+
+
 GAP_RULES = ("conquest.tool_gap", "gap.blocked")
 GAP_TABLE = "## Blocked levers: the answer for this plan"
 GAP_TABLE_HEAD = "| lever | area | payoff | this plan |"
@@ -684,6 +790,8 @@ def lint_tool_gaps(run_dir):
 
 def finish(run_dir, report, failure, started):
     report["seconds"] = round(time.time() - started)
+    if not failure:
+        keep_dossier(run_dir, report)
     lint_tool_gaps(run_dir)
     gaps = os.path.join(run_dir, "tool-gaps.md")
     if os.path.exists(gaps):
@@ -719,6 +827,10 @@ def main(argv=None):
     ap.add_argument("--source", action="append",
                     help="a private source (text file or folder) copied into RUN/sources/ for the table (repeat)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--runs", action="append", help="folder holding the earlier runs the lookback reads (repeat; "
+                                                    "default HOI4_LIVE_RUNS, else the folder holding --run)")
+    ap.add_argument("--learned", help="the learned store the lookback admits lessons from (default HOI4_LIVE_LEARNED, "
+                                      "else learned/ beside the runs)")
     ap.add_argument("--library", action="append", help="folder of reviewed plans to reuse (repeat; see Reuse)")
     ap.add_argument("--no-reuse", action="store_true", help="always plan afresh")
     ap.add_argument("--publish", metavar="DIR", help="copy the passed run in --run into a library folder and exit")

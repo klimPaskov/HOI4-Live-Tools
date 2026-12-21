@@ -28,7 +28,7 @@
 //! Wings that `air_plan` names, attached wings and carrier wings are never touched. One order per
 //! call: a mission batch for one (mission, region), or the rebases to one base.
 //!
-//! Mission entries (`air_situation.missions[]`, engineer 125): [{"id","mission","region"|"state","wings"|"share",
+//! Mission entries (`air_situation.missions[]`): [{"id","mission","region"|"state","wings"|"share",
 //! "when"?,"stop"?,"ignore_air"?,"why"}], `mission` one of hoi4_air_mission's missions (logistics_strike,
 //! interception, strategic_bombing, port_strike, naval_strike, recon, air_supply, ...). Each turn, before the
 //! fighters and CAS above, every entry whose `when` holds and whose `stop` does not claims free wings whose plane flies
@@ -37,8 +37,8 @@
 //! the nearest; a wing short of reach is rebased as above. An entry other than interception or air superiority waits
 //! while the enemy fighters our region window last showed there exceed ours there / `fighter_ratio`, unless
 //! `ignore_air` (the rules engine fills entries from its opportunity rules: logistics strike, interception,
-//! strategic bombing). A stopped entry's wings are free again. A `target` (or `region`) of `front:<army>` (engineer
-//! 132) flies over that army's front: the air region holding most of its divisions (hoi4_armies `states`, the army's
+//! strategic bombing). A stopped entry's wings are free again. A `target` (or `region`) of `front:<army>`
+//! flies over that army's front: the air region holding most of its divisions (hoi4_armies `states`, the army's
 //! standing states by division count; an army_layout name hint means the army playing that role), read each turn, so
 //! the wings follow the army as it advances.
 //!
@@ -480,7 +480,7 @@ pub(super) fn claim(
         let mut planes = 0.0;
         let mut over_cap = 0;
         for w in cands.into_iter().take(want) {
-            // engineer 134: close air support stops at the game's per-battle plane limit over the region
+            // close air support stops at the game's per-battle plane limit over the region
             if let Some(cap) = e.region.cas_cap.filter(|_| e.mission == "cas") {
                 if planes > 0.0 && planes + w.wing.planes > cap {
                     over_cap += 1;
@@ -785,7 +785,7 @@ pub(super) fn air_situation_step(
             }
         }
     }
-    // engineer 125: the mission entries claim their wings first (the fighters and CAS below take the rest)
+    // the mission entries claim their wings first (the fighters and CAS below take the rest)
     let mut entries = Vec::new();
     let mut mnotes = Vec::new();
     // the armies' standing states, read once a turn when an entry flies over an army's front

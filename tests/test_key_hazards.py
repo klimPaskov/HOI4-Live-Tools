@@ -6,7 +6,7 @@ from hoi4_live.platform.key_hazards import reserved
 
 class KeyHazards(unittest.TestCase):
     def test_a_function_key_with_any_modifier_is_reserved(self):
-        # macOS Control+F2 moved the focus to the menu bar and stopped the game (bu4e, 29 Nov 2026)
+        # macOS Control+F2 moved the focus to the menu bar and stopped the game (bu4e)
         self.assertIsNotNone(reserved(["ctrl"], "f2"))
         self.assertIsNotNone(reserved(["shift"], "f5"))
         self.assertIsNotNone(reserved(["alt"], "f4"))

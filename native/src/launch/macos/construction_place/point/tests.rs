@@ -145,3 +145,31 @@ fn late_geometry_and_source_witness_tears_do_not_bind_a_new_point() {
         );
     }
 }
+
+/// A camera read made while the action's screen preparation is held (crate::pause_guard) is never used: the read runs
+/// the preparation (the zoom it needs) and reads again, so a projection is never taken from a camera the action's
+/// first input is about to move. Without a held preparation the same read runs nothing.
+#[test]
+fn a_camera_read_runs_the_held_screen_preparation_first() {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::Arc;
+    let f = point_memory();
+    let read = || {
+        crate::launch::macos::ui::read(&f, |r, i| {
+            // a closure that swallows the refusal still gets the prepared camera
+            Ok(crate::launch::macos::screenmap::camera_height(r, i).ok())
+        })
+    };
+    let plain = read().unwrap();
+    let runs = Arc::new(AtomicU32::new(0));
+    let r2 = runs.clone();
+    crate::pause_guard::prepare_before_input(Some(Box::new(move || {
+        r2.fetch_add(1, Relaxed);
+        Ok(())
+    })));
+    assert_eq!(read().unwrap(), plain);
+    assert_eq!(runs.load(Relaxed), 1);
+    assert!(!crate::pause_guard::preparation_held());
+    assert_eq!(read().unwrap(), plain);
+    assert_eq!(runs.load(Relaxed), 1);
+}

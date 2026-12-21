@@ -79,13 +79,26 @@ pub fn read_tools(listed: Option<&Value>) -> std::collections::HashSet<String> {
         })
         .unwrap_or_default()
 }
-/// A `tools/call` of a read-lane tool without a request id (an id marks an action receipt).
+/// A `tools/call` of a read-lane tool without a request id (an id marks an action receipt), or a
+/// call whose arguments make it a pure read of a tool that can also act ([`pure_read_shape`]).
 pub fn is_read_call(message: &Value, reads: &std::collections::HashSet<String>) -> bool {
-    message["method"] == "tools/call"
-        && message["params"]["arguments"].get("request_id").is_none()
-        && message["params"]["name"]
-            .as_str()
-            .is_some_and(|n| reads.contains(n))
+    if message["method"] != "tools/call" {
+        return false;
+    }
+    let args = &message["params"]["arguments"];
+    let name = message["params"]["name"].as_str();
+    if name.is_some_and(|n| pure_read_shape(n, args)) {
+        return true;
+    }
+    args.get("request_id").is_none() && name.is_some_and(|n| reads.contains(n))
+}
+
+/// A call of a tool that takes an input lease but, with these arguments, only reads memory: it
+/// answers on the read lane whatever request id or lease token it carries, so it never queues
+/// behind an input action or a plan run. The clock without a target (no `paused`, no `speed`) is
+/// a memory read of date, pause and speed (the server answers it before any journal or input).
+pub fn pure_read_shape(name: &str, args: &Value) -> bool {
+    name == "hoi4_time" && args.get("paused").is_none() && args.get("speed").is_none()
 }
 
 /// Two lanes over one stdio connection (JSON-RPC allows out-of-order replies by id).
@@ -263,6 +276,98 @@ mod lane_tests {
         assert!(!is_read_call(&call("hoi4_plan", json!({})), &reads));
         assert!(!is_read_call(&json!({"method":"tools/list"}), &reads));
     }
+    #[test]
+    fn the_clock_read_takes_the_read_lane_with_an_id_or_a_lease() {
+        let listed = json!({"result":{"tools":[
+            {"name":"hoi4_time","inputSchema":{"properties":{"lease_token":{}}}}]}});
+        let reads = read_tools(Some(&listed));
+        let call = |args: Value| json!({"method":"tools/call","params":{"name":"hoi4_time","arguments":args}});
+        assert!(is_read_call(&call(json!({})), &reads));
+        assert!(is_read_call(
+            &call(json!({"request_id":"c3940218"})),
+            &reads
+        ));
+        assert!(is_read_call(
+            &call(json!({"request_id":"x","lease_token":"t"})),
+            &reads
+        ));
+        assert!(!is_read_call(
+            &call(json!({"paused":false,"request_id":"x"})),
+            &reads
+        ));
+        assert!(!is_read_call(
+            &call(json!({"speed":4,"request_id":"x"})),
+            &reads
+        ));
+    }
+
+    /// An input-route call holds the input lane for 10 s (the war bed's mouse offensives and UI
+    /// training queued a bare clock read for 126.9 s); clock reads with request ids and pure reads
+    /// on other requests answer in milliseconds meanwhile. The action is released as soon as the
+    /// reads are in, so the test does not sleep its 10 s.
+    #[test]
+    fn pure_reads_never_wait_behind_an_input_route_call() {
+        use std::sync::mpsc;
+        let listed = json!({"result":{"tools":[
+            {"name":"hoi4_time","inputSchema":{"properties":{"lease_token":{}}}},
+            {"name":"hoi4_armies","inputSchema":{"properties":{}}},
+            {"name":"hoi4_army_offensive","inputSchema":{"properties":{"lease_token":{}}}}]}});
+        let reads = read_tools(Some(&listed));
+        let call = |id: u64, name: &str, args: Value| {
+            format!(
+                "{}\n",
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}})
+            )
+        };
+        let lines = call(
+            1,
+            "hoi4_army_offensive",
+            json!({"request_id":"o","lease_token":"t"}),
+        ) + &call(2, "hoi4_time", json!({"request_id":"c1"}))
+            + &call(3, "hoi4_armies", json!({}))
+            + &call(4, "hoi4_time", json!({}))
+            + &call(5, "hoi4_time", json!({"speed":4,"request_id":"s"}));
+        let (release, held) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let answered = std::sync::Mutex::new(Vec::<(u64, Duration)>::new());
+        let start = Instant::now();
+        serve_lanes(
+            io::Cursor::new(lines.into_bytes()),
+            io::sink(),
+            |m| is_read_call(m, &reads),
+            |m| {
+                let id = m["id"].as_u64().unwrap();
+                if id == 1 {
+                    // the input route: holds the lane until the three reads answered, at most 10 s
+                    let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                }
+                let mut a = answered.lock().unwrap();
+                a.push((id, start.elapsed()));
+                if a.iter().filter(|(i, _)| (2..=4).contains(i)).count() == 3 {
+                    let _ = release.send(());
+                }
+                Some(json!({"jsonrpc":"2.0","id":id,"result":{}}))
+            },
+            4,
+        )
+        .unwrap();
+        let a = answered.into_inner().unwrap();
+        let at = |id| a.iter().find(|(i, _)| *i == id).unwrap().1;
+        for id in 2..=4 {
+            assert!(
+                at(id) < Duration::from_secs(2),
+                "read {id} waited {:?}",
+                at(id)
+            );
+            assert!(at(id) <= at(1), "read {id} answered after the action");
+        }
+        assert!(at(5) >= at(1), "a clock order keeps the input lane's order");
+        assert!(
+            at(1) < Duration::from_secs(5),
+            "released by the reads, not the 10 s bound"
+        );
+    }
+
     #[test]
     fn idle_work_runs_between_messages_and_never_ahead_of_one() {
         use std::sync::atomic::{AtomicUsize, Ordering};

@@ -34,6 +34,37 @@ TREATS = ("transient", "permanent", "wait")
 LESSON_EVENTS = ("resolved", "failed", "recurred", "overdue", "repeated")
 
 
+# a run's own repeat lessons (repeat_lesson) live in the run folder, never in the learned store: they restate the
+# detector's finding for one order of one run (native plan_issues.rs RUN_LESSONS reads them beside the store's)
+RUN_LESSONS = "run-learned"
+
+
+def situation_code(situation):
+    """The issue class a lesson is about (the class whose measured effect admits it, planner/lookback.py)."""
+    return stored_code(situation).split(":", 1)[0]
+
+
+def stored_code(situation):
+    """The situation code a lesson is stored with: the issue key it is about (its subject kept).
+
+    An echo row's code (`issue:<class>`) names the class it echoes; a lesson about a refused tool call (tool and
+    cause, no code) is about the issue that refusal raises: a wrong call is `invalid_arguments`, a GUI or read-back
+    fault `tool_failing`, any other typed refusal `refusal_retried_unchanged`."""
+    s = situation or {}
+    code = str(s.get("code") or "").strip()
+    while code.startswith("issue:"):
+        code = code[len("issue:"):]
+    if code == "issue":
+        code = ""
+    if not code and s.get("tool"):
+        from .issue_rules import error_kind
+        cause = str(s.get("cause") or "")
+        kind = error_kind(cause) if cause else "precondition"
+        code = ("invalid_arguments" if kind == "tool_use" or cause == "invalid_arguments"
+                else "tool_failing" if kind == "technical" else "refusal_retried_unchanged")
+    return code
+
+
 def store_dir(run_dir):
     """The learned store (the same rule as the server's skills store)."""
     env = os.environ.get("HOI4_LIVE_LEARNED")
@@ -212,12 +243,17 @@ class LessonStore:
             sig = "_" + hashlib.sha1(json.dumps(situation["args"], sort_keys=True).encode()).hexdigest()[:8]
         lid = slug(f"{situation.get('code') or ''}_{situation.get('tool') or ''}_{situation.get('cause') or ''}_"
                    f"{outcome}") + sig
+        # the id stays the one of the situation as asked; the stored code is the class (situation_code)
+        asked = situation
+        situation = dict(situation, code=stored_code(situation) or None)
+        if situation["code"] is None:
+            situation.pop("code")
         same = self.get(lid)
         run = str(evidence).split(" ", 1)[0]
         opposite = "failed" if outcome == "worked" else "worked" if outcome == "failed" else None
         if opposite:
-            oid = slug(f"{situation.get('code') or ''}_{situation.get('tool') or ''}_"
-                       f"{situation.get('cause') or ''}_{opposite}")
+            oid = slug(f"{asked.get('code') or ''}_{asked.get('tool') or ''}_"
+                       f"{asked.get('cause') or ''}_{opposite}")
             other = self.get(oid)
             if other and not any(str(e).startswith(f"contradicted: {run} ") for e in other.get("evidence") or []):
                 other["contradictions"] = other.get("contradictions", 0) + 1
@@ -266,7 +302,14 @@ class LessonStore:
             rows = json.load(f)
         n = 0
         for le in rows:
-            if not overwrite and self.get(le["id"]):
+            have = self.get(le["id"]) if not overwrite else None
+            if have:
+                # a seeded lesson the store has: only its situation code is filled in (never its counts)
+                sit = have.get("situation") or {}
+                code = (le.get("situation") or {}).get("code") or stored_code(sit)
+                if code and sit.get("code") != code:
+                    have["situation"] = dict(sit, code=code)
+                    self.save(have)
                 continue
             le = dict(le)
             le.setdefault("learned_on", {"game_version": self.game_version, "mod_set": self.mod_set})
@@ -331,7 +374,8 @@ def _matches(value, pl):
     return value is not None
 
 
-def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None, bed=None, replayable=False):
+def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None, bed=None, replayable=False,
+                       run_store=None):
     """The detector's lesson writer.
 
     - A state issue (idling, gameplay) that went past its deadline and then closed `resolved` for a
@@ -353,7 +397,9 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
     code = issue.get("code") or ""
     tried = "; ".join(issue.get("tried") or [])[:300]
     if event == "repeated":
-        return repeat_lesson(store, issue, run_name)
+        # a restatement of the detector's finding for one order of this run: the run's own store only
+        # (799 of them filled the learned store as lessons that teach nothing)
+        return repeat_lesson(run_store, issue, run_name) if run_store is not None else None
     if issue["class"] in ("idling", "gameplay") and not code.startswith(("frame_", "game_alert")) \
             and issue.get("origin") != "log":
         if event == "resolved" and issue.get("cause") in FIX_CAUSES and issue.get("acts") and \

@@ -29,7 +29,7 @@
 //!
 //! Why the port first: from an inland province the game offers no sea transfer at all (the
 //! hover reads "There is no available land route to this province." and a right click gives no
-//! order); from a port province the same order sails (live 15 Nov 2026, x3: a Piedmont
+//! order); from a port province the same order sails (live, x3: a Piedmont
 //! division in province 611 never sailed, marched to its naval base 6788 it sailed at once;
 //! two Sicily divisions sailed from their island and landed in Massawa in 11 days). A state
 //! without a naval base, or a naval base list that cannot be read, sends the sea order as is.
@@ -44,7 +44,7 @@ const ARMY_MAX: usize = 24;
 /// The most divisions one hoi4_army_detach call moves.
 const DETACH_MAX: usize = 18;
 /// Game days a route may fail every sea move before it gives up and frees its templates for
-/// the disband step (live 15 Nov 2026: moves that never took held the home divisions back
+/// the disband step (live: moves that never took held the home divisions back
 /// while the front's equipment fell to a third).
 const GIVE_UP_DAYS: GameHour = 20;
 /// Game days after the order when a voyage that has not landed is reported.
@@ -67,7 +67,7 @@ pub(super) struct Memory {
     /// into another by the consolidation (plan_run.rs armies_step)
     detached: HashSet<String>,
     /// the game hour of the first call: the step acts only once game time runs (a sea move
-    /// given in the paused setup shows no heading and reads NotApplied, live 15 Nov 2026)
+    /// given in the paused setup shows no heading and reads NotApplied, live)
     first: Option<GameHour>,
     /// per route: the game hour of its first failed sea move since its last success
     failing: HashMap<usize, GameHour>,
@@ -133,7 +133,7 @@ pub(super) fn reserved(
 }
 
 /// Divisions the step works on (detached to sail, or at sea): the consolidation leaves their
-/// armies alone (live 15 Nov 2026: a detached division was merged back twenty times).
+/// armies alone (live: a detached division was merged back twenty times).
 pub(super) fn claimed(state: &State) -> HashSet<String> {
     state
         .ship
@@ -291,7 +291,7 @@ fn landings(
         };
         // the army to merge is the shipped one only while it holds nothing but the voyage's
         // divisions: one another step folded them into (a formation) is never merged away
-        // (live 15 Nov 2026, pt1: the landed army went into the North Strike, and the merge
+        // (live, pt1: the landed army went into the North Strike, and the merge
         // then moved the whole North Strike into the Gondar Group)
         let foreign = rows
             .iter()
@@ -424,8 +424,8 @@ fn departures(
                 let ashore = all
                     .iter()
                     .find(|r| r.province.is_none_or(|p| !ports.contains(&p)));
-                // still marching (to the port): looked at again when it stands (live 15 Nov
-                // 2026, pt1: an army on its way to Piedmont's port was sent to the port of a
+                // still marching (to the port): looked at again when it stands (live,
+                // pt1: an army on its way to Piedmont's port was sent to the port of a
                 // state it passed through)
                 if ashore.is_some() && all.iter().any(|r| r.heading.is_some()) {
                     continue;

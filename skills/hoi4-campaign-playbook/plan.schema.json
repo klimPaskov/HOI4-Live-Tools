@@ -5,6 +5,30 @@
   "description": "plan.json for the standing-plan executor (native/src/plan_run.rs) and the player. Every top-level key carries x-owner: executor (the executor reads it today) or player (the player acts on it from the brief). Inside an executor-owned key every key has one reader too: executor (inherited when unmarked), lint (only the planning tools read it: it shapes estimates, the executor does not act on it), text (for people; why and note are text unmarked) or, with x-executor-planned, a key whose executor step is still to come. scripts/hoi4facts/plan_keys.py check fails when a key has no reader. x-executor-planned names the build item (coverage audit section 6, W1-n / W2-n) whose executor step takes a player key over; the owner flips to executor when that step lands (x-planned-owner is the older marker). Unknown top-level keys are errors except _-prefixed ones. tests/test_plan_schema.py keeps this file in step with plan_run.rs.",
   "type": "object",
   "properties": {
+    "_waiting_family": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "plan keys parked until a condition holds (native/src/plan_affairs.rs parked): a key named in rows is never derived by its step while it is parked (p10a: intelligence.decrypt and .activate)",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {"type": "string", "description": "the parked plan key path, e.g. intelligence.decrypt"},
+              "resume_when": {"type": "string", "description": "when the key resumes (for people and the step's note)"},
+              "why": {"type": "string", "description": "why it is parked"}
+            }
+          }
+        }
+      }
+    },
+    "camera": {
+      "type": "boolean",
+      "default": false,
+      "x-owner": "executor",
+      "description": "true runs the spectator camera's step after every tick (plan_run.rs spectator_step; filmed runs only: it decides nothing and holds the shared input); default off, also on with HOI4_SPECTATOR_CAMERA=on"
+    },
     "_rules": {
       "x-owner": "executor",
       "type": "object",
@@ -31,8 +55,8 @@
     },
     "goals": {
       "type": "array",
-      "x-owner": "player",
-      "description": "what this run is for, in order: the human's roleplay goals first (they override FAIR rules), then the campaign aims; the generator of a plan family reads it and the trace lint (scripts/hoi4facts/lint_trace.py) checks that each goal has a source and that `constraints` agrees with it",
+      "x-owner": "executor",
+      "description": "what this run is for, in order: the human's roleplay goals first (they override FAIR rules), then the campaign aims; the generator of a plan family reads it and the trace lint (scripts/hoi4facts/lint_trace.py) checks that each goal has a source and that `constraints` agrees with it. With continuous.enabled the executor judges each row's `done` (native/src/plan_stage.rs): when every judgeable row holds the next stage is asked for; a stage adds rows with source `stage`",
       "items": {
         "type": "object",
         "required": [
@@ -41,6 +65,21 @@
         ],
         "additionalProperties": false,
         "properties": {
+          "expect": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "id": {
             "type": "string"
           },
@@ -53,12 +92,22 @@
               "fair",
               "meta",
               "computed",
-              "default"
+              "default",
+              "stage"
             ],
             "description": "who set it: a roleplay goal outranks FAIR"
           },
+          "assumes": {
+            "x-owner": "planner",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/predicate"
+            },
+            "description": "the conditions this row rests on (force ratio, who is at war, a state held, a date expected); the planner re-checks them from every picture and a broken one asks the campaign layer for a new goal and operation set (hoi4_live/planner/assumptions.py)"
+          },
           "aim": {
             "type": "string",
+            "x-owner": "text",
             "description": "the goal in words"
           },
           "done": {
@@ -77,6 +126,197 @@
           }
         }
       }
+    },
+    "obliged": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "M1 obliged response (native/src/plan_oblige.rs): finding class prefix -> ordered responders (lane:<name>, revise, stop_attack, player) and the deadline in game days by severity; an open issue past its deadline runs the next responder, the last repeats",
+      "properties": {
+        "off": {
+          "type": "boolean"
+        },
+        "deadline_days": {"type": "object", "description": "game days per severity (high, medium) before an open issue runs its next responder", "properties": {"high": {"type": "integer"}, "medium": {"type": "integer"}}, "additionalProperties": true},
+        "classes": {
+          "type": "object"
+        },
+        "choices": {
+          "type": "object",
+          "description": "D8 (plan_oblige.rs soil_choice): the player's choice for an own-soil duty, keyed by issue key (own_state_enemy_held:66) or id: an army name or {\"army\": name}"
+        },
+        "effect_check_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "F33 (plan_run.rs effect_hours): game hours after an own-soil order by which its effect must show (default one game day)"
+        },
+        "holding_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "plan_run.rs: the share of an army that keeps holding its line when a detachment answers own soil (default 0.5)"
+        },
+        "attack_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.0,
+          "description": "own soil (plan_oblige.rs force_needed): divisions a strike sends per enemy division counted in the lost state (default 2); raise it for safer, larger strikes"
+        },
+        "strike_reserve_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0,
+          "description": "own soil (plan_run.rs retake): when a battle already runs on the victory point, the strike is sized to the battle's room for ours times 1 + this ratio (default 1: as many again in reserve)"
+        },
+        "size_by_battle": {
+          "type": "boolean",
+          "default": true,
+          "description": "own soil (plan_run.rs retake): size the strike by the room of a battle already running on the victory point (default true); false sizes it by the enemy count alone"
+        },
+        "strike_minimum_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.0,
+          "description": "own soil (plan_run.rs retake): no strike that can give no more than this times the enemy counted; the state is held and the player woken (default 0: only nothing to give holds)"
+        },
+        "detachment": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "own soil (plan_run.rs retake): the smallest strike on a state of a growing lost group, in divisions (default 2)"
+        },
+        "hold_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0,
+          "description": "own soil (plan_run.rs): divisions each army keeps on its own front per enemy division counted there before it gives to a strike or screen (default 1: one for one)"
+        },
+        "screen_per_state": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0,
+          "description": "own soil (plan_run.rs screen_empty_states): divisions placed on each own state bordering the lost ground that holds none of ours (default 1; 0 places no screens)"
+        },
+        "hold_route": {
+          "description": "own soil (plan_run.rs hold_route): how a named move is kept off its army's standing order: \"move\" (the move's hold alone) or \"front\" (besides, a front for exactly those divisions); one word for both uses, or {\"containment\": ..., \"strike\": ...} (default \"move\" for both)",
+          "default": "move",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "move",
+                "front"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "containment": {
+                  "type": "string",
+                  "enum": [
+                    "move",
+                    "front"
+                  ]
+                },
+                "strike": {
+                  "type": "string",
+                  "enum": [
+                    "move",
+                    "front"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "recall_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 24,
+          "description": "own soil (plan_run.rs watch_recalls): game hours a strike or screen division may stand no nearer its province before it counts as recalled or stalled (default 24)"
+        },
+        "staging_hours": {
+          "type": "number",
+          "minimum": 0,
+          "description": "own soil (plan_run.rs): the longest a strike waits on its entry provinces before it attacks, in game hours; 0 attacks at once without staging; unset: the farthest division's steps plus one, times staging_hours_per_province"
+        },
+        "staging_hours_per_province": {
+          "type": "number",
+          "minimum": 0,
+          "default": 12.0,
+          "exclusiveMinimum": 0,
+          "description": "own soil (plan_run.rs): the march hours per province assumed before a division's pace is measured (default 12)"
+        },
+        "staging_pays_hours": {
+          "type": "number",
+          "minimum": 0,
+          "default": 24.0,
+          "description": "own soil (plan_run.rs): stage first only when the sized strike can stand on its entry provinces within this many game hours (default 24); otherwise it attacks as it arrives"
+        },
+        "strike_min_organisation": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.4,
+          "maximum": 1,
+          "description": "own soil (plan_run.rs watch_readiness): a strike division below this organisation share is unready (default 0.4)"
+        },
+        "strike_min_supply": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.25,
+          "maximum": 1,
+          "description": "own soil (plan_run.rs watch_readiness): a strike division below this supply share is unready (default 0.25)"
+        },
+        "attack_window_days": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 4,
+          "description": "own soil (plan_oblige.rs attack_window): game days an attack on a lost group is given to take ground before it counts as failed and is escalated (default 4)"
+        },
+        "group_states": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 8,
+          "description": "own soil (plan_oblige.rs group_states): the most lost states one army's own-soil order covers (1 = one state an order; default and most 8)"
+        },
+        "air_priority": {
+          "type": "number",
+          "default": 1.0,
+          "description": "own soil (plan_run.rs strike_air): the priority of own-soil air support; wings the plan's air_plan claims at a lower priority (an entry's priority, default 0) are borrowed for a home-soil strike and returned after (default 1)"
+        }
+      },
+      "additionalProperties": false
+    },
+    "continuous": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "continuous planning (native/src/plan_stage.rs, hoi4_live/planner/stage.py, docs/dev/ROLLING_PLAN.md section 8): when every goals[] row with a done predicate holds, the goal is reached or the player asks with hoi4_plan request_revision, the executor writes RUN/stage/request-<n>.json; the stage writer answers with the next stage toward end_goal and the executor merges it while the game runs. Off unless enabled is true",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "end_goal": {
+          "type": "string",
+          "description": "the standing end goal the stages work toward (default world_conquest)"
+        },
+        "retry_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "game days a refused or unanswered stage rests before it is asked for again (default 30)"
+        },
+        "answer_minutes": {
+          "type": "number",
+          "minimum": 1,
+          "description": "wall minutes the stage writer has to answer a request (plan_stage.rs answer_minutes, default 5): past it the run is told once that the executor's own rules act; a late answer is still applied while the plan it was built on is in force; the writer's model call is bounded by the same minutes"
+        },
+        "lost_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "D10 (plan_stage.rs lost_share): the share of own states lost that asks for a new stage (default: more than one state)"
+        }
+      },
+      "additionalProperties": false
     },
     "constraints": {
       "type": "object",
@@ -127,7 +367,7 @@
     "volunteers": {
       "type": "array",
       "x-owner": "executor",
-      "description": "volunteer forces and the attaché (plan_volunteers.rs, through hoi4_diplomacy_act's send_volunteers / recall_volunteers / send_attache): a land row sends `army` to `target` once while `when` holds and `until` does not, and recalls it once `until` holds; an attache row sends the attaché once `when` holds (refused by the receiver's AI for its opinion of us, the rule improves relations first and asks weekly; the threshold is the game's NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD); an air row is a rebase of wings to the receiver's air base (hoi4_air_rebase), noted, not sent. A land send goes one group per call by the game's cap, the rest in the next calls; the recall names the divisions that left. The game's own check decides (cap 0.05 x the receiver's provinces + 0.05 x own divisions, VOLUNTEERS_DIVISIONS_REQUIRED own divisions, recall locked after arrival; scripts/hoi4facts/volunteers.py computes the window). Rule sets volunteers / attaches (FAIR allows both, owner 28 Nov). Until S25-VOLUNTEERS passes the module path needs HOI4_BACKEND=inprocess",
+      "description": "volunteer forces and the attaché (plan_volunteers.rs, through hoi4_diplomacy_act's send_volunteers / recall_volunteers / send_attache): a land row sends `army` to `target` once while `when` holds and `until` does not, and recalls it once `until` holds; an attache row sends the attaché once `when` holds (refused by the receiver's AI for its opinion of us, the rule improves relations first and asks weekly; the threshold is the game's NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD); an air row with an `air` object rebases our best fighter and close-air-support wings to an air base the helped country controls once `after` (the land row, whose send asks the game's air-volunteer permission) is sent, flies them over the war from there, moves them to the next of `base_states` the host holds every 14 days and brings them home when `until` holds (plan_air_volunteers.rs; hoi4_air host/abroad, hoi4_air_rebase host); without `air` it is noted, not sent. A land send goes one group per call by the game's cap, the rest in the next calls; the recall names the divisions that left. The game's own check decides (cap 0.05 x the receiver's provinces + 0.05 x own divisions, VOLUNTEERS_DIVISIONS_REQUIRED own divisions, recall locked after arrival; scripts/hoi4facts/volunteers.py computes the window). Rule sets volunteers / attaches (FAIR allows both, owner 28 Nov). Until S25-VOLUNTEERS passes the module path needs HOI4_BACKEND=inprocess | engineer 231: a land row with `form` raises its own force (armies, generals, an army group under a field marshal), sends it and fights it on the host's front (see form).",
       "items": {
         "type": "object",
         "required": [
@@ -175,6 +415,23 @@
             "x-owner": "lint",
             "description": "air rows: the airframe of the wings"
           },
+          "after": {
+            "type": "string",
+            "description": "air rows: the id of the land row whose send asks the air permission (the dialog's 'Send Air Volunteers' box); the air row waits until it is sent"
+          },
+          "air": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "air rows (plan_air_volunteers.rs): which wings go, the budget, the bases",
+            "properties": {
+              "missions": {"type": "array", "items": {"type": "string", "enum": ["air_superiority", "cas"]}, "description": "the wing kinds sent, by their mission (default both)"},
+              "max_planes": {"type": "integer", "minimum": 1},
+              "limits": {"type": "object", "additionalProperties": false, "description": "from the defines: AIR_VOLUNTEER_PLANES_RATIO, AIR_VOLUNTEER_BASES_CAPACITY_LIMIT, AIR_WING_AVERAGE_SIZE", "properties": {"planes_ratio": {"type": "number", "minimum": 0, "maximum": 1}, "base_ratio": {"type": "number", "minimum": 0, "maximum": 1}, "wing_size": {"type": "integer", "minimum": 1}}},
+              "base_states": {"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "host states in the order of the front: the first with a host air base is the base"},
+              "keep_home": {"type": "array", "items": {"type": "string"}},
+              "why": {"type": "string"}
+            }
+          },
           "when": {
             "$ref": "#/definitions/predicate"
           },
@@ -191,6 +448,102 @@
             "type": "string",
             "minLength": 1,
             "description": "land: the army whose divisions go (hoi4_armies name), formed in peace of divisions no operation needs inside the recall lock"
+          },
+          "form": {
+            "type": "object",
+            "additionalProperties": false,
+            "x-owner": "executor",
+            "description": "engineer 231, land rows: the force the row raises, leads and fights with (plan_volunteers.rs force_step), one action a step: each army of `armies` that stands nowhere is raised from `divisions` divisions of `templates` (template order first) detached from the home armies no operation owns and named at once; each army gets the first FREE general of its `general` list once (no reassignment later); two or more armies form ONE army group `group.name` under the first free `group.field_marshal` (promoted first when `promote`, PROMOTE_LEADER_CP_COST 40); each army is sent while `when` holds and the host is at war (its general settled first: he travels with his army); once arrived (VOLUNTEERS_TRANSFER_SPEED 14 days) the group (or the lone army) gets ONE front along the host's border with its enemy (hoi4_army_front against + host) and executes it; the recall (until) names the divisions that left; 24 days after it each army home merges back into the army it was raised from (hoi4_army_merge), which frees its general and the field marshal for the plan. Every name list is taken once, first FREE one wins; a field-marshal step the game refuses 3 times is dropped (the group stands without one). The force's armies and group are owned by the row (no layout, gather, merge, exercise or war step orders them) until that release. `army` is not needed with form (the first army is the row's army)",
+            "required": [
+              "templates",
+              "armies"
+            ],
+            "properties": {
+              "prepare": {
+                "$ref": "#/definitions/predicate",
+                "description": "when raising starts (default: the row's when): before the war so the generals are in place when it begins"
+              },
+              "templates": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "division templates the force is raised from, preferred first (the game's template names as hoi4_supply lists them)"
+              },
+              "divisions": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2,
+                "description": "divisions per army (the module posts one action of the send's inline places, 2, per call: an army fits one action; the game's cap (SEND_VOLUNTEERS_DESCRIPTION 'limited by your number of Divisions / their Provinces') bounds the sum)"
+              },
+              "armies": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "army"
+                  ],
+                  "properties": {
+                    "army": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 20,
+                      "description": "the army's name (renamed to it when raised; 20 characters at most, the rename tool's limit)"
+                    },
+                    "general": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 12,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "description": "generals in preference (the plan's computed choice first); the first one free now (leads no other army or group, his army role visible) is assigned once"
+                    }
+                  }
+                }
+              },
+              "group": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
+                  },
+                  "field_marshal": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 12,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "description": "field marshals in preference; the first free one leads the group (FIELD_MARSHAL_XP_RATIO 0.3 of the group's experience)"
+                  },
+                  "promote": {
+                    "type": "boolean",
+                    "description": "promote the chosen general to field marshal first when he is not one (hoi4_general_trait promote:true; a refusal because he already is one ends it)"
+                  }
+                }
+              },
+              "why": {
+                "type": "string"
+              }
+            }
           },
           "side": {
             "description": "the side of `target`'s civil war the row helps, resolved from the game when the row is sent: `target` itself or a country created in the game (?<index>) at war with it, whose ruling ideology comes first in this list ('ours' = the player's ruling ideology; ideology keys of common/ideologies); a tie goes to the side with more states. 1.20.1 with La Resistance: SPR is the Nationalists (ruling neutrality), the Republic a created country (democratic). Without `side` the row goes to `target`. The side found stays for the recall",
@@ -396,6 +749,21 @@
           "minimum": 0,
           "default": 45,
           "description": "the game's BASE_UNIT_WEIGHT_IN_TRANSPORT_PLANES of the game and mod in use"
+        },
+        "templates": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "division templates the airborne army is formed from (plan_airborne.rs), before army_layout rows of the army's name hint"
+        },
+        "transport_type": {
+          "type": "string",
+          "default": "transport",
+          "description": "the substring of a wing's aircraft type that marks a transport wing"
+        },
+        "transport_aircraft": {
+          "type": "string",
+          "default": "transport",
+          "description": "the aircraft a new transport wing is created with (hoi4_air_wing_create)"
         }
       },
       "additionalProperties": false
@@ -573,6 +941,11 @@
           "type": "integer",
           "minimum": 1,
           "x-owner": "text"
+        },
+        "approved_rows": {
+          "type": "object",
+          "x-owner": "planner",
+          "description": "the approved plan's dated rows as the run started, recorded by the rolling planner at its first update (adapt.approved_rows): no automatic rule or model patch moves or removes them (gates.invariants)"
         }
       },
       "additionalProperties": false,
@@ -740,6 +1113,20 @@
       "x-owner": "executor",
       "description": "false pauses the runner"
     },
+    "strategy": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "the planning model's strategic directives kept as priors (written by hoi4_live/planner/strategic.py, read by native/src/exec_units/directives.rs): directives [{id, kind (intent, operation, concentration, reserve, invasion, production_shift, research_emphasis, template_change, posture, react, query), intent, rationale, when, unless, until, ...}] read by the operation layer where a reader exists; queries the evaluators answer into RUN/planner/strategy/answers.jsonl",
+      "properties": {
+        "directives": {"type": "array", "description": "the model's standing directives: priors for the operation layer (operation shape, objectives, not_before; concentration; posture per theatre; template change; react), conditional ones applied by the planner when their condition holds", "items": {"type": "object", "required": ["id", "kind"]}},
+        "queries": {"type": "array", "description": "the model's open questions to the evaluators (compare_shapes, landing_needs, switch_cost, odds), answered into RUN/planner/strategy/answers.jsonl", "items": {"type": "object", "required": ["id", "ask"]}},
+        "prior": {"type": "object", "x-owner": "executor", "description": "how far the strategist's directives pull against the runtime's evaluators (native/src/exec_units/directives.rs): a directive is a prior; past the tolerated gap the computation is followed and the directive is acknowledged overruled with both values", "properties": {
+          "weight": {"type": "number", "minimum": 0, "x-owner": "executor", "description": "default weight of a directive (its own `weight` wins): the tolerated gap is overrule_margin x weight (default 1.0)"},
+          "overrule_margin": {"type": "number", "minimum": 0, "x-owner": "executor", "description": "attack odds points a directive may stand under the front's attack line before the runtime follows the computation (default 0.15)"}
+        }, "additionalProperties": false}
+      },
+      "additionalProperties": false
+    },
     "stop_on_date": {
       "$ref": "#/definitions/date_or_ymd",
       "x-owner": "executor",
@@ -856,7 +1243,13 @@
             "war": {"type": "integer", "minimum": 1, "maximum": 3},
             "wait": {"type": "integer", "minimum": 1, "maximum": 4},
             "far": {"type": "integer", "minimum": 1, "maximum": 5},
-            "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5; default false (a human may be present: only the human chooses 5)"}
+            "floor": {"type": "integer", "minimum": 1, "maximum": 5, "description": "the lowest speed the step-span bound may ask for (default 2): in the war and peace phases, while the executor's longest step of the last 3 game days spans more than a game day at the phase's speed, the rule asks for the highest speed at or above the floor at which it spans a day or less, and says so (plan_speed.rs span_bound)"},
+            "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5, an unexplained pause be undone after its grace, and the date stop pause the game; default false (a human may be present: only the human chooses 5)"},
+            "owner": {"type": "string", "enum": ["agent", "none"], "default": "agent", "description": "who owns the game clock: agent (default) or none (multiplayer, a host, a session whose clock is someone else's): with none no speed and no pause is written by any rule (the speed rule, the resume of a pause, the date stop only stops acting); the core's speed writer reads it too"},
+            "rule": {"type": "string", "enum": ["weight", "backlog"], "default": "weight", "description": "which speed rule writes the clock when the executor core is off: weight (default: the phases war/peace/wait/far above) or backlog (the speed from measured backlog: up a step while necessary orders are verified within their tolerance and the picture is younger than a decision cycle, down a step only while necessary orders do not get through; floor 3, 2 only at war while fighting; the plan's max, else its fixed phase speeds, are the ceiling; every change is a speed_choice row with its numbers; never a pause)"},
+            "pause_grace_s": {"type": "integer", "minimum": 1, "description": "with alone (an unattended run): the wall seconds a pause no order of ours and no open window explains stands before the core undoes it (default 45); an attended run never undoes such a pause"},
+            "hold_pause": {"type": "boolean", "description": "a pause in the game is meant to stand (an owner's hold): without it, or a HOLD file in the run folder, a pause nobody marked is resumed after its grace (with executor.core the core's speed writer, exec_loop SpeedPolicy; else plan_speed.rs resume_unmade_pause)"},
+            "max": {"type": "integer", "minimum": 1, "maximum": 5, "description": "the ceiling of the executor core's speed writer (executor.core), in the game's own speeds 1..5 (default 5): a test bed's or a host's wish. The core writes the fastest speed at which the game hours with work are seen (its measured cycle against the measured game hour at each speed), the top speed whenever nothing waits, never above this ceiling; each write is read back and recorded with both figures"}
           }
         }
       ]
@@ -1512,6 +1905,16 @@
     "scheduler": {
       "type": "object",
       "properties": {
+        "slices": {
+          "type": "boolean",
+          "default": true,
+          "description": "under the tick cadence a turn runs the slices due by urgency and the full tick once a game day; false keeps the full tick every turn (native/src/plan_run.rs, tick_cadence.rs)"
+        },
+        "picks_first": {
+          "type": "boolean",
+          "default": true,
+          "description": "the picks (focus, research, politics) run first in each tick, outside the shared budget, each on its own timers; false leaves them to the budgeted pass (native/src/plan_run.rs picks_first)"
+        },
         "max_wait_days": {
           "type": "number",
           "default": 1,
@@ -1536,6 +1939,12 @@
           "type": "boolean",
           "default": true,
           "description": "true offers the lanes that own an open issue of the run monitor (RUN/issues_open.json, docs/dev/MONITORING.md) ahead of the routine pass, each at most once a game day; false leaves the pass order alone"
+        },
+        "lane_turn_max_days": {
+          "type": "number",
+          "default": 3,
+          "exclusiveMinimum": 0,
+          "description": "game days a pass lane may go without a turn: past it the overdue lanes are offered, and offered ahead of a war turn that acts every tick (never two such ticks in a row, the war offered between); the war's own lanes (navy, invasion, hold) are never held by an executing operation (native/src/plan_run.rs starved_ahead_of_war)"
         },
         "fair_turns": {
           "type": "boolean",
@@ -1573,6 +1982,15 @@
           "default": false,
           "description": "true gives the war-first block every tick while it has an order (the lanes act only when it has none); default false: war, lane, war, lane, so no lane waits behind the war"
         },
+        "input_rounds": {"type": "boolean", "default": true, "description": "false keeps one input order a tick (plan_run.rs input_rounds_off)"},
+        "dated_first": {"type": "boolean", "default": true, "description": "false: a lane holding a due dated plan row (planned day or expect reached, condition holding) gets no first lane turn of the tick (plan_run.rs dated_turn)"},
+        "due_first": {"type": "boolean", "default": true, "description": "false skips evaluating which lanes' plan rows fell due before the tick's rounds (plan_run.rs due_eval)"},
+        "owed_first": {"type": "boolean", "default": true, "description": "false never gives a lane owed the input past the fairness wait the tick's input turn ahead of the rounds (plan_run.rs owed_turn)"},
+        "sweep_probe": {"type": "boolean", "default": true, "description": "false stops a lane that never turned from joining the sweep by command at once"},
+        "quiet_rest": {"type": "boolean", "default": true, "description": "false: a lane whose last input turns found nothing does not rest (plan_run.rs quiet_rests)"},
+        "war_floor": {"type": "boolean", "default": true, "description": "false: at war a lane past the fairness's promise gets no input turn of its own in a tick the fairness did not serve"},
+        "sweep_while_declaring": {"type": "boolean", "default": true, "description": "false holds the sweep's command orders while a declaration waits"},
+        "command_round": {"type": "boolean", "description": "the command round (plan_run.rs command_round): after the tick's own turns every lane not judged in this game hour has a turn by command alone; an order that needs the input or a panel read is not sent and the lane is owed the input. Default: on under executor.core, off otherwise; true or false sets it either way"},
         "why": {
           "type": "string",
           "description": "Free text for people and the player; never read by the executor."
@@ -1746,9 +2164,11 @@
       ],
       "x-owner": "executor"
     },
+    "executor": {"type": "object", "x-owner": "executor", "additionalProperties": false, "description": "the executor core beside the tick", "properties": {"core": {"type": "boolean", "description": "true runs the executor core each tick (exec_loop.rs): one picture an hour, its lanes and the border guard, one checked batch, the decision record in RUN/decision_record.jsonl; default false"}}},
     "armies": {
       "type": "object",
       "properties": {
+        "structure": {"type": "boolean", "description": "false turns off the army structure step (armies grouped under field marshals by the command limits; plan_structure.rs); default on"},
         "max": {
           "type": "integer",
           "default": 24,
@@ -1829,6 +2249,125 @@
       },
       "additionalProperties": false,
       "x-owner": "executor"
+    },
+    "enemy": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "The enemy reader's parameters (native/src/exec_enemy.rs Params::from_plan): what is believed about unseen enemy forces, FAIR (only what a player could see)",
+      "properties": {
+        "memory_half_life_h": {"type": "number", "minimum": 0, "description": "game hours after which a last-seen enemy division counts half"},
+        "memory_keep_h": {"type": "integer", "minimum": 0, "description": "game hours a sighting is kept at all"},
+        "unseen_share": {"type": "number", "minimum": 0, "description": "with no ledger and no learned prior: the unseen force as a share of what is seen"},
+        "unknown_hi_factor": {"type": "number", "minimum": 0, "description": "the band's top with no ledger: this many times the mean"},
+        "ledger_noise": {"type": "number", "minimum": 0, "description": "ledger noise at intel 0 (zero at intel 1)"},
+        "reserve_reach": {"type": "number", "minimum": 0, "description": "the share of a country's unseen force that can reach its stretches within the horizon, split across them (the mean an attack is sized on)"},
+        "concentration": {"type": "number", "minimum": 0, "description": "the worst case: the share of the unseen force the enemy could concentrate on one stretch (what a hold is sized on)"},
+        "horizon_h": {"type": "integer", "minimum": 0, "description": "the threat horizon for land stretches, game hours"},
+        "invasion_horizon_h": {"type": "integer", "minimum": 0, "description": "the horizon of a naval invasion, game hours"},
+        "landing_mean": {"type": "number", "minimum": 0, "description": "divisions one landing brings when nothing is learned"},
+        "landing_hi": {"type": "number", "minimum": 0, "description": "the worst landing when nothing is learned"},
+        "p_guarantor_joins": {"type": "number", "minimum": 0, "description": "p of a guarantor joining when its guarantee is attacked, before learning"},
+        "p_faction_joins": {"type": "number", "minimum": 0, "description": "p of a faction member answering its call, before learning"},
+        "report_p": {"type": "number", "minimum": 0, "description": "intents below this p are not reported"},
+        "own_class": {"type": "number", "minimum": 0, "description": "an own division counts as this many enemy divisions when a shortfall is computed"},
+        "history_len": {"type": "integer", "minimum": 1, "description": "pictures of history the reader keeps"}
+      },
+      "additionalProperties": false
+    },
+    "units": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "The unit lane's parameters (native/src/exec_units): front (FrontParams::from_plan), templates ({name: {fast, attack, defence, breakthrough, width, paratroopers, marines, speed}} relative to a line infantry division: the lane's TemplateBook; strategist/feasibility.py writes them from the combat model) and the lane's switches and tunings.",
+      "properties": {
+        "mobile": {"type": "object", "description": "Mobile divisions classed by their exact statistics (native/src/exec_units/mobile.rs, hoi4_sim op=division per fielded template): the line template is the most fielded one; mobile when faster, harder or breaking through more than it. Feeds the lane's template book (fast, width, speed, attack/defence relative to the line), the `mobile` and `force_demand` rows.", "properties": {"speed_ratio": {"type": "number", "minimum": 0, "description": "mobile when the template marches at least this many times the line's speed (default 1.5)"}, "hardness_min": {"type": "number", "minimum": 0, "description": "mobile (armour) when the template's hardness is at least this (default 0.5)"}, "breakthrough_ratio": {"type": "number", "minimum": 0, "description": "mobile when breakthrough per width is at least this many times the line's (default 2)"}, "spent_org": {"type": "number", "minimum": 0, "description": "organisation share below which a mobile division is spent and pulled out to recover (default 0.35)"}, "ready_share": {"type": "number", "minimum": 0, "description": "organisation and strength share a mobile division needs to lead (default 0.7)"}, "share_wanted": {"type": "number", "minimum": 0, "description": "share of all divisions owned operations want mobile: the force_demand row (default 0.2)"}, "demand_days": {"type": "integer", "minimum": 0, "description": "game days the force demand is wanted by when no start is known (default 90)"}, "stat_classes": {"type": "boolean", "description": "attack/defence classes from the statistics relative to the line (default true; false: 1 for every template)"}, "reread_days": {"type": "integer", "minimum": 1, "description": "game days before a template's statistics are read again (default 7)"}, "reads_per_hour": {"type": "integer", "minimum": 1, "description": "sim reads of templates in one hour at most (default 2)"}, "security_ratio": {"type": "number", "minimum": 0, "description": "a template that is not mobile and attacks with less than this share of the line's attack per width is security: it holds ground and is never given an attack (default 0.6)"}}, "additionalProperties": false},
+        "diagnostic_group_only": {"type": "boolean", "default": false, "description": "DIAGNOSTIC, off by default (the full lane is the war path): when true the units lane sends only the group's war path (the structure that forms the one army group, its group front, whole-group offensive and execute, the disconnected stretch's holder) and every other rule's order becomes a silenced row counting what it wanted; for running one bed both ways from one build and attributing the difference"},
+        "recovery": {"type": "object", "description": "The units lane's recovery pass (native/src/exec_units/recover.rs): every fault row of the hour is read back and turned into an action with a deadline (re-assign through the allocation, redraw to the next objective, retry a refused order through its producer, escalate to the strategist); a fault still standing past its last action writes a recovery_overdue fault row", "properties": {"deadline_days": {"type": "integer", "minimum": 1, "description": "game days a fault has to close after an action before the next action (default 2: one daily pass to act and one to see it answered); a stall uses its operation's own stall_days"}, "retries": {"type": "integer", "minimum": 1, "description": "actions on one fault before it is escalated to the strategist with the true state (default 2, as the order forms' two failures)"}}, "additionalProperties": false},
+        "structure_rebuild_days": {"type": "integer", "minimum": 1, "description": "game days a structure_not_formed fault stands (at war in a land operation with no army group) before the units lane forgets its structure orders and decides the structure again from the current fronts (default 2: one daily structure pass to send, one to re-send a refused order)"},
+        "planning_cap": {"type": "number", "description": "the planning bonus cap the declared war is prepared ahead for (default the game define PLANNING_MAX 0.3; the lead is the cap over PLANNING_GAIN a day)"},
+        "prepare_max_days": {"type": "integer", "minimum": 0, "description": "the latest date of an operation's prepare wait, in game days after its execute condition holds (native/src/exec_units/ops.rs, Prepare): an operation starts as soon as its attack odds at the current planning clear units.front.attack_confidence, waits only while the odds projected to this date would clear it, and is released as not viable when they would not; default the whole planning lead (the planning cap over its daily gain, from the game's defines)"},
+        "assess": {"type": "object", "description": "the units lane's assessment of an operation", "properties": {"deadline_days": {"type": "number", "exclusiveMinimum": 0, "description": "the game days within which an operation is expected to reach its objective, used by the units lane's assessment and by the air lane's fuel planning for training"}}, "additionalProperties": false},
+        "layout": {"type": "object", "description": "the army layout (native/src/exec_units/layout.rs, LayoutParams::from_plan): divisions outside every army join an army standing where they are; a new army only while the armies are fewer than the own divisions over divisions_per_army; each key optional", "properties": {"creates_per_day": {"type": "integer", "minimum": 0, "default": 2, "description": "army creations posted in one game day at most"}, "divisions_per_army": {"type": "integer", "minimum": 1, "default": 24, "description": "divisions one army is planned to lead: the armies wanted are the own divisions over it, rounded up"}, "recreate_days": {"type": "number", "minimum": 0, "default": 7, "description": "game days a settled army creation waits before the read's lack of an army in its state may create again"}, "keep_planned_armies": {"type": "boolean", "default": true, "description": "no merge or detach names an army whose battle plan is drawn or executing (its divisions keep their planning)"}}, "additionalProperties": false},
+        "control": {"type": "object", "description": "the units lane's control parameters (ControlParams::from_plan in native/src/exec_units/control.rs); each key is optional and falls back to the lane's default", "properties": {
+          "withdraw_org": {"type": "number", "minimum": 0, "default": 0.2, "description": "a division in a losing battle leaves the line below this organisation share (about to break: the game removes it from the line at 0 and it retreats with losses)"},
+          "withdraw_strength": {"type": "number", "minimum": 0, "default": 0.4, "description": "the strength share below which a division in a losing battle is withdrawn"},
+          "resume_org": {"type": "number", "minimum": 0, "default": 0.8, "description": "a withdrawn division rejoins at this organisation share"},
+          "stop_odds": {"type": "number", "minimum": 0, "default": 0.35, "description": "an army's plan stops when its segments' mean attack odds fall below this, and resumes above it plus band"},
+          "band": {"type": "number", "minimum": 0, "default": 0.1, "description": "the margin above stop_odds the attack odds must reach before a stopped army's plan resumes"},
+          "stop_supply": {"type": "number", "minimum": 0, "default": 0.35, "description": "the supply share below which an army does not attack (attacking out of supply loses divisions)"},
+          "rail_hops": {"type": "integer", "minimum": 0, "default": 6, "description": "the number of hops beyond which a move of a division between fronts goes by rail"},
+          "settle_hours": {"type": "integer", "minimum": 0, "default": 24, "description": "the game hours an applied order settles before its cause may order the same object again"}
+        }, "additionalProperties": false},
+        "front": {"type": "object", "description": "FrontParams (native/src/exec_units/front.rs FrontParams::from_plan); each key optional, the lane's default otherwise", "properties": {"hold_confidence": {"type": "number", "description": "defence odds a hold is sized to reach (default 0.6)"}, "per_province": {"type": "number", "description": "divisions per contact province a held stretch keeps at least (default 1)"}, "frontage_default": {"type": "number", "description": "contact provinces assumed when the map read has none for a pair (default 2)"}, "enemy_class": {"type": "number", "description": "an unseen enemy division counts as this many line infantry (default 1)"}, "reinforce_share": {"type": "number", "minimum": 0, "description": "the enemy reinforcement an attack is sized against beyond the divisions seen next to the stretch, as a share of them (at least one division's worth): what can reach it before the attack resolves; the enemy reader's expectation sizes holds only (default 0.5)"}, "attack_confidence": {"type": "number", "description": "attack odds an attack package is sized to reach (default 0.65), against the enemy expected on the stretch (seen plus its share of the unseen reserve); when no stretch reaches it the best positive-value attack is funded and a no_attack_funded fault row records its odds"}, "terrain_attack": {"type": "object", "additionalProperties": {"type": "number"}, "description": "terrain key -> the attacker's attack modifier (common/terrain; empty: 0)"}}, "additionalProperties": false},
+        "shapes": {"type": "object", "description": "ShapeParams (native/src/exec_units/alloc.rs ShapeParams::from_plan): on each enemy front the allocator scores the operation shapes (broad offensive, concentrated spearheads, encirclement, hold) with the attack odds as expected progress toward the enemy's surrender minus expected losses over a horizon, and funds the best; each key optional", "properties": {"allowed": {"type": "array", "items": {"enum": ["broad", "spearhead", "encirclement", "hold"]}, "description": "the shapes the allocator may choose (default all; one shape forces it, for an A/B)"}, "horizon_days": {"type": "number", "minimum": 1, "description": "days over which the shapes are compared (default 14)"}, "days_per_stretch": {"type": "number", "minimum": 0.5, "description": "days a won attack takes to carry a stretch's value (default 7)"}, "loss_rate": {"type": "number", "minimum": 0, "description": "divisions' worth lost per attacking division and day of a losing attack, times one minus its odds (default 0.05)"}, "division_value": {"type": "number", "minimum": 0, "description": "one division in value units, victory points and states across (default 1)"}, "pocket_share": {"type": "number", "minimum": 0, "maximum": 1, "description": "share of the enemy divisions between two closing spearheads counted as cut off (default 0.5)"}, "spearheads": {"type": "integer", "minimum": 1, "description": "the most spearheads of the concentrated shape (default 2)"}, "planning_ready": {"type": "number", "minimum": 0, "description": "the planning a holding front waits for before it attacks (default 0.3)"}, "planning_per_day": {"type": "number", "minimum": 0, "description": "the planning a holding front gains per day (default 0.03)"}}, "additionalProperties": false},
+        "allocation": {"type": "object", "description": "AllocParams (native/src/exec_units/alloc.rs AllocParams::from_plan)", "properties": {"quota_hysteresis": {"type": "number", "description": "a re-run's quota on a stretch stands when the new one differs by no more than this share (default 0.15)"}, "reserve_share": {"type": "number", "description": "share of the free force kept back as reserve before attacks are packaged when no operation runs (default 0.1)"}, "attack_cap": {"type": "integer", "description": "the most divisions one attack package may ask for (default 64)"}, "neutral_screen_share": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.25, "description": "a neutral border with no war planned keeps this share of the defenders the odds need against its seen divisions (0: no screen); faction members, subjects, overlord and guarantees either way are never screened at peace"}}, "additionalProperties": false},
+        "march": {"type": "object", "description": "MarchParams (native/src/exec_units/march.rs MarchParams::from_plan); positive numbers, defaults otherwise", "properties": {"km_per_pixel": {"type": "number", "description": "km per map pixel"}, "foot_kmh": {"type": "number", "description": "march speed of foot divisions when the template's speed is unknown [km/h]"}, "fast_kmh": {"type": "number", "description": "march speed of motorised and armour divisions when unknown [km/h]"}, "infra_impact": {"type": "number", "description": "the speed impact per infrastructure level below the maximum (zero or negative)"}, "infra_max": {"type": "number", "description": "the maximum infrastructure level"}, "strategic_kmh": {"type": "number", "description": "strategic redeployment speed [km/h]"}, "fallback_hours": {"type": "number", "description": "one state's crossing when a centre is unread [hours]"}}, "additionalProperties": false},
+        "templates": {"type": "object", "additionalProperties": {"type": "object"}},
+        "air_share": {},
+        "capabilities_proven": {},
+        "enemy_reader": {},
+        "go": {},
+        "guard_coasts": {},
+        "guard_ports": {},
+        "pockets": {"type": "object", "description": "the operations' pockets (native/src/exec_units/ops.rs OpParams::apply_pockets); each key optional", "properties": {
+          "close_max_days": {"type": "number", "minimum": 0, "default": 30, "description": "game days a chosen pocket's neck may take to close before it is given up"},
+          "reduce_max_days": {"type": "number", "minimum": 0, "default": 30, "description": "game days a closed pocket may take to be reduced before it is left to the line"},
+          "min_score": {"type": "number", "minimum": 0, "default": 1.0, "description": "pocket value per effort, times the arms' attack odds, a candidate needs to be chosen"},
+          "failures_max": {"type": "integer", "minimum": 0, "default": 2, "description": "pockets given up before the operation pushes on a broad front"},
+          "close_arm_divisions": {"type": "integer", "minimum": 0, "default": 4, "description": "an arm with no mobile division sends its strongest this many to close the neck (mobile divisions are always preferred)"},
+          "reduce_min_score": {"type": "number", "minimum": 0, "default": 0.0, "description": "pocket value per effort a closed pocket needs to be reduced before the line moves on; below it the line takes it"}
+        }, "additionalProperties": false},
+        "propose_operations": {},
+        "war_displace_ratio": {"type": "number", "exclusiveMinimum": 0, "default": 2.0, "description": "a war aborted before whose cause has changed displaces the running land operation when its border gain is at least this many times the running war's; a war never fought starts beside the running one when its border gain per enemy division facing it is at least this many times the running war's"},
+        "side_min_odds": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.6, "description": "a side operation on another war beside the running one starts only when the attack odds on its front, with what already stands there, reach this; it never draws divisions from the main operation"},
+        "defend": {"type": "object", "description": "the defence answers (native/src/exec_units/defend.rs DefendParams::from_plan): undefended threatened and lost own states get the nearest least-needed divisions the same hour", "properties": {"enabled": {"type": "boolean", "default": true}, "guard_max": {"type": "integer", "minimum": 0, "default": 2, "description": "divisions sent at most to one undefended state"}, "retake_max": {"type": "integer", "minimum": 0, "default": 4, "description": "divisions sent at most to retake one lost state"}, "min_org": {"type": "number", "minimum": 0, "default": 0.5, "description": "organisation share a division needs to be sent"}, "fallback_max": {"type": "integer", "minimum": 0, "default": 3, "description": "states of one fallback line the defence mans at most with divisions it claims (a weak war segment whose army is held by its group plan: the army itself may not take the fallback order)"}}, "additionalProperties": false},
+        "threat": {},
+        "why": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "targets": {
+      "type": "array",
+      "x-owner": "executor",
+      "description": "Dated targets the resource owners pull toward (owners::targets: urgency by expect and weight; by_condition dates a target by a game condition). The strategist writes them as _targets until a plan promotes them.",
+      "items": {"type": "object", "properties": {"id": {"type": "string"}, "kind": {"type": "string"}, "expect": {"type": "string"}, "weight": {"type": "number"}, "by_condition": {}, "why": {"type": "string"}}, "additionalProperties": true}
+    },
+    "_targets": {
+      "type": "array",
+      "x-owner": "executor",
+      "description": "The strategist's dated targets (route.py, feasibility.py): read by the owners when `targets` is absent (owners::targets).",
+      "items": {"type": "object", "properties": {"id": {"type": "string"}, "kind": {"type": "string"}, "expect": {"type": "string"}, "weight": {"type": "number"}, "by_condition": {}, "why": {"type": "string"}}, "additionalProperties": true}
+    },
+    "_layout": {
+      "type": "array",
+      "x-owner": "executor",
+      "description": "The strategist's theatre layout (assemble.py from the route's layout: theatres with their enemies, groups, holds, force targets and dates): the allocator's prior; the speed owner reads a theatre's `prepare_from` date against its `enemies` as the earliest preparation start of a planned war (plan_speed.rs prep_start).",
+      "items": {"type": "object"}
+    },
+    "value": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "Owner valuation weights: doctrine_weights and tech_weights ({modifier: weight}) for owners::doctrine_strength and owners::tech_value; weights ({factories, vp, war, manpower, equipment}: multiplier) a prior on the value function's computed weights (exec_value).",
+      "properties": {"doctrine_weights": {"type": "object"}, "tech_weights": {"type": "object"},
+        "weights": {"type": "object", "properties": {"factories": {"type": "number"}, "vp": {"type": "number"}, "war": {"type": "number"}, "manpower": {"type": "number"}, "equipment": {"type": "number"}}}}
+    },
+    "production_rules": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "The factories pool's one line rule (exec_owner_lanes FactoriesLane): idle military factories always go to the line of the highest computed need, a production row is a prior need (never an override), and factories move off a running line only when the factory-days the move delivers exceed the output its efficiency loss costs times move_margin.",
+      "properties": {
+        "move_margin": {"type": "number", "description": "gain / cost a move must exceed (default 1.5): the hysteresis against flips"},
+        "ramp_days": {"type": "number", "description": "days a moved factory takes to reach the receiving line's efficiency (default 90)"},
+        "new_line_efficiency": {"type": "number", "description": "starting efficiency of a new line, 0..1 (default 0.1)"},
+        "donor_cover_days": {"type": "number", "description": "a line gives factories only while its stock covers more days than this (default 180) and nothing lacks it"},
+        "horizon_days": {"type": "number", "description": "days a move's gain is counted over when no operation date is nearer (default 180); a stock covering more days of its output while another equipment is short is a fault row"},
+        "draw_cover_days": {"type": "number", "description": "a needed line still gives factories while its stock and output cover its deficits and queued training draws within this many days (default: the shortage it gives to, the balance of the two waits)"}
+      }
+    },
+    "construction_costs": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "Build costs the construction owner uses when the plan names them (owners::construction_default); the game's base values otherwise.",
+      "properties": {"industrial_complex": {"type": "number"}, "arms_factory": {"type": "number"}, "dockyard": {"type": "number"}, "per_factory": {"type": "number"}, "max_factories": {"type": "number"}, "ship_days": {"type": "number"}}
     },
     "army_layout": {
       "type": "array",
@@ -2118,8 +2657,48 @@
       "type": "object",
       "properties": {
         "war_missions": {
-          "type": "boolean",
-          "default": false
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "operations"
+              ]
+            }
+          ],
+          "default": false,
+          "description": "true: the wings no air_plan entry flies take their type's default war mission at every war hour (and over a prepared operation in peace); \"operations\": the same only while an operation executes or its declaration is being prepared (plan_run.rs default_war_missions_on); false: never"
+        },
+        "landing_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5,
+          "description": "the air lane (exec_air.rs): the share of the fighter planes it gives each sea landing that names air_regions, over those regions from the landing's start until its war ends (and the same share of the close support over the beachhead once the target is ours); split over the landing's regions"
+        },
+        "hold_share": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 0.95,
+          "default": 0.6,
+          "description": "the air lane (exec_air.rs): our share of the air power over a region at which the fighters over it beyond the planes that keep this share are spare for a region our attacks fight in whose share is under it (a plan row's fighters too: the row asks that many planes less), up to the planes that region lacks; with no such region, for a region where an operation's attack is due and the enemy holds the air; the air day and air_front_support rows count the fought regions held at this share"
+        },
+        "sea_axis": {
+          "type": "object",
+          "default": {},
+          "description": "the air lane without a land front (exec_air_sea.rs): candidate missions from the theatre row (exec_theatre.rs) and the reads, each with a value; the planes of each kind are split between the land axis (its contact states and attacking divisions times land_weight) and the best max_regions candidates by value; a bomber mission flies only where fighters fly too or our share is at least escort_min_pct",
+          "properties": {
+            "landing": {"type": "number", "minimum": 0, "default": 3.0, "description": "value of air superiority over each air region of a sea enemy's landing zone"},
+            "defend": {"type": "number", "minimum": 0, "default": 2.0, "description": "value of air superiority over an own region where the enemy holds the air (times twice the enemy's share)"},
+            "naval": {"type": "number", "minimum": 0, "default": 2.0, "description": "value of naval strike in a sea region where enemy fleets hold dominance (times their share)"},
+            "port": {"type": "number", "minimum": 0, "default": 1.0, "description": "value of port strike over an enemy port region in reach"},
+            "strategic": {"type": "number", "minimum": 0, "default": 1.0, "description": "value of strategic bombing per enemy state in a region in reach"},
+            "land_weight": {"type": "number", "minimum": 0, "default": 1.0, "description": "weight of the land axis's value against the candidates"},
+            "contest_pct": {"type": "number", "minimum": 0, "default": 50.0, "description": "our share (percent) below which an own region counts as held by the enemy"},
+            "escort_min_pct": {"type": "number", "minimum": 0, "default": 40.0, "description": "our share (percent) at which a bomber mission needs no fighter escort"},
+            "max_regions": {"type": "integer", "minimum": 1, "default": 3, "description": "the candidates a kind of plane (fighters, bombers) is split over at most, the highest values first"}
+          }
         },
         "why": {
           "type": "string",
@@ -2324,6 +2903,21 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },
@@ -2360,6 +2954,51 @@
       },
       "x-owner": "executor",
       "description": "judged once their date is reached: a false must -> checkpoint_missed and `else`; an unknown must waits"
+    },
+    "signal_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the thresholds of the campaign series' decision rows (hoi4_live/analytics/series.py rules): when a signal suggests an action; the planner reads the rows into its packet and triggers (series_signal)",
+      "properties": {
+        "idle_factories": {"type": "number", "minimum": 0, "description": "military factories off their lines from which add_production_lines is suggested; unset: 1"},
+        "idle_divisions": {"type": "number", "minimum": 0, "description": "divisions idle at war (outside executing armies) from which the army counts idle; unset: 1"},
+        "fill_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "equipment fill under which fielded equipment is prioritised; unset: 0.9"},
+        "supply_min": {"type": "number", "minimum": 0, "maximum": 100, "description": "mean supply percent under which logistics is suggested; unset: 70"},
+        "days_to_empty": {"type": "number", "minimum": 0, "description": "days of fuel or manpower left under which a remedy is suggested; unset: 90"},
+        "flat_days": {"type": "integer", "minimum": 1, "description": "window of game days over which the division count must have grown while manpower and equipment are available; unset: 30"},
+        "flat_growth": {"type": "number", "minimum": 0, "description": "divisions gained in that window under which the force counts flat; unset: 1"},
+        "surrender_min": {"type": "number", "minimum": 0, "maximum": 1, "description": "own surrender progress (share) from which it is a signal; unset: 0.05"}
+      }
+    },
+    "planner_rules": {
+      "type": "object",
+      "x-owner": "planner",
+      "additionalProperties": false,
+      "description": "the rolling planner's own thresholds (hoi4_live/planner/warfacts.py rules): when a model answer is too old to apply, and when an idle army at war asks the model",
+      "properties": {
+        "stale_answer_days": {
+          "type": "number",
+          "minimum": 0,
+          "description": "game days between a model packet and its apply after which the answer is not applied but asked again (update.Updater._stale); unset: the trigger schedule's period, war or peace"
+        },
+        "idle_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "share of the divisions idle at war (next to no enemy, in no executing plan; warfacts.idle) above which the army counts idle; unset: 0.5"
+        },
+        "idle_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "game days the army stays idle at war before the army_idle trigger asks the model (triggers.py); unset: 14"
+        },
+        "declare_lead_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "the march lead in game days when the planner moves a declaration earlier (adapt.advance) and the operation's divisions do not yet stand at its front states; the preparation lead (the planning cap over PLANNING_GAIN, from the plan's units.planning_cap or the game defines) is always added to it. Unset: a move needs the divisions at the border, else none"
+        }
+      }
     },
     "horizons": {
       "type": "array",
@@ -2819,6 +3458,24 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
+          "abort": {
+            "description": "M3: true or a predicate; when it holds the operation ends at once: orders cleared, echelons merged back, armies released (no redeploy, no next)"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },
@@ -3381,10 +4038,16 @@
               },
               "superiority": {
                 "x-owner": "text",
-                "type": "boolean"
+                "type": "boolean",
+                "description": "true: the operation's start (its ready mark, and its execute at war) waits while the enemy fighters last seen over one of `regions` out-size ours there by air_situation.fighter_ratio (1.5), for at most max_wait_days (plan_operation/air_gate.rs)"
               },
               "cas": {
                 "type": "boolean"
+              },
+              "max_wait_days": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "the sky gate's bound from the operation's date (default: planning_gate's, else weather_gate's, else the operation's patience); past it the attack starts under the sky it has"
               }
             },
             "additionalProperties": false,
@@ -3728,6 +4391,14 @@
             "required": [
               "capitulated_by"
             ]
+          },
+          "assumes": {
+            "x-owner": "planner",
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/predicate"
+            },
+            "description": "the conditions this row rests on (force ratio, who is at war, a state held, a date expected); the planner re-checks them from every picture and a broken one asks the campaign layer for a new goal and operation set (hoi4_live/planner/assumptions.py)"
           },
           "why": {
             "type": "string",
@@ -4091,6 +4762,25 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
+          "operation": {
+            "type": "string",
+            "description": "M3: the id of the operation this row belongs to; the row goes only while that operation runs (prepared, not ended or aborted)"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },
@@ -4139,6 +4829,11 @@
             "type": "boolean",
             "description": "send a row the AI would refuse"
           },
+          "retry_days": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "a row the game disabled, refused or whose view never showed is not sent again until our faction, wars, the world tension or our other rows toward the target change, or this many game days pass (default 30; a view that never showed: 7)"
+          },
           "joiners_ok": {
             "type": "array",
             "items": {
@@ -4154,7 +4849,11 @@
           },
           "accept_widening": {
             "type": "boolean",
-            "description": "declare: go ahead although hoi4_war_risk reports borders not held"
+            "description": "declare: the act may widen the war to joiners (passed to the declaration); it never lets a border with the target or a joiner go unheld"
+          },
+          "defensive": {
+            "type": "boolean",
+            "description": "declare: the war is only held, not attacked: the declaration waits for every border of the war to stand at its need, never for an operation on the target (without it, the target's land operation must attack or clear the attack line at its current planning)"
           },
           "expiry_warn_days": {
             "type": "integer",
@@ -4737,8 +5436,8 @@
     },
     "force_design": {
       "type": "object",
-      "x-owner": "player",
-      "description": "The force the plan's wars need, by date (procedure item 6a; lint_force.py). wars: each planned war and what the force must do in it; land / air / navy: the force table (cumulative counts that must exist by `ready`, each tied to a war); budget: the military factories' split between land, air and navy by date with the reason. The executor does not read it: training, templates, production, air_plan and navy carry it out, and the lint holds them to it (force.readiness, force.breakthrough, force.air, force.invasion, force.template_late, force.unused_line).",
+      "x-owner": "executor",
+      "description": "The force the plan's wars need, by date (procedure item 6a; lint_force.py). wars: each planned war and what the force must do in it; land / air / navy: the force table (cumulative counts that must exist by `ready`, each tied to a war); budget: the military factories' split between land, air and navy by date with the reason. The executor reads only land (training and the balance meet each row's count by its `ready`: plan_manage.rs ready_goal, force_rows_ahead); the rest is the lint's: training, templates, production, air_plan and navy carry it out, and the lint holds them to it (force.readiness, force.breakthrough, force.air, force.invasion, force.template_late, force.unused_line).",
       "properties": {
         "wars": {
           "type": "array",
@@ -4772,6 +5471,7 @@
                 "description": "strike axes the plan attacks on (the lint counts the army_layout strike entries whose axis lies in the targets' land)"
               },
               "duration_days": {
+                "x-owner": "lint",
                 "type": "integer",
                 "minimum": 1,
                 "description": "days the plan gives the war from its first day to the enemy's capitulation (force.decisive)"
@@ -4781,6 +5481,7 @@
                 "description": "why the war is won fast: the force ratio on the axes, the air, the supply (force.decisive)"
               },
               "attack_ratio": {
+                "x-owner": "lint",
                 "type": "number",
                 "minimum": 0,
                 "description": "divisions of the formations on the war's axes per enemy division on the front, on its first day (lint war.attack_force; default 1.0)"
@@ -5091,6 +5792,7 @@
                 "description": "whose fleets contest it (absent: the war's enemy side; capitulated ones drop out on the date)"
               },
               "means": {
+                "x-owner": "lint",
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -5207,19 +5909,23 @@
           "description": "the army a save of this plan fields on a date: for a plan continued from a save, the lint's army forecast (force.readiness, war.attack_force, force.decisive) is reset to it on that date. The executor does not read it"
         },
         "dominance_margin": {
+          "x-owner": "text",
           "type": "number",
           "minimum": 0,
           "description": "lint force.dominance: how far above the game's own AI's marks (baselines) the plan must stand on each land war day (attack templates' soft attack and breakthrough, air staged over the operation, military factories, divisions); default 0.10"
         },
         "bomber_why": {
+          "x-owner": "text",
           "type": "string",
           "description": "why a war the force design asks bombers for flies none (answers force.bombers)"
         },
         "air_why": {
+        "x-owner": "text",
         "type": "string",
         "description": "why the plan has no air arm in a war whose air it cannot pay for (answers force.air_none); a small fighter and support arm it can afford and fuel is the default"
       },
       "single_template_why": {
+          "x-owner": "text",
           "type": "string",
           "description": "why one template is nearly the whole army (answers the force.single_template warning of a plan with no offensive war)"
         },
@@ -5328,7 +6034,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "every XP spend per branch in order: templates, doctrines, designs, officer-corps spirits, exercises (lint templates.xp). The executor runs army entries with purpose exercise (plan_seams.rs: start at peace once `when` holds with hoi4_army_exercise, stop at war; gap register training.exercises), and pays the spends in this order (plan_xp.rs): a template edit, design, officer corps spirit or doctrine waits while an entry listed before it is due (its `when` holds without its own xp clause), not done and not resting after a refusal, and leaves that entry's cost in the pool; a spend not listed comes after every listed one",
+      "description": "every XP spend per branch in order: templates, doctrines, designs, officer-corps spirits, exercises (lint templates.xp). The executor runs army entries with purpose exercise (plan_seams.rs: an entry starts its armies at peace once `when` holds with hoi4_army_exercise and stops them when a war starts; gap register training.exercises. Exercises are not a peace-only matter: the exercise lane, plan_seams.rs, keeps every division that is not in use and below the training maximum exercising in peace and at war where supply and equipment allow, and stops the armies an operation will use in time for their organisation), and pays the spends in this order (plan_xp.rs): a template edit, design, officer corps spirit or doctrine waits while an entry listed before it is due (its `when` holds without its own xp clause), not done and not resting after a refusal, and leaves that entry's cost in the pool; a spend not listed comes after every listed one",
       "x-owner": "executor"
     },
     "stockpile_targets": {
@@ -5501,6 +6207,7 @@
           "maximum": 1,
           "x-rule": "convoys"
         },
+        "template_gain": {"default": {}, "description": "Fielded templates improved by army experience (native/src/plan_template_gain.rs): hoi4_sim op=search per most fielded template, the best affordable candidate by R gained x divisions / experience applied as a variant (false: off).", "anyOf": [{"type": "boolean", "const": false}, {"type": "object", "properties": {"off": {"type": "boolean"}, "days": {"type": "integer", "minimum": 1, "description": "game days between evaluations (default 7)"}, "min_xp": {"type": "number", "minimum": 0, "description": "army experience below which nothing is weighed (default 25)"}, "min_gain": {"type": "number", "minimum": 0, "description": "R gain over the incumbent a candidate needs (share, default 0.05)"}, "ic_slack": {"type": "number", "minimum": 0, "description": "frontage IC a candidate may add over the incumbent (share, default 0.25)"}, "templates": {"type": "integer", "minimum": 1, "description": "most fielded templates searched (default 3)"}, "terrain": {"description": "terrain key or {key: share} instead of the mix of our battles", "anyOf": [{"type": "string"}, {"type": "object"}]}}, "additionalProperties": false}]},
         "casualty_ratio_max": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -5581,6 +6288,8 @@
         "exercise_fuel_resume": {"type": ["number", "null"], "default": null, "minimum": 0, "maximum": 1, "description": "fuel / capacity at which fuel-burning armies held by exercise_fuel start exercising again (default: exercise_fuel)."},
         "fleet_training_fuel": {"type": ["number", "null"], "default": null, "minimum": 0, "maximum": 1, "description": "fuel / capacity below which a task force on training is put on hold (one order) and no task force is sent to train (plan_military.rs navy step). null: air_training_fuel, one training floor for wings and ships. The plan computes it (the stock its first war days need over the capacity: evaluate.py fuel), not a guess."},
         "fleet_training_resume": {"type": ["number", "null"], "default": null, "minimum": 0, "maximum": 1, "description": "fuel / capacity at which held task forces train again; null: fleet_training_fuel. A level above the floor keeps a task force from going on and off training while the stock sits near the floor."},
+        "air_training_burn": {"type": ["number", "null"], "default": null, "x-rule": "air_idle", "exclusiveMinimum": 0, "description": "Fuel one training plane burns a game day, used by the training fuel budget until the run has measured its own (two training loads): with it the executor starts every idle wing the stock carries over air_training_days in the first pass instead of one wing to measure. The plan measures it (a run's fuel stock over a training load) or computes it from the game's files (MISSION_FUEL_COSTS training x FUEL_COST_MULT x the airframe's fuel use), not a guess. Absent: learned only."},
+        "air_training_burn_why": {"type": "string", "default": "", "x-owner": "text", "description": "Where air_training_burn comes from."},
         "air_training_days": {"type": ["number", "null"], "default": null, "x-rule": "air_idle", "exclusiveMinimum": 0, "description": "Days a wing trains before training stops giving experience: the game's AIR_WING_XP_TRAINING_MAX / AIR_WING_XP_TRAINING_MISSION_GAIN_DAILY (facts.py air-training); the wing trains again once new aircraft joined it. Absent: no limit."},
         "fuel_days_floor": {
           "type": "number",
@@ -5615,6 +6324,11 @@
           "minimum": 0,
           "maximum": 1,
           "x-rule": "fuel"
+        },
+        "balance_dated": {
+          "type": "boolean",
+          "default": true,
+          "description": "false counts the whole training cap and the reserve as needed now when the balance moves factories (plan_manage.rs); default: a need further out than the donor horizon is met by a later move"
         },
         "balance_reserve": {
           "type": "number",
@@ -5680,6 +6394,64 @@
           "minimum": 1,
           "default": 4,
           "description": "divisions per invasion plan without invasion techs",
+          "x-owner": "executor"
+        },
+        "invasion_assess": {
+          "type": "object",
+          "default": {},
+          "description": "the invasion launch rule's thresholds: a landing starts when the free landing force beats the seen defence of the target state and the target is worth it, and sails when the route's naval dominance, the air over the zone and the convoys hold too; every decision is a feed row invasion_assessment",
+          "properties": {
+            "landable_per_defender": {
+              "type": "number",
+              "minimum": 0,
+              "default": 1.5,
+              "description": "divisions landed per enemy division seen in the target state",
+              "x-owner": "executor"
+            },
+            "unseen_defenders": {
+              "type": "number",
+              "minimum": 0,
+              "default": 3,
+              "description": "enemy divisions assumed in the target state when none are seen there",
+              "x-owner": "executor"
+            },
+            "min_dominance": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0.6,
+              "description": "the player's side's naval dominance share each route region needs (the game's controlled threshold is 0.60)",
+              "x-owner": "executor"
+            },
+            "min_air": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0.6,
+              "description": "air superiority over the landing zone (air_regions) the landing needs to sail",
+              "x-owner": "executor"
+            },
+            "min_value": {
+              "type": "number",
+              "minimum": 0,
+              "default": 1,
+              "description": "the target's worth (victory points, plus port_value for a port) a landing needs",
+              "x-owner": "executor"
+            },
+            "port_value": {
+              "type": "number",
+              "minimum": 0,
+              "default": 3,
+              "description": "worth of a port in the target state (reinforcement through it)",
+              "x-owner": "executor"
+            },
+            "prior_margin": {
+              "type": "number",
+              "minimum": 1,
+              "default": 1.5,
+              "description": "force factor while the row's prior_when does not hold (at least 1)",
+              "x-owner": "executor"
+            }
+          },
+          "additionalProperties": false,
           "x-owner": "executor"
         },
         "invasion_techs": {
@@ -6011,6 +6783,11 @@
           ],
           "description": "none switches the navy step off; coastal and blue_water are for people and the lint"
         },
+        "idle_training": {
+          "type": "boolean",
+          "default": true,
+          "description": "false keeps task forces with no planned mission in port; default: they train in the first sea region the plan names for their fleet (plan_military.rs)"
+        },
         "reason": {
           "type": "string",
           "minLength": 1,
@@ -6241,6 +7018,21 @@
       "items": {
         "type": "object",
         "properties": {
+          "expect": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "the researched date this row is expected to fire, Y.M.D: a prior, never a gate (the row fires on its condition); the planner moves it with the measured drift and the first-seen value stays in RUN/planner/expectations.json"
+          },
+          "latest": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "Y.M.D after which the row counts as late: the planner is told (expectation_missed) and its contingency applies"
+          },
+          "prior_source": {
+            "x-owner": "planner",
+            "type": "string",
+            "description": "where the expected date comes from: a research row [R ...], the historical date, a computed estimate"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },
@@ -6323,6 +7115,30 @@
             "type": "array",
             "items": {"$ref": "#/definitions/sea_region"},
             "description": "sea regions the transports cross (facts navy.route_regions): added to `fleet`'s area before its invasion support (hoi4_fleet_region); their patrol time is the dominance proxy of `gates`. Never run live: absent, nothing changes"
+          },
+          "prior_when": {
+            "$ref": "#/definitions/predicate",
+            "description": "the plan's historical expectation for this landing (e.g. capitulated:<TAG>): a prior, never a gate; while it does not hold the launch rule (manage.invasion_assess) needs prior_margin times the force",
+            "x-owner": "executor"
+          },
+          "air_regions": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "strategic air regions over the landing zone: the launch rule reads the player's air superiority there (hoi4_air_regions, the lowest) before the landing sails; absent, the air is reported unread",
+            "x-owner": "executor"
+          },
+          "landing_states": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1},
+            "description": "enemy coastal states the landing turns to, in order, when the game keeps no order drawn onto target_state (order_not_kept at war, every coastal province of it aimed at); the land war goes on from that beachhead"
+          },
+          "prewar_order": {
+            "type": "boolean",
+            "default": false,
+            "description": "try the order before execute_when holds (hoi4_naval_invasion before_war); 1.20.1 keeps no landing order drawn in peace (297P3), so the default waits and orders at the declaration"
           },
           "execute_when": {
             "$ref": "#/definitions/predicate",
@@ -7689,11 +8505,26 @@
     "war": {
       "type": "object",
       "properties": {
+        "border_defence_share": {"type": "number", "minimum": 0, "maximum": 2, "description": "before a declaration, own divisions in the border states facing each country that is or would join the enemy must reach this share of theirs (default 0.5); short, the declaration waits and the border becomes a guard intent (plan_affairs.rs widening)"},
+        "border_wait_days": {"type": "number", "minimum": 0, "maximum": 60, "description": "days past a declaration row's planned day (its when date, else its expect date) its wait for held borders and a ready operation runs before the wait is reported late (wake declaration_late_unready; default 0). A planned day never sends a declaration unready: only the row's latest date does, with a declare_check row forced_latest naming what was not ready"},
+        "why": {"type": "string", "description": "why the war is fought this way (the lint asks for it when strike or land_orders depart from the default); text for people, never read by the executor"},
+        "abort_patience_days": {
+          "type": "integer",
+          "minimum": 1,
+          "x-owner": "executor",
+          "description": "plan_operation.rs patience: game days the armies an aborted operation freed answer home states, when the operation names no patience (else its stall_days)"
+        },
         "enabled": {
           "type": "boolean",
           "default": true,
           "x-owner": "executor",
           "description": "false switches the war executive off (default on when war is an object)"
+        },
+        "stations": {
+          "type": "boolean",
+          "default": true,
+          "x-owner": "executor",
+          "description": "true: every army with a general and no order (and no group front over it) that no operation, strike, layout march or war step has taken and that stands in contact with no enemy holds its station by one area defence, in peace only (a validated war list with no enemy, no prepare_against): its army_layout role's guard_states_in_order, then the rest of its covers, else its state; an army without a role holds the states it stands in (at most 8). war.reserve does not exempt an army (a station is no attack and no move of the war step); armies the player ordered directly do. New divisions put into the army take its order. false: no station orders"
         },
         "land_orders": {
           "type": "boolean",
@@ -8472,6 +9303,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "closes_pocket": {"type": "string", "x-owner": "lint", "description": "the pocket this target closes (its neck: the ring is cut when it falls), in words, e.g. the enemy armies that entered the Low Countries. The lint prices a victory point by its route and supply; the value of a pocket is not in that price, so a row that names its pocket is not ranked against a cheaper skipped point (conquest.vp_selection reports it as info)"},
           "id": {
             "$ref": "#/definitions/id"
           },

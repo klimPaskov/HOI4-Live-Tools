@@ -1,4 +1,4 @@
-//! Training through the in-process module (engineer 82, family `training`): the deployment view's own posts, each
+//! Training through the in-process module (family `training`): the deployment view's own posts, each
 //! checked by the game's own "can do" (and, for the Train button, the game's "can train" the view calls first).
 //! - hoi4_train: the template's standing queue (one division a line, deploying to the same place) takes the new lines;
 //!   only without one, CreateConveyor(template) as the template row's Train button; the new queue read back from the own
@@ -14,7 +14,7 @@
 //! names them yet. The family is off under `HOI4_BACKEND=auto` until its live session (S15-TRAINING) passes; the mouse
 //! path stays the fallback when nothing was posted.
 use super::deployment::{self, Queue};
-use super::inproc::{Channel, Routed};
+use super::inproc::Channel;
 use super::inproc_units::{request, routed};
 use super::ui;
 use crate::{
@@ -35,7 +35,7 @@ fn post(
         Ok(
             match request(op, objs, &[], vals, None).and_then(|r| ch.post_raw(r)) {
                 Ok(reply) => routed(reply, what),
-                Err(_) => Routed::Gui,
+                Err(e) => super::inproc::after_error(&e),
             },
         )
     })
@@ -74,7 +74,7 @@ pub(super) fn train(
     };
     let standing = ui::read(process, deployment::queues)?;
     let before: Vec<u64> = standing.iter().map(|q| q.address).collect();
-    // ONE queue per template (owner, 28 Nov 2026; g126b: 4 queues of 2 lines for 8 Infanterie
+    // ONE queue per template (g126b: 4 queues of 2 lines for 8 Infanterie
     // lines): a queue of this template that trains one division a line and deploys where this
     // call deploys (or nowhere yet) takes the new lines; a new queue only when none stands
     let reused = reusable(&standing, name, province);
@@ -122,7 +122,7 @@ pub(super) fn train(
     let lines_of = |qs: &[Queue]| qs.iter().find(|x| x.address == q).map(|x| x.lines);
     let mut replies: Vec<Value> = created.into_iter().collect();
     // the game's own check refusing a later line (a battalion cap, manpower): the lines it took
-    // stay and the reply says why it stopped (live 126, s126a 28 Nov 2026: a Gebirgs-Division
+    // stay and the reply says why it stopped (live 126, s126a: a Gebirgs-Division
     // queue of 7 refused its 5th line and the whole 4-line queue was cancelled as "nothing posted")
     let mut stopped_by: Option<String> = None;
     let mut filled =
@@ -139,7 +139,7 @@ pub(super) fn train(
                 })?;
             }
             // the lines: one Add Unit post of ONE line at a time, the queue read after each until it
-            // stands still, and posted again only while short (S15-TRAINING, 28 Nov 2026: 7 asked, posts
+            // stands still, and posted again only while short (S15-TRAINING: 7 asked, posts
             // of 5 and then the remainder left the queue at 9; asks of 1 and 2 were exact)
             let got = fill_lines(target, queue.lines.max(1), |v| {
                 let before = lines_of(&ui::read(process, deployment::queues)?).unwrap_or(0);
@@ -157,7 +157,7 @@ pub(super) fn train(
                     Err(e) => return Err(e),
                 }
                 // a post the game takes but does not carry out (its own check when the command runs;
-                // S15-TRAINING s115a, 28 Nov 2026: 7 asked, the line count stopped at 5 at war in 1939)
+                // S15-TRAINING s115a: 7 asked, the line count stopped at 5 at war in 1939)
                 // adds nothing: the lines standing are the answer, the queue is kept
                 let Ok(now) = until(process, "the added lines", |qs| {
                     lines_of(qs).is_some_and(|n| n > before)

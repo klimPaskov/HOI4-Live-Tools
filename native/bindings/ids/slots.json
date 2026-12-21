@@ -1,0 +1,52 @@
+{
+ "schema": "hoi4-bindings-ids/1",
+ "group": "slots",
+ "what": "Vtable slot offsets. Never constants: each is the place where an anchored function sits in an anchored vtable on this build.",
+ "bindings": [
+  {
+   "id": "slot.command.can_do",
+   "kind": "slot",
+   "what": "command base slot of the 'can do' check: where the event answer command keeps the function that reports 'option index out of range'",
+   "anchors": [{"kind": "slot_of", "vtable": "ev.answer_vtable", "function": "ev.can_do"}],
+   "pins": [{"kind": "in_vtable", "vtable": "ev.answer_vtable"}, {"kind": "slot_holds_in", "vtable": "cap.research_vtable"}],
+   "tools": ["command-post"],
+   "evidence": {"level": "static-confirmed", "build": "B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "note": "+0x50 on 1.19.4.1 and 1.20"}
+  },
+  {
+   "id": "slot.command.auth",
+   "kind": "slot",
+   "contract": {"default": "vtable_slot_offset"},
+   "what": "command base slot of the authorisation check: where the event answer command keeps the function that reports a country the event is not pending for",
+   "anchors": [{"kind": "slot_of", "vtable": "ev.answer_vtable", "function": "ev.auth_country"}],
+   "pins": [{"kind": "in_vtable", "vtable": "ev.answer_vtable"}, {"kind": "slot_holds_in", "vtable": "cap.research_vtable"}],
+   "tools": ["command-post"],
+   "evidence": {"level": "static-confirmed", "build": "B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "note": "+0x98 on 1.19.4.1, +0xa0 on 1.20: the reason slots are resolved"}
+  },
+  {
+   "id": "slot.command.type_id",
+   "kind": "slot",
+   "what": "command base slot that returns the command type id: the one constant-returning slot of the research command",
+   "anchors": [{"kind": "const_slot", "vtable": "cap.research_vtable"}, {"kind": "const_slot", "vtable": "ev.answer_vtable"}],
+   "pins": [{"kind": "in_vtable", "vtable": "cap.research_vtable"}],
+   "tools": ["command-post"]
+  },
+  {
+   "id": "slot.idler.session",
+   "kind": "slot",
+   "what": "slot of the in-game idler that gives the session the command post uses: the virtual call right after the AI event answer reads the idler global",
+   "anchors": [{"kind": "vcall_after", "function": "ev.ai_answer_fire", "global": "cap.queue_root_global", "nth": 0}],
+   "pins": [{"kind": "in_vtable", "vtable": "cap.idler_vtable"}],
+   "tools": ["command-post"]
+  },
+  {
+   "id": "slot.event_window.update",
+   "kind": "slot",
+   "what": "slot of the event window's per-frame update: in the primary vtable on macOS and Linux, in the CUpdateable sub-object vtable (vt.CEventWindow@CUpdateable) on Windows",
+   "anchors": [{"kind": "slot_of", "vtable": "ev.window_vtable", "function": "ev.update", "formats": ["macho", "elf"]},
+               {"kind": "slot_of", "vtable": "vt.CEventWindow@CUpdateable", "function": "ev.update", "formats": ["pe"]}],
+   "pins": [{"kind": "in_vtable", "vtable": "ev.window_vtable", "formats": ["macho", "elf"]},
+            {"kind": "in_vtable", "vtable": "vt.CEventWindow@CUpdateable", "formats": ["pe"]}],
+   "tools": ["events"]
+  }
+ ]
+}

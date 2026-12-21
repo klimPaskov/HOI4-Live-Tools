@@ -143,7 +143,7 @@ fn camera(r: &Reader<'_>, idler: u64) -> Result<CameraState> {
     // Exact idler virtual +148/+150 returns this+708. The ordinary state
     // centring path reads template+120 and calls 101929770, which writes the
     // eye at +698 and look-at at +6a4, setting look-at height from its constant.
-    let object = r.u64(idler + 0x718)?;
+    let object = r.u64(idler + crate::xlayout::mac_idler(0x718)?)?;
     pointer(object)?;
     let bytes = r.read(object + 0x698, 24)?;
     let values: Vec<f32> = bytes

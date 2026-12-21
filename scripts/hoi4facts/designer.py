@@ -48,7 +48,7 @@ ROLES = {
     "strategic_bomber": {"kind": "plane", "families": ("large_plane_airframe",), "type": "strategic_bomber",
                          "mission": "strategic_bomber",
                          "weights": {"air_bombing": 1.0, "air_defence": 0.4}},
-    # engineer 125 (G250): the scout plane (the recon camera module adds the scout_plane type and the recon mission):
+    # G250: the scout plane (the recon camera module adds the scout_plane type and the recon mission):
     # it must live over the enemy's air (speed, agility, defence) and reach the front (range)
     # (slot_type None: the weapon slots keep their own weapons, the camera adds the type; checked on the whole design)
     "recon": {"kind": "plane", "families": ("small_plane_airframe",), "type": "scout_plane", "slot_type": None,

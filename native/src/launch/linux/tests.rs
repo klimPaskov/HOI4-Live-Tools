@@ -249,7 +249,8 @@ fn maximum_launch_endpoint_passes_path_check_but_keeps_build_guard() {
     let before = fixture.entries();
     let error = super::serve(&fixture.config).unwrap_err();
     assert_eq!(
-        error.code, "unsupported_build",
+        error.code,
+        refusal_of_the_test_executable(),
         "107-byte pathname is valid; independent fixture ELF remains refused"
     );
     assert_eq!(fixture.entries(), before);
@@ -1766,4 +1767,17 @@ fn the_private_xdg_open_opens_nothing_and_logs_each_call() {
     let log = fs::read_to_string(directory.join("xdg-open.log")).unwrap();
     assert_eq!(log, "steam://rungameid/394360\n");
     fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The production verifier refuses the test executable: as an unknown build, or (a debug test
+/// binary past the 256 MiB executable bound, as on CI) before hashing, as an invalid ELF.
+fn refusal_of_the_test_executable() -> &'static str {
+    let size = std::fs::metadata(std::env::current_exe().unwrap())
+        .unwrap()
+        .len();
+    if size > 256 << 20 {
+        "invalid_elf"
+    } else {
+        "unsupported_build"
+    }
 }

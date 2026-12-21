@@ -3,7 +3,7 @@
 //! stockpile lasts at the trend this server has measured. Pure memory read: no lease, no input,
 //! never pauses.
 //!
-//! Mapped live on 9 November 2026 (Italy, 1 January 1936, macOS 1.19.4.1 DFA875A5):
+//! Mapped live (Italy, 1 January 1936, macOS 1.19.4.1 DFA875A5):
 //! - `CProductionStatus` (country +0xd10) +0x200 is the stockpile, a `CEquipmentVariantPool`
 //!   (vtable 0x357cef8): +0x8 archetype rows {CEquipmentType*, i32, i32 variants, i64 amount}
 //!   of 0x18 bytes, +0x20 variant rows {CEquipmentVariant*, i64 amount} of 0x10 bytes (amounts

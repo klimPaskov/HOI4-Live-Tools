@@ -53,21 +53,17 @@ def main():
             assert state['session_kind'] == 'testing', state
         assert not _marks_files(root)
 
-    # In a campaign a test tool is allowed on request and marks the run as not clean.
+    # In a campaign every test tool is refused before anything is sent, and the run stays clean.
     with tempfile.TemporaryDirectory(prefix='hoi4-stdio-smoke-') as root:
         results = _run(root, 'campaign', [init, console, status])
         answer = results[3]['result']['structuredContent']
-        assert answer.get('error') != 'play_policy_refused', answer
-        assert answer['run_mark']['marked'] is True
-        assert answer['run_mark']['mark']['tool'] == 'hoi4_console'
+        assert answer.get('error') == 'test_tool_not_in_campaign', answer
+        assert not (answer.get('run_mark') or {}).get('marked'), answer
         state = results[4]['result']['structuredContent']
         if 'error' not in state:
-            assert state['session_kind'] == 'campaign' and state['clean_run'] is False, state
-        files = _marks_files(root)
-        assert len(files) == 1
-        with open(files[0], encoding='utf-8') as handle:
-            assert json.loads(handle.readline())['tool'] == 'hoi4_console'
-    print('stdio initialize, tools/list, testing default and campaign run mark passed')
+            assert state['session_kind'] == 'campaign' and state['clean_run'] is not False, state
+        assert not _marks_files(root)
+    print('stdio initialize, tools/list, testing default and campaign test-tool refusal passed')
 
 
 if __name__ == '__main__':

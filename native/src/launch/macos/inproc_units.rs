@@ -1,4 +1,4 @@
-//! Army structure through the in-process module (engineer 75, family `units`): a new army of given divisions, divisions
+//! Army structure through the in-process module (family `units`): a new army of given divisions, divisions
 //! into an existing army, a general or field marshal, a new name, armies into a new or an existing army group or out of
 //! one, an empty shell removed. Each is the command the game's own control posts (the new-army card, the right click on
 //! an army's card, the commander list, the name box, the army-group cards), checked by the game's own "can do" before it
@@ -56,7 +56,7 @@ pub(super) fn request(
 
 /// A name as the module takes it: UTF-8 without control characters, quote or backslash, 1..22 bytes. None: the mouse path types it.
 pub(super) fn name_codes(name: &str) -> Option<Vec<i64>> {
-    // engineer 144: UTF-8 as the game keeps names ("Armee Süd"), at most NAME_MAX bytes (the short string form)
+    // UTF-8 as the game keeps names ("Armee Süd"), at most NAME_MAX bytes (the short string form)
     let ok = !name.is_empty()
         && name.len() <= NAME_MAX
         && name
@@ -75,18 +75,27 @@ pub(super) fn chunks(divs: &[u64]) -> impl Iterator<Item = &[u64]> {
 /// module could not explain was posted; the mouse path decides).
 pub(super) fn routed(reply: Value, what: &str) -> Routed {
     if game_refused(&reply) {
-        return Routed::Refused(what.to_string());
+        return Routed::Refused(super::inproc::refused_what(&reply, what));
     }
     if all_posted(&reply) {
         return Routed::Done(json!({"backend":"inprocess","module":reply}));
+    }
+    // review 1210 S1-5: 3 of 5 posted and the mouse then moved all 5: a part posted is judged by the read-back
+    if super::inproc::partly_posted(&reply) {
+        return Routed::Done(json!({"backend":"inprocess","module":reply,"partial":true}));
     }
     Routed::Gui
 }
 
 fn post(ch: &mut Channel, req: Result<Value>, what: &str) -> Routed {
-    match req.and_then(|r| ch.post_raw(r)) {
+    let req = match req {
+        Ok(r) => r,
+        Err(_) => return Routed::Gui,
+    };
+    match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) if super::inproc::maybe_sent(&e) => super::inproc::uncertain_post(&e),
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 
@@ -156,8 +165,38 @@ pub(super) fn army_group_new(ch: &mut Channel, armies: &[u64]) -> Routed {
     )
 }
 
+/// Existing armies into an existing army group (the badge's drag onto a group: AssignToArmyGroup, index -1).
+pub(super) fn to_army_group(ch: &mut Channel, armies: &[u64], group: u64) -> Routed {
+    if armies.is_empty() || armies.len() > MAX_OBJS {
+        return Routed::Gui;
+    }
+    post(
+        ch,
+        request("units.to_army_group", armies, &[], &[], Some(group)),
+        "these armies into this army group",
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_part_posted_or_a_lost_reply_never_hands_the_whole_request_to_the_mouse() {
+        let part = json!({"ok":true,"posted":3,"objects":5,"per_object":[]});
+        assert!(matches!(routed(part, "x"), Routed::Done(v) if v["partial"] == true));
+        let none = json!({"ok":true,"posted":0,"objects":5,"per_object":[]});
+        assert!(matches!(routed(none, "x"), Routed::Gui));
+        let read = crate::error::Error::new("inproc_channel", "read: timed out");
+        assert!(super::super::inproc::maybe_sent(&read));
+        assert!(
+            matches!(super::super::inproc::uncertain_post(&read), Routed::Done(v) if v["posted"] == "unknown")
+        );
+        for before in ["connect: refused", "token: none", "no connection"] {
+            assert!(!super::super::inproc::maybe_sent(
+                &crate::error::Error::new("inproc_channel", before)
+            ));
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -179,7 +218,7 @@ mod tests {
         assert_eq!(name_codes("AB").unwrap(), vec![65, 66]);
         assert!(name_codes("").is_none());
         assert!(name_codes("Panzergruppe Kleist Sud").is_none()); // 23 bytes
-                                                                  // engineer 144: UTF-8 travels as its bytes (g141b: "Armee Süd" failed 5 times by mouse)
+                                                                  // UTF-8 travels as its bytes (g141b: "Armee Süd" failed 5 times by mouse)
         assert_eq!(
             name_codes("Armee Süd").unwrap(),
             "Armee Süd".bytes().map(i64::from).collect::<Vec<_>>()

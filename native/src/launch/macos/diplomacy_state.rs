@@ -245,6 +245,9 @@ struct Rel {
 #[derive(Clone, Debug)]
 struct Goal {
     array: u64,
+    /// every array of the diplomacy status that holds this same goal object (`array` first)
+    arrays: Vec<u64>,
+    ptr: u64,
     attacker: i32,
     target: i32,
     kind: Option<String>,
@@ -376,6 +379,19 @@ fn relations_of(r: &Reader<'_>, image: u64, country: u64) -> Result<(Vec<Rel>, u
     Ok((out, unknown))
 }
 
+/// Whether the goal object at `ptr` is already in `out` (its array is then added to that goal's arrays). Pure.
+fn listed_again(out: &mut [Goal], array: u64, ptr: u64) -> bool {
+    match out.iter_mut().find(|g| g.ptr == ptr) {
+        Some(seen) => {
+            if !seen.arrays.contains(&array) {
+                seen.arrays.push(array);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
 fn goals_of(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec<Goal>> {
     let abi = r.string_abi();
     let ds = diplomacy_status(r, image, country)?;
@@ -385,13 +401,13 @@ fn goals_of(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec<Goal>> {
     for array in DS_GOAL_ARRAYS {
         for ptr in r.pointer_array(ds + fld(abi, &DIPLOMACY_STATUS, array)?)? {
             // One of these arrays holds plain tag indexes once a war is on
-            // (value 6 seen live on 20 Dec 1936 with Luxembourg as the
+            // (value 6 seen live 1936 with Luxembourg as the
             // target): anything that is not a heap pointer is skipped.
             if ptr < 0x10000 || ptr % 8 != 0 {
                 continue;
             }
             // Non-pointer values that pass the shape check fail to read (read_failed with a
-            // war on, live 6 Nov 2026, Albania): any unreadable entry is not a war goal.
+            // war on, live, Albania): any unreadable entry is not a war goal.
             let Ok(vtable) = r.u64(ptr) else {
                 continue;
             };
@@ -405,8 +421,15 @@ fn goals_of(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec<Goal>> {
             } else {
                 None
             };
+            // one goal object listed in two arrays is one goal (the 1939 start lists Germany's one goal on Poland
+            // from its history file in arrays 0x68 and 0x80)
+            if listed_again(&mut out, array, ptr) {
+                continue;
+            }
             out.push(Goal {
                 array,
+                arrays: vec![array],
+                ptr,
                 attacker: r.i32(ptr + fld(abi, &WARGOAL, WG_ATTACKER)?)?,
                 target: r.i32(ptr + fld(abi, &WARGOAL, WG_TARGET)?)?,
                 kind,
@@ -462,9 +485,9 @@ fn factions(r: &Reader<'_>, image: u64, w: &World) -> Result<Vec<Faction>> {
             continue;
         }
         // +0x18 holds a custom name (a faction founded in the game); the historical factions
-        // keep it empty and show their name from +0x30 (Axis, Allies, Comintern; live 6 Nov 2026).
+        // keep it empty and show their name from +0x30 (Axis, Allies, Comintern; live).
         // A faction founded during the game can hold fields that do not read like the
-        // historical ones (seen 6 Nov 2026: two new factions failed the whole read); such a
+        // historical ones (two new factions failed the whole read); such a
         // faction is listed with what could be read instead of failing every caller.
         let name_at = fld(abi, &FACTION_CLASS, FACTION_NAME)?;
         let custom = r.string_bounded(ptr + name_at, 96).unwrap_or_default();
@@ -552,6 +575,49 @@ pub(super) fn war_relations(r: &Reader<'_>, image: u64, w: &World) -> Result<Vec
     Ok(out)
 }
 
+/// The player's diplomatic standing as an adjacency rule sees it (map/adjacency_rules.txt header): the player, the
+/// countries counted as friends (the player, faction members, overlord and subjects, and every country giving the
+/// player military access) and every pair of countries at war (by pointer identity of the war relations).
+pub(super) struct Standing {
+    pub(super) me: i32,
+    pub(super) friends: BTreeSet<i32>,
+    pub(super) war_pairs: Vec<(i32, i32)>,
+}
+
+pub(super) fn standing(r: &Reader<'_>, image: u64) -> Result<Standing> {
+    let w = world(r, image)?;
+    let me = w.player_tag;
+    let (rels, _) = relations_of(r, image, w.player_country)?;
+    let mut friends = BTreeSet::from([me]);
+    for x in &rels {
+        match x.kind {
+            Kind::Subject => {
+                friends.insert(if x.a == me { x.b } else { x.a });
+            }
+            // first may enter second: the second gives the first access
+            Kind::MilitaryAccess if x.a == me => {
+                friends.insert(x.b);
+            }
+            _ => {}
+        }
+    }
+    for f in factions(r, image, &w)? {
+        if f.members.contains(&me) {
+            friends.extend(f.members.iter().copied());
+        }
+    }
+    let war_pairs = all_war_holders(r, image, &w)?
+        .into_values()
+        .filter(|h| h.len() == 2)
+        .map(|h| (h[0], h[1]))
+        .collect();
+    Ok(Standing {
+        me,
+        friends,
+        war_pairs,
+    })
+}
+
 pub(super) struct Names<'a> {
     r: &'a Reader<'a>,
     image: u64,
@@ -601,28 +667,32 @@ pub(super) struct PlayerWars {
 
 // Surrender progress (wars[].enemy_surrender_progress, own_surrender_progress): surrender.rs, the game's own formula.
 
-/// Naval intel is per target country (0..1), the figure on the navy tab (`navy_tab_frame`, text
-/// `intel`) of the intel ledger in the country's diplomacy view (interface/countryintelledger.gui).
-/// Under NDefines.NIntel.NAVAL_DOMINANCE_INTEL_LOW the player's naval dominance against that
-/// country is scaled down, to NAVAL_DOMINANCE_INTEL_LOW_DOMINANCE_MIN_PENALTY at or below
-/// NAVAL_DOMINANCE_INTEL_LOW_DOMINANCE_PENALTY_START. Not located in memory yet: the war row field
-/// stays null with this reason (gap register navy.dominance_intel_read); the plan predicate
-/// `naval_intel:<TAG>` reads `wars[].own_naval_intel` and stays unknown while it is null.
+/// Naval intel is per target country (0..1), the figure on the navy tab of the intel ledger. hoi4_wars fills it from
+/// the in-process module's ledger read (inproc_intel.rs, F73); this reason stays only when that read is not made.
 const NAVAL_INTEL_NOT_MAPPED: &str =
-    "not_mapped: the player's naval intel against the country is not located in memory yet";
+    "not_read: the player's naval intel comes from the in-process module's ledger read (hoi4_wars)";
+
+/// The goal's own fields (attacker +0x38, target +0x3c, type key through +0x40) checked against the game's data: the
+/// clean 1939 start reads Germany -> Poland take_state_focus, the one `create_wargoal` of Germany's history file, and
+/// the clean 1936 start reads none. The role of each array and the timers are not established.
+const GOAL_FIELDS_VALIDATION: &str = "attacker, target and type match the game's history files on the clean 1936 and 1939 starts (1.20.2.0)";
 
 fn goal_json(names: &mut Names<'_>, g: &Goal, expiry: &HashMap<String, i64>) -> Value {
     json!({"type":g.kind,"attacker":names.who(g.attacker),"target":names.who(g.target),
         "diplomacy_array_offset":format!("0x{:x}",g.array),
+        "diplomacy_arrays":g.arrays.iter().map(|a| format!("0x{a:x}")).collect::<Vec<_>>(),
+        "goal_id":format!("0x{:x}",g.ptr),
         "role":"unclassified","justification_progress":null,
         "expires":null,"timers_reason":"offset_not_validated","validated":false,
+        "fields_validated":true,
+        "fields_validation":GOAL_FIELDS_VALIDATION,
         "expire_days":g.kind.as_ref().and_then(|k| expiry.get(k)),
         "expire_source":"the war goal type's `expire` in common/wargoals (days from its creation; null: none found)"})
 }
 
 /// `expire` (days) of every war goal type in common/wargoals (the install or the mods' merged
 /// view). Danzig or War's `take_state` lasts 60 days while `take_state_focus` lasts 730: a goal
-/// created months before the war day lapses before it (g17j, g17k, 19 Nov 2026).
+/// created months before the war day lapses before it (g17j, g17k).
 fn wargoal_expiry(process: &dyn Process) -> HashMap<String, i64> {
     let Some(identity) = process.identity() else {
         return HashMap::new();
@@ -644,6 +714,38 @@ fn wargoal_expiry(process: &dyn Process) -> HashMap<String, i64> {
     out
 }
 
+/// The display name of every war goal type (the game's localisation, as the justify dialog shows
+/// it: take_state -> Conquer) and every country's capital state (history/countries), read once per
+/// install: a lane that justifies a goal sends the view's form (`war_goal` and state names) and
+/// falls back to the target's capital when its states are not read.
+fn wargoal_names_and_capitals(
+    process: &dyn Process,
+    keys: &[String],
+) -> (
+    HashMap<String, String>,
+    std::collections::BTreeMap<String, i32>,
+) {
+    static CACHE: std::sync::OnceLock<(
+        HashMap<String, String>,
+        std::collections::BTreeMap<String, i32>,
+    )> = std::sync::OnceLock::new();
+    let Some(dir) = process
+        .identity()
+        .and_then(|i| super::mapdata::game_dir(&i.exe).ok())
+    else {
+        return Default::default();
+    };
+    CACHE
+        .get_or_init(|| {
+            let ks: Vec<&str> = keys.iter().map(String::as_str).collect();
+            (
+                super::loc::lookup(&dir, &ks),
+                super::front_plan::read_capitals(&dir),
+            )
+        })
+        .clone()
+}
+
 /// Every war goal type key in common/wargoals (the same files `wargoal_expiry` reads); None when the folder is
 /// not found (the key is then left to the game's own check).
 pub(super) fn wargoal_keys(process: &dyn Process) -> Option<std::collections::BTreeSet<String>> {
@@ -659,57 +761,76 @@ pub(super) fn wargoal_keys(process: &dyn Process) -> Option<std::collections::BT
     (!out.is_empty()).then_some(out)
 }
 
-/// The top-level `key = {` blocks of a wargoals file. Pure.
-fn parse_wargoal_keys(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
+/// The game's own wargoals files wrap every type in one `wargoal_types = { ... }` block; a file without the wrapper
+/// (older or modded) holds the types at the top level.
+const WARGOAL_WRAPPER: &str = "wargoal_types";
+
+/// A `name = {` line's name (identifier characters only).
+fn block_name(line: &str) -> Option<&str> {
+    let (name, rest) = line.trim().split_once('=')?;
+    let name = name.trim();
+    (rest.trim_start().starts_with('{')
+        && !name.is_empty()
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then_some(name)
+}
+
+/// Walks a wargoals file: `on_type(name)` at every type block, `on_field(type, key, value)` at every field directly
+/// inside one. Pure.
+fn walk_wargoals(
+    text: &str,
+    mut on_type: impl FnMut(&str),
+    mut on_field: impl FnMut(&str, &str, &str),
+) {
     let mut depth = 0i32;
+    let mut base = 0i32; // the depth of the type blocks: 1 inside the wrapper
+    let mut current: Option<String> = None;
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("");
         if depth == 0 {
-            if let Some((name, rest)) = line.trim().split_once('=') {
-                let name = name.trim();
-                if rest.trim_start().starts_with('{')
-                    && !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    out.push(name.to_string());
-                }
+            base = 0;
+            if block_name(line) == Some(WARGOAL_WRAPPER) {
+                base = 1;
+            } else if let Some(name) = block_name(line) {
+                current = Some(name.to_string());
+                on_type(name);
+            }
+        } else if depth == base {
+            current = block_name(line).map(str::to_string);
+            if let Some(c) = &current {
+                on_type(c);
+            }
+        } else if depth == base + 1 {
+            if let (Some(c), Some((k, v))) = (&current, line.trim().split_once('=')) {
+                on_field(c, k.trim(), v.trim());
             }
         }
         depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
         depth = depth.max(0);
     }
+}
+
+/// The war goal type keys of a wargoals file (inside the game's `wargoal_types` wrapper, or at the top level). Pure.
+fn parse_wargoal_keys(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    walk_wargoals(text, |t| out.push(t.to_string()), |_, _, _| {});
     out
 }
 
-/// `type = { ... expire = N ... }` at the top level of a wargoals file.
+/// `type = { ... expire = N ... }` of every war goal type of a wargoals file. Pure.
 fn parse_wargoal_expiry(text: &str) -> HashMap<String, i64> {
     let mut out = HashMap::new();
-    let mut depth = 0i32;
-    let mut current: Option<String> = None;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("");
-        let trimmed = line.trim();
-        if depth == 0 {
-            if let Some((name, rest)) = trimmed.split_once('=') {
-                if rest.trim_start().starts_with('{') {
-                    current = Some(name.trim().to_string());
+    walk_wargoals(
+        text,
+        |_| {},
+        |t, k, v| {
+            if k == "expire" {
+                if let Ok(n) = v.parse::<i64>() {
+                    out.insert(t.to_string(), n);
                 }
             }
-        } else if depth == 1 {
-            if let Some((k, v)) = trimmed.split_once('=') {
-                if k.trim() == "expire" {
-                    if let (Some(c), Ok(n)) = (&current, v.trim().parse::<i64>()) {
-                        out.insert(c.clone(), n);
-                    }
-                }
-            }
-        }
-        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
-        if depth <= 0 {
-            depth = 0;
-        }
-    }
+        },
+    );
     out
 }
 
@@ -747,7 +868,7 @@ fn wars_value(
             .filter(|g| g.target == enemy || g.attacker == enemy)
             .map(|g| goal_json(&mut names, g, &HashMap::new()))
             .collect();
-        let mut row = json!({"enemy":names.who(enemy),"started":date_json(rel.start),
+        let mut row = json!({"enemy":names.who(enemy),"enemy_tag_id":enemy,"started":date_json(rel.start),
             "relation_id":format!("0x{:x}",rel.ptr),
             "war_goals_involving_enemy":related,
             "attacker":null,"defender":null,"sides_reason":"offset_not_validated",
@@ -808,11 +929,27 @@ pub(super) fn player_wars(process: &dyn Process) -> Result<PlayerWars> {
     Ok(PlayerWars { enemies, json })
 }
 
+/// The player's own wars as one number: a hash of the war relations the player's diplomacy status lists (one
+/// country's relation list, not every country's war holders): a war declared, joined or ended moves it.
+pub(super) fn own_war_key(process: &dyn Process) -> Result<u64> {
+    use std::hash::{Hash, Hasher};
+    read(process, |r, image| {
+        let w = world(r, image)?;
+        let (own, _) = relations_of(r, image, w.player_country)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        w.player_tag.hash(&mut h);
+        for rel in own.iter().filter(|x| x.kind == Kind::War) {
+            (rel.ptr, rel.a, rel.b, rel.start).hash(&mut h);
+        }
+        Ok(h.finish())
+    })
+}
+
 // ---------------------------------------------------------------------------
 // hoi4_diplomacy_state.
 
 pub(super) fn tool() -> Value {
-    json!({"name":"hoi4_diplomacy_state","description":"Own diplomatic situation from memory, no input, no lease, no pause: wars with enemies and allies at war, own faction (name and members; leader is the first member and unvalidated; goals and rules null), guarantees given and received, non-aggression pacts, military access, overlord and subjects with autonomy level, world tension. Foreign opinion, faction goals and rules, justification timers, war score, volunteers and the list of available diplomatic actions are null with reason offset_not_validated (use hoi4_diplomacy for the action rows of the open panel).","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
+    json!({"name":"hoi4_diplomacy_state","description":"Own diplomatic situation from memory, no input, no lease, no pause: wars with enemies and allies at war, own faction (name and members; leader is the first member and unvalidated; goals and rules null), guarantees given and received, non-aggression pacts, military access, overlord and subjects with autonomy level, world tension; world: every faction with its members, every guarantee and every overlord-subject pair of all countries (public). Foreign opinion, faction goals and rules, justification timers, war score, volunteers and the list of available diplomatic actions are null with reason offset_not_validated (use hoi4_diplomacy for the action rows of the open panel).","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
 }
 
 fn rel_json(names: &mut Names<'_>, rel: &Rel, me: i32) -> Value {
@@ -840,6 +977,10 @@ fn faction_json(names: &mut Names<'_>, list: &[Faction], me: i32) -> Value {
 pub(super) fn state(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
     let expiry = wargoal_expiry(process);
+    let type_keys: Vec<String> = wargoal_keys(process)
+        .map(|k| k.into_iter().collect())
+        .unwrap_or_else(|| expiry.keys().cloned().collect());
+    let (wargoal_names, capitals) = wargoal_names_and_capitals(process, &type_keys);
     let surrender = super::surrender::defines(process);
     let mut out = read(process, |r, image| {
         let w = world(r, image)?;
@@ -919,9 +1060,15 @@ pub(super) fn state(process: &dyn Process) -> Result<Value> {
             "military_access_granted_by_player":access_to_us,
             "overlord":overlord,
             "subjects":subjects,
+            "world":world_relations(r, image, &w, &mut names, &list),
             "other_relations":others,
             "unrecognised_relation_entries":unknown,
             "own_war_goals":goals,
+            // every war goal type's life from common/wargoals: when a declaration's route turns to
+            // justifying its goal, the lane starts no earlier than this before the war day
+            "wargoal_expire_days":&expiry,
+            "wargoal_names":&wargoal_names,
+            "capitals":&capitals,
             "volunteers":null,"volunteers_reason":"offset_not_validated",
             "opinion_of_countries":null,"opinion_reason":"offset_not_validated",
             "available_actions":null,"available_actions_reason":"offset_not_validated",
@@ -967,7 +1114,7 @@ pub(super) fn tag_index_of(r: &Reader<'_>, image: u64, tag: &str) -> Result<i32>
     let g = game::layout(r);
     let db = r.u64(image + g.tag_db_global)?;
     let (_, data, count) = r.array_header(db)?;
-    // engineer 132: a country created during the game (a civil war side, a released nation) has an
+    // a country created during the game (a civil war side, a released nation) has an
     // index past the static tag table and the readers print it as `?<index>` (states::tag_name;
     // s129e: the Spanish Republic '?440'): that spelling addresses it, when a country with a
     // production stands at that index.
@@ -1077,6 +1224,50 @@ pub(super) fn snapshot(
     Ok(snap)
 }
 
+/// c10 (CONTRACT request): the public relations of EVERY country, as the world map's diplomacy mode shows them:
+/// every faction with its members, every guarantee (a guarantees b) and every overlord-subject pair. Each relation is
+/// listed by both parties, so it is taken once by its pointer. A country whose list cannot be read is named in
+/// `unreadable` instead of failing the whole read.
+fn world_relations(
+    r: &Reader<'_>,
+    image: u64,
+    w: &World,
+    names: &mut Names<'_>,
+    factions: &[Faction],
+) -> Value {
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    let mut guarantees: Vec<(i32, i32)> = Vec::new();
+    let mut subjects: Vec<(i32, i32)> = Vec::new();
+    let mut unreadable: Vec<i32> = Vec::new();
+    for (tag, country) in &w.country_of {
+        match relations_of(r, image, *country) {
+            Ok((rels, _)) => {
+                for x in rels {
+                    if !seen.insert(x.ptr) {
+                        continue;
+                    }
+                    match x.kind {
+                        Kind::Guarantee => guarantees.push((x.a, x.b)),
+                        Kind::Subject => subjects.push((x.a, x.b)),
+                        _ => {}
+                    }
+                }
+            }
+            Err(_) => unreadable.push(*tag),
+        }
+    }
+    guarantees.sort_unstable();
+    subjects.sort_unstable();
+    json!({
+        "factions": factions.iter().map(|f| json!({"name": f.name,
+            "members": f.members.iter().map(|t| names.code(*t)).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        "guarantees": guarantees.iter().map(|(a, b)| json!({"guarantor": names.code(*a), "guaranteed": names.code(*b)})).collect::<Vec<_>>(),
+        "subjects": subjects.iter().map(|(a, b)| json!({"overlord": names.code(*a), "subject": names.code(*b)})).collect::<Vec<_>>(),
+        "unreadable": unreadable.iter().map(|t| names.code(*t)).collect::<Vec<_>>(),
+        "note": "public relations of every country (the map's diplomacy mode): factions (the first member is the founder; the leader is not located), guarantees, overlords",
+    })
+}
+
 /// Own war goals as plain data: (attacker tag, target tag, type key).
 pub(super) fn own_goals(
     r: &Reader<'_>,
@@ -1091,6 +1282,30 @@ pub(super) fn own_goals(
 }
 
 /// (faction name, member tags) of the player's faction, if any.
+/// live F36: the player's tag and the countries whose ground the player's divisions may cross: faction
+/// members, the player's subjects, and every country giving the player military access (relation a = player, the
+/// `military_access_player_may_use` list). An overlord outside the faction is not counted.
+pub(super) fn passage_tags(r: &Reader<'_>, image: u64) -> Result<(String, BTreeSet<String>)> {
+    let w = world(r, image)?;
+    let me = w.player_tag;
+    let mut names = Names::new(r, image, &w);
+    let (rels, _) = relations_of(r, image, w.player_country)?;
+    let mut out = BTreeSet::new();
+    for x in &rels {
+        if x.a == me && matches!(x.kind, Kind::MilitaryAccess | Kind::Subject) {
+            out.insert(names.code(x.b));
+        }
+    }
+    for f in factions(r, image, &w)? {
+        if f.members.contains(&me) {
+            for t in f.members.iter().filter(|t| **t != me) {
+                out.insert(names.code(*t));
+            }
+        }
+    }
+    Ok((names.code(me), out))
+}
+
 pub(super) fn player_faction(process: &dyn Process) -> Result<Option<(String, Vec<String>)>> {
     read(process, |r, image| {
         let w = world(r, image)?;
@@ -1148,7 +1363,7 @@ pub(super) fn war_joiners(process: &dyn Process, target: &str) -> Result<Vec<Str
 }
 
 pub(super) fn countries_tool() -> Value {
-    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
+    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies), capitulated (the game's own flag, public through the capitulation news; null with capitulated_reason where unreadable) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
 }
 
 pub(super) fn countries(
@@ -1231,7 +1446,7 @@ pub(super) fn countries(
             )?;
             let mut overlord = None;
             let mut with_me: Vec<Value> = Vec::new();
-            // engineer 145: the wars the world map shows (a civil war's sides find each other here)
+            // the wars the world map shows (a civil war's sides find each other here)
             let mut at_war_with: Vec<String> = Vec::new();
             for ptr in ptrs {
                 if ptr == 0 {
@@ -1272,13 +1487,19 @@ pub(super) fn countries(
                     continue;
                 }
             }
-            // engineer 145: the ruling party's ideology group, as the diplomacy view shows it for any country
+            // the ruling party's ideology group, as the diplomacy view shows it for any country
             let ideology = super::intel_live::ruling_ideology(r, *country).ok();
-            rows.push(
-                json!({"tag":code,"name":name,"states":states,"is_player":*tag == me,
+            let mut row = json!({"tag":code,"name":name,"states":states,"is_player":*tag == me,
                 "faction":faction,"overlord":overlord,"ideology":ideology,"at_war_with":at_war_with,
-                "relations_with_player":with_me}),
-            );
+                "relations_with_player":with_me});
+            // live F72 (-zq): the game's own capitulated flag (public: the capitulation news), as hoi4_wars reads it
+            if let (Some(o), Value::Object(c)) = (
+                row.as_object_mut(),
+                super::surrender::capitulated_value(r, Some(*country), "capitulated"),
+            ) {
+                o.extend(c);
+            }
+            rows.push(row);
         }
         let total = rows.len();
         Ok((
@@ -1315,6 +1536,41 @@ mod tests {
     }
 
     #[test]
+    fn one_goal_object_in_two_arrays_is_one_goal() {
+        let mut out = vec![Goal {
+            array: 0x68,
+            arrays: vec![0x68],
+            ptr: 0x6000_1000,
+            attacker: 1,
+            target: 2,
+            kind: None,
+        }];
+        assert!(listed_again(&mut out, 0x80, 0x6000_1000));
+        assert!(
+            !listed_again(&mut out, 0x80, 0x6000_2000),
+            "another object is another goal"
+        );
+        assert_eq!(out[0].arrays, vec![0x68, 0x80]);
+        assert!(listed_again(&mut out, 0x80, 0x6000_1000));
+        assert_eq!(out[0].arrays, vec![0x68, 0x80]);
+    }
+
+    #[test]
+    fn the_games_wargoal_types_wrapper_is_read_through() {
+        // the shape of the game's own common/wargoals/00_invasion.txt (1.20.2): every type inside one wrapper
+        let text = "wargoal_types = {\n\n\ttake_state = {\n\t\tallowed = {\n\n\t\t}\n\t\texpire = 60\n\t}\n\n\ttake_state_focus = {\n\t\ttake_states = {\n\n\t\t}\n\t\texpire = 730 # two years\n\t\tthreat = 2\n\t}\n\ttopple_government = {\n\t\tthreat = 1\n\t}\n}\n";
+        assert_eq!(
+            parse_wargoal_keys(text),
+            vec!["take_state", "take_state_focus", "topple_government"]
+        );
+        let m = parse_wargoal_expiry(text);
+        assert_eq!(m.get("take_state"), Some(&60));
+        assert_eq!(m.get("take_state_focus"), Some(&730));
+        assert_eq!(m.get("topple_government"), None);
+        assert_eq!(m.len(), 2);
+    }
+
+    #[test]
     fn war_goal_expiry_is_read_per_type() {
         let text = "take_state = {\n\tthreat = 0.5 # x\n\texpire = 60\n\tallowed = { always = yes }\n}\ntake_state_focus = {\n\texpire = 730\n}\ntopple_government = {\n\tthreat = 1\n}\n";
         let m = parse_wargoal_expiry(text);
@@ -1344,16 +1600,16 @@ mod tests {
         assert_eq!(date_json(NO_DATE)["none"], json!(true));
         // a testing session on a game starting before 1800 shows its dates (was null:
         // every date before 1936 counted as before the anchor)
-        let mod_1612 = crate::calendar::Window {
-            first_year: 1612,
+        let mod_1748 = crate::calendar::Window {
+            first_year: 1748,
             last_year: 1900,
             from_game: true,
         };
-        let raw = crate::calendar::encode_in(1612, 1, 1, mod_1612).unwrap() + 11;
+        let raw = crate::calendar::encode_in(1748, 1, 1, mod_1748).unwrap() + 11;
         assert_eq!(iso(raw), None);
         crate::calendar::set_testing(true);
-        crate::calendar::set_game_window(Some(mod_1612));
-        assert_eq!(iso(raw).as_deref(), Some("1612-01-01 12:00"));
+        crate::calendar::set_game_window(Some(mod_1748));
+        assert_eq!(iso(raw).as_deref(), Some("1748-01-01 12:00"));
         assert_eq!(iso(60_759_371), None);
         crate::calendar::set_testing(false);
         crate::calendar::set_game_window(None);

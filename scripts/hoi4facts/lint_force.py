@@ -413,24 +413,31 @@ class Ctx:
             if not entry.get("decisive"):
                 problems.append("no reasons it is won fast (force_design.wars[].decisive: the force ratio on the "
                                 "axes, the air, the supply)")
+            # counts against the need are goals the plan pulls toward, never gates: a shortfall
+            # is a warning that says how far, never an error that holds the war
+            goals = []
             bt = self.need_of(w, "breakthrough")
             if bt and bt["required"]:
                 armour = sum(n for t, n in army.items() if self.profile(t)["kind"] == "armour")
                 mobile = sum(n for t, n in army.items() if fm.is_mobile(self.profile(t)["kind"]))
                 if armour + 0.5 < bt["armour"] or mobile + 0.5 < bt["mobile"]:
-                    problems.append(f"{round(armour)} armoured and {round(mobile)} mobile divisions on the axes "
+                    goals.append(f"{round(armour)} armoured and {round(mobile)} mobile divisions on the axes "
                                     f"against {bt['armour']} and {bt['mobile']}")
             f = self.need_of(w, "fighters")
             if f and f["want"]:
                 have = self.air_have("fighter", w["start"])[0]
                 if have < READY_SLACK * f["want"]:
-                    problems.append(f"about {round(have)} fighters against the {f['want']} that win the air")
+                    goals.append(f"about {round(have)} fighters against the {f['want']} that win the air")
             if enemy and ours < 0.5 * enemy:
-                problems.append(f"{round(ours)} divisions against about {enemy} enemy divisions "
+                goals.append(f"{round(ours)} divisions against about {enemy} enemy divisions "
                                 f"({front.get('growth_why', 'start OOB')}): the line cannot hold the rest of the "
                                 "front while the axes break through")
             rows.append({"war": w["id"], "date": w["start_date"], "planned_days": days, "divisions": round(ours),
-                         "enemy_divisions_est": enemy, "problems": problems})
+                         "enemy_divisions_est": enemy, "problems": problems, "goals": goals})
+            if goals:
+                self.lint.add("warning", "force.decisive", f"force_design.wars {w['id']}",
+                              f"{w['id']} ({w['start_date']}) goal, not a gate: " + "; ".join(goals)
+                              + ". The levers (training, lines, laws) pull toward it; the war keeps its date")
             if problems:
                 self.lint.add("error", "force.decisive", f"force_design.wars {w['id']}",
                               f"{w['id']} ({w['start_date']}) is not planned to be won fast: " + "; ".join(problems)

@@ -335,9 +335,9 @@ fn observe(process: &dyn Process, options: Options) -> Result<Observation> {
     w.section("mac_construction_panel_context");
     let context = game::context_from_reader(&r, base)?;
     let idler = context.anchors[1];
-    let registry = r.u64(idler + 0x4c0)?;
+    let registry = r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)?;
     exact(&r, base, registry, 0x36a5810)?;
-    let manager = r.u64(idler + 0x670)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(0x670)?)?;
     pointer(manager)?;
     if r.u64(manager + 0x180)? != idler {
         return Err(invalid("Mac panel manager must retain own idler"));

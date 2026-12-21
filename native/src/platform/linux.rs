@@ -381,15 +381,21 @@ pub fn verify_executable(path: &Path) -> Result<()> {
 fn executable_bytes(path: &Path, expected: &ExpectedBuild) -> Result<Vec<u8>> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > 256 << 20 {
+    // The generated-child fixture is the test binary itself: larger than the game's image bound.
+    let bound: u64 = match expected {
+        ExpectedBuild::VerifiedGame => 256 << 20,
+        #[cfg(test)]
+        ExpectedBuild::GeneratedChild { .. } => 1 << 30,
+    };
+    if !metadata.is_file() || metadata.len() > bound {
         return Err(Error::new(
             "invalid_elf",
             "Executable exceeds bound or is not a file",
         ));
     }
     let mut bytes = Vec::new();
-    file.take((256 << 20) + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 256 << 20 {
+    file.take(bound + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > bound {
         return Err(Error::new("invalid_elf", "Executable exceeds bound"));
     }
     let hash = format!("{:x}", Sha256::digest(&bytes));
@@ -700,6 +706,18 @@ impl Process for LinuxProcess {
     }
 }
 impl ReadMemory for LinuxProcess {
+    /// The image capture (crate::image): process_vm_readv batches of up to 1024 chunks; a batch that
+    /// fails as a whole is read chunk by chunk so one freed chunk drops alone.
+    fn read_chunks(&self, requests: &[(u64, usize)]) -> Vec<Option<Vec<u8>>> {
+        let mut out = Vec::with_capacity(requests.len());
+        for batch in requests.chunks(1024) {
+            match self.read_many(batch) {
+                Ok(v) => out.extend(v.into_iter().map(Some)),
+                Err(_) => out.extend(batch.iter().map(|&(a, n)| self.read(a, n).ok())),
+            }
+        }
+        out
+    }
     fn read_many(&self, requests: &[(u64, usize)]) -> Result<Vec<Vec<u8>>> {
         crate::memory::validate_read_batch(requests)?;
         // No public selectable PID, build relaxation or stale map cache reuse.

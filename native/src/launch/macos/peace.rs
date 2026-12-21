@@ -329,6 +329,10 @@ fn state_owner_controller(r: &Reader<'_>, image: u64, state: i32) -> Result<(i32
     ))
 }
 fn player(r: &Reader<'_>, image: u64) -> Result<i32> {
+    player_tag_id(r, image)
+}
+/// The player's country as a tag index.
+pub(super) fn player_tag_id(r: &Reader<'_>, image: u64) -> Result<i32> {
     let g = game::layout(r);
     r.i32(r.u64(image + g.gs_global)? + g.player_tag)
 }
@@ -749,7 +753,7 @@ pub(super) fn exit(
         let accepted = super::ui::accept_command(process, keys).unwrap_or(false);
         let _ = dismiss_notices(process, keys);
         // 1.19.4.1: the "Exit Conference" popup (PEACE_DONE_POPUP_DESCRIPTION) is neither;
-        // Return accepts it (verified live 1 November 2026). Pressed once.
+        // Return accepts it (verified live). Pressed once.
         if !accepted && !returned {
             crate::phase::sleep(Duration::from_millis(300));
             keys.press_code(crate::platform::game_input::vk::RETURN)?;

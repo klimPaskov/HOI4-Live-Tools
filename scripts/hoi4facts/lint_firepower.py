@@ -6,9 +6,19 @@ are not the bar; the damage a division deals, the experience it fights with and 
                        computed on the same technologies and equipment: the composition floor) or than the enemy's
                        main start template (its own start technologies and equipment); stats by divstats.py from
                        the game files.
+  force.piercing       rifles against tanks, both ways, on the war day (NMilitary.PIERCING_THRESHOLDS and
+                       PIERCING_THRESHOLD_DAMAGE_VALUES, armour and piercing weighted by ARMOR_VS_AVERAGE and
+                       PEN_VS_AVERAGE, all from the loaded defines): our armour template's piercing below full damage
+                       against the largest armour of the enemy's fielded start templates is an error (the spearhead
+                       meets the tanks), our main line template's a warning; our armour template's armour pierced at
+                       full damage by the enemy's MAIN start template is an error (the tanks lose their armour against
+                       most of the enemy). The finding names the cheapest file fix to try (hoi4_sim op=division
+                       versus) and facts.force.piercing carries the numbers.
   force.regular        the divisions of an operation's attack cannot be Regular on the war day: no army exercise
                        entry runs from EXERCISE_DAYS before the operation's prepare_from (the operation's prepare
-                       stops exercises; a war without one: 30 days before the war day).
+                       stops exercises; a war without one: 30 days before the war day). A plan from a save with
+                       fewer days than the lead: a warning when it does not exercise from its first day
+                       (short_window: the divisions' level is not read, the lead cannot be had).
   force.idle_xp        army experience the plan's own spend list leaves idle on the war day above XP_IDLE (the pool
                        from calc.xp: start, the focus path's rewards, exercise days; spends in xp_budget.army order
                        once their date has come and the pool covers them).
@@ -32,7 +42,7 @@ PREPARE_STOP_DAYS = 30  # a war without an operation: exercises stop this long b
 XP_IDLE = 100.0        # army experience lying idle on a war day (the price of a doctrine) [H]
 PP_WAR_IDLE = 250.0    # political power lying idle on a war day (two advisors) [H]
 HIGH_COMMAND = (3, 4, 5)
-RULES = ("force.firepower", "force.regular", "force.idle_xp", "force.idle_pp", "force.staff_domain",
+RULES = ("force.firepower", "force.piercing", "force.regular", "force.idle_xp", "force.idle_pp", "force.staff_domain",
          "force.cas_generation", "force.air_range")
 
 
@@ -134,6 +144,87 @@ def enemy_main(lint, tag):
     return name, units + list(t.get("support") or [])
 
 
+def enemy_fielded(lint, tag):
+    """[(name, units, divisions)] of every template the enemy's start divisions use."""
+    w = lint.world
+    if w is None:
+        return []
+    oob = w.oob(tag)
+    count = {}
+    for d in oob.get("divisions") or []:
+        count[d.get("template")] = count.get(d.get("template"), 0) + 1
+    out = []
+    for name, n in sorted(count.items(), key=lambda x: (-x[1], str(x[0]))):
+        t = oob["templates"].get(name) or {}
+        units = []
+        for k, c in (t.get("regiments") or {}).items():
+            units += [k] * int(c)
+        if units:
+            out.append((name, units + list(t.get("support") or []), n))
+    return out
+
+
+def _piercing(ctx, w, day, where, data, eq, mods, army, kinds):
+    """force.piercing for one war day; returns the fact row (or None)."""
+    lint, tl = ctx.lint, ctx.tl
+    weights = ds.weights_of(lint.game)
+    thr = derive.define_table(lint.game, "PIERCING_THRESHOLDS")
+    val = derive.define_table(lint.game, "PIERCING_THRESHOLD_DAMAGE_VALUES")
+    foes = [t for t in w.get("enemy_tags") or w.get("targets") or [] if isinstance(t, str)]
+    if not foes:
+        return None
+    if not (weights and thr and val):
+        lint.add("info", "force.piercing", where, "unknown_define: ARMOR_VS_AVERAGE, PEN_VS_AVERAGE or the "
+                 "PIERCING_THRESHOLDS tables are missing from the loaded defines; no piercing check")
+        return None
+    full = val[0]
+    foe = foes[0]
+    et = techs_on(lint, foe, day)
+    eeq = equipment_on(lint, data, foe, et, day)
+    emods = ds.factors(data, et, doctrines_of(lint, foe))
+    theirs = []
+    for name, units, n in enemy_fielded(lint, foe):
+        st = ds.division(data, [u for u in units if u in data.units and not data.units[u]["support"]],
+                         [u for u in units if u in data.units and data.units[u]["support"]], eeq, emods, weights)
+        if st:
+            theirs.append((name, n, st))
+    if not theirs:
+        return None
+    arm_name, arm_n, arm = max(theirs, key=lambda x: (x[2]["armor"], x[1]))
+    main_name, main_n, main = theirs[0]
+    row = {"war": w["id"], "date": _fmt(day), "enemy": foe,
+           "enemy_armour": {"template": arm_name, "divisions": arm_n, "armor": arm["armor"]},
+           "enemy_main": {"template": main_name, "divisions": main_n, "piercing": main["piercing"]}}
+    for kind in ("line", "armour"):
+        names = [t for t in army if kinds[t] == kind]
+        if not names:
+            continue
+        ours_name = max(names, key=lambda t: army[t])
+        units = tl.template_units(ours_name)
+        ours = ds.division(data, [u for u in units if u in data.units and not data.units[u]["support"]],
+                           [u for u in units if u in data.units and data.units[u]["support"]], eq, mods, weights)
+        if not ours:
+            continue
+        ot = ds.pierce_tier(ours["piercing"], arm["armor"], thr, val)
+        tt = ds.pierce_tier(main["piercing"], ours["armor"], thr, val)
+        row[kind] = {"template": ours_name, "piercing": ours["piercing"], "armor": ours["armor"],
+                     "our_tier": ot, "their_main_tier": tt}
+        if ot < full:
+            lint.add("error" if kind == "armour" else "warning", "force.piercing", where,
+                     f"{w['id']} ({_fmt(day)}): our {kind} template {ours_name} pierces {ours['piercing']:g} against "
+                     f"the armour {arm['armor']:g} of {foe}'s {arm_name} ({arm_n} start divisions): {ot:g} of our damage. "
+                     f"Add an anti-tank company or battalion, the newer gun or a heavier tank gun; the cheapest the "
+                     f"files offer: hoi4_sim {{op: division, template: ..., versus: {{country: {foe}, template: "
+                     f"{arm_name}}}}}")
+        if kind == "armour" and ours["armor"] > 0 and tt >= full:
+            lint.add("error", "force.piercing", where,
+                     f"{w['id']} ({_fmt(day)}): {foe}'s main template {main_name} ({main_n} start divisions) pierces "
+                     f"{main['piercing']:g} against the armour {ours['armor']:g} of our {ours_name}: the tanks lose "
+                     f"their armour against most of the enemy. Heavier hulls or armour upgrades (a design), or medium "
+                     f"tanks on the line")
+    return row
+
+
 def check(ctx, wars, ops, ai_templates):
     lint, tl = ctx.lint, ctx.tl
     if lint.world is None or not lint.tag:
@@ -143,7 +234,7 @@ def check(ctx, wars, ops, ai_templates):
     except Exception as exc:  # noqa: BLE001 - advisory: no files, no stats
         lint.add("info", "force.firepower", "templates", f"no division stats: {type(exc).__name__}: {exc}")
         return
-    facts = []
+    facts, pierce = [], []
     land = [w for w in wars if ops.land_targets(w)]
     for w in land:
         day = w["start"]
@@ -197,10 +288,15 @@ def check(ctx, wars, ops, ai_templates):
                      + ". Add line artillery (a second battalion), the newer gun or rifle on its line, medium tanks "
                        "with the bigger gun; calc: python3 scripts/hoi4facts/divstats.py")
         facts.append(row)
+        pr = _piercing(ctx, w, day, where, data, eq, mods, army, kinds)
+        if pr:
+            pierce.append(pr)
         _regular(ctx, w, ops, where)
         _air(ctx, w, ops, data, techs, day, where)
     if facts:
         lint.facts.setdefault("force", {})["firepower"] = facts
+    if pierce:
+        lint.facts.setdefault("force", {})["piercing"] = pierce
     # force.dominance (against the game's own AI) is gone: the AI is no yardstick (the owner's rule)
     if land:
         first = min(w["start"] for w in land)
@@ -232,6 +328,34 @@ def _op_of(lint, war_id):
             "_all": ops}
 
 
+def short_window(lint, tl, stop):
+    """Days a plan from a save has before `stop` when they are fewer than EXERCISE_DAYS, else None. A plan from the
+    scenario start chooses its own lead, so the full lead is asked; a plan from a save (start snapshot) days before
+    the war cannot have it, and its divisions may have fought already: their experience level is not in the
+    snapshot (no tool reads divisions[].experience), so the rule cannot say they start Trained."""
+    if not getattr(lint, "snapshot", None) or stop is None:
+        return None
+    window = stop - tl.start
+    return max(0, window) if window < EXERCISE_DAYS else None
+
+
+def exercise_finding(lint, tl, rule, where, starts, stop, text):
+    """Report a missing exercise lead: an error when the plan could have had it; from a save with fewer days than
+    the lead, a warning when the plan does not exercise from its first day (the days it has), nothing when it does
+    or has no day left."""
+    win = short_window(lint, tl, stop)
+    if win is None:
+        lint.add("error", rule, where, text)
+        return
+    if win == 0 or (starts and min(starts) <= tl.start):
+        return
+    lint.add("warning", rule, where,
+             f"{text}. The plan starts from a save {win} days before ({_fmt(stop)}): no exercise can reach "
+             f"Regular ({EXERCISE_DAYS} days) and the divisions' level is not read (divisions[].experience is not "
+             f"in the start snapshot), so this is a warning, not an error: exercise the attackers from the first "
+             f"day where supply allows (xp_budget.army purpose exercise, when at the start), or say why not")
+
+
 def _regular(ctx, w, ops, where):
     lint, tl = ctx.lint, ctx.tl
     stop = None
@@ -248,10 +372,10 @@ def _regular(ctx, w, ops, where):
               for e in ex]
     starts = [d for d in starts if d is not None]
     if not starts or min(starts) > stop - EXERCISE_DAYS:
-        lint.add("error", "force.regular", where,
-                 f"{w['id']} ({_fmt(w['start'])}): no army exercise runs {EXERCISE_DAYS} days before "
-                 f"{'the operation prepares' if _ops_of(lint, w['id']) else 'the war'} ({_fmt(stop)}): the attackers fight Trained "
-                 "(+0%) where Regular is +25%")
+        exercise_finding(lint, tl, "force.regular", where, starts, stop,
+                         f"{w['id']} ({_fmt(w['start'])}): no army exercise runs {EXERCISE_DAYS} days before "
+                         f"{'the operation prepares' if _ops_of(lint, w['id']) else 'the war'} ({_fmt(stop)}): the "
+                         "attackers fight Trained (+0%) where Regular is +25%")
 
 
 def _air(ctx, w, ops, data, techs, day, where):

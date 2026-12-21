@@ -64,7 +64,7 @@ fn read_agency(r: &Reader<'_>, i: u64) -> Result<AgencyGui> {
     let before = pk::need(r, i, root, "before_creation_panel", 2)?;
     let created = !gui_tree::shown(r, before)?;
     // The creation progress bar counts as shown under the Create Agency button even when
-    // nothing runs (live 6 Nov 2026: 'already being created' with the button on screen), so a
+    // nothing runs (live: 'already being created' with the button on screen), so a
     // creation is in progress only while the bar is shown and the button cannot be pressed.
     let (creating, creation_button_enabled) = match gui_tree::container(r, before, i)? {
         Some(panel) if !created => {
@@ -89,7 +89,7 @@ fn read_agency(r: &Reader<'_>, i: u64) -> Result<AgencyGui> {
         _ => (false, false),
     };
     // The progress bars stay shown when idle, with STATUS_NO_AGENCY_UPGRADE /
-    // STATUS_NO_OPERATIVE_RECRUITED as their text (seen live 1 November 2026).
+    // STATUS_NO_OPERATIVE_RECRUITED as their text (seen live).
     let progress = |name: &str, idle: &str| -> Result<Option<String>> {
         Ok(match pk::find(r, i, root, name, 3)? {
             Some(bar) if gui_tree::shown(r, bar)? => match gui_tree::container(r, bar, i)? {
@@ -412,7 +412,7 @@ fn home_default(o: &intel_live::Operative) -> bool {
 }
 
 /// Refusals of `hoi4_operative_assign` from memory.
-/// `replace`: the caller means to end the operative's running mission (live 115, 28 Nov 2026: a
+/// `replace`: the caller means to end the operative's running mission (live 115: a
 /// running mission was replaced silently). Without it, an operative on any mission other than the
 /// starting counter-intelligence at home is refused with mission_running, naming the mission.
 pub(super) fn assign_check(a: &intel_live::Agency, plan: &AssignPlan, replace: bool) -> Result<()> {
@@ -1057,7 +1057,7 @@ fn assign(
             // portrait_btn is drawn at scale 0.4 inside an 84x150 slot window anchored to the
             // screen bottom (operativeleader.gui: origo center_down); its rectangle reads
             // unscaled with the bottom anchor missing (929,851 156x210 for a portrait drawn at
-            // about 929..991 x 977..1061; live 6 Nov 2026). Click the drawn portrait's centre.
+            // about 929..991 x 977..1061; live). Click the drawn portrait's centre.
             let rect = pk::rect_of(r, i, slot.frame, "portrait_btn", 2)?;
             let w = (f64::from(rect.w) * 0.4).round() as i32;
             let h = (f64::from(rect.h) * 0.4).round() as i32;
@@ -1210,7 +1210,7 @@ pub(super) fn call(
                     )?;
                     // An upgrade uses civilian factories while it runs; with fewer free for
                     // projects the game only queues it ("not enough Civilian Factories ...
-                    // Queued", live 16 Nov 2026) and nothing runs.
+                    // Queued", live) and nothing runs.
                     if let Some(need) = def.as_ref().and_then(|d| d.2) {
                         let free = crate::economy::snapshot(process)?
                             ["civilian_factories_available_for_projects"]

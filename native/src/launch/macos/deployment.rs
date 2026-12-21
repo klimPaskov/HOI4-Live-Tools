@@ -184,9 +184,9 @@ pub(super) fn added_lines(
     Ok(lines_added_since(&conveyors(r, image)?, name, before))
 }
 /// What one Train action added: the lines of the queues absent from `before`, plus the lines a
-/// standing queue gained (one train action fills the template's standing queue: owner, 28 Nov
-/// 2026, "one queue of 8, not 4 queues of 2"). The template's total is no measure while older
-/// queues finish during the action (g17a, 17 Nov 2026: a queue of 2 was added while 2 lines
+/// standing queue gained (one train action fills the template's standing queue: owner,
+/// "one queue of 8, not 4 queues of 2"). The template's total is no measure while older
+/// queues finish during the action (g17a: a queue of 2 was added while 2 lines
 /// deployed, the total stayed 19 and it read NotApplied); a standing queue that lost lines
 /// counts 0, never less.
 fn lines_added_since(now: &[(u64, String, i32, i32)], name: &str, before: &[(u64, i32)]) -> usize {
@@ -202,6 +202,10 @@ fn view(r: &Reader<'_>, image: u64) -> Result<u64> {
     let idler = r.u64(image + game::layout(r).idler_global)?;
     let u = ui(r)?;
     r.u64(r.u64(idler + u.manager)? + u.view)
+}
+/// builder 287C: whether Recruit & Deploy is open (the spectator camera waits while it is).
+pub(super) fn is_open(r: &Reader<'_>, image: u64) -> Result<bool> {
+    open(r, image)
 }
 fn open(r: &Reader<'_>, image: u64) -> Result<bool> {
     let root = gui_tree::container(r, r.u64(view(r, image)? + ui(r)?.view_root)?, image)?
@@ -332,10 +336,10 @@ pub(super) fn leave(process: &dyn Process, keys: &dyn GameInput) {
     let _ = wait(process, "close deployment", |r, i| Ok(!open(r, i)?));
 }
 
-/// Conveyor fields (1.19.4.1, mapped live 2 November 2026): series amount per line at +0x38
+/// Conveyor fields (1.19.4.1, mapped live): series amount per line at +0x38
 /// (0 = infinite: each line trains again forever); the parallel lines are an engine array
 /// {data, capacity, size} at +0x68. Its SIZE (+0x74) is the line count: +0x70 is the capacity,
-/// which grows by half each time it fills (live 126, s126a 28 Nov 2026: six single-line posts read
+/// which grows by half each time it fills (live 126, s126a: six single-line posts read
 /// 3, 4, 6, 6, 9, 9 at +0x70 while the panel showed 3..8 lines; the "stop at five" of s115a and
 /// the "nine for seven" of s96b were the capacity).
 const CONVEYOR_AMOUNT: u64 = 0x38;
@@ -368,11 +372,11 @@ fn conveyors(r: &Reader<'_>, image: u64) -> Result<Vec<(u64, String, i32, i32)>>
     }
     Ok(out)
 }
-/// engineer 82: the training queue's deployment province (+0x3c on 1.20.0.0 and 1.19.4.1: the queue's own set-location
+/// the training queue's deployment province (+0x3c on 1.20.0.0 and 1.19.4.1: the queue's own set-location
 /// method, 1.20 0x1014a42a0, stores the location command's province id there; 0 = none).
 const CONVEYOR_LOCATION: u64 = 0x3c;
 
-/// engineer 82: one own training queue as the in-process module needs it.
+/// one own training queue as the in-process module needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Queue {
     pub(super) address: u64,
@@ -382,7 +386,7 @@ pub(super) struct Queue {
     pub(super) location: i32,
 }
 
-/// engineer 82: every own training queue in list order, with its deployment province.
+/// every own training queue in list order, with its deployment province.
 pub(super) fn queues(r: &Reader<'_>, image: u64) -> Result<Vec<Queue>> {
     let location = fld(r.string_abi(), &CONVEYOR, CONVEYOR_LOCATION)?;
     conveyors(r, image)?
@@ -399,7 +403,7 @@ pub(super) fn queues(r: &Reader<'_>, image: u64) -> Result<Vec<Queue>> {
         .collect()
 }
 
-/// engineer 82: the own division template named `name` (the object the template row's Train button hands to the
+/// the own division template named `name` (the object the template row's Train button hands to the
 /// create-queue command). Two templates of one name are refused: the module needs the one the player means.
 pub(super) fn template_object(r: &Reader<'_>, image: u64, name: &str) -> Result<u64> {
     let u = ui(r)?;
@@ -478,7 +482,7 @@ fn glide_list(
 }
 /// Click button `name` of conveyor `line` (its address) once it rests inside the list area
 /// (scrolling it there). Its list position is read anew on every look: a queue above it that
-/// finishes moves it up a row (g17a, 17 Nov 2026: "amount stayed infinite" and "button not
+/// finishes moves it up a row (g17a: "amount stayed infinite" and "button not
 /// found" while divisions deployed during the action).
 fn click_conveyor(
     process: &dyn Process,

@@ -1,0 +1,556 @@
+{
+"source": "battery record v1203-c9int-6023c604-loop-v1203war-1839 (R39H Poland): hoi4_battles at hour 60791832 (1939-09-16 01:00), trimmed; the close support wings of the record's last hoi4_air read that lists them (utc 1797525954); air_day axes at 60791826 (war) and 60791510 (Prepare)",
+"regions": {
+"72": 22,
+"85": 38,
+"86": 38,
+"87": 38,
+"88": 38,
+"90": 38,
+"97": 39,
+"98": 38,
+"762": 38,
+"807": 38
+},
+"battles": {
+"list": [
+{
+"state": 97,
+"our_side": "attacker",
+"attacker": {
+"engaged": 6,
+"cas_planes_max": 54.0
+}
+},
+{
+"state": 88,
+"our_side": "attacker",
+"attacker": {
+"engaged": 5,
+"cas_planes_max": 18.0
+}
+},
+{
+"state": 87,
+"our_side": "defender",
+"attacker": {
+"engaged": 1,
+"cas_planes_max": 126.0
+}
+},
+{
+"state": 72,
+"our_side": "attacker",
+"attacker": {
+"engaged": 4,
+"cas_planes_max": 162.0
+}
+},
+{
+"state": 87,
+"our_side": "attacker",
+"attacker": {
+"engaged": 2,
+"cas_planes_max": 108.0
+}
+},
+{
+"state": 807,
+"our_side": "attacker",
+"attacker": {
+"engaged": 2,
+"cas_planes_max": 108.0
+}
+},
+{
+"state": 807,
+"our_side": "attacker",
+"attacker": {
+"engaged": 2,
+"cas_planes_max": 162.0
+}
+},
+{
+"state": 87,
+"our_side": "attacker",
+"attacker": {
+"engaged": 1,
+"cas_planes_max": 162.0
+}
+},
+{
+"state": 85,
+"our_side": "attacker",
+"attacker": {
+"engaged": 2,
+"cas_planes_max": 54.0
+}
+},
+{
+"state": 98,
+"our_side": "attacker",
+"attacker": {
+"engaged": 1,
+"cas_planes_max": 72.0
+}
+},
+{
+"state": 98,
+"our_side": "defender",
+"attacker": {
+"engaged": 1,
+"cas_planes_max": 18.0
+}
+}
+]
+},
+"wings": [
+{
+"wing": "KG 1 'Hindenburg'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 77,
+"air_base": {
+"base_id": 11,
+"state_id": 62
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 2 'Holzhammer'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 77,
+"air_base": {
+"base_id": 11,
+"state_id": 62
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "SKG 1 'Insterburg'",
+"aircraft_type": "small_plane_cas_airframe_1",
+"aircraft": 54,
+"air_base": {
+"base_id": 12,
+"state_id": 63
+},
+"air_range_km": 550.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "Sturzkampfgeschwader 2",
+"aircraft_type": "small_plane_cas_airframe_1",
+"aircraft": 45,
+"air_base": {
+"base_id": 12,
+"state_id": 63
+},
+"air_range_km": 550.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 54 'Totenkopf'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 96,
+"air_base": {
+"base_id": 12,
+"state_id": 63
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 55 'Greif'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 96,
+"air_base": {
+"base_id": 12,
+"state_id": 63
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "Kampfschulgeschwader 1",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 74,
+"air_base": {
+"base_id": 12,
+"state_id": 63
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 53 'Legion Condor'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 84,
+"air_base": {
+"base_id": 12,
+"state_id": 63
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 27 'Boelcke'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 96,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 30 'Adler'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 83,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 51 'Edelweiss'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 76,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "Kampfgeschwader 1",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 73,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "Schlachtgeschwader 1",
+"aircraft_type": "small_plane_cas_airframe_1",
+"aircraft": 72,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 550.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "Stukageschwader 1",
+"aircraft_type": "small_plane_cas_airframe_1",
+"aircraft": 72,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 550.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "Schnellkampfgeschwader 1",
+"aircraft_type": "small_plane_cas_airframe_0",
+"aircraft": 72,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 400.0,
+"region": {
+"id": 22
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "SKG 2 'Immelmann'",
+"aircraft_type": "small_plane_cas_airframe_1",
+"aircraft": 54,
+"air_base": {
+"base_id": 14,
+"state_id": 66
+},
+"air_range_km": 550.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 3 'Blitz'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 77,
+"air_base": {
+"base_id": 15,
+"state_id": 763
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 4 'Wever'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 77,
+"air_base": {
+"base_id": 15,
+"state_id": 763
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "KG 26 'Löwen'",
+"aircraft_type": "medium_plane_airframe_1",
+"aircraft": 74,
+"air_base": {
+"base_id": 15,
+"state_id": 763
+},
+"air_range_km": 900.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+},
+{
+"wing": "Sturzkampfgeschwader 1",
+"aircraft_type": "small_plane_cas_airframe_1",
+"aircraft": 45,
+"air_base": {
+"base_id": 15,
+"state_id": 763
+},
+"air_range_km": 550.0,
+"region": {
+"id": 38
+},
+"missions": [
+"cas"
+],
+"standing_by": false,
+"attached_army": null,
+"transfer_to_base_id": null
+}
+],
+"war_axis": [
+{
+"contact": 5,
+"enemy_power": 632.7,
+"fight": 15,
+"our_pct": 70.4,
+"our_power": 1505.0,
+"region": 38,
+"target": 98
+},
+{
+"contact": 1,
+"enemy_power": 0.0,
+"fight": 6,
+"our_pct": 100.0,
+"our_power": 42.0,
+"region": 39,
+"target": 97
+},
+{
+"contact": 1,
+"enemy_power": 0.0,
+"fight": 3,
+"our_pct": 100.0,
+"our_power": 26.0,
+"region": 22,
+"target": 72
+},
+{
+"contact": 1,
+"enemy_power": 353.0,
+"fight": 0,
+"our_pct": 0.0,
+"our_power": 0.0,
+"region": 19,
+"target": 28
+}
+],
+"prepare_axis": [
+{
+"contact": 12,
+"enemy_power": null,
+"fight": 0,
+"our_pct": null,
+"our_power": null,
+"region": 38,
+"target": 98
+},
+{
+"contact": 2,
+"enemy_power": null,
+"fight": 0,
+"our_pct": null,
+"our_power": null,
+"region": 39,
+"target": 97
+},
+{
+"contact": 2,
+"enemy_power": null,
+"fight": 0,
+"our_pct": null,
+"our_power": null,
+"region": 22,
+"target": 72
+}
+]
+}

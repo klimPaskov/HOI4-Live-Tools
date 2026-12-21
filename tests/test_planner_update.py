@@ -228,6 +228,31 @@ class UpdaterTests(unittest.TestCase):
         with open(os.path.join(self.run_dir, "planner", "journal.jsonl")) as f:
             self.assertEqual(json.loads(f.readline())["version"], 2)
 
+    def test_the_owners_principles_reach_the_packet_and_the_journal(self):
+        # 20 admitted principles in the lookback digest, 0 in 26 packets and 0 planner rows
+        learned = os.path.join(self.run_dir, "learned")
+        os.makedirs(learned)
+        rows = [{"id": "P%02d" % i, "principle": "an invented rule %d" % i, "why": "an invented cause",
+                 "domain": d, "source": "note_%d" % i, "since": "2026-12-01"}
+                for i, d in enumerate(["air", "research", "economy", "land"])]
+        with open(os.path.join(learned, "principles.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        old = os.environ.get("HOI4_LIVE_LEARNED")
+        os.environ["HOI4_LIVE_LEARNED"] = learned
+        try:
+            s = snap()
+            entry = self.updater().run(low_triggers("research"), s, hz.estimate(PLAN, s))
+        finally:
+            if old is None:
+                os.environ.pop("HOI4_LIVE_LEARNED", None)
+            else:
+                os.environ["HOI4_LIVE_LEARNED"] = old
+        with open(os.path.join(self.run_dir, "planner", "update-1", "packet.json")) as f:
+            packet = json.load(f)
+        self.assertEqual([p["id"] for p in packet["principles"]][0], "P01")  # the packet's domain first
+        self.assertEqual(len(packet["principles"]), 4)
+        self.assertEqual(sorted(entry["principles"]), ["P00", "P01", "P02", "P03"])
+
     def test_one_failing_domain_does_not_hold_back_the_others(self):
         def runner(argv):
             with open(argv[3]) as f:
@@ -254,24 +279,36 @@ class UpdaterTests(unittest.TestCase):
     def test_model_patch_wins_when_it_passes_and_default_when_it_does_not(self):
         s = snap()
         h = hz.estimate(PLAN, s)
-        good = {"summary": "focus F_b", "ops": [{"op": "extend", "key": "focus_path", "items": ["F_b"]}]}
+        # the computed default goes in first (F4: nothing waits for the model), the model's answer on top
+        good = {"summary": "focus F_d", "ops": [{"op": "extend", "key": "focus_path", "items": ["F_d"]}]}
         model = FakeModel(good)
         entry = self.updater(model).run(low_triggers("focus"), s, h)
         self.assertEqual((entry["applied"], model.calls), ("model", 1))
+        self.assertEqual(entry["applied_by"], ["default", "model"])
+        self.assertIn("default_s", entry["latency"])
+        self.assertIn("model_s", entry["latency"])
         bad = {"summary": "axes", "ops": [{"op": "set", "key": "war.axes", "value": [[1]]}]}
         with open(os.path.join(self.run_dir, "plan.json"), "w") as f:
             json.dump(PLAN, f)
         entry = self.updater(FakeModel(bad)).run(low_triggers("focus"), s, h)
         self.assertEqual(entry["applied"], "default")
-        self.assertTrue(entry["proposals"][0]["result"].startswith("refused"))
+        self.assertTrue(entry["proposals"][-1]["result"].startswith("refused"), entry["proposals"])
 
     def test_budget_ceiling_skips_the_model(self):
         s = snap()
         u = self.updater(FakeModel({"ops": []}))
         u.budget = budget.Budget(max_calls=0)
         entry = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
-        self.assertTrue(entry["proposals"][0]["result"].startswith("skipped"))
+        self.assertTrue(entry["proposals"][-1]["result"].startswith("skipped"))
+        self.assertIn("value 4", entry["proposals"][-1]["result"])
         self.assertEqual(entry["applied"], "default")
+        # the skipped triggers go with the next update, and an urgent one is never skipped
+        self.assertEqual([t["id"] for t in u.deferred], ["horizon_low:focus"])
+        urgent = [{"id": "regime_changed:x", "kind": "regime_changed", "class": "strategy", "why": "x",
+                   "evidence": {}}]
+        entry = u.run(urgent, s, hz.estimate(PLAN, s))
+        self.assertEqual(entry["carried"], ["horizon_low:focus"])
+        self.assertTrue(entry["budget"]["decision"].startswith("urgent"))
 
     def test_agent_answer(self):
         s = snap()
@@ -283,6 +320,29 @@ class UpdaterTests(unittest.TestCase):
         entry = self.updater(update.AgentProposer(notify, timeout=5, sleep=lambda s: None)).run(
             low_triggers("focus"), s, hz.estimate(PLAN, s))
         self.assertEqual(entry["applied"], "agent")
+
+
+    def test_a_timed_out_call_is_retried_on_a_trimmed_packet(self):
+        s = snap()
+
+        class Slow:
+            name = "model"
+            answers = [{"patch": None, "exit": 124, "note": "timed out", "seconds": 150.0},
+                       {"patch": None, "exit": 124, "note": "timed out", "seconds": 150.0},
+                       {"patch": {"summary": "x", "ops": []}, "seconds": 20.0, "tokens": 1, "role": "planner"}]
+
+            def propose(self, folder, escalated):
+                return self.answers.pop(0)
+        u = self.updater(Slow())
+        e1 = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
+        self.assertEqual(e1["packet"]["trim"], 0)
+        e2 = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
+        self.assertEqual(e2["packet"]["trim"], 1)
+        with open(os.path.join(self.run_dir, "planner", e2["folder"], "packet.json")) as f:
+            self.assertEqual(json.load(f)["trimmed"]["level"], 1)
+        e3 = u.run(low_triggers("focus"), s, hz.estimate(PLAN, s))
+        self.assertEqual(e3["packet"]["trim"], 2)
+        self.assertEqual(u.trim_level, 0)                                  # the answer ends the trim
 
 
 class ModelProposerTests(unittest.TestCase):

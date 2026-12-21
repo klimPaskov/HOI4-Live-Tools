@@ -13,7 +13,7 @@
 //! The rule: press (rush) while each loss of ours costs the enemy at least as much; ease to
 //! balanced when our losses outrun theirs; careful only when they cost us twice what they cost
 //! the enemy and most battles are lost. With too few losses to judge, the battles decide: not
-//! mostly lost, press. o96a (28 Nov 2026, the Low Countries by hand): balanced from W to W+21
+//! mostly lost, press. o96a (the Low Countries by hand): balanced from W to W+21
 //! took 7 of Holland's 91 points in 3-7 battles on 7-11 enemy provinces in reach, its window
 //! losses 0.92 enemy to 1 own; rush from W+21 took Holland in 6 days at 1.10, then Belgium at 4.5.
 

@@ -676,6 +676,7 @@ def best(sit, role, width=None, enemies=None, top=3, prof=None):
             b.use(t0["variant"][0], 0)
     res = {"role": role, "templates": picked[:top], "chosen_width": chosen,
            "terrain_from": (geo or {}).get("why") if geo else b.terrain_from,
+           "terrain_shares": (geo or {}).get("shares") if geo else b.terrain_shares,
            "other_widths": [others[w] for w in sorted(others)],
            "command_rule": sit.define_src("CORPS_COMMANDER_DIVISIONS_CAP"), "widths": widths, "width_why": wwhy, "enemy_template": ewhy,
            "enemy_template_stats": {k: enemy[k] for k in divstats.ROWS if enemy and k in enemy},

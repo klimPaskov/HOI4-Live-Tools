@@ -5,7 +5,7 @@
 //! bombers and wings in pilot exercises cannot attach (WING_CAN_NOT_ATTACH_*).
 //!
 //! Read-back: the wing object's attached-army pointer (airread::WING_ATTACHED_ARMY) equals the
-//! army's object after the click (mapped live on 23 November 2026, 1.19.4.1, by diffing the wing
+//! army's object after the click (mapped live, 1.19.4.1, by diffing the wing
 //! and the army around two attachments). The selection rows were not readable: their list box keeps
 //! no child windows the reader walks.
 use super::airread;
@@ -22,6 +22,25 @@ const GAME: (u32, u32) = (1920, 1080);
 const ATTACH_WAIT: Duration = Duration::from_millis(2500);
 
 /// The army object `wing` is attached to (0 when none).
+/// The journal's settle (live -zq matrix: hoi4_air_attach took request_id but was never journalled): per wing whether
+/// its attached-army link names `army`'s object now; Err when the army is unknown.
+pub(super) fn linked(
+    process: &dyn Process,
+    wings: &[String],
+    army: &str,
+) -> Result<Vec<(String, bool)>> {
+    let target = super::armies::army_address(process, army)?;
+    Ok(wings
+        .iter()
+        .map(|w| {
+            (
+                w.clone(),
+                link(process, w).map(|l| l == target).unwrap_or(false),
+            )
+        })
+        .collect())
+}
+
 fn link(process: &dyn Process, wing: &str) -> Result<u64> {
     read(process, |r, i| {
         let w = super::airact::own_wing(r, i, wing)?

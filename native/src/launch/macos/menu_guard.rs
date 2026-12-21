@@ -3,7 +3,7 @@
 //! A key that macOS reads as a symbolic hotkey (Control+F2: "move focus to the menu bar") puts
 //! the app's main thread into the system's menu tracking loop: the game clock stops, memory reads
 //! and the in-process module still answer, and SIGTERM no longer ends the game (build-up bu4e,
-//! 29 Nov 2026, after the navy map-mode key). The input backend now clears every modifier from a
+//! after the navy map-mode key). The input backend now clears every modifier from a
 //! plain key and refuses reserved chords (`platform::key_hazards`); this guard is the second
 //! line: after our own key, when the game clock has stood still while unpaused, it looks at the
 //! game's main thread with the system's `sample` tool (a read of our own game process, the same

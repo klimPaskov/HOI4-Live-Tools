@@ -129,9 +129,18 @@ pub(super) fn expect(
     if is_object(r, address, vtable, image)? {
         Ok(())
     } else {
+        // JV1c: name the vtable found and the one wanted (image-relative), so a record shows the wrong hop
+        let found = if address == 0 {
+            0
+        } else {
+            r.u64(address)?.wrapping_sub(image)
+        };
         Err(Error::new(
             "invalid_object",
-            format!("{what} has an unexpected type"),
+            format!(
+                "{what} has an unexpected type (at 0x{address:x}: vtable +0x{found:x}, wanted +0x{:x})",
+                img(r.string_abi(), vtable)?
+            ),
         ))
     }
 }
@@ -193,7 +202,13 @@ pub(super) fn stats(r: &Reader<'_>, variant: u64) -> Result<Map<String, Value>> 
     let mut out = Map::new();
     let abi = r.string_abi();
     for (name, offset) in STATS {
-        let value = fixed_at(r, variant + fld(abi, &VARIANT, offset)?)?;
+        // R-q20: a stat this build's table cannot place is left out and noted refused, never the whole read
+        let at = match fld(abi, &VARIANT, offset) {
+            Ok(o) => o,
+            Err(e) if e.code == "unsupported_field" => continue,
+            Err(e) => return Err(e),
+        };
+        let value = fixed_at(r, variant + at)?;
         if value != 0.0 {
             out.insert(name.to_string(), json!(value));
         }
@@ -310,9 +325,46 @@ pub(super) fn own_strategic(
     manager_field: u64,
     table_field: u64,
 ) -> Result<u64> {
+    let tag = own_tag(r, image)?;
+    strategic_of_tag(r, image, manager_field, table_field, tag)
+}
+/// every non-empty entry of a strategic manager's per-country table (another
+/// country's air bases hold the containers of wings sent there as volunteers). Bounded.
+pub(super) fn strategic_slots(
+    r: &Reader<'_>,
+    image: u64,
+    manager_field: u64,
+    table_field: u64,
+) -> Result<Vec<u64>> {
     let g = game::layout(r);
     let gs = r.u64(image + g.gs_global)?;
-    let tag = r.i32(gs + g.player_tag)?;
+    let abi = r.string_abi();
+    let manager = r.u64(gs + fld(abi, &GAME_STATE, manager_field)?)?;
+    let (_, table, count) =
+        r.array_header(manager + fld(abi, &manager_class(manager_field), table_field)?)?;
+    if count > 4096 {
+        return Err(Error::new("invalid_array", "Strategic table exceeds bound"));
+    }
+    let mut out = Vec::new();
+    for i in 0..count as u64 {
+        let p = r.u64(table + 8 * i)?;
+        if p != 0 {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+/// The entry of a strategic manager's per-country table for the country with tag index `tag`
+/// (tag -> country index -> pointer).
+pub(super) fn strategic_of_tag(
+    r: &Reader<'_>,
+    image: u64,
+    manager_field: u64,
+    table_field: u64,
+    tag: i32,
+) -> Result<u64> {
+    let g = game::layout(r);
+    let gs = r.u64(image + g.gs_global)?;
     let (_, index_data, index_count) = r.array_header(gs + g.tag_country_index)?;
     if tag < 1 || tag as usize >= index_count {
         return Err(Error::new(

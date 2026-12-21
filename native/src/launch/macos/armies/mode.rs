@@ -11,7 +11,7 @@
 //! click on `btn_priority` when it is not shown, the wanted button is clicked and the three
 //! frames are read back: exactly the wanted button must show the frame the others do not. No
 //! memory field of the mode is known, so the frames are the only readback, and they can be read
-//! only while the army is selected. Confirmed live on 15 Nov 2026: balanced to rush read
+//! only while the army is selected. Confirmed live: balanced to rush read
 //! frames [2,1,2] then [2,2,1] (the chosen button shows frame 1 in memory, the others 2), the
 //! bar's icon went from 2 to 3 and the Execution window showed the third button lit. Every
 //! failure names what was found (bar, window, rectangles, frames before and after, the words
@@ -144,7 +144,7 @@ pub(in super::super) fn clear_orders(
     clear_notices(process, keys)?;
     // The bar's delete-all takes the orders of the selection. Each press selects the army again,
     // waits until the bar's delete button stands still (the bar slides in: a click on the
-    // rectangle read mid-slide missed it, e1b1 18 Nov 2026, two armies kept their front and
+    // rectangle read mid-slide missed it, e1b1, two armies kept their front and
     // offensive through three presses), presses, and reads the plan back; at most three presses.
     for _ in 0..3 {
         select_army_quick(process, keys, army)?;
@@ -189,49 +189,6 @@ pub(in super::super) fn clear_orders(
     }
     let _ = clear_selection(process, keys);
     Ok(())
-}
-/// The bar's delete tool for the selected `army`: the army's card selects it and a LEFT click on
-/// `btn_order_delete` arms the tool (the right click deletes every order; the left click deletes
-/// the one order clicked on the map next). The caller clicks the order and reads it back.
-pub(in super::super) fn delete_tool(
-    process: &dyn Process,
-    keys: &dyn GameInput,
-    army: &str,
-) -> Result<Rect> {
-    clear_notices(process, keys)?;
-    select_army_quick(process, keys, army)?;
-    let bar = read(process, bar)?.ok_or_else(|| {
-        Error::new(
-            "gui_target_unavailable",
-            "the battle plan bar (battleplantools_window) was not found",
-        )
-    })?;
-    let deadline = Instant::now() + Duration::from_millis(SLIDE_MS);
-    loop {
-        let shown = read(process, |r, i| {
-            Ok(kit::find_deep(r, i, bar, "btn_order_delete", 6)?.and_then(|w| shown_rect(r, i, w)))
-        })?;
-        if shown.is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let _ = clear_selection(process, keys);
-            return Err(Error::new(
-                "gui_target_unavailable",
-                "the battle plan bar's delete button (btn_order_delete) is not shown",
-            ));
-        }
-        crate::phase::sleep(Duration::from_millis(60));
-    }
-    let button = settled(process, "delete button", |r, i| {
-        kit::find_deep(r, i, bar, "btn_order_delete", 6)?
-            .and_then(|w| shown_rect(r, i, w))
-            .ok_or_else(|| Error::new("gui_geometry_unavailable", "delete button not shown"))
-    })?;
-    let at = button.center();
-    keys.click(GAME, at.0, at.1)?;
-    crate::phase::sleep(Duration::from_millis(250));
-    Ok(button)
 }
 
 /// The mode controls below the bar's window `bar` (None: the bar was not found).

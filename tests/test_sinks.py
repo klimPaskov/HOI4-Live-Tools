@@ -102,7 +102,7 @@ class Sinks(unittest.TestCase):
         return {f["code"]: f for f in sinks.findings(snap, prev, self.g)}
 
     def test_decryption_unread_idle_and_working_are_told_apart(self):
-        # engineer 133: hoi4_intelligence now reads the agency's ciphers; an unread part stays "unread", not "idle"
+        # hoi4_intelligence now reads the agency's ciphers; an unread part stays "unread", not "idle"
         cases = [({"state_read": False, "error": "layout_unmapped"}, "decryption_unread"),
                  ({"state_read": True, "target": None, "ciphers": []}, "decryption_idle"),
                  ({"state_read": True, "target": "FRA", "ciphers": [{"target": "FRA", "decrypting": True}]}, None)]
@@ -135,7 +135,7 @@ class Sinks(unittest.TestCase):
         self.assertNotIn("manpower_idle", self.codes(s))
 
     def test_no_cost_or_cap_is_kept_in_code_and_a_mod_changes_what_is_read(self):
-        # owner, 27 Nov 2026: "not always the case, don't hardcode anything"
+        # "not always the case, don't hardcode anything"
         none = gamerules.facts(tempfile.mkdtemp(), ())
         self.assertEqual((none["xp_cap"], none["spirit_costs"], none["bank_max"]), ({}, {}, None))
         # a mod that reprices a law and raises a cap is what the monitor reads
@@ -191,7 +191,7 @@ class Sinks(unittest.TestCase):
         self.assertEqual(R.lane_of(got[0]["subject"]), "decisions")
 
     def test_a_lane_past_the_deadline_without_a_reason_is_a_fault_of_its_own_and_owned_by_that_lane(self):
-        # t1939n (27 Nov 2026): "lane training says: no reason given" for 151 days, and the issue
+        # t1939n: "lane training says: no reason given" for 151 days, and the issue
         # went to the lane "alerts", which no executor lane answers
         s = snapshot(omissions=[{"item": "no_divisions_in_training", "days_open": 40, "owner": "training",
                                  "owner_note": "SILENT: lane training had 3 turn(s), the last 1 day(s) ago, "
@@ -206,7 +206,7 @@ class Sinks(unittest.TestCase):
 
 
     def test_a_rule_month_late_on_due_plan_rows_is_one_issue_owned_by_it_with_its_cause(self):
-        # plan 148 (29 Nov 2026): officer corps, intelligence, generals and fleets idle a year
+        # plan 148: officer corps, intelligence, generals and fleets idle a year
         row = {"item": "lane_due_idle:officer_corps", "days_open": 0, "owner": "officer_corps",
                "todo": "1 due plan row(s) of officer_corps and no officer_corps order taken by the game for 30 days",
                "owner_note": "officer_corps: waiting: Logistical Focus (army:2): needs 445 army experience"}
@@ -250,17 +250,23 @@ class LoopCloses(unittest.TestCase):
         issue = {"id": "I9", "key": key, "code": "refusal_retried_unchanged", "class": "tool_use",
                  "tool": "hoi4_mio_policy", "numbers": {"times": 2, "code": "input_readback_failed"},
                  "tried": [], "text": "x"}
-        le = lessons_from_issue(store, issue, "repeated", "p65a")
+        # the run's own store (RUN/run-learned), never the learned store
+        run_store = LessonStore(tempfile.mkdtemp())
+        self.assertIsNone(lessons_from_issue(store, issue, "repeated", "p65a"))
+        le = lessons_from_issue(store, issue, "repeated", "p65a", run_store=run_store)
+        self.assertEqual(store.all(), [])
+        self.assertEqual([x["id"] for x in run_store.all()], [le["id"]])
         self.assertEqual(le["scope"], "run:p65a")
         self.assertEqual(le["situation"]["args"], {"organization": "O", "policy": "P"})
         self.assertEqual(le["executor"]["treat_as"], "wait")
         self.assertGreaterEqual(le["confidence"], 0.5)
         bad = dict(issue, key="invalid_arguments:hoi4_politics_options:use_mio_tools", code="invalid_arguments",
                    tool="hoi4_politics_options", numbers={"in_row": 2, "code": "use_mio_tools"})
-        self.assertEqual(lessons_from_issue(store, bad, "repeated", "p65a")["executor"]["treat_as"], "permanent")
+        self.assertEqual(lessons_from_issue(store, bad, "repeated", "p65a", run_store=run_store)["executor"]["treat_as"],
+                         "permanent")
         broad = dict(issue, key="tool_failing:hoi4_army_move", code="tool_failing", tool="hoi4_army_move",
                      numbers={"in_row": 2, "code": "input_readback_failed"})
-        self.assertNotIn("executor", lessons_from_issue(store, broad, "repeated", "p65a"))
+        self.assertNotIn("executor", lessons_from_issue(store, broad, "repeated", "p65a", run_store=run_store))
 
 
 if __name__ == "__main__":

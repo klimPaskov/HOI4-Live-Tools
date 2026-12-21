@@ -170,8 +170,8 @@ fn click_open(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
         // An event that opened meanwhile lies over the screen centre: a click would answer it.
         let events = read(process, super::events::open_ids).unwrap_or_default();
         if !events.is_empty() {
-            return Err(Error::new(
-                "events_open",
+            return Err(Error::events_open(
+                &events,
                 format!(
                     "an event opened ({}): no click on the map",
                     events.join(", ")
@@ -240,7 +240,7 @@ pub(super) fn read_states(
     .unwrap_or_default();
     // The first state whose view does not open ends the walk: what keeps one view shut (an
     // event over the map, a selection that takes the clicks) keeps the next ones shut too, and
-    // every further state would hold the input for its six clicks (14 Nov 2026: four states,
+    // every further state would hold the input for its six clicks (four states,
     // 95 s, nothing read).
     let mut shut: Option<i32> = None;
     for &id in ids {

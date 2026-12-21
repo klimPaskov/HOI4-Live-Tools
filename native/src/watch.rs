@@ -92,6 +92,17 @@ pub struct Compact {
     pub own_provinces_lost: Option<BTreeSet<i64>>,
     /// Armies whose surroundings are mostly held by others (hoi4_armies threat).
     pub at_risk: Option<BTreeSet<String>>,
+    /// seat 294: enemies the game flags as capitulated (hoi4_wars `wars.capitulated`).
+    pub capitulated: Option<BTreeSet<String>>,
+    /// Enemies still fighting with land (hoi4_wars `wars.fighting`).
+    /// (in the read's order: the war's leaders come first, e.g. ENG, FRA, then the dominions)
+    pub fighting: Option<Vec<String>>,
+    /// Enemy tag -> the game's own country name (hoi4_wars rows), for the words of a change.
+    pub enemy_names: Option<BTreeMap<String, String>>,
+    /// armies that went out of the read and are not back yet (volunteers in transit:
+    /// pr193a read Legion Condor "created" on 1936.06.02 and again on 08.03, the day it stood in
+    /// Spain after 13 days in no list); one that comes back is `army_back`, not `army_created`.
+    pub left: BTreeSet<String>,
 }
 
 fn state_ids(v: &Value) -> BTreeSet<i64> {
@@ -185,6 +196,25 @@ impl Compact {
             });
             c.occupied_own = Some(state_ids(&w["occupied_own_states"]));
             c.enemy_adjacent = Some(state_ids(&w["enemy_held_adjacent_states"]));
+            c.capitulated = w["wars"]["capitulated"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            });
+            c.fighting = w["wars"]["fighting"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            });
+            c.enemy_names = w["wars"]["wars"].as_array().map(|rows| {
+                rows.iter()
+                    .filter_map(|r| {
+                        let tag = r["enemy"]["tag"].as_str()?;
+                        let name = r["enemy"]["name"].as_str().unwrap_or(tag);
+                        Some((tag.to_string(), name.to_string()))
+                    })
+                    .collect()
+            });
         }
         if let Some(a) = &r.alerts {
             c.alerts = a["alerts"].as_array().map(|list| {
@@ -212,7 +242,7 @@ impl Compact {
         if let Some(st) = &r.states {
             // Only states the player owns: a state of the enemy the player now controls is
             // listed too, and its "held by others" are the provinces the player has taken from
-            // their owner (the feed called each capture an own province lost; live 15 Nov 2026).
+            // their owner (the feed called each capture an own province lost; live).
             let me = r
                 .overview
                 .as_ref()
@@ -252,8 +282,13 @@ impl Compact {
     }
     /// Fields this sample could not read keep the previous sample's value.
     pub fn merge(self, prev: &Compact) -> Compact {
+        let mut left = prev.left.clone();
+        if let (Some(a), Some(b)) = (&prev.armies, &self.armies) {
+            left.extend(a.keys().filter(|n| !b.contains_key(*n)).cloned());
+            left.retain(|n| !b.contains_key(n));
+        }
         macro_rules! keep {
-            ($($f:ident),*) => { Compact { $($f: self.$f.or_else(|| prev.$f.clone()),)* } };
+            ($($f:ident),*) => { Compact { $($f: self.$f.or_else(|| prev.$f.clone()),)* left } };
         }
         keep!(
             hour,
@@ -270,7 +305,10 @@ impl Compact {
             focus,
             civ_idle,
             own_provinces_lost,
-            at_risk
+            at_risk,
+            capitulated,
+            fighting,
+            enemy_names
         )
     }
     pub fn brief(&self) -> Value {
@@ -280,6 +318,7 @@ impl Compact {
             "own_states_occupied": self.occupied_own.as_ref().map(|s| s.iter().collect::<Vec<_>>()),
             "own_provinces_held_by_others": self.own_provinces_lost.as_ref().map(|s| s.iter().collect::<Vec<_>>()),
             "armies_at_risk": self.at_risk.as_ref().map(|s| s.iter().collect::<Vec<_>>()),
+            "enemies_capitulated": self.capitulated.as_ref().map(|s| s.iter().collect::<Vec<_>>()),
             "armies": self.armies.as_ref().map(|a| a.len()),
             "idle_research_slots": self.idle_research,
             "focus": self.focus,
@@ -333,7 +372,39 @@ pub fn diff(prev: &Compact, cur: &Compact, limits: Limits) -> Vec<Change> {
         }
     }
     if let (Some(false), Some(true)) = (prev.peace_open, cur.peace_open) {
-        out.push(change("peace_conference_opened", true, json!({})));
+        out.push(change(
+            "peace_conference_opened",
+            true,
+            json!({"text": "A peace conference opens: the victors make their demands"}),
+        ));
+    }
+    if let (Some(true), Some(false)) = (prev.peace_open, cur.peace_open) {
+        out.push(change(
+            "peace_conference_closed",
+            false,
+            json!({"text": "The peace conference is over"}),
+        ));
+    }
+    if let (Some(a), Some(b)) = (&prev.capitulated, &cur.capitulated) {
+        let names = cur.enemy_names.clone().unwrap_or_default();
+        let name = |t: &str| names.get(t).cloned().unwrap_or_else(|| t.to_string());
+        for t in b.difference(a) {
+            let on: Vec<String> = cur
+                .fighting
+                .iter()
+                .flatten()
+                .filter(|x| *x != t && !b.contains(*x))
+                .map(|x| name(x))
+                .collect();
+            let conference = cur.peace_open == Some(true);
+            out.push(change(
+                "enemy_capitulated",
+                true,
+                json!({"with": t, "name": name(t), "fighting_on": on,
+                    "peace_conference": conference,
+                    "text": capitulation_text(&name(t), &on, conference)}),
+            ));
+        }
     }
     if let (Some(a), Some(b)) = (&prev.hostile, &cur.hostile) {
         for t in b.difference(a) {
@@ -394,10 +465,15 @@ pub fn diff(prev: &Compact, cur: &Compact, limits: Limits) -> Vec<Change> {
     if let (Some(a), Some(b)) = (&prev.armies, &cur.armies) {
         for (name, now) in b {
             let Some(was) = a.get(name) else {
+                let kind = if prev.left.contains(name) {
+                    "army_back"
+                } else {
+                    "army_created"
+                };
                 out.push(change(
-                    "army_created",
+                    kind,
                     false,
-                    json!({"army": name, "divisions": now.divisions}),
+                    json!({"army": name, "divisions": now.divisions, "state": now.state}),
                 ));
                 continue;
             };
@@ -464,6 +540,31 @@ pub fn diff(prev: &Compact, cur: &Compact, limits: Limits) -> Vec<Change> {
         }
     }
     out
+}
+
+/// Plain words for an enemy's capitulation (seat 294). A capitulation inside a war that goes on
+/// opens no peace conference: the game holds one only when a whole side of a war is out (1.20.1;
+/// measured in t5a, pr193c, w215a: POL, HOL, BEL and LUX capitulated, stayed enemies, and no
+/// conference opened while ENG and FRA fought on). The land stays occupied, its owner unchanged.
+pub fn capitulation_text(name: &str, fighting_on: &[String], conference: bool) -> String {
+    if conference {
+        return format!("{name} has capitulated and a peace conference opens");
+    }
+    match fighting_on.len() {
+        0 => format!("{name} has capitulated; a peace conference follows when its war ends"),
+        n => {
+            let shown: Vec<&str> = fighting_on.iter().take(2).map(String::as_str).collect();
+            let who = match (n, shown.as_slice()) {
+                (1, [a]) => (*a).to_string(),
+                (2, [a, b]) => format!("{a} and {b}"),
+                (_, [a, b]) => format!("{a}, {b} and {} more", n - 2),
+                _ => format!("{n} countries"),
+            };
+            format!(
+                "{name} has capitulated; its land stays under occupation while {who} fight on, so there is no peace conference yet"
+            )
+        }
+    }
 }
 
 struct Entry {
@@ -714,7 +815,49 @@ mod tests {
             civ_idle: Some(0),
             own_provinces_lost: Some(BTreeSet::new()),
             at_risk: Some(BTreeSet::new()),
+            capitulated: None,
+            fighting: None,
+            enemy_names: None,
+            left: BTreeSet::new(),
         }
+    }
+    #[test]
+    fn an_army_back_in_the_read_after_days_in_none_is_not_created_again() {
+        // pr193a: Legion Condor left our list on its send (1936.07.20) and stood in Spain's from
+        // 08.03; the watcher reported it created twice ("raised twice" in the proof table)
+        let home = sample(&[], &[], 23.0, 67);
+        let mut transit = sample(&[], &[], 23.0, 67);
+        transit.armies = Some(BTreeMap::new());
+        let transit = transit.merge(&home);
+        let gone: Vec<&str> = diff(&home, &transit, Limits::default())
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(gone, vec!["army_gone"]);
+        let spain = sample(&[], &[], 23.0, 171).merge(&transit);
+        let kinds: Vec<&str> = diff(&transit, &spain, Limits::default())
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(kinds, vec!["army_back"]);
+        assert!(spain.left.is_empty());
+        // a new army is still created
+        let mut more = sample(&[], &[], 23.0, 171);
+        more.armies.as_mut().unwrap().insert(
+            "Army 2".into(),
+            Army {
+                divisions: 1,
+                state: Some(64),
+                executing: false,
+                organisation: None,
+                supply: None,
+            },
+        );
+        let kinds: Vec<&str> = diff(&spain, &more.merge(&spain), Limits::default())
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(kinds, vec!["army_created"]);
     }
     #[test]
     fn a_lost_province_and_a_forming_pocket_are_urgent_changes() {
@@ -777,6 +920,61 @@ mod tests {
         let merged = b.merge(&a);
         assert!(diff(&a, &merged, Limits::default()).is_empty());
     }
+    /// seat 294, from pr193c (1940.06): POL capitulated inside the war ENG and FRA fight on; no
+    /// conference opened. The change says so in words; a lone enemy's capitulation does not.
+    #[test]
+    fn a_capitulation_inside_a_war_that_goes_on_says_no_conference_in_words() {
+        let wars = |cap: &[&str], fighting: &[&str]| Reads {
+            wars: Some(json!({"hostile_tags": ["POL", "ENG", "FRA"],
+                "wars": {"capitulated": cap, "fighting": fighting, "wars": [
+                    {"enemy": {"tag": "POL", "name": "Poland"}},
+                    {"enemy": {"tag": "ENG", "name": "United Kingdom"}},
+                    {"enemy": {"tag": "FRA", "name": "France"}},
+                    {"enemy": {"tag": "AST", "name": "Australia"}}]}})),
+            events: Some(json!({"events": [], "peace_conference_open": false})),
+            ..Reads::default()
+        };
+        let a = Compact::from_reads(&wars(&[], &["POL", "ENG", "FRA", "AST"]));
+        let b = Compact::from_reads(&wars(&["POL"], &["ENG", "FRA", "AST"]));
+        let out = diff(&a, &b, Limits::default());
+        let c = out.iter().find(|c| c.kind == "enemy_capitulated").unwrap();
+        assert!(c.urgent);
+        assert_eq!(c.detail["with"], "POL");
+        assert_eq!(c.detail["peace_conference"], false);
+        assert_eq!(
+            c.detail["text"],
+            "Poland has capitulated; its land stays under occupation while United Kingdom, France and 1 more fight on, so there is no peace conference yet"
+        );
+        // a second sample with the same flag reports nothing again
+        assert!(diff(&b, &b, Limits::default()).is_empty());
+        // an unread wars block (every 7th sample) keeps the flag: no change, no repeat
+        let unread = Compact::from_reads(&Reads::default()).merge(&b);
+        assert!(diff(&b, &unread, Limits::default()).is_empty());
+        assert_eq!(
+            capitulation_text("Luxembourg", &[], false),
+            "Luxembourg has capitulated; a peace conference follows when its war ends"
+        );
+        assert_eq!(
+            capitulation_text("Luxembourg", &[], true),
+            "Luxembourg has capitulated and a peace conference opens"
+        );
+        // the window's own open/close become words for the panel and the narrator
+        let open = |o: bool| {
+            Compact::from_reads(&Reads {
+                events: Some(json!({"events": [], "peace_conference_open": o})),
+                ..Reads::default()
+            })
+        };
+        let kinds = |a: bool, b: bool| {
+            diff(&open(a), &open(b), Limits::default())
+                .into_iter()
+                .map(|c| c.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(false, true), ["peace_conference_opened"]);
+        assert_eq!(kinds(true, false), ["peace_conference_closed"]);
+    }
+
     #[test]
     fn a_wake_player_row_carries_rule_message_and_last_refusal_whole() {
         // the companion reads these fields from feed.jsonl (the supervisor writes the observe

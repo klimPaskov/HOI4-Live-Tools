@@ -1,4 +1,4 @@
-//! THE GROUND AN ATTACK STARTS ON (engineer 110, 28 Nov 2026): the declaration that opens an
+//! THE GROUND AN ATTACK STARTS ON: the declaration that opens an
 //! operation waits while the ground of the attack's regions is bad (mud more likely than not, or
 //! medium / high ground snow, read with hoi4_weather from the map's own weather tables) and clears
 //! within the wait the plan allows; past that it goes ahead and says what the ground costs.

@@ -248,7 +248,12 @@ def focus_schedule(path, fallback, tree, meta, days_per, start, horizon, facts_a
         if pick:
             k, src, ok = pick
             dur = max(1.0, float((meta.get(k) or {}).get("cost", 1.0)) * days_per)
-            rows.append({"focus": k, "start": t, "end": t + dur, "from": src, "gate": ok})
+            # a focus whose `bypass` holds is completed at once (the game's bypass): no slot time
+            bp = (meta.get(k) or {}).get("bypass")
+            if bp and evaluate(bp, facts_at(t, done)) is True:
+                dur = 0.0
+            rows.append({"focus": k, "start": t, "end": t + dur, "from": src, "gate": ok,
+                         **({"bypassed": True} if dur == 0.0 else {})})
             done.add(k)
             t += dur
             continue

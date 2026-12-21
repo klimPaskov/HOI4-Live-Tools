@@ -21,8 +21,8 @@ pub(crate) struct Layout {
     pub(crate) idler_vtable: u64,
     playthrough: u64,
     pub(crate) date: u64,
-    speed: u64,
-    paused: u64,
+    pub(crate) speed: u64,
+    pub(crate) paused: u64,
     pub(crate) player_tag: u64,
     pub(crate) tag_country_index: u64,
     pub(crate) countries: u64,
@@ -120,8 +120,8 @@ pub(crate) const MACOS: Layout = Layout {
     build_id: "DFA875A5-25BA-35E0-9736-627F8A5C4396",
     source: "native mach_vm_read",
 };
-/// Windows PE hoi4.exe 1.20.0.0 (MSVC), SHA-256 1beb2a38...b63a9f, read live on 24 November
-/// 2026 from a game this runtime started: globals are the only `.data` pointers to objects
+/// Windows PE hoi4.exe 1.20.0.0 (MSVC), SHA-256 1beb2a38...b63a9f, read live
+/// from a game this runtime started: globals are the only `.data` pointers to objects
 /// whose vtable is the class's (vtables by RTTI name, `scripts/pe_rtti_map.py`); the date moved
 /// while unpaused, speed with the speed buttons, `paused` with the clock, the country join by
 /// tag (the tag database names the player tag GER), difficulty and historical match the lobby
@@ -196,6 +196,37 @@ pub struct ClockContext {
     pub speed: u8,
 }
 
+/// The raw game date (one unit per game hour) in a few hops: the image's hour stamp (crate::image).
+/// No ownership bracket of its own (the capture checks ownership once).
+pub fn date_raw(process: &dyn Process) -> Result<i32> {
+    let r = Reader::new(process);
+    let base = process.image_base();
+    let l = layout(&r);
+    let [gs, _, _] = roots(&r, base)?;
+    if r.u64(gs)? != base + l.gs_vtable {
+        return Err(Error::new(
+            "campaign_unavailable",
+            "Current in-game context required",
+        ));
+    }
+    r.i32(gs + l.date)
+}
+
+/// The address of the game date (the hour stamp a module capture copies first; c10 seat H).
+pub fn date_addr(process: &dyn Process) -> Result<u64> {
+    let r = Reader::new(process);
+    let base = process.image_base();
+    let l = layout(&r);
+    let [gs, _, _] = roots(&r, base)?;
+    if r.u64(gs)? != base + l.gs_vtable {
+        return Err(Error::new(
+            "campaign_unavailable",
+            "Current in-game context required",
+        ));
+    }
+    Ok(gs + l.date)
+}
+
 pub fn clock_context(process: &dyn Process) -> Result<ClockContext> {
     process.begin_snapshot()?;
     let r = Reader::new(process);
@@ -249,7 +280,7 @@ fn context_fields(r: &Reader<'_>, base: u64) -> Result<(SnapshotFields, ClockCon
         || r.i32(gs + l.historical)? != historical_raw
         || r.i32(gs + l.date)? != date_raw
         || r.i32(gs + l.speed)? != observed.speed
-        || r.byte(idler + l.paused)? != u8::from(observed.paused)
+        || r.byte(idler + paused_offset(r, l)?)? != u8::from(observed.paused)
         || r.i32(gs + l.difficulty)? != observed.difficulty
         || r.i32(gs + l.player_tag)? != observed.tag_id
     {
@@ -279,6 +310,15 @@ fn pointer(reader: &Reader<'_>, address: u64) -> Result<u64> {
         ));
     }
     Ok(value)
+}
+/// The idler's pause byte: on macOS through the build's field table (the idler moved in 1.20.3.0); the other
+/// platforms' layouts hold their own offset.
+fn paused_offset(r: &Reader<'_>, l: &Layout) -> Result<u64> {
+    if r.string_abi() == crate::memory::StringAbi::LibCxx {
+        crate::xlayout::mac_idler(l.paused)
+    } else {
+        Ok(l.paused)
+    }
 }
 fn roots(reader: &Reader<'_>, base: u64) -> Result<[u64; 3]> {
     let l = layout(reader);
@@ -322,7 +362,7 @@ pub fn wait_snapshot(process: &dyn Process) -> Result<(Value, ClockContext)> {
 }
 fn snapshot_value(fields: SnapshotFields, r: &Reader<'_>, start: Instant) -> Value {
     let l = layout(r);
-    json!({"source":l.source,"owned":true,"build_id":l.build_id,"player":fields.player,"country":fields.country,"date":fields.date,"speed":fields.speed,"paused":fields.paused,"difficulty":fields.difficulty,"historical_ai":fields.historical_raw!=0,"focus":fields.focus,"research":fields.research,"default_mode":"testing","observation_paused_game":false,"capabilities_unverified":["native_commands","production","construction","army","diplomacy","progress_days","daily_governor"],"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,"read_calls":r.calls.get(),"read_bytes":r.bytes.get()}})
+    json!({"source":l.source,"owned":true,"build_id":l.build_id,"player":fields.player,"country":fields.country,"date":fields.date,"speed":fields.speed,"paused":fields.paused,"difficulty":fields.difficulty,"historical_ai":fields.historical_raw!=0,"focus":fields.focus,"research":fields.research,"default_mode":"play","observation_paused_game":false,"capabilities_unverified":["native_commands","production","construction","army","diplomacy","progress_days","daily_governor"],"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,"read_calls":r.calls.get(),"read_bytes":r.bytes.get()}})
 }
 
 struct SnapshotFields {
@@ -355,7 +395,7 @@ fn snapshot_fields(r: &Reader<'_>, base: u64) -> Result<SnapshotFields> {
     let date = calendar::decode(raw)?;
     let controls = r.read(gs + l.speed, 4)?;
     let speed = integer(controls);
-    let paused = r.byte(idler + l.paused)?;
+    let paused = r.byte(idler + paused_offset(r, l)?)?;
     if !(0..=4).contains(&speed) || paused > 1 {
         return Err(Error::new(
             "invalid_clock",
@@ -473,7 +513,7 @@ fn snapshot_fields(r: &Reader<'_>, base: u64) -> Result<SnapshotFields> {
         || r.u64(progress + 0x10)? != current
         || slots_changed
         || r.i32(gs + l.speed)? != speed
-        || r.byte(idler + l.paused)? != paused
+        || r.byte(idler + paused_offset(r, l)?)? != paused
         || integer(r.array_entry(gs + l.tag_country_index, tag_id as usize, 4)?) != country_index
         || address(r.array_entry(gs + l.countries, country_index as usize, 8)?)? != country
         || pointer(r, country + l.country_focus_progress)? != progress

@@ -277,7 +277,7 @@ fn character_window(r: &Reader<'_>, image: u64) -> Result<Option<u64>> {
     let gui = r.u64(idler + u.gui_from_idler)?;
     let (_, data, count) = r.array_header(gui + u.root_windows)?;
     for index in 0..count.min(1024) as u64 {
-        // The root-window list holds container objects (1.19.4, checked live 1 Nov 2026);
+        // The root-window list holds container objects (1.19.4, checked live);
         // the widget name sits behind the GUI base at object + 0x30.
         let object = r.u64(data + index * 8)?;
         if !(0x10000..=0x7fff_ffff_0000).contains(&object) {
@@ -461,6 +461,8 @@ fn open_slot(
     clear_notices(process, keys)?;
     let (x, y) = rect.center();
     keys.click(GAME, x, y)?;
+    // every opened selection window is counted against the picks it served (popup.rs day row)
+    super::popup::note_slot_open("politics");
     wait(process, "open idea selection", window_open)
 }
 
@@ -495,8 +497,37 @@ pub(super) fn list(
         .collect::<Vec<_>>()))
 }
 
+/// `ideas` with their cost and effects from the running game's scripts (crate::pick_value), read
+/// without a window; enabled is not read (null). An idea the scripts do not hold has no effects.
+pub(super) fn priced(process: &dyn Process, ideas: &[String]) -> Vec<Value> {
+    let catalog = super::mgmt::game_dir(process)
+        .ok()
+        .map(|d| crate::script::cached(&d, "pick_values", crate::pick_value::load));
+    ideas
+        .iter()
+        .map(|key| {
+            let item = catalog.as_ref().and_then(|c| c.items.get(key));
+            json!({"idea": key, "enabled": null, "cost": item.and_then(|i| i.cost),
+                "effects": item.map(crate::pick_value::item_json)})
+        })
+        .collect()
+}
+
 /// Choose `idea` for the slot; the caller has journaled intent.
 pub(super) fn choose(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    category: &str,
+    index: usize,
+    idea: &str,
+) -> Result<()> {
+    let out = choose_inner(process, keys, category, index, idea);
+    if out.is_ok() {
+        super::popup::note_slot_pick("politics");
+    }
+    out
+}
+fn choose_inner(
     process: &dyn Process,
     keys: &dyn GameInput,
     category: &str,
@@ -525,7 +556,7 @@ pub(super) fn choose(
     let (x, y) = rect.center();
     keys.click(GAME, x, y)?;
     // An advisor goes to the category's first free advisor slot, not always the one clicked
-    // (gates 1 and 2, 1 Nov 2026), so the pick counts when any slot of the category holds it.
+    // (gates 1 and 2), so the pick counts when any slot of the category holds it.
     let taken = |r: &crate::memory::Reader<'_>, i: u64| -> Result<bool> {
         if slot(r, i, category, index)?.0.as_deref() == Some(idea) {
             return Ok(true);
@@ -535,7 +566,8 @@ pub(super) fn choose(
     // A confirmation appears only for some picks: stop waiting for it once the idea shows.
     super::ui::accept_command_until(process, keys, taken)?;
     wait(process, "idea taken", taken)?;
-    dismiss(process, keys, |r, i| Ok(!window_open(r, i)?));
+    // the pick closes the list by itself: an Escape on its fade paused the game
+    super::ui::dismiss_after_pick(process, keys, |r, i| Ok(!window_open(r, i)?));
     Ok(())
 }
 

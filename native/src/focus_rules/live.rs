@@ -274,6 +274,26 @@ impl Facts for Live<'_, '_> {
 
 /// The verdicts of `focuses` as the `hoi4_focus_available` reply. `wars` are the countries at war
 /// with the player (None: not read).
+/// Each focus row of a report gets `expects`: what completing it should change for the report's
+/// player (`effects::Expected::json`), when the player and the focus are known.
+pub fn add_expected(report: &mut Value, catalog: &super::Catalog, events: &super::effects::Events) {
+    let Some(player) = report["player"].as_str().map(str::to_string) else {
+        return;
+    };
+    for row in report["focuses"].as_array_mut().into_iter().flatten() {
+        let Some(id) = row["focus"]
+            .as_str()
+            .or_else(|| row["id"].as_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if let Some(e) = catalog.expected(&id, &player, events) {
+            row["expects"] = e.json();
+        }
+    }
+}
+
 pub fn report(
     catalog: &super::Catalog,
     facts: &dyn Facts,

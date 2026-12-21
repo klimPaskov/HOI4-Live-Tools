@@ -185,7 +185,7 @@ pub(super) fn read_all(process: &dyn Process) -> Result<Vec<Design>> {
         designs(r, image, production)
     })
 }
-/// engineer 132: another country's designs as its licence dialog lists them (the licensor's own design list, the same
+/// another country's designs as its licence dialog lists them (the licensor's own design list, the same
 /// layout as ours): (address, shown name, equipment type key). Only what the licence dialog shows the player.
 pub(super) fn designs_of_country(process: &dyn Process, tag_index: i32) -> Result<Vec<Variant>> {
     super::ui::read(process, |r, image| {
@@ -203,7 +203,7 @@ pub(super) fn designs_of_country(process: &dyn Process, tag_index: i32) -> Resul
     })
 }
 
-/// engineer 132: the licensor's designs a licence request names, matched by shown name (exact), else by equipment type
+/// the licensor's designs a licence request names, matched by shown name (exact), else by equipment type
 /// key (the newest design of that type: the highest id). Unknown names are an error that lists what the licensor has.
 pub(super) fn pick_for_licence(all: &[Variant], wanted: &[String]) -> Result<Vec<u64>> {
     let mut out = Vec::new();
@@ -249,6 +249,68 @@ pub(super) fn rows_json(all: &[Design], pick: impl Fn(&Design) -> bool) -> Vec<V
         .map(|d| design_json(d, true, &names))
         .collect()
 }
+/// An equipment type's place in its family, from the install's `common/units/equipment`:
+/// (archetype, parent type, family) per buildable type key.
+pub(super) type Lineage =
+    std::collections::HashMap<String, (Option<String>, Option<String>, Option<String>)>;
+
+/// The lineage of every equipment type the install defines (parsed once per install).
+pub(super) fn lineage(dir: &std::path::Path) -> std::sync::Arc<Lineage> {
+    use crate::script::Block;
+    crate::script::cached(dir, "equipment_lineage", |d| {
+        let mut out = Lineage::new();
+        for e in crate::script::parse_dir(&d.join("common/units/equipment")) {
+            if e.key != "equipments" {
+                continue;
+            }
+            for t in e.val.block() {
+                let b = t.val.block();
+                if b.is_empty() || b.text("is_archetype") == Some("yes") {
+                    continue;
+                }
+                let get = |k: &str| b.text(k).map(str::to_string);
+                out.insert(
+                    t.key.clone(),
+                    (get("archetype"), get("parent"), get("family")),
+                );
+            }
+        }
+        out
+    })
+}
+
+/// The share of a line's efficiency a switch keeps, by the two types' relation (the install's
+/// NProduction defines, percent): same type (another design of it), parent and child, same
+/// family, same archetype. A define not found is left out (the caller counts it UNKNOWN).
+pub(super) fn line_change(dir: &std::path::Path) -> Value {
+    let texts = super::volunteers::define_texts(dir);
+    let get = |k: &str| super::landspec::define(&texts, k).map_or(Value::Null, |v| json!(v));
+    json!({"variant_pct": get("BASE_FACTORY_EFFICIENCY_VARIANT_CHANGE_FACTOR"),
+        "parent_pct": get("BASE_FACTORY_EFFICIENCY_PARENT_CHANGE_FACTOR"),
+        "family_pct": get("BASE_FACTORY_EFFICIENCY_FAMILY_CHANGE_FACTOR"),
+        "archetype_pct": get("BASE_FACTORY_EFFICIENCY_ARCHETYPE_CHANGE_FACTOR"),
+        "source": "common/defines NProduction"})
+}
+
+/// Each design row gets its type's archetype, parent type and family (the lineage), so a reader
+/// can tell a newer tier of the same kind and price a line switch.
+pub(super) fn with_lineage(view: &mut Value, lineage: &Lineage) {
+    for row in view["designs"].as_array_mut().into_iter().flatten() {
+        let Some((a, p, f)) = row["hull_or_chassis"]
+            .as_str()
+            .and_then(|t| lineage.get(t))
+            .cloned()
+        else {
+            continue;
+        };
+        row["archetype"] = json!(a);
+        row["parent_type"] = json!(p);
+        if f.is_some() {
+            row["family"] = json!(f);
+        }
+    }
+}
+
 pub(super) fn tool(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
     let kind = args.get("kind").and_then(Value::as_str);
     if kind.is_some_and(|k| !["ship", "plane", "tank", "other"].contains(&k)) {
@@ -270,10 +332,15 @@ pub(super) fn tool(process: &dyn Process, args: &Map<String, Value>) -> Result<V
         let (_, production) = economy::own_production(r, image)?;
         designs(r, image, production)
     })?;
-    Ok(view(&all, kind, custom_only, detail, name))
+    let mut out = view(&all, kind, custom_only, detail, name);
+    if let Ok(dir) = super::mgmt::game_dir(process) {
+        with_lineage(&mut out, &lineage(&dir));
+        out["line_change"] = line_change(&dir);
+    }
+    Ok(out)
 }
 pub(super) fn schema() -> Value {
-    json!({"name":"hoi4_designs","description":"Own equipment designs (ship, plane, tank and other variants) read from game memory; no panel, no input, never pauses. Per design: id, name and class suffix, hull/chassis type, whether it is a default design or based on another, manpower, the production lines currently building it (line handle, requested factories); with detail:true also computed stats (non-zero only) and the chosen module per slot. Filters: kind, custom_only (named designs only), name. Obsolete and producible flags are not identified; design creation is not available.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["ship","plane","tank","other"]},"custom_only":{"type":"boolean","default":false},"detail":{"type":"boolean","default":false},"name":{"type":"string","maxLength":64}},"additionalProperties":false}})
+    json!({"name":"hoi4_designs","description":"Own equipment designs (ship, plane, tank and other variants) read from game memory; no panel, no input, never pauses. Per design: id, name and class suffix, hull/chassis type, whether it is a default design or based on another, manpower, the production lines currently building it (line handle, requested factories); with detail:true also computed stats (non-zero only) and the chosen module per slot. Each design also carries its type's archetype and parent type, and the answer the share of a line's efficiency a switch keeps (line_change, from the defines). Filters: kind, custom_only (named designs only), name. Producible flags are not identified; design creation is not available.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["ship","plane","tank","other"]},"custom_only":{"type":"boolean","default":false},"detail":{"type":"boolean","default":false},"name":{"type":"string","maxLength":64}},"additionalProperties":false}})
 }
 
 #[cfg(test)]
@@ -418,5 +485,29 @@ mod tests {
             designs(&r, IMAGE, production).unwrap_err().code,
             "invalid_object"
         );
+    }
+
+    /// The lineage of an install's equipment files and the defines' change factors reach each
+    /// design row: a reader tells the newer tier and prices a line switch.
+    #[test]
+    fn rows_carry_the_lineage_and_the_line_change_factors() {
+        let dir = std::env::temp_dir().join(format!("designs-lineage-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("common/units/equipment")).unwrap();
+        std::fs::create_dir_all(dir.join("common/defines")).unwrap();
+        std::fs::write(dir.join("common/units/equipment/infantry.txt"), "equipments = {\n infantry_equipment = { is_archetype = yes }\n infantry_equipment_1 = { archetype = infantry_equipment parent = infantry_equipment_0 }\n infantry_equipment_2 = { archetype = infantry_equipment parent = infantry_equipment_1 }\n}\n").unwrap();
+        std::fs::write(dir.join("common/defines/00_defines.lua"), "NProduction = {\n BASE_FACTORY_EFFICIENCY_VARIANT_CHANGE_FACTOR = 90, -- x\n BASE_FACTORY_EFFICIENCY_PARENT_CHANGE_FACTOR = 30,\n}\n").unwrap();
+        let mut v = json!({"designs": [{"design_id": 2, "hull_or_chassis": "infantry_equipment_2"}, {"design_id": 9, "hull_or_chassis": "unknown_x"}]});
+        with_lineage(&mut v, &lineage(&dir));
+        assert_eq!(v["designs"][0]["archetype"], "infantry_equipment");
+        assert_eq!(v["designs"][0]["parent_type"], "infantry_equipment_1");
+        assert!(v["designs"][1].get("archetype").is_none());
+        let c = line_change(&dir);
+        assert_eq!(c["variant_pct"], 90.0);
+        assert_eq!(c["parent_pct"], 30.0);
+        assert!(
+            c["family_pct"].is_null(),
+            "an unread define stays null: {c}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

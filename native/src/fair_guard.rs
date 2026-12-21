@@ -4,8 +4,8 @@
 //! direct tool calls are guarded alike. The plan lint (scripts/hoi4facts/lint_fair.py) checks
 //! what a plan can break; these guards check the live action.
 //!
-//! Mode: the first of `_validator.mode`, `_meta.mode`, `run_spec.mode`, `_run_spec.mode` in the
-//! standing plan (`Commands::plan_path`), as the lint reads it; anything but "meta" (or "test") is
+//! Mode: `session_mode::plan_mode` of the standing plan (`Commands::plan_path`): the first of
+//! `_validator.mode`, `_meta.mode`, `run_spec.mode`, `_run_spec.mode`, else the top-level `mode`; anything but "meta" (or "test") is
 //! FAIR, and a plan without a mode is FAIR. META skips every guard. The guard is consulted only in
 //! a CAMPAIGN session (session_mode.rs): with no standing plan, or a plan whose mode is "test",
 //! the session is TESTING and no FAIR/META rule is checked. A host-approved exception
@@ -13,12 +13,12 @@
 //! side rules use the plan's own tag (`_validator.tag`, else `_meta.tag`); without one they are
 //! not checked.
 //!
-//! RULE SETS (the owner, 28 Nov 2026: "a multiplayer game's rules > a roleplay instruction > the FAIR
+//! RULE SETS ("a multiplayer game's rules > a roleplay instruction > the FAIR
 //! defaults"): `_rules` {"multiplayer": {switch: bool}, "roleplay": {switch: bool}} in the plan; per
 //! switch the multiplayer value wins over the roleplay value, which wins over the FAIR default
 //! (`FAIR_DEFAULTS`). A switch named after a guarded rule (naval_mines, access, factions, timing,
 //! space_marines, paratroopers) set true lets that rule's actions through. `submarines` is on by
-//! default (the owner, 28 Nov: no submarine limit in single-player FAIR); a multiplayer rule set
+//! default; a multiplayer rule set
 //! with the usual limit (nothing above Submarine II, no AIP or coating) writes `submarines: false`
 //! and the guard below applies; the
 //! allowances (collaboration, volunteers, air_volunteers, lend_lease, attaches, eben_emael_raid,
@@ -51,7 +51,7 @@
 //!                               equipment key (fair.submarines)
 //!   hoi4_paradrop               more than 18 divisions named in one drop (fair.paratroopers)
 //!
-//! Allowed under FAIR by the maintainer's decision of 28 Nov 2026: "FAIR allows, on the agent's
+//! Allowed under FAIR by the maintainer's decision: "FAIR allows, on the agent's
 //! own initiative: volunteer divisions, air volunteers, lend-lease and attaches", and "The Soviet
 //! COLLABORATION government operation: allowed". So no
 //! guard here refuses volunteers, air volunteers, lend-lease, attaches or a collaboration
@@ -145,7 +145,7 @@ pub const FAIR_DEFAULTS: &[(&str, bool)] = &[
     ("timing", false),
     ("space_marines", false),
     ("paratroopers", false),
-    // the owner, 28 Nov: "do whatever is best" on submarines: single-player FAIR has no submarine
+    // "do whatever is best" on submarines: single-player FAIR has no submarine
     // limit; a multiplayer rule set that has one turns it on with `submarines: false`
     ("submarines", true),
     ("paradrops", false),
@@ -196,18 +196,12 @@ impl Run {
         }
     }
     pub fn from_plan(plan: &Value) -> Self {
-        let mode = ["_validator", "_meta", "run_spec", "_run_spec"]
-            .iter()
-            .find_map(|k| {
-                plan[*k]["mode"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-            });
+        // live F11: the one reading of the plan's mode (session_mode::plan_mode)
+        let mode = crate::session_mode::plan_mode(plan);
         // META and a testing plan (session_mode.rs: `mode: "test"`) check no FAIR rule.
-        let fair = !mode.is_some_and(|m| {
-            m.eq_ignore_ascii_case("meta") || crate::session_mode::is_test_mode(m)
-        });
+        let fair = !mode
+            .as_deref()
+            .is_some_and(|m| m == "meta" || crate::session_mode::is_test_mode(m));
         let tag = ["_validator", "_meta"]
             .iter()
             .find_map(|k| plan[*k]["tag"].as_str())
@@ -400,7 +394,7 @@ fn breach(
                     format!("{n} divisions in one drop (at most {PARA_MAX})"),
                 ));
             }
-            // the owner (28 Nov): drops are off by default in FAIR; refused here, before any
+            // the owner: drops are off by default in FAIR; refused here, before any
             // backend check (s126a: in_process_unavailable answered first)
             (!run.allows("paradrops")).then(|| {
                 (
@@ -837,7 +831,7 @@ mod tests {
             json!({"action": "justify_war_goal", "country": "POL"}),
             &ger,
         );
-        // volunteers: allowed under FAIR anywhere the game allows them (owner, 28 Nov 2026)
+        // volunteers: allowed under FAIR anywhere the game allows them
         allowed(
             "hoi4_diplomacy_act",
             json!({"action": "send_volunteers", "country": "CHI"}),
@@ -1081,7 +1075,7 @@ mod tests {
 
     #[test]
     fn collaboration_in_the_soviet_union() {
-        // allowed under FAIR by the owner's decision of 28 Nov 2026
+        // allowed under FAIR by the owner's decision
         allowed(
             "hoi4_operative_assign",
             json!({"operative": 0, "operation": "prepare_collaboration_government", "country": "SOV"}),

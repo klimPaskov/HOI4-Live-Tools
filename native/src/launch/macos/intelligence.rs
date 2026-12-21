@@ -395,7 +395,7 @@ pub(super) struct LiveState {
     pub networks: std::result::Result<Vec<intel_live::Network>, Error>,
     pub operations: std::result::Result<Vec<intel_live::Operation>, Error>,
     pub ideology: Option<String>,
-    /// engineer 133: the agency's ciphers (what it decrypts, broken ciphers' active bonuses)
+    /// the agency's ciphers (what it decrypts, broken ciphers' active bonuses)
     pub decryption: std::result::Result<Vec<intel_live::Cipher>, Error>,
 }
 

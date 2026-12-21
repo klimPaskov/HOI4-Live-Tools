@@ -7,7 +7,7 @@
 //!
 //! The game draws a decision the country cannot afford with an enabled select button: a click
 //! then does nothing. A decision whose cost is above the political power held is refused before
-//! input (`insufficient_political_power`); g17c, 17 Nov 2026: GER_guns_before_butter (cost 30)
+//! input (`insufficient_political_power`); g17c: GER_guns_before_butter (cost 30)
 //! was clicked at 3.8, 7.4 and 11.0 political power and read back as not taken each time.
 use super::glide::{glide, span_y, Glide, Glided};
 use super::ui::{clear_notices, decline_stale, read, settled, wait};
@@ -50,7 +50,7 @@ pub(super) fn costs_from(entries: &[crate::script::Entry]) -> HashMap<String, f6
 }
 
 /// The political power `key` costs (common/decisions of the running game), None when unknown.
-fn cost(process: &dyn Process, key: &str) -> Option<f64> {
+pub(super) fn cost(process: &dyn Process, key: &str) -> Option<f64> {
     let dir = super::mgmt::game_dir(process).ok()?;
     crate::script::cached(&dir, "decision_costs", |d| {
         costs_from(&crate::script::parse_dir(&d.join("common/decisions")))
@@ -62,7 +62,7 @@ fn cost(process: &dyn Process, key: &str) -> Option<f64> {
 /// What `key` does by the running game's scripts (crate::pick_value: the decision's modifier,
 /// its days, its valued and unread effects), None when the content folder is unreadable or the
 /// decision is not in it.
-fn effects(process: &dyn Process, key: &str) -> Option<Value> {
+pub(super) fn effects(process: &dyn Process, key: &str) -> Option<Value> {
     let dir = super::mgmt::game_dir(process).ok()?;
     crate::script::cached(&dir, "pick_values", crate::pick_value::load)
         .items
@@ -71,7 +71,7 @@ fn effects(process: &dyn Process, key: &str) -> Option<Value> {
 }
 
 /// Raw engine units per political power point (economy.rs FIXED).
-const PP_UNITS: f64 = 100_000.0;
+pub(super) const PP_UNITS: f64 = 100_000.0;
 
 struct Ui {
     manager: u64,
@@ -190,7 +190,7 @@ struct Row {
     timed: bool,
     enabled: bool,
     rect: Option<Rect>,
-    /// engineer 76: the CDecision object of the row and whether the row is a targeted one (the in-process take posts
+    /// the CDecision object of the row and whether the row is a targeted one (the in-process take posts
     /// SelectDecision(own tag, decision) for untargeted rows only; a targeted row is another command)
     decision: u64,
     targeted: bool,
@@ -312,7 +312,7 @@ pub(super) fn state(process: &dyn Process) -> Result<Vec<Value>> {
 }
 
 /// Take decision `key`; the caller has journaled intent.
-/// `in_process` (engineer 76): posts SelectDecision for an untargeted row's decision object through the module and
+/// `in_process`: posts SelectDecision for an untargeted row's decision object through the module and
 /// returns true when it was posted (false: the mouse path goes on); a refusal by the game's check is its error.
 pub(super) fn take(
     process: &dyn Process,
@@ -377,7 +377,7 @@ pub(super) fn take(
     }
     let title = row.targeted.then_some(row.title.as_str());
     if !row.targeted && in_process(row.decision)? {
-        return wait_taken(process, &before, key, title, pp_before);
+        return wait_taken(process, &before, key, title, pp_before, cost(process, key));
     }
     // Glide the row into the list area in one movement, only while the panel is open
     // (a row not laid out yet is searched downwards one event at a time).
@@ -427,7 +427,7 @@ pub(super) fn take(
     super::ui::accept_command_until(process, keys, |r, i| {
         Ok(taken(&rows(r, i)?, &before, key, title))
     })?;
-    wait_taken(process, &before, key, title, pp_before)
+    wait_taken(process, &before, key, title, pp_before, cost(process, key))
 }
 
 /// Proof: political power spent, a timer started or the entry left the list (within 3 s).
@@ -437,10 +437,15 @@ fn wait_taken(
     key: &str,
     title: Option<&str>,
     pp_before: i64,
+    cost: Option<f64>,
 ) -> Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    // C12: a fall of political power proves this decision only when it is its own cost (another spend in the
+    // window would otherwise prove it); the cost unknown, only the decision view proves it
+    let cost_raw = cost.map(|c| (c * PP_UNITS).round() as i64);
     loop {
-        if political_power(process)? < pp_before
+        let fall = pp_before - political_power(process)?;
+        if cost_raw.is_some_and(|c| c > 0 && fall * 100 >= c * 99)
             || read(process, |r, i| Ok(taken(&rows(r, i)?, before, key, title)))?
         {
             return Ok(());

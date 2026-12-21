@@ -89,7 +89,7 @@ impl Ui {
 const GAME: (u32, u32) = (1920, 1080);
 /// Production line list area (rows fully inside are clickable). At 1920x1080 the list runs past the
 /// bottom of the screen and cannot scroll its last row higher than about 1050-1066 for that row's
-/// priority arrow (Germany, 16 Nov 2026: 21 lines, to:top of the last line refused "could not be
+/// priority arrow (Germany: 21 lines, to:top of the last line refused "could not be
 /// scrolled into view" with a bottom of 1040), so the bottom is the screen's edge.
 const LIST: (i32, i32) = (360, 1078);
 /// Whether a rectangle lies wholly inside the production list area (LIST).
@@ -396,7 +396,7 @@ pub(super) fn reveal_named(
     };
     let mut outcome = glide_once()?;
     if !matches!(outcome, super::glide::Glided::InBand(_)) {
-        // A row read far outside the list that a wheel event does not move (pp2, 17 Nov 2026:
+        // A row read far outside the list that a wheel event does not move (pp2:
         // "Stuck(-523)" after the panel was reopened from another view, the game running): the
         // rows keep the place of an older scroll until the list is drawn again. One burst to
         // the list's top redraws it, then the glide is tried once more.
@@ -502,8 +502,8 @@ pub(super) fn prioritize(
     let (x, y) = rect.center();
     if matches!(to, Move::Top | Move::Bottom) {
         keys.shift_click(GAME, x, y)?;
-        // The Shift+click left the line in place on 1.19.4 (pm1 24 -> 24, pr1 3 -> 3, 17 Nov
-        // 2026): step it with single clicks on the same arrow, one place per click.
+        // The Shift+click left the line in place on 1.19.4 (pm1 24 -> 24, pr1 3 -> 3)
+        // : step it with single clicks on the same arrow, one place per click.
         if wait(process, "line moved", |r, i| Ok(place(r, i)?.0 != at)).is_err() {
             for _ in 0..at.abs_diff(target).min(64) {
                 let now = read(process, place)?.0;
@@ -747,7 +747,7 @@ pub(super) fn add(
     };
     // With Arms Against Tyranny a plain click opens the Military Industrial Organization
     // chooser; Shift+click is the game's own "produce without a Military Industrial
-    // Organization" and adds the line directly (verified 1 November 2026).
+    // Organization" and adds the line directly (verified).
     clear_notices(process, keys)?;
     let (x, y) = rect.center();
     keys.shift_click(GAME, x, y)?;

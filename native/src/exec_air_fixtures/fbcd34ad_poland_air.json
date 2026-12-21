@@ -1,0 +1,94 @@
+{
+ "source": "campaign record v1203-c9int-fbcd34ad-loop-campaign39-0603 (CAMP39-v1203, GER 1939, build 1.20.3 A7252CC4): decision_record.jsonl lane:air rows; air_day at hour 60792577 (the Poland war, day 63 of the record) and the air_sea_axis choice in force then (hour 60792935 is the last before the Poland war ended; the record writes it on change only)",
+ "air_day": {
+  "hour": 60792577,
+  "axis": [
+   {
+    "contact": 12,
+    "fight": 22,
+    "our_pct": 12.1,
+    "region": 39,
+    "target": 97
+   },
+   {
+    "contact": 3,
+    "fight": 0,
+    "our_pct": null,
+    "region": 37,
+    "target": 188
+   },
+   {
+    "contact": 3,
+    "fight": 0,
+    "our_pct": null,
+    "region": 22,
+    "target": 72
+   },
+   {
+    "contact": 1,
+    "fight": 0,
+    "our_pct": null,
+    "region": 19,
+    "target": 28
+   },
+   {
+    "contact": 0,
+    "fight": 4,
+    "our_pct": 68.7,
+    "region": 38,
+    "target": 5
+   }
+  ],
+  "on_missions": 44,
+  "over_attacks": 44,
+  "wings": 46
+ },
+ "air_sea_axis": {
+  "hour": 60792935,
+  "chosen": [
+   {
+    "mission": "air_superiority",
+    "planes": 566,
+    "region": 202,
+    "value": 100.15799999999999,
+    "why": "escort for naval_strike over region 202"
+   },
+   {
+    "mission": "air_superiority",
+    "planes": 527,
+    "region": 69,
+    "value": 93.208,
+    "why": "escort for naval_strike over region 69"
+   },
+   {
+    "mission": "air_superiority",
+    "planes": 96,
+    "region": 43,
+    "value": 17.004,
+    "why": "escort for naval_strike over region 43"
+   },
+   {
+    "mission": "naval_strike",
+    "planes": 64,
+    "region": 202,
+    "value": 100.15799999999999,
+    "why": "enemy fleets hold 5008% of the dominance in sea region 202"
+   },
+   {
+    "mission": "naval_strike",
+    "planes": 59,
+    "region": 69,
+    "value": 93.208,
+    "why": "enemy fleets hold 4660% of the dominance in sea region 69"
+   },
+   {
+    "mission": "naval_strike",
+    "planes": 17,
+    "region": 18,
+    "value": 26.488000000000003,
+    "why": "enemy fleets hold 1324% of the dominance in sea region 18"
+   }
+  ],
+  "land_value": 1.0
+ }
+}

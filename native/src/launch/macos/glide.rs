@@ -22,7 +22,7 @@ const REST_POLL: Duration = Duration::from_millis(40);
 /// After an input the game may not have drawn its next frame yet (first open of a view, a loaded
 /// machine at speed 3): the position is first awaited to leave its pre-input value this long, so
 /// two equal reads before the frame are not taken as "the list did not move" (its end). pr2/pp1,
-/// 17 Nov 2026: naval line arrows refused "could not be scrolled into view" in 0.54 s.
+/// naval line arrows refused "could not be scrolled into view" in 0.54 s.
 const MOVE_START: Duration = Duration::from_millis(700);
 const REST_LIMIT: Duration = Duration::from_millis(1200);
 /// Below this many pixels the target did not move.
@@ -310,7 +310,7 @@ pub(super) fn glide_to_end(
     )
 }
 
-/// One wheel event zooms the camera about 10% (measured live 5 November 2026).
+/// One wheel event zooms the camera about 10% (measured live).
 const ZOOM_PER_EVENT: f64 = 1.1;
 /// Zoom-out events (around the screen centre) that bring screen point `p` inside `area`
 /// (x0, y0, x1, y1): screen offsets from the centre shrink by about 10% per event.

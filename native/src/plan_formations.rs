@@ -78,7 +78,7 @@ pub(super) fn concentrate(plan: &Value) -> Option<Value> {
         return None;
     }
     // A defender's guard posts stand where they are: folded into a formation they went with it
-    // when it marched to its own post (e11, 16 Nov 2026: Gondar's two divisions and Addis
+    // when it marched to its own post (Gondar's two divisions and Addis
     // Ababa's one became part of the Army of Hararghe, which marched south-east; Italy walked
     // through the empty west to the capital by 28 March). Concentration resumes with the
     // counter-attack phase.
@@ -311,7 +311,7 @@ fn own_tag(state: &State, tools: &dyn Tools, plan: &Value) -> String {
 /// A commander row is one of ours, free and not marked unassignable. A `stale` row (read while
 /// the commander list was closed) is still a candidate: the commander tool opens the list itself
 /// and refuses a name it does not offer, and who leads an army is read from the armies, not from
-/// the list (pm6, 17 Nov 2026: with the list closed every free general read stale, so armies
+/// the list (pm6: with the list closed every free general read stale, so armies
 /// whose planned general was hidden stayed without any general).
 fn free_own(c: &Value, tag: &str) -> bool {
     let id = text(&c["id"]);
@@ -342,7 +342,7 @@ fn pickable<'a>(rows: &'a [Value], tag: &str) -> Vec<&'a Value> {
 /// own `visible` trigger of the role, common/characters) holds. A leader the game hides stays in
 /// the country's leader list and an assignment by command reads back verified, then the game
 /// takes him off the army: Armee Pommern got eight generals in 150 days, Hoth, Rommel,
-/// Manteuffel, Student, Hausser, Dietrich and Hell all hidden until a focus (g92b, 27 Nov 2026).
+/// Manteuffel, Student, Hausser, Dietrich and Hell all hidden until a focus (g92b).
 /// Only a trigger that holds counts: an unreadable one (a global flag) keeps the leader out.
 pub(super) fn role_visible(
     state: &mut State,
@@ -420,7 +420,7 @@ pub(super) fn is_field_marshal(c: &Value) -> bool {
 /// The best free field marshal of the country, outside `skip`: a field marshal the country
 /// already has before any general who would have to be promoted (value judgement: promotion
 /// costs PROMOTE_LEADER_CP_COST command power, game fact 40 in 1.19, while a field marshal
-/// left unassigned earns nothing; owner, 23 Nov 2026: Germany starts with enough field
+/// left unassigned earns nothing; owner: Germany starts with enough field
 /// marshals), then field-marshal traits, skill and planning plus logistics.
 pub(super) fn best_marshal(
     state: &State,
@@ -487,7 +487,7 @@ pub(super) fn command_step(
         }
     }
     // The merges follow the plan's layout; a general for every army that has none is standing
-    // work of every plan (g92a, 27 Nov 2026: Armee Pommern without a general for 147 days while
+    // work of every plan (g92a: Armee Pommern without a general for 147 days while
     // free generals were listed). Armies on objective strikes keep their divisions (no merge),
     // not their vacancies.
     if !state.skipped(now, "command", "armies") {
@@ -495,16 +495,327 @@ pub(super) fn command_step(
             return Ok(Some(done));
         }
     }
+    if let Some(done) = upgrade_step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
     if let Some(done) = plan_military::army_group_step(state, tools, plan, lease, now)? {
         return Ok(Some(done));
     }
     plan_military::group_marshal_step(state, tools, plan, lease, now)
 }
 
+/// THE STANDING COMMANDER WORK OF EVERY PLAN (divisions without generals
+/// in the test wars). A war-first plan had its commander work only inside the war block, which
+/// runs while an operation prepares or executes: a 1936 chain created 8 armies and 2 groups in
+/// peace and sent no commander order in three and a half years (the block ran once, in August
+/// 1939, and was cut at its command step). This step is in every tick pass: a general for every
+/// army without one ([`lead_armies`]), a field marshal for every group without one
+/// ([`plan_military::group_marshal_step`]), never a move of a leader who leads (no churn, so no
+/// change in combat). A formation that newly reads without a commander is answered in the same
+/// pass (its rests are lifted once, when it is first seen so), and once a game day the step
+/// writes the `command_day` row: every formation still without a commander, with its reason.
+pub(super) fn leaders_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let Ok(roster) = tools.call("hoi4_armies", &json!({"threat": false})) else {
+        return Ok(None);
+    };
+    let unled = unled_formations(&roster);
+    // a formation first seen without a commander lifts the rests that would make it wait
+    for (name, _, _) in &unled {
+        if let std::collections::hash_map::Entry::Vacant(e) =
+            state.done.entry(format!("cunled:{name}"))
+        {
+            e.insert(now);
+            state.unskip("command", "armies");
+            state.unskip("gfm", "x");
+            state.unskip("cgen", name);
+            state.unskip("gfmg", name);
+        }
+    }
+    let names: HashSet<&str> = unled.iter().map(|(n, _, _)| n.as_str()).collect();
+    state
+        .done
+        .retain(|k, _| k.strip_prefix("cunled:").is_none_or(|n| names.contains(n)));
+    let armies = list(&roster, "armies").to_vec();
+    if !state.skipped(now, "command", "armies") {
+        if let Some(done) = lead_armies(state, tools, plan, lease, now, &armies)? {
+            return Ok(Some(done));
+        }
+    }
+    if let Some(done) = plan_military::group_marshal_step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
+    if !state.skipped(now, "command", "day_row") {
+        state.skip(now, "command", "day_row", DAY);
+        let row = command_day_row(state, plan, &roster, now);
+        eprintln!("[command_day] {row}");
+        crate::watch::feed().note("command_day", row["without_commander"] != json!(0), row);
+    }
+    Ok(None)
+}
+
+/// The formations that read without a commander: (name, "army" or "army_group", divisions).
+/// A group counts by its armies' divisions (an empty group or army needs no leader). Pure.
+fn unled_formations(roster: &Value) -> Vec<(String, &'static str, u64)> {
+    let groups: HashSet<&str> = list(roster, "army_groups")
+        .iter()
+        .map(|g| text(&g["army_group"]))
+        .collect();
+    list(roster, "armies")
+        .iter()
+        .filter(|a| !groups.contains(text(&a["army"])))
+        .filter(|a| text(&a["commander"]).trim().is_empty())
+        .filter_map(|a| {
+            let n = a["division_count"].as_u64().unwrap_or(0);
+            (n > 0).then(|| (text(&a["army"]).to_string(), "army", n))
+        })
+        .chain(
+            plan_military::groups_without_marshal(roster)
+                .into_iter()
+                .map(|(g, n)| (g, "army_group", n)),
+        )
+        .collect()
+}
+
+/// The names of the formations that read without a commander (the cadence's wake fact). Pure.
+pub(super) fn unled_names(roster: &Value) -> std::collections::BTreeSet<String> {
+    unled_formations(roster)
+        .into_iter()
+        .map(|(n, _, _)| n)
+        .collect()
+}
+
+/// The day's row of the formations without a commander, each with its reason (decision inputs:
+/// divisions, the plan's general floor, the rests and stops this lane keeps). Pure on its reads.
+fn command_day_row(state: &State, plan: &Value, roster: &Value, now: GameHour) -> Value {
+    let min_general = plan["armies"]["min_for_general"]
+        .as_u64()
+        .unwrap_or(1)
+        .max(1);
+    let rows: Vec<Value> = unled_formations(roster)
+        .into_iter()
+        .map(|(name, kind, n)| {
+            let why = if kind == "army" && n < min_general {
+                format!("{n} division(s), under the plan's general floor of {min_general}")
+            } else if state.done.contains_key(&format!("cgenstop:{name}")) {
+                "fills did not hold: stopped".to_string()
+            } else if state.skipped(now, "cgen", &name) || state.skipped(now, "gfmg", &name) {
+                "rests after a refusal or with no free leader (the lane note names which)"
+                    .to_string()
+            } else {
+                "pending: the next pass of this lane".to_string()
+            };
+            json!({"name": name, "kind": kind, "divisions": n, "reason": why})
+        })
+        .collect();
+    json!({"kind": "command_day", "hour": now, "without_commander": rows.len(),
+        "formations": rows, "armies_read": list(roster, "armies").len(),
+        "groups_read": list(roster, "army_groups").len()})
+}
+
+/// The traits that suit a formation: armour leaders for an armoured formation, attackers for a
+/// strike, defenders for a guard (the same families [`general_score`] weighs).
+fn role_traits(strike: bool, armour: bool) -> &'static [&'static str] {
+    if armour {
+        &["armor_officer", "panzer_leader", "panzer_expert"]
+    } else if strike {
+        &[
+            "infantry_officer",
+            "trait_mountaineer",
+            "desert_fox",
+            "hill_fighter",
+            "trait_engineer",
+            "fortress_buster",
+        ]
+    } else {
+        &[
+            "unyielding_defender",
+            "trait_cautious",
+            "organizer",
+            "trait_engineer",
+        ]
+    }
+}
+
+/// Whether a layout entry's formation is armoured: one of its templates is a plan template of
+/// role armour, or has an armour battalion. Pure.
+fn armoured(plan: &Value, entry: &Value) -> bool {
+    let names = strings(entry, "templates");
+    list(plan, "templates").iter().any(|t| {
+        names.iter().any(|n| n == text(&t["name"]))
+            && (text(&t["role"]) == "armour"
+                || t["regiments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|col| col.as_array().into_iter().flatten())
+                    .any(|r| r.as_str().is_some_and(|r| r.contains("armor"))))
+    })
+}
+
+/// A commander's standing for a formation: (skill, the formation's traits he has). None while
+/// his skill is unknown. Pure.
+fn standing(c: &Value, strike: bool, armour: bool) -> Option<(i64, usize)> {
+    let skill = c["skill"].as_i64()?;
+    let fit = strings(c, "traits")
+        .iter()
+        .filter(|t| role_traits(strike, armour).contains(&t.as_str()))
+        .count();
+    Some((skill, fit))
+}
+
+/// Whether `cand` is a stronger leader for the formation than `cur`: a higher skill, or the same
+/// skill and more of the formation's own traits. Pure.
+pub(super) fn stronger(cand: &Value, cur: &Value, strike: bool, armour: bool) -> bool {
+    match (
+        standing(cand, strike, armour),
+        standing(cur, strike, armour),
+    ) {
+        (Some(a), Some(b)) => a.0 > b.0 || (a.0 == b.0 && a.1 > b.1),
+        _ => false,
+    }
+}
+
+/// (A7; pr193b 1938.09-1939.03: Panzergruppe Ost led by Weichs, a cavalry officer,
+/// while Guderian, skill 4 with armor_officer and panzer_leader, led nothing for six months; the
+/// fill step gives a general only where an army has none). In peace, a formation of the plan's
+/// layout whose general is weaker than a free, visible, suitable one gets that general, ONCE per
+/// formation in the run (never churned): the new general is kept there, the plan's own named
+/// general on his formation is never replaced, field marshals and the plan's marshals stay for the
+/// army groups, an operation's armies are left alone, and the new general's own command limit is
+/// the game's (the assignment refuses one above it). At most one change a call, looked at weekly.
+fn upgrade_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let entries = list(plan, "army_layout");
+    if entries.is_empty() || state.war_active || state.skipped(now, "command", "upgrade") {
+        return Ok(None);
+    }
+    state.skip(now, "command", "upgrade", 7 * DAY);
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let armies = list(&roster, "armies");
+    let read = tools.call("hoi4_commanders", &json!({}))?;
+    let rows = list(&read, "commanders");
+    let tag = own_tag(state, tools, plan);
+    let hidden = hidden_now(state, tools, rows, now);
+    let marshals: HashSet<String> = list(plan, "army_group")
+        .iter()
+        .flat_map(|g| match &g["marshal"] {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let busy: HashSet<String> = armies
+        .iter()
+        .filter_map(|a| a["commander"].as_str().map(str::to_string))
+        .chain(
+            rows.iter()
+                .filter(|c| !c["assigned_to"].is_null())
+                .map(|c| text(&c["name"]).to_string()),
+        )
+        .collect();
+    // the plan's named general of a formation that stands now goes to it by the layout step
+    let named_now: HashSet<String> = entries
+        .iter()
+        .filter(|e| {
+            state
+                .layout
+                .get(text(&e["name_hint"]))
+                .is_some_and(|a| armies.iter().any(|x| text(&x["army"]) == a.as_str()))
+        })
+        .map(|e| text(&e["general"]).to_string())
+        .filter(|g| !g.is_empty())
+        .collect();
+    let row_of = |name: &str| rows.iter().find(|c| text(&c["name"]) == name);
+    for e in entries {
+        let hint = text(&e["name_hint"]);
+        let Some(army) = state.layout.get(hint).filter(|a| !a.is_empty()).cloned() else {
+            continue;
+        };
+        let Some(current) = armies
+            .iter()
+            .find(|a| text(&a["army"]) == army)
+            .and_then(|a| a["commander"].as_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if current == text(&e["general"])
+            || state.op_owned.contains_key(&army)
+            || state.done.contains_key(&format!("cgenup:{army}"))
+            || state.done.contains_key(&format!("cgenkeep:{current}"))
+            || state.skipped(now, "cgenup", &army)
+        {
+            continue;
+        }
+        let Some(cur) = row_of(&current) else {
+            continue;
+        };
+        let strike = text(&e["role"]) != "guard";
+        let armour = armoured(plan, e);
+        let best = pickable(rows, &tag)
+            .into_iter()
+            .filter(|c| {
+                let n = text(&c["name"]);
+                !n.is_empty()
+                    && !busy.contains(n)
+                    && !hidden.contains(n)
+                    && !marshals.contains(n)
+                    && !named_now.contains(n)
+                    && !is_field_marshal(c)
+                    && !state.skipped(now, "cgenx", n)
+            })
+            .filter(|c| stronger(c, cur, strike, armour))
+            .max_by_key(|c| standing(c, strike, armour));
+        let Some(best) = best else {
+            continue;
+        };
+        let general = text(&best["name"]).to_string();
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_army_commander",
+            json!({"army": army, "general": general}),
+            "cu",
+        )?;
+        if ok {
+            state.done.insert(format!("cgenup:{army}"), now);
+            state.done.insert(format!("cgenkeep:{general}"), now);
+        } else {
+            state.skip(now, "cgenup", &army, 30 * DAY);
+            state.skip(now, "cgenx", &general, 30 * DAY);
+        }
+        let (a, b) = (
+            standing(best, strike, armour).unwrap_or_default(),
+            standing(cur, strike, armour).unwrap_or_default(),
+        );
+        let line = format!(
+            "command: {general} (skill {}, {} of the formation's traits) takes {army} from {current} (skill {}, {}), once: {ok} {why}",
+            a.0, a.1, b.0, b.1
+        );
+        plan_military::set_note(state, "command_upgrade", line.clone());
+        return Ok(Some(line));
+    }
+    Ok(None)
+}
+
 /// An army with no order at all that no operation names (formation, hold or reserve row) is a
 /// straggler while an operation runs: it joins the nearest LINE army of an operation (a formation
 /// of role `line` or `wing`) with room (hoi4_army_merge), so no division waits a war out and no new
-/// front is drawn (w46e1/f1, w47p1/p2, 23 Nov 2026: Mitte Brandenburg and Army 1 stood with no
+/// front is drawn (w46e1/f1, w47p1/p2: Mitte Brandenburg and Army 1 stood with no
 /// order for the whole war; the plan's `armies.concentrate: false` kept the formation merges
 /// off). Never into the armour: infantry in a Panzergruppe slows it (the reason the plan turned
 /// concentration off); an armoured straggler in a line army still fights. An army inside an army
@@ -582,6 +893,7 @@ fn straggler_step(
                 let tn = text(&t["army"]);
                 tn != name
                     && lines.contains(tn)
+                    && !state.inv_owned.contains_key(tn)
                     && t["defensive_orders"].as_u64().unwrap_or(0) == 0
                     && !reserved.contains(tn)
                     && t["division_count"].as_u64().unwrap_or(0) + n
@@ -700,7 +1012,7 @@ fn merge_and_lead(
         }
         let reserve = strings(&plan["war"], "reserve");
         // divisions the sea transfers work on: their army is merged by plan_ship on landing
-        // (live 15 Nov 2026, pt1: a landed army folded into the North Strike here, and the
+        // (live, pt1: a landed army folded into the North Strike here, and the
         // landing merge then moved the whole North Strike into the Gondar Group)
         let sailing = super::plan_ship::claimed(state);
         for a in armies {
@@ -734,7 +1046,7 @@ fn merge_and_lead(
             };
             let here = a["main_state"].as_i64();
             // An army with no order at all (no front, offensive or defensive line) is a straggler
-            // wherever it stands: it joins the nearest formation (w46e1/f1, 23 Nov 2026: Mitte
+            // wherever it stands: it joins the nearest formation (w46e1/f1: Mitte
             // Brandenburg and Army 1 stood in Brandenburg with no order for the whole war,
             // outside the theatre, so nothing took them). An army with its own order outside the
             // theatre keeps it.
@@ -751,7 +1063,7 @@ fn merge_and_lead(
             // The formations that may take it, best first: its task's formation; else the one
             // whose region (state, axis, covers, guard posts) holds the army's state, then the
             // one standing in the same state, then the nearest. A full formation is passed over
-            // for the next one (g17b, 17 Nov 2026: Army 1-8 stood in Pomerania, the nearest
+            // for the next one (g17b: Army 1-8 stood in Pomerania, the nearest
             // formations were full at 24 and nothing was merged, while Armee Nord, whose region
             // Pomerania is, held two divisions).
             let mut ranked: Vec<(String, (bool, f64))> = Vec::new();
@@ -798,7 +1110,7 @@ fn merge_and_lead(
             ranked.sort_by(|a, b| (a.1 .0).cmp(&b.1 .0).then(a.1 .1.total_cmp(&b.1 .1)));
             // Never into an army that holds a standing order of its own: a reserve the war step
             // leaves alone, or an army with a fallback line or area defence. Joining divisions
-            // cost the Army of Wello its area order (e2, 16 Nov 2026: Verified, then 0 orders
+            // cost the Army of Wello its area order (e2: Verified, then 0 orders
             // after two merges); the group goes to the next formation that can take it.
             let open: Vec<(String, String, u64)> = ranked
                 .iter()
@@ -872,16 +1184,40 @@ fn merge_and_lead(
         }
     }
     // 2. a general for every army that has none
+    lead_armies(state, tools, plan, lease, now, armies)
+}
+
+/// A general for every army that has none (the standing work of every plan, war-first or not:
+/// [`leaders_step`] runs it in the tick's pass, [`merge_and_lead`] after its merges). The pick is
+/// the formation's role fit ([`general_score`]); a general already leading is never moved; a
+/// refused order rests that general and the army is re-decided with the next one in the same
+/// pass (the cause is in the note), never a day later with the same name.
+fn lead_armies(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    armies: &[Value],
+) -> Result<Option<String>> {
+    let cfg = &plan["armies"];
     let min_general = cfg["min_for_general"].as_u64().unwrap_or(1).max(1);
     let lost_pairs = fills_that_did_not_hold(state, armies);
     let lost: Vec<String> = lost_pairs
         .iter()
         .map(|(a, g)| format!("{a} ({g})"))
         .collect();
+    // seat 301: the airborne army is one division on purpose (a drop's paratroopers) and is led
+    // whatever its size (min_for_general 3 in cut9w8 left Fliegerdivision 7 without a general)
+    let led = |a: &Value| {
+        let n = a["division_count"].as_u64().unwrap_or(0);
+        n >= min_general
+            || (n > 0 && super::plan_airborne::is_airborne_army(&*state, plan, text(&a["army"])))
+    };
     let leaderless: Vec<(String, Option<String>)> = armies
         .iter()
         .filter(|a| a["commander"].is_null())
-        .filter(|a| a["division_count"].as_u64().unwrap_or(0) >= min_general)
+        .filter(|a| led(a))
         .map(|a| text(&a["army"]).to_string())
         .filter(|n| !state.skipped(now, "cgen", n))
         .filter(|n| !state.done.contains_key(&format!("cgenstop:{n}")))
@@ -898,7 +1234,7 @@ fn merge_and_lead(
         let resting: Vec<String> = armies
             .iter()
             .filter(|a| a["commander"].is_null())
-            .filter(|a| a["division_count"].as_u64().unwrap_or(0) >= min_general)
+            .filter(|a| led(a))
             .map(|a| text(&a["army"]).to_string())
             .collect();
         let line = if resting.is_empty() {
@@ -999,7 +1335,7 @@ fn merge_and_lead(
             // later. A verified fill can be undone (another order takes the general, the game
             // drops him): Armee Pommern's Hoth was verified at 1936.01.0x and the army read
             // without a general twelve seconds later, then stayed so for 147 days behind the
-            // old 365-day rest (g92a, 27 Nov 2026). The fill is remembered so a loss names him.
+            // old 365-day rest (g92a). The fill is remembered so a loss names him.
             state.skip(now, "cgen", &army, 2 * DAY);
             state.done.insert(format!("cgenfill:{army}|{general}"), now);
             plan_military::set_note(
@@ -1008,7 +1344,18 @@ fn merge_and_lead(
                 format!("general {general} -> {army}: {why}{}", lost_note(&lost)),
             );
         } else {
-            state.skip(now, "cgen", &army, DAY);
+            // RE-DECIDED BY ITS CAUSE THE SAME DAY: a cause of this general (an unknown or
+            // unavailable name) rests him and the army takes the next fit in the next pass; a
+            // cause of the country (command power) holds the army until it can clear; any other
+            // cause is looked at again within the same game day, not a day later
+            let army_wait = match plan_military::code(&why) {
+                "insufficient_command_power" => plan_military::cp_wait_days(&why) * DAY,
+                "unknown_commander" | "commander_unavailable" | "not_assignable" => 0,
+                _ => DAY / 4,
+            };
+            if army_wait > 0 {
+                state.skip(now, "cgen", &army, army_wait);
+            }
             // A name the commander list does not offer is not a general of this country now:
             // asking again next month only repeats the refusal.
             // A general whose role the game hides until a focus (Guderian and Hoth until
@@ -1238,9 +1585,21 @@ mod tests {
     struct Game {
         replies: HashMap<&'static str, Value>,
         actions: RefCell<Vec<(String, Value)>>,
+        /// generals whose assignment the game refuses (unknown_commander)
+        refuse: RefCell<HashSet<String>>,
     }
     impl Tools for Game {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            if args.get("request_id").is_some()
+                && args["general"]
+                    .as_str()
+                    .is_some_and(|g| self.refuse.borrow().contains(g))
+            {
+                return Err(crate::error::Error::new(
+                    "unknown_commander",
+                    "refused by the fake",
+                ));
+            }
             if args.get("request_id").is_some() {
                 self.actions
                     .borrow_mut()
@@ -1254,7 +1613,126 @@ mod tests {
         Game {
             replies: replies.into_iter().collect(),
             actions: RefCell::new(Vec::new()),
+            refuse: RefCell::new(HashSet::new()),
         }
+    }
+
+    fn peace_roster(army_cmd: Value, group_fm: Value) -> Value {
+        json!({"armies": [
+            {"army": "Army 1", "division_count": 12, "commander": "Old", "army_group": "Army Group 1"},
+            {"army": "Army 3", "division_count": 6, "commander": army_cmd, "army_group": "Army Group 1"}],
+            "army_groups": [{"army_group": "Army Group 1", "field_marshal": group_fm}]})
+    }
+
+    fn peace_commanders() -> Value {
+        json!({"commanders": [
+            {"name": "Old", "id": "GER_old", "assigned_to": {"kind": "army", "name": "Army 1"}, "skill": 2},
+            {"name": "Hoth", "id": "GER_hoth", "assigned_to": null, "skill": 4, "attack": 4, "planning": 3,
+             "listed_in_panel_or_assigned": true, "promotion_needed_for_group": true},
+            {"name": "Lenski", "id": "GER_lenski", "assigned_to": null, "skill": 2, "attack": 2,
+             "listed_in_panel_or_assigned": true, "promotion_needed_for_group": true},
+            {"name": "Bock", "id": "GER_bock", "assigned_to": null, "skill": 4, "planning": 4,
+             "listed_in_panel_or_assigned": true, "promotion_needed_for_group": false}]})
+    }
+
+    /// The owner: divisions without generals in the test wars; a 1936 chain of a
+    /// war-first plan created 8 armies and 2 groups in peace and sent no commander order in three
+    /// and a half years (the commander work lived only in the war block). The standing command
+    /// lane of a war-first pass leads a new army and its group the game day they appear, even
+    /// right after the lane rested, and then writes the day's row with none left.
+    #[test]
+    fn a_war_first_plan_leads_an_army_and_group_made_in_peace_the_same_day() {
+        let plan = json!({"war": {"me": "GER", "first": true}});
+        let pass: Vec<&str> = super::super::lanes(&plan, true)
+            .iter()
+            .map(|(n, _)| *n)
+            .collect();
+        assert!(pass.contains(&"command"), "{pass:?}");
+        let mut state = State::default();
+        // the lane looked a moment ago and rested (every formation was led then)
+        state.skip(1000, "command", "armies", DAY / 2);
+        state.skip(1000, "gfm", "x", DAY);
+        let tools = game(vec![
+            ("hoi4_armies", peace_roster(Value::Null, Value::Null)),
+            ("hoi4_commanders", peace_commanders()),
+        ]);
+        let out = leaders_step(&mut state, &tools, &plan, "l", 1001)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("command: general Hoth -> Army 3: true"),
+            "{out}"
+        );
+        let out = leaders_step(&mut state, &tools, &plan, "l", 1002)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("Bock"), "{out}");
+        let (name, args) = tools.actions.borrow().last().cloned().unwrap();
+        assert_eq!(
+            (name.as_str(), &args["army"]),
+            ("hoi4_army_commander", &json!("Army Group 1"))
+        );
+        // a fact for the cadence: the new formations wake the lane
+        assert_eq!(
+            unled_names(&peace_roster(Value::Null, Value::Null)).len(),
+            2
+        );
+        // all led: no order, the day's row says none is without a commander
+        let led = game(vec![(
+            "hoi4_armies",
+            peace_roster(json!("Hoth"), json!("Bock")),
+        )]);
+        assert!(leaders_step(&mut state, &led, &plan, "l", 1003)
+            .unwrap()
+            .is_none());
+        assert!(
+            led.actions.borrow().is_empty(),
+            "a leader who leads is never moved"
+        );
+        assert!(state.skipped(1004, "command", "day_row"));
+        let row = command_day_row(
+            &state,
+            &plan,
+            &peace_roster(json!("Hoth"), json!("Bock")),
+            1003,
+        );
+        assert_eq!(row["without_commander"], json!(0), "{row}");
+        let row = command_day_row(
+            &state,
+            &plan,
+            &peace_roster(Value::Null, json!("Bock")),
+            1003,
+        );
+        assert_eq!(row["without_commander"], json!(1), "{row}");
+        assert!(row["formations"][0]["reason"].as_str().is_some(), "{row}");
+    }
+
+    /// A refused assignment is re-decided by its cause in the same game day: a cause of the
+    /// general (unknown, unavailable) rests him and the army takes the next fit in the next pass.
+    #[test]
+    fn a_refused_commander_order_is_re_decided_with_the_next_general_the_same_day() {
+        let plan = json!({"war": {"me": "GER", "first": true}});
+        let tools = game(vec![
+            ("hoi4_armies", peace_roster(Value::Null, json!("Bock"))),
+            ("hoi4_commanders", peace_commanders()),
+        ]);
+        tools.refuse.borrow_mut().insert("Hoth".into());
+        let mut state = State::default();
+        let out = leaders_step(&mut state, &tools, &plan, "l", 1000)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("Hoth -> Army 3: false"), "{out}");
+        assert!(
+            !state.skipped(1001, "cgen", "Army 3"),
+            "the army is not rested a day"
+        );
+        let out = leaders_step(&mut state, &tools, &plan, "l", 1001)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("command: general Lenski -> Army 3: true"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1410,7 +1888,7 @@ mod tests {
             .any(|(n, a)| n == "hoi4_army_merge" && a["source"] == "Army 7"));
     }
 
-    /// g17b (17 Nov 2026): eight groups stood in Pomerania; the nearest formations were full at
+    /// g17b: eight groups stood in Pomerania; the nearest formations were full at
     /// 24 and nothing was merged, while Armee Nord, whose region Pomerania is, held two.
     fn region_plan() -> Value {
         json!({
@@ -1588,7 +2066,7 @@ mod tests {
         assert!(!state.skipped(1000 + 3 * DAY, "cgen", "Army 9"));
     }
 
-    /// g92a (27 Nov 2026): a plan with no `armies` or `army_layout` key; Armee Pommern's verified
+    /// g92a: a plan with no `armies` or `army_layout` key; Armee Pommern's verified
     /// general was gone again within seconds, and the 365-day rest after a fill left the army
     /// without a general for 147 days while free generals were listed. The vacancy is filled
     /// without a plan entry, a fill that did not hold is named and another general is tried.
@@ -1644,7 +2122,7 @@ mod tests {
         );
     }
 
-    /// g92b (27 Nov 2026): Armee Pommern got Hoth, Rommel, Manteuffel, Student, Hausser,
+    /// g92b: Armee Pommern got Hoth, Rommel, Manteuffel, Student, Hausser,
     /// Dietrich, Hell and Heinrici in turn, each verified and gone: all but Heinrici are hidden
     /// by their role's visible trigger in 1936. A hidden leader is never picked (the first fill
     /// is Heinrici), and an unexplained loss lets one other general try, then the fills stop.
@@ -1746,6 +2224,81 @@ mod tests {
         );
     }
 
+    /// pr193b (1938.09.01-1939.03.03): Panzergruppe Ost (Panzer-Division (M)) led by
+    /// Weichs (skill 4, cavalry_officer); Guderian (skill 4, armor_officer, panzer_leader; base
+    /// values from the character files) and Rundstedt (a plan marshal) led nothing. Guderian takes
+    /// the Panzergruppe once; the next week nothing moves; the plan's own general is never replaced.
+    #[test]
+    fn a_stronger_free_general_takes_a_weaker_generals_formation_once() {
+        let plan = json!({"war": {"me": "GER"},
+            "templates": [{"name": "Panzer-Division (M)", "role": "armour",
+                "regiments": [["motorized"], ["medium_armor"]]}],
+            "army_layout": [
+                {"name_hint": "Panzergruppe Ost", "role": "strike", "general": "Erich von Manstein",
+                 "templates": ["Panzer-Division (M)"]},
+                {"name_hint": "Armee Pommern", "role": "strike", "general": "Albert Kesselring",
+                 "templates": ["Infanterie-Division"]},
+                {"name_hint": "Panzergruppe Nord", "role": "strike", "general": "Heinz Guderian",
+                 "templates": ["Panzer-Division (M)"]}],
+            "army_group": [{"id": "ag", "armies": ["Armee Pommern"], "marshal": ["Gerd von Rundstedt"]}]});
+        let commander = |name: &str, assigned: Option<&str>, skill: i64, traits: &[&str]| {
+            json!({"name": name, "id": format!("GER_{name}"), "skill": skill, "traits": traits,
+                "assigned_to": assigned.map(|a| json!({"kind": "army", "name": a})),
+                "listed_in_panel_or_assigned": true, "available": assigned.is_none()})
+        };
+        let tools = || {
+            game(vec![
+                (
+                    "hoi4_armies",
+                    json!({"armies": [
+                        {"army": "Panzergruppe Ost", "division_count": 7, "commander": "Maximilian von Weichs"},
+                        {"army": "Armee Pommern", "division_count": 18, "commander": "Erich von Manstein"}]}),
+                ),
+                (
+                    "hoi4_commanders",
+                    json!({"commanders": [
+                        commander("Maximilian von Weichs", Some("Panzergruppe Ost"), 4, &["cavalry_officer"]),
+                        commander("Erich von Manstein", Some("Armee Pommern"), 4, &["infantry_officer"]),
+                        commander("Heinz Guderian", None, 4, &["brilliant_strategist", "armor_officer", "panzer_leader"]),
+                        commander("Gerd von Rundstedt", None, 5, &["old_guard"]),
+                        commander("Walter Model", None, 3, &["armor_officer"])]}),
+                ),
+            ])
+        };
+        let mut state = State::default();
+        state
+            .layout
+            .insert("Panzergruppe Ost".into(), "Panzergruppe Ost".into());
+        state
+            .layout
+            .insert("Armee Pommern".into(), "Armee Pommern".into());
+        let t = tools();
+        let out = upgrade_step(&mut state, &t, &plan, "l", 1000)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("command: Heinz Guderian (skill 4, 2 of the formation's traits) takes Panzergruppe Ost from Maximilian von Weichs"),
+            "{out}"
+        );
+        let (name, args) = t.actions.borrow().last().cloned().unwrap();
+        assert_eq!(name, "hoi4_army_commander");
+        assert_eq!(args["general"], json!("Heinz Guderian"));
+        // chosen once: a week later (the read still shows Weichs) nothing is changed again
+        let t = tools();
+        assert!(upgrade_step(&mut state, &t, &plan, "l", 1000 + 8 * DAY)
+            .unwrap()
+            .is_none());
+        assert!(t.actions.borrow().is_empty());
+        // Rundstedt (a plan marshal) and Model (weaker) are never the pick; Pommern's general
+        // is weaker than nobody free who is not a marshal
+        assert!(!stronger(
+            &commander("Walter Model", None, 3, &["armor_officer"]),
+            &commander("Erich von Manstein", None, 4, &[]),
+            true,
+            false
+        ));
+    }
+
     #[test]
     fn a_group_without_a_free_listed_marshal_takes_the_best_free_field_marshal() {
         let plan = json!({"war": {"me": "ITA"},
@@ -1835,7 +2388,7 @@ mod tests {
 
     #[test]
     fn a_closed_commander_list_tries_the_named_marshal_who_leads_no_group() {
-        // w46a1 (23 Nov 2026): the list closed, the read knew only the leaders in command, Army
+        // w46a1: the list closed, the read knew only the leaders in command, Army
         // Group 2 stayed without a field marshal for the whole war
         let plan = json!({"war": {"me": "GER"},
             "operations": [{"id": "op_low", "marshals": ["Rundstedt", "Bock"]}]});

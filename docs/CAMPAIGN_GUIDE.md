@@ -7,8 +7,8 @@ something stops. Everything here is what the `hoi4-live` command does today.
 ## What you need
 
 - A Mac with Apple silicon (M1 or later). This is the only system where a campaign is played end to end today:
-  Linux and Windows have runtimes in the install, but neither has played a campaign on 1.20.1.0.
-- Hearts of Iron IV from Steam, version 1.20.1.0. `hoi4-live doctor` tells you if your version is not the one the
+  Linux and Windows have runtimes in the install, but neither has played a campaign on 1.20.3.0.
+- Hearts of Iron IV from Steam, version 1.20.3.0. `hoi4-live doctor` tells you if your version is not the one the
   runtime reads.
 - A coding client with a model that can use tools, for example Claude Code. The agent in your client is the
   player; it follows a written plan and the program does the routine work.
@@ -16,10 +16,10 @@ something stops. Everything here is what the `hoi4-live` command does today.
 
 ## 1. Install and check
 
-This guide needs 1.5.0-beta.2 or later (1.4.2 does not read HOI4 1.20.1 on macOS):
+This guide needs 1.5.0 or later (1.4.2 does not read HOI4 1.20 on macOS):
 
 ```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.sh | sh
+curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
 hoi4-live doctor
 ```
 
@@ -60,7 +60,11 @@ The run is live: Italy on 1936.01.01.12, the plan's executor is on, the supervis
 
 Give that last line to your coding client. The agent reads its brief, does the opening while the game is paused,
 then unpauses at speed 3 and plays: speed 3 while it builds in peace, speed 2 while it manages a war (it sets this
-when a war begins and ends; a speed you choose yourself is kept). The game keeps running from then on: the agent
+when a war begins and ends; a speed you choose yourself is kept). With the executor core on (`executor.core` in
+the plan) the core sets the speed instead: the top speed whenever nothing waits, and under load the fastest speed
+at which it still sees every game hour that has work (its measured cycle against the measured game hour), each
+change read back and recorded with both figures. The plan's `speed.max` (1 to 5, default 5) is a ceiling it never
+exceeds, for a test bed or a host who wants the game slower. The game keeps running from then on: the agent
 never pauses it to think. You
 can watch, or leave the computer alone. Do not click inside the game while the agent plays; it moves the mouse.
 

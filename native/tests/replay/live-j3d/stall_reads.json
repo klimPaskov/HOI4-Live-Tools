@@ -1,0 +1,710 @@
+{
+ "source": "J3b-france day/1940_06_25_09, 06_27_24, 06_30_12 (_armies, _supply, _wars), trimmed to Army 5 and the hostile borders",
+ "reads": [
+  {
+   "read": "1940_06_25_09",
+   "hoi4_armies": {
+    "armies": [
+     {
+      "army": "Army 5",
+      "army_group": null,
+      "commander": "Albert Kesselring",
+      "division_count": 1,
+      "divisions": [
+       "00001269:00002f83"
+      ],
+      "plan": [
+       {
+        "division_ids": [
+         "00001269:00002f83"
+        ],
+        "divisions": 1,
+        "executing": true,
+        "id": 338,
+        "kind": "front",
+        "line": {
+         "divisions_on_line": 1,
+         "ends": [
+          11435,
+          11435
+         ],
+         "ids": [
+          11435
+         ],
+         "most_in_one_province": 1,
+         "provinces": 1,
+         "states": [
+          42
+         ]
+        },
+        "offensives": [
+         {
+          "division_ids": [
+           "00001269:00002f83"
+          ],
+          "divisions": 1,
+          "executing": true,
+          "id": 341,
+          "path_ids": [
+           11435,
+           6583
+          ],
+          "path_provinces": 2,
+          "path_states": [
+           42,
+           8
+          ],
+          "progress": {
+           "controlled": 0,
+           "total": 1
+          },
+          "target": {
+           "ends": [
+            6583,
+            6583
+           ],
+           "provinces": 1,
+           "states": [
+            8
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "division_ids": [],
+        "divisions": 0,
+        "executing": true,
+        "id": 350,
+        "kind": "kind_3",
+        "line": {
+         "divisions_on_line": 0,
+         "ends": [
+          14,
+          14
+         ],
+         "ids": [
+          14
+         ],
+         "most_in_one_province": 0,
+         "provinces": 1,
+         "states": [
+          110
+         ]
+        },
+        "offensives": null
+       }
+      ],
+      "plan_executing": false,
+      "planning": {
+       "max": 0.58,
+       "mean": 0.58,
+       "min": 0.58
+      },
+      "states": {
+       "42": 1
+      },
+      "main_state": 42
+     }
+    ],
+    "army_groups": []
+   },
+   "hoi4_supply": {
+    "divisions": [
+     {
+      "id": "00001269:00002f83",
+      "army": "Army 5",
+      "province_id": 11435,
+      "state_id": 42,
+      "in_combat": false,
+      "supply_percent": 51.3,
+      "organisation_ratio": 0.38,
+      "moving_to": 6389
+     }
+    ]
+   },
+   "hoi4_wars": {
+    "borders": [
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 22,
+      "neighbour_divisions_in_border_states": 4,
+      "neighbour_states": [
+       980
+      ],
+      "neighbour_tag": "BEL",
+      "own_border_states": [
+       42,
+       51
+      ],
+      "own_divisions_in_border_states": 57,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 56,
+      "neighbour_divisions_in_border_states": 56,
+      "neighbour_states": [
+       28
+      ],
+      "neighbour_tag": "FRA",
+      "own_border_states": [
+       42,
+       978
+      ],
+      "own_divisions_in_border_states": 31,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 38,
+      "neighbour_divisions_in_border_states": 16,
+      "neighbour_states": [
+       35,
+       36
+      ],
+      "neighbour_tag": "HOL",
+      "own_border_states": [
+       51,
+       56,
+       57
+      ],
+      "own_divisions_in_border_states": 79,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 19,
+      "neighbour_divisions_in_border_states": 1,
+      "neighbour_states": [
+       8
+      ],
+      "neighbour_tag": "LUX",
+      "own_border_states": [
+       42
+      ],
+      "own_divisions_in_border_states": 20,
+      "uncovered_own_border_states": []
+     }
+    ],
+    "wars": {
+     "enemies": [
+      "AST",
+      "BEL",
+      "BRM",
+      "CAN",
+      "COG",
+      "ENG",
+      "FRA",
+      "HOL",
+      "INS",
+      "JOR",
+      "KUW",
+      "LEB",
+      "LUX",
+      "MAL",
+      "NOR",
+      "NZL",
+      "OMA",
+      "PAL",
+      "POL",
+      "RAJ",
+      "SAF",
+      "SYR"
+     ],
+     "at_war": true
+    }
+   }
+  },
+  {
+   "read": "1940_06_27_24",
+   "hoi4_armies": {
+    "armies": [
+     {
+      "army": "Army 5",
+      "army_group": null,
+      "commander": "Albert Kesselring",
+      "division_count": 1,
+      "divisions": [
+       "00001269:00002f83"
+      ],
+      "plan": [
+       {
+        "division_ids": [
+         "00001269:00002f83"
+        ],
+        "divisions": 1,
+        "executing": true,
+        "id": 338,
+        "kind": "front",
+        "line": {
+         "divisions_on_line": 1,
+         "ends": [
+          11435,
+          11435
+         ],
+         "ids": [
+          11435
+         ],
+         "most_in_one_province": 1,
+         "provinces": 1,
+         "states": [
+          42
+         ]
+        },
+        "offensives": [
+         {
+          "division_ids": [
+           "00001269:00002f83"
+          ],
+          "divisions": 1,
+          "executing": true,
+          "id": 341,
+          "path_ids": [
+           11435,
+           6583
+          ],
+          "path_provinces": 2,
+          "path_states": [
+           42,
+           8
+          ],
+          "progress": {
+           "controlled": 0,
+           "total": 1
+          },
+          "target": {
+           "ends": [
+            6583,
+            6583
+           ],
+           "provinces": 1,
+           "states": [
+            8
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "division_ids": [],
+        "divisions": 0,
+        "executing": true,
+        "id": 350,
+        "kind": "kind_3",
+        "line": {
+         "divisions_on_line": 0,
+         "ends": [
+          14,
+          14
+         ],
+         "ids": [
+          14
+         ],
+         "most_in_one_province": 0,
+         "provinces": 1,
+         "states": [
+          110
+         ]
+        },
+        "offensives": null
+       }
+      ],
+      "plan_executing": false,
+      "planning": {
+       "max": 0.58,
+       "mean": 0.58,
+       "min": 0.58
+      },
+      "states": {
+       "42": 1
+      },
+      "main_state": 42
+     }
+    ],
+    "army_groups": []
+   },
+   "hoi4_supply": {
+    "divisions": [
+     {
+      "id": "00001269:00002f83",
+      "army": "Army 5",
+      "province_id": 11435,
+      "state_id": 42,
+      "in_combat": false,
+      "supply_percent": 52.4,
+      "organisation_ratio": 0.732,
+      "moving_to": 6389
+     }
+    ]
+   },
+   "hoi4_wars": {
+    "borders": [
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 23,
+      "neighbour_divisions_in_border_states": 4,
+      "neighbour_states": [
+       980
+      ],
+      "neighbour_tag": "BEL",
+      "own_border_states": [
+       42,
+       51
+      ],
+      "own_divisions_in_border_states": 56,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 54,
+      "neighbour_divisions_in_border_states": 54,
+      "neighbour_states": [
+       28
+      ],
+      "neighbour_tag": "FRA",
+      "own_border_states": [
+       42,
+       978
+      ],
+      "own_divisions_in_border_states": 30,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 38,
+      "neighbour_divisions_in_border_states": 16,
+      "neighbour_states": [
+       35,
+       36
+      ],
+      "neighbour_tag": "HOL",
+      "own_border_states": [
+       51,
+       56,
+       57
+      ],
+      "own_divisions_in_border_states": 80,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 18,
+      "neighbour_divisions_in_border_states": 1,
+      "neighbour_states": [
+       8
+      ],
+      "neighbour_tag": "LUX",
+      "own_border_states": [
+       42
+      ],
+      "own_divisions_in_border_states": 19,
+      "uncovered_own_border_states": []
+     }
+    ],
+    "wars": {
+     "enemies": [
+      "AST",
+      "BEL",
+      "BRM",
+      "CAN",
+      "COG",
+      "ENG",
+      "FRA",
+      "HOL",
+      "INS",
+      "JOR",
+      "KUW",
+      "LEB",
+      "LUX",
+      "MAL",
+      "NOR",
+      "NZL",
+      "OMA",
+      "PAL",
+      "POL",
+      "RAJ",
+      "SAF",
+      "SYR"
+     ],
+     "at_war": true
+    }
+   }
+  },
+  {
+   "read": "1940_06_30_12",
+   "hoi4_armies": {
+    "armies": [
+     {
+      "army": "Army 5",
+      "army_group": null,
+      "commander": "Albert Kesselring",
+      "division_count": 1,
+      "divisions": [
+       "00001269:00002f83"
+      ],
+      "plan": [
+       {
+        "division_ids": [
+         "00001269:00002f83"
+        ],
+        "divisions": 1,
+        "executing": true,
+        "id": 338,
+        "kind": "front",
+        "line": {
+         "divisions_on_line": 1,
+         "ends": [
+          11435,
+          11435
+         ],
+         "ids": [
+          11435
+         ],
+         "most_in_one_province": 1,
+         "provinces": 1,
+         "states": [
+          42
+         ]
+        },
+        "offensives": [
+         {
+          "division_ids": [
+           "00001269:00002f83"
+          ],
+          "divisions": 1,
+          "executing": true,
+          "id": 341,
+          "path_ids": [
+           11435,
+           6583
+          ],
+          "path_provinces": 2,
+          "path_states": [
+           42,
+           8
+          ],
+          "progress": {
+           "controlled": 0,
+           "total": 1
+          },
+          "target": {
+           "ends": [
+            6583,
+            6583
+           ],
+           "provinces": 1,
+           "states": [
+            8
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "division_ids": [],
+        "divisions": 0,
+        "executing": true,
+        "id": 350,
+        "kind": "kind_3",
+        "line": {
+         "divisions_on_line": 0,
+         "ends": [
+          14,
+          14
+         ],
+         "ids": [
+          14
+         ],
+         "most_in_one_province": 0,
+         "provinces": 1,
+         "states": [
+          110
+         ]
+        },
+        "offensives": null
+       }
+      ],
+      "plan_executing": false,
+      "planning": {
+       "max": 0.58,
+       "mean": 0.58,
+       "min": 0.58
+      },
+      "states": {
+       "42": 1
+      },
+      "main_state": 42
+     }
+    ],
+    "army_groups": []
+   },
+   "hoi4_supply": {
+    "divisions": [
+     {
+      "id": "00001269:00002f83",
+      "army": "Army 5",
+      "province_id": 11435,
+      "state_id": 42,
+      "in_combat": false,
+      "supply_percent": 53.4,
+      "organisation_ratio": 0.978,
+      "moving_to": 6389
+     }
+    ]
+   },
+   "hoi4_wars": {
+    "borders": [
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 20,
+      "neighbour_divisions_in_border_states": 4,
+      "neighbour_states": [
+       980
+      ],
+      "neighbour_tag": "BEL",
+      "own_border_states": [
+       42,
+       51
+      ],
+      "own_divisions_in_border_states": 56,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 54,
+      "neighbour_divisions_in_border_states": 54,
+      "neighbour_states": [
+       28
+      ],
+      "neighbour_tag": "FRA",
+      "own_border_states": [
+       42,
+       978
+      ],
+      "own_divisions_in_border_states": 30,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 38,
+      "neighbour_divisions_in_border_states": 16,
+      "neighbour_states": [
+       35,
+       36
+      ],
+      "neighbour_tag": "HOL",
+      "own_border_states": [
+       51,
+       56,
+       57
+      ],
+      "own_divisions_in_border_states": 80,
+      "uncovered_own_border_states": []
+     },
+     {
+      "covered": true,
+      "heuristic": true,
+      "hostile": true,
+      "hostile_basis": [
+       "war_relation"
+      ],
+      "hostile_divisions_in_border_states": 17,
+      "neighbour_divisions_in_border_states": 1,
+      "neighbour_states": [
+       8
+      ],
+      "neighbour_tag": "LUX",
+      "own_border_states": [
+       42
+      ],
+      "own_divisions_in_border_states": 19,
+      "uncovered_own_border_states": []
+     }
+    ],
+    "wars": {
+     "enemies": [
+      "AST",
+      "BEL",
+      "BRM",
+      "CAN",
+      "COG",
+      "ENG",
+      "FRA",
+      "HOL",
+      "INS",
+      "JOR",
+      "KUW",
+      "LEB",
+      "LUX",
+      "MAL",
+      "NOR",
+      "NZL",
+      "OMA",
+      "PAL",
+      "POL",
+      "RAJ",
+      "SAF",
+      "SYR"
+     ],
+     "at_war": true
+    }
+   }
+  }
+ ]
+}

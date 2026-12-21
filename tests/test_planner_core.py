@@ -188,7 +188,23 @@ class TriggerTests(unittest.TestCase):
               {"kind": "wake_player", "detail": {"reason": "casualty_ratio:ETH", "message": "2.3"}},
               {"kind": "army_out_of_supply", "detail": {"army": "North"}}]
         ids = [f["id"] for f in t.evaluate(NOCK, {"day": day}, {}, ev)]
-        self.assertEqual(ids, ["player_request", "blocked:cp01", "deviation:casualties", "deviation:supply"])
+        self.assertEqual(ids, ["player_request", "deviation:casualties", "deviation:supply", "blocked:cp01"])
+
+    def test_j3b_a_failing_operation_is_a_critical_trigger_ranked_first(self):
+        # the judge raised op_france failing six times; the planner had no trigger for it
+        t = triggers.Triggers()
+        day = state.day_of("1940.05.20")
+        ev = [{"kind": "construction_item_blocked", "detail": {"item": "cp_arms_51", "why": "no slot"}},
+              {"kind": "operation_failing", "detail": {"operation": "op_france", "severity": "high",
+                                                       "state": "raised", "checkpoint": {
+                                                           "id": "cp_1940_lowlands",
+                                                           "else": "contingency:C_france_stall"}}}]
+        fired = t.evaluate(NOCK, {"day": day, "wars": ["FRA"]}, {}, ev)
+        self.assertEqual([f["id"] for f in fired], ["operation_failing:op_france", "blocked:cp_arms_51"])
+        self.assertEqual(fired[0]["class"], "strategy")
+        self.assertIn("C_france_stall", fired[0]["why"])
+        self.assertTrue(triggers.critical(fired))
+        self.assertFalse(triggers.critical(fired[1:]))
 
 
 class LedgerTests(unittest.TestCase):
@@ -273,6 +289,17 @@ class BudgetTests(unittest.TestCase):
         b.record(10, 10, escalated=True)
         self.assertFalse(b.allow(escalated=True)[0])
         self.assertEqual(b.summary()["model_calls"], 3)
+        # J3b: six calls on blocked orders and checkpoint notes held every war update of the leg; a critical
+        # update takes the calls the cheaper ones took, once each, never more
+        now[0] = 9000
+        b = budget.Budget(clock=lambda: now[0], max_calls=2)
+        b.record(10, 10)
+        b.record(10, 10)
+        self.assertFalse(b.allow()[0])
+        self.assertTrue(b.allow(critical=True)[0])
+        b.record(10, 10, critical=True)
+        b.record(10, 10, critical=True)
+        self.assertFalse(b.allow(critical=True)[0])
         self.assertEqual(budget.tokens_of({"inputTokens": 5, "outputTokens": 7, "cacheReadInputTokens": 30,
                                            "cache_creation_input_tokens": 10}), 25)
 

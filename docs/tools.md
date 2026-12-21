@@ -1,6 +1,6 @@
 # Tool reference
 
-Generated from the server's registry (`python -m hoi4_live docs`). Coordinates are game client pixels; `lock` says whether the tool takes the shared desktop lock (`acting`: for the whole call, `self`: only for its acting part, `none`: read-only). Test-only tools are open in testing mode (the default); in a campaign a test tool marks the run.
+Generated from the server's registry (`python -m hoi4_live docs`). Coordinates are game client pixels; `lock` says whether the tool takes the shared desktop lock (`acting`: for the whole call, `self`: only for its acting part, `none`: read-only). Test-only tools are open in testing mode (the default); in a campaign every test tool is refused (test_tool_not_in_campaign).
 
 ## Session and safety
 

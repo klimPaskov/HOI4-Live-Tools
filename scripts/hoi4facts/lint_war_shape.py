@@ -439,6 +439,8 @@ class Shape:
             d = derive.day(d) if isinstance(d, str) else d
             if r.get("focus") and d is not None:
                 end[r["focus"]] = d
+        # a plan from a save: the focuses the save shows completed (the start snapshot) gate nothing any more
+        completed = set((getattr(lint, "meta", None) or {}).get("completed_focuses") or [])
         for i, e in enumerate(lint.list_of("diplomacy")):
             if not isinstance(e, dict) or e.get("action") not in ("declare", "declare_war"):
                 continue
@@ -461,6 +463,8 @@ class Shape:
                 if not (a.startswith("focus_completed:") or a.startswith("focus_done:")):
                     continue
                 f = a.split(":", 1)[1].strip()
+                if f in completed:
+                    continue
                 done = end.get(f)
                 where = f"diplomacy[{i}] {e.get('id') or e.get('target')}"
                 if done is None and end and day > max(end.values()):
@@ -553,8 +557,9 @@ class Shape:
                 problems.append(f"the layout in force places {placed} divisions of the {round(fielded)} the forecast "
                                 "fields: state the war day in force_design.wars[].placement (each army with its "
                                 "divisions by template and its role), or as an operation for a large land war")
+            goals = []
             if enemy and on_axes < ratio * enemy:
-                problems.append(f"the formations on the war's axes ({', '.join(e.get('name_hint') or e.get('id') for e in attack) or 'none'}) "
+                goals.append(f"the formations on the war's axes ({', '.join(e.get('name_hint') or e.get('id') for e in attack) or 'none'}) "
                                 f"carry {on_axes} divisions against about {round(enemy)} enemy divisions on the front "
                                 f"(ratio {ratio:g} wanted: force_design.wars[].attack_ratio, default {ATTACK_RATIO:g})")
             idle = [e.get("name_hint") or e.get("id") for e in entries
@@ -562,6 +567,10 @@ class Shape:
             if idle:
                 problems.append(f"armour or motorised formations not on the war's axes: {', '.join(idle)} (the mobile "
                                 "arm belongs on the operation's main axis)")
+            if goals:
+                # a count against the enemy is a goal, never a gate
+                lint.add("warning", "war.attack_force", where,
+                         f"{w['id']} ({_fmt(day)}) goal, not a gate: " + "; ".join(goals) + ". The war keeps its date")
             if problems:
                 lint.add("error", "war.attack_force", where,
                          f"{w['id']} ({_fmt(day)}): " + "; ".join(problems))
@@ -592,8 +601,9 @@ class Shape:
         need = next((x for x in getattr(self, "needs", None) or [] if x.get("war") == w["id"]), {})
         enemy = (need.get("front") or {}).get("divisions_est") or (need.get("front") or {}).get("divisions") or 0
         ratio = fdw.get("attack_ratio") if isinstance(fdw.get("attack_ratio"), (int, float)) else ATTACK_RATIO
+        goals = []
         if self.ops.land_targets(w) and enemy and on < ratio * enemy:
-            problems.append(f"the attack rows carry {on} divisions against about {round(enemy)} enemy divisions on the "
+            goals.append(f"the attack rows carry {on} divisions against about {round(enemy)} enemy divisions on the "
                             f"front (ratio {ratio:g} wanted: force_design.wars[].attack_ratio)")
         stray = sorted({str(e.get("army")) for e in entries if e.get("role") != "attack"
                         for t in (e.get("divisions") or {}) if fm.is_mobile(self.ops.kind(t))})
@@ -603,6 +613,10 @@ class Shape:
         ghost = sorted({str(e.get("army")) for e in entries if e.get("army") not in names})
         if ghost:
             problems.append(f"armies that are no army_layout formation: {', '.join(ghost)}")
+        if goals:
+            # a count against the enemy is a goal, never a gate
+            lint.add("warning", "war.attack_force", f"force_design.wars {fdw.get('id')}.placement",
+                     f"{w['id']} ({_fmt(day)}) goal, not a gate: " + "; ".join(goals) + ". The war keeps its date")
         if problems:
             lint.add("error", "war.attack_force", f"force_design.wars {fdw.get('id')}.placement",
                      f"{w['id']} ({_fmt(day)}): " + "; ".join(problems))

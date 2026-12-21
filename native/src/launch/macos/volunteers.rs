@@ -1,10 +1,10 @@
-//! Volunteers and the attaché through the in-process module's diplomacy family (engineer 118; one diplomacy tool on the
-//! owner's rule, engineer 120: hoi4_diplomacy_act's send_volunteers / recall_volunteers keys come here): the diplomacy view's
+//! Volunteers and the attaché through the in-process module's diplomacy family (one diplomacy tool on the
+//! owner's rule: hoi4_diplomacy_act's send_volunteers / recall_volunteers keys come here): the diplomacy view's
 //! own actions, built as the view builds them (sender = the player, receiver = the named country, the game date) with
 //! the action class's own constructor, checked by the command's own "can do" (the action's legality: the gates the view
 //! greys its button by, among them the volunteer cap, the divisions-required floor and the recall lock) and posted.
 //! send and recall carry divisions; the module writes at most the action's inline places per action. A recall posts one
-//! action per group; a send posts its FIRST group only (engineer 134, s129e V3/V4: the game's check passes every action
+//! action per group; a send posts its FIRST group only (s129e V3/V4: the game's check passes every action
 //! of one request against the same volunteer count, and the count rises only once the receiver has taken a group): the
 //! rest are named as not sent and go in the next call, checked against the new count. No dialog, no mouse path.
 //! These keys run only under `HOI4_BACKEND=inprocess` until the live session S25-VOLUNTEERS passes.
@@ -24,7 +24,7 @@ pub(super) const MAX_DIVISIONS: usize = 64;
 pub(super) enum Action {
     Send,
     Recall,
-    /// engineer 125: an expeditionary force (the diplomacy view's action toward an ally at war; family diplomacy2,
+    /// an expeditionary force (the diplomacy view's action toward an ally at war; family diplomacy2,
     /// the catalog's send_expeditionary_force row: a division list the module fills through its own allocator)
     Expedition,
 }
@@ -69,10 +69,18 @@ impl Action {
     }
 }
 
+/// the live session's own switch. `HOI4_LIVE_TRIAL` names the unvalidated routes a live test runs under
+/// `HOI4_BACKEND=auto` (comma list; `volunteers` opens send/recall here), so the session that passes S25 runs the
+/// campaign's own backend and every other route as the film does. Unset in campaigns until the pass sets LIVE_PASSED.
+pub(super) fn trial(list: Option<&str>) -> bool {
+    list.is_some_and(|l| l.split(',').any(|w| w.trim() == "volunteers"))
+}
+
 pub(super) fn allowed_mode(mode: inproc::Mode) -> Result<()> {
     match mode {
         inproc::Mode::InProcess => Ok(()),
         inproc::Mode::Auto if LIVE_PASSED => Ok(()),
+        inproc::Mode::Auto if trial(std::env::var("HOI4_LIVE_TRIAL").ok().as_deref()) => Ok(()),
         _ => Err(Error::new(
             "volunteers_unvalidated",
             "send_volunteers / recall_volunteers / expeditionary_force run through the in-process module only, and only with \
@@ -110,7 +118,7 @@ pub(super) fn transfer_outcome(
     }
 }
 
-/// engineer 145: the ids of the divisions that left our army, added to a send's settled outcome (`sent`), so the
+/// the ids of the divisions that left our army, added to a send's settled outcome (`sent`), so the
 /// caller can recall exactly those (they stand in the receiver's division list, in no army of ours).
 pub(super) fn with_sent(outcome: journal::Outcome, sent: Vec<String>) -> journal::Outcome {
     match outcome {
@@ -210,7 +218,26 @@ pub(super) fn valid_tag(tag: &str) -> bool {
 }
 
 /// The module's request for one call: objs = 0 (no object), vals = the receiver's tag index, divs = the divisions.
+#[cfg(test)]
 pub(super) fn module_request(action: Action, tag_index: i32, divisions: &[u64]) -> Result<Value> {
+    module_request_air(action, tag_index, divisions, false)
+}
+
+/// the request with the send dialog's "Send Air Volunteers" box ticked (`air`): the module's flag 4 (post,
+/// box ticked; the box is the byte the action's own serializer writes as key 0x3866, found per build by the module's
+/// scan). Only a send asks for it.
+pub(super) fn module_request_air(
+    action: Action,
+    tag_index: i32,
+    divisions: &[u64],
+    air: bool,
+) -> Result<Value> {
+    if air && action != Action::Send {
+        return Err(Error::new(
+            "invalid_arguments",
+            "air goes with send_volunteers only (the send dialog's Send Air Volunteers box)",
+        ));
+    }
     if tag_index <= 0 {
         return Err(Error::new(
             "invalid_target",
@@ -228,7 +255,11 @@ pub(super) fn module_request(action: Action, tag_index: i32, divisions: &[u64]) 
     } else {
         &[]
     };
-    request(action.op(), &[0], divs, &[i64::from(tag_index)], None)
+    let mut req = request(action.op(), &[0], divs, &[i64::from(tag_index)], None)?;
+    if air {
+        req["flag"] = json!(4);
+    }
+    Ok(req)
 }
 
 /// Post one call; the module's reply on success. A refusal by the game's own check (the view would grey the button)
@@ -238,10 +269,11 @@ pub(super) fn post(
     action: Action,
     tag_index: i32,
     divisions: &[u64],
+    air: bool,
 ) -> Result<Value> {
-    let req = module_request(action, tag_index, divisions)?;
+    let req = module_request_air(action, tag_index, divisions, air)?;
     let reply = ch.post_raw(req)?;
-    // engineer 134: a send posts its first group and skips the rest (named by the caller as not sent)
+    // a send posts its first group and skips the rest (named by the caller as not sent)
     if action == Action::Send && first_group_posted(&reply) {
         return Ok(json!({"backend":"inprocess","module":reply}));
     }
@@ -293,7 +325,7 @@ mod tests {
             journal::Outcome::Diverged(v) => assert_eq!(v["not_taken"], 1),
             _ => panic!("expected diverged"),
         }
-        // engineer 145: the ids that left ride on the outcome for the recall
+        // the ids that left ride on the outcome for the recall
         let sent = vec!["00000033:0000000e".to_string()];
         match with_sent(transfer_outcome(1, 1, 1, &[]), sent.clone()) {
             journal::Outcome::Reached(v) => assert_eq!(v["sent"][0], "00000033:0000000e"),
@@ -332,6 +364,14 @@ mod tests {
 
     #[test]
     fn requests_carry_the_tag_and_the_divisions() {
+        // the air volunteers box rides on the send as flag 4; nothing else takes it
+        let a = module_request_air(Action::Send, 17, &[0x10], true).unwrap();
+        assert_eq!(a["flag"], json!(4));
+        assert!(module_request(Action::Send, 17, &[0x10])
+            .unwrap()
+            .get("flag")
+            .is_none());
+        assert!(module_request_air(Action::Recall, 17, &[0x10], true).is_err());
         let r = module_request(Action::Send, 17, &[0x10, 0x20]).unwrap();
         assert_eq!(r["cmd"], "diplomacy.send_volunteers");
         assert_eq!(r["objs"], "0x0");
@@ -371,5 +411,14 @@ mod tests {
         assert_eq!(Action::from_key("recall_volunteers"), Some(Action::Recall));
         assert_eq!(Action::from_key("send_attache"), None);
         assert_eq!(Action::from_key("guarantee"), None);
+    }
+
+    #[test]
+    fn the_live_trial_switch_names_volunteers_only() {
+        assert!(trial(Some("volunteers")));
+        assert!(trial(Some("paradrop, volunteers")));
+        assert!(!trial(Some("volunteer")));
+        assert!(!trial(Some("")));
+        assert!(!trial(None));
     }
 }

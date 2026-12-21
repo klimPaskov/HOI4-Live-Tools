@@ -1,7 +1,7 @@
 //! Unit-leader trait assignment with ordinary input: `hoi4_general_trait`. Written from
 //! `interface/armytraittreewindow.gui`, `interface/traittreewindow_common.gui`,
 //! `interface/leadergroups.gui` and `interface/unitleaderwindow.gui`; live-verified on macOS
-//! 1.19.4.1 (pp13, 17 Nov 2026: the tree listed for Erich von Manstein, then Fortress Buster
+//! 1.19.4.1 (pp13: the tree listed for Erich von Manstein, then Fortress Buster
 //! bought, command power 16 -> 1, the entry owned).
 //!
 //! The game charges NDefines.NMilitary.UNIT_LEADER_ASSIGN_TRAIT_COST command power (15 in
@@ -74,6 +74,66 @@ pub(super) struct TraitDef {
     pub kind: String,
     /// assignable_terrain_trait (drawn in the terrain tree).
     pub terrain: bool,
+    /// The trait's parent groups (`any_parent`, `all_parents`, `parent = { traits num_parents_needed }`): each
+    /// group is (trait keys, how many of them the leader must hold). Every group must hold.
+    pub parents: Vec<(Vec<String>, usize)>,
+    /// `mutually_exclusive` keys: a leader holding one of them cannot take this trait.
+    pub exclusive: Vec<String>,
+    /// The trait carries an `allowed` or `prerequisites` trigger the scripts alone cannot judge.
+    pub conditional: bool,
+}
+
+/// A trait's parent groups, its exclusions and whether a trigger gates it.
+type TraitGates = (Vec<(Vec<String>, usize)>, Vec<String>, bool);
+
+/// The parent groups, exclusions and trigger flag of one trait body; pure.
+fn trait_gates(body: &[script::Entry]) -> TraitGates {
+    let mut parents: Vec<(Vec<String>, usize)> = Vec::new();
+    for e in body {
+        let words = |entries: &[script::Entry]| -> Vec<String> {
+            entries
+                .iter()
+                .filter(|w| w.op.is_empty() && !w.key.is_empty())
+                .map(|w| w.key.clone())
+                .collect()
+        };
+        match e.key.as_str() {
+            "any_parent" => {
+                let w = words(e.val.block());
+                if !w.is_empty() {
+                    parents.push((w, 1));
+                }
+            }
+            "all_parents" => {
+                let w = words(e.val.block());
+                if !w.is_empty() {
+                    let n = w.len();
+                    parents.push((w, n));
+                }
+            }
+            "parent" => {
+                let b = e.val.block();
+                let w = b.words("traits");
+                let n = b
+                    .number("num_parents_needed")
+                    .map_or(1, |n| n.max(1.0) as usize)
+                    .min(w.len().max(1));
+                if !w.is_empty() {
+                    parents.push((w, n));
+                }
+            }
+            _ => {}
+        }
+    }
+    let exclusive: Vec<String> = body
+        .iter()
+        .filter(|e| e.key == "mutually_exclusive")
+        .filter_map(|e| e.val.scalar().map(str::to_string))
+        .collect();
+    let conditional = body
+        .iter()
+        .any(|e| e.key == "allowed" || e.key == "prerequisites");
+    (parents, exclusive, conditional)
 }
 
 /// Assignable traits, the other trait keys, English names and the defines.
@@ -121,10 +181,14 @@ pub(super) fn traits_from(entries: &[script::Entry]) -> (Vec<TraitDef>, Vec<(Str
                 "assignable_trait" | "assignable_terrain_trait" => {
                     let terrain = body.text("trait_type") == Some("assignable_terrain_trait");
                     if !assignable.iter().any(|d: &TraitDef| d.key == t.key) {
+                        let (parents, exclusive, conditional) = trait_gates(body);
                         assignable.push(TraitDef {
                             key: t.key.clone(),
                             kind,
                             terrain,
+                            parents,
+                            exclusive,
+                            conditional,
                         });
                     }
                 }
@@ -258,7 +322,7 @@ pub(super) fn cp_refusal(
 
 const TREE_ROOT: &str = "unitleader_trait_tree_window";
 /// The trait tree window's class: a persistent view of the interface manager (macOS 1.19.4.1,
-/// pp12 17 Nov 2026: CArmyLeaderTraitWindow at manager slot 0x2b0, its root container at +0x60;
+/// pp12: CArmyLeaderTraitWindow at manager slot 0x2b0, its root container at +0x60;
 /// the CUnitLeaderTraitTree objects of its two tree panels are made while it is open).
 const TREE_CLASS: pk::Class = pk::Class {
     name: "CArmyLeaderTraitWindow",
@@ -267,7 +331,7 @@ const TREE_CLASS: pk::Class = pk::Class {
 };
 /// Fixed paths to the window's root container: (interface-manager slot, the fields followed
 /// from the slot's view; the last word read is the root container pointer). macOS 1.19.4.1:
-/// slot 0x2b0 holds CArmyLeaderTraitWindow, root at +0x60 (pp12, 17 Nov 2026,
+/// slot 0x2b0 holds CArmyLeaderTraitWindow, root at +0x60 (pp12,
 /// `dbg_find_root:2b0:unitleader_trait_tree_window`). Another build falls back to the class
 /// lookup, the pop-up list and the manager slots, then a two-level search (remembered).
 const TREE_PATHS: &[(u64, &[u64])] = &[(0x2b0, &[0x60])];
@@ -286,7 +350,7 @@ static LEARNED: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
 
 /// armytraittreewindow.gui geometry, anchored on the close button (x = -44 from the right edge,
 /// y = 11, window 1340 wide): the scrolled panels regular_traits (294,110 636x640) and
-/// terrain_traits (939,110 410x640); an entry click inside it bought a trait live (pp13, 17 Nov 2026).
+/// terrain_traits (939,110 410x640); an entry click inside it bought a trait live (pp13).
 const WINDOW_W: i32 = 1340;
 const CLOSE_AT: (i32, i32) = (44, 11);
 const REGULAR_CLIP: (i32, i32, i32, i32) = (294, 110, 636, 640);
@@ -294,8 +358,8 @@ const TERRAIN_CLIP: (i32, i32, i32, i32) = (939, 110, 410, 640);
 
 /// The commander list row's `traits_btn` (unitleaderwindow.gui 318,56, 96 px left of
 /// promote_btn) from the row's leader_button rectangle, the way armies.rs places Promote
-/// (centre 402 px right, 22 px up from the portrait's bottom, measured live 1 Nov 2026).
-/// Live pp13 (17 Nov 2026): the Traits button opened the tree from a commander list row.
+/// (centre 402 px right, 22 px up from the portrait's bottom, measured live).
+/// Live pp13: the Traits button opened the tree from a commander list row.
 const TRAITS_BTN_CENTRE: (f64, f64) = (306.0, 22.0);
 
 fn plausible(p: u64) -> bool {
@@ -771,7 +835,7 @@ fn plan(
 
 /// Armies whose panel can open the commander list, at most LIST_ARMIES: the ones the general leads
 /// first, then the others in the commander read's order (an unassigned field marshal leads none:
-/// bu150b, 29 Nov 2026, the first army of the read did not take the selection and the call failed
+/// bu150b, the first army of the read did not take the selection and the call failed
 /// with "select army: expected game change not observed"). Pure.
 fn list_armies(led: &[&commanders::Target], all: &[commanders::Target]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -887,6 +951,15 @@ fn open_tree(
                 pause(300);
                 return Ok(());
             }
+            // the card's button opened nothing: when the click opened a state panel
+            // instead, it reached the map (the card bar is not drawn) and no other card is tried
+            if read(process, super::ui::state_view_open).unwrap_or(false) {
+                let _ = super::ui::close_state_view(process, keys);
+                return Err(refuse(
+                    "army_card_not_drawn",
+                    format!("The trait button on {army}'s card opened a state panel, not the trait tree: the card bar is not drawn where the game's memory places it; the panel was closed and nothing was changed"),
+                ));
+            }
         }
     }
     if p.list_armies.is_empty() {
@@ -895,11 +968,17 @@ fn open_tree(
             "The commander list opens from an own army's panel and the country has no army; nothing was changed",
         ));
     }
+    // one click per army card; a click that selected nothing reached the map (fx193a:
+    // 2 clicks x 3 armies per call landed on Africa), so the call stops there
     let mut selected = Err(Error::new("no_own_army", "no army selected"));
     for army in &p.list_armies {
-        selected = armies::select_army_quick(process, keys, army);
-        if selected.is_ok() {
-            break;
+        selected = armies::select_army_once(process, keys, army);
+        match &selected {
+            Ok(_) => break,
+            Err(e) if e.code == "army_card_not_drawn" => {
+                return Err(refuse(e.code, e.message.clone()));
+            }
+            Err(_) => {}
         }
         clear_notices(process, keys)?;
     }
@@ -1061,7 +1140,7 @@ fn key_codes(key: &str) -> Option<Vec<i64>> {
     ok.then(|| key.bytes().map(i64::from).collect())
 }
 
-/// engineer 127: the trait tree's own command (CLearnTraitCommand, module family `leader`): the general by name
+/// the trait tree's own command (CLearnTraitCommand, module family `leader`): the general by name
 /// (units::leader_address), the trait by its key from the game's own trait database (the module looks it up). The game's
 /// own "can do" decides (not owned, prerequisites, slots, command power): its refusal is the answer, nothing is clicked.
 /// None: the family is off or the module cannot take it (the mouse path runs in this same call). Off under
@@ -1120,7 +1199,7 @@ fn learn_in_process(
     }
 }
 
-/// engineer 131: what the game's refusal of a promotion means; pure. The game's own can-promote
+/// what the game's refusal of a promotion means; pure. The game's own can-promote
 /// (CUnitLeader, 1.20) refuses a leader who is not a general (already a field marshal) or a country
 /// short of the cost (PROMOTE_LEADER_CP_COST times the leader's own cost modifier). The message
 /// carries the cost first and the held power second, the order `plan_military::cp_wait_days` reads.
@@ -1151,7 +1230,7 @@ pub(super) fn promotion_paid(before: Option<f64>, after: Option<f64>) -> Option<
     }
 }
 
-/// engineer 131: a general promoted to field marshal by the game's own command (CPromoteUnitLeaderCommand,
+/// a general promoted to field marshal by the game's own command (CPromoteUnitLeaderCommand,
 /// module family `leader`, the command the leader list's Promote button posts). The game's own can-promote
 /// decides; its refusal is the answer and nothing is clicked. No mouse path: without the family the call is
 /// refused in_process_unavailable (off under `HOI4_BACKEND=auto` until S31-TRAIT's promotion step passes).
@@ -1245,7 +1324,11 @@ pub(super) fn catalog_listing(
     let traits: Vec<Value> = catalog
         .assignable
         .iter()
-        .map(|t| json!({"key":t.key,"name":catalog.display(&t.key),"type":t.kind,"terrain":t.terrain}))
+        .map(|t| {
+            json!({"key":t.key,"name":catalog.display(&t.key),"type":t.kind,"terrain":t.terrain,
+                "parents":t.parents.iter().map(|(keys, needed)| json!({"traits":keys,"needed":needed})).collect::<Vec<_>>(),
+                "mutually_exclusive":t.exclusive,"conditional":t.conditional})
+        })
         .collect();
     let generals = leaders.map(|ls| {
         ls.iter()
@@ -1254,7 +1337,7 @@ pub(super) fn catalog_listing(
     });
     json!({"assignable_traits":traits,"assign_cost":catalog.assign_cost,"promote_cost":catalog.promote_cost,
         "generals":generals,
-        "basis":"common/unit_leader and the defines (so mods work); generals = the country's army leaders in memory (null: unread). Which traits one general may pick now: list:true with general opens its trait tree"})
+        "basis":"common/unit_leader and the defines (so mods work); generals = the country's army leaders in memory (null: unread); parents = the trait groups a leader must hold (each group: at least `needed` of `traits`), conditional = an allowed/prerequisites trigger the scripts alone cannot judge. Which traits one general may pick now: list:true with general opens its trait tree"})
 }
 
 /// The trait keys an own general holds (the country's leader list in memory); None unread.
@@ -1371,8 +1454,8 @@ pub(super) fn call(
                 return Ok(ui_action::effect(seen, "assigned", detail));
             }
             // No observation from the window (a retried request, or a dispatch that ended
-            // before it looked): the general's own trait list in memory decides (g115a, 28 Nov
-            // 2026: both assignments read Diverged with nothing seen).
+            // before it looked): the general's own trait list in memory decides (g115a:
+            // both assignments read Diverged with nothing seen).
             // a retried request skips the plan: the asked trait is resolved from the catalogue
             let key = resolved
                 .borrow()
@@ -1401,7 +1484,7 @@ pub(super) fn call(
     ui_action::run_bounded(job, 90, id, token, process, keys, guard, authority, actions)
 }
 
-/// engineer 131: hoi4_general_trait promote:true (guide row G004: promote generals while command power
+/// hoi4_general_trait promote:true (guide row G004: promote generals while command power
 /// is spare): the general by the name hoi4_commanders lists, the cost from the defines; the game's own
 /// promote command posts it (module family `leader`), verified by the command power it took.
 #[allow(clippy::too_many_arguments)]
@@ -1474,7 +1557,7 @@ fn promote_call(
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name":"hoi4_general_trait","description":"Live-verified (a list and an assignment): give an own army general an assignable trait for command power (NDefines UNIT_LEADER_ASSIGN_TRAIT_COST, read from the game's defines; 15 in 1.19.4) with the game's own trait tree window: the card's trait button when the general leads an army or army group, else an own army's panel, its commander list and the general's Traits button; then the trait's entry in the tree. `general` is the name hoi4_commanders lists; `trait` is an assignable trait's script key or localised name (from common/unit_leader, so mods work); without `trait` the first trait the tree lets the general pick is taken, the earliest of `prefer` (keys or names) first. list:true opens the tree and returns every entry (name, script key, assignable, state owned/available/locked, can_pick), the free trait slots shown, command power and the cost, changing nothing. list:true without general (no window, no input) returns every assignable trait of the scripts (key, name, type, terrain), the costs and the country's army leaders by name (field marshals included) with the traits they hold. Typed refusals before input: unknown_commander (closest names), trait_unknown, trait_not_assignable (a trait the game grants), insufficient_command_power (\"costs N command power and M are held\"), catalog_unavailable; from the window before the click: no_own_army, general_not_listed, wrong_leader, trait_not_offered (lists the tree), trait_owned, trait_unavailable, no_free_trait_slot, no_enabled_trait, trait_not_visible. Verified by the entry turning to the owned state, else by command power dropping by about the cost. With the in-process module family `leader` on, the trait is learned by the trait tree's own command (the trait by its key from the game's trait database; the game's own check decides and a refusal is refused_by_game_check with nothing clicked), verified from the general's own trait list; otherwise, or when the module cannot take it, the window path runs in the same call. promote:true (alone, no trait/prefer/list) promotes the general to field marshal by the game's own promote command (module family `promote` only, no mouse path; cost NDefines PROMOTE_LEADER_CP_COST times the leader's modifier, read from the game): refusals insufficient_command_power (\"costs N command power and M are held\"), promotion_refused (already a field marshal), already_field_marshal (this campaign already saw the general promoted, before any post), unknown_commander, in_process_unavailable; verified by the command power it took (promoted).","inputSchema":{"type":"object","properties":{"general":{"type":"string","maxLength":128},"trait":{"type":"string","maxLength":128},"prefer":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":24},"list":{"type":"boolean"},"promote":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_general_trait","description":"Live-verified (pp13, 17 Nov 2026: a list and an assignment): give an own army general an assignable trait for command power (NDefines UNIT_LEADER_ASSIGN_TRAIT_COST, read from the game's defines; 15 in 1.19.4) with the game's own trait tree window: the card's trait button when the general leads an army or army group, else an own army's panel, its commander list and the general's Traits button; then the trait's entry in the tree. `general` is the name hoi4_commanders lists; `trait` is an assignable trait's script key or localised name (from common/unit_leader, so mods work); without `trait` the first trait the tree lets the general pick is taken, the earliest of `prefer` (keys or names) first. list:true opens the tree and returns every entry (name, script key, assignable, state owned/available/locked, can_pick), the free trait slots shown, command power and the cost, changing nothing. list:true without general (no window, no input) returns every assignable trait of the scripts (key, name, type, terrain), the costs and the country's army leaders by name (field marshals included) with the traits they hold. Typed refusals before input: unknown_commander (closest names), trait_unknown, trait_not_assignable (a trait the game grants), insufficient_command_power (\"costs N command power and M are held\"), catalog_unavailable; from the window before the click: no_own_army, general_not_listed, wrong_leader, trait_not_offered (lists the tree), trait_owned, trait_unavailable, no_free_trait_slot, no_enabled_trait, trait_not_visible; army_card_not_drawn (one card click selected nothing or opened a state panel: the card bar is not drawn where memory places it; that panel is closed, no other card is clicked). Verified by the entry turning to the owned state, else by command power dropping by about the cost. With the in-process module family `leader` on, the trait is learned by the trait tree's own command (the trait by its key from the game's trait database; the game's own check decides and a refusal is refused_by_game_check with nothing clicked), verified from the general's own trait list; otherwise, or when the module cannot take it, the window path runs in the same call. promote:true (alone, no trait/prefer/list) promotes the general to field marshal by the game's own promote command (module family `promote` only, no mouse path; cost NDefines PROMOTE_LEADER_CP_COST times the leader's modifier, read from the game): refusals insufficient_command_power (\"costs N command power and M are held\"), promotion_refused (already a field marshal), already_field_marshal (this campaign already saw the general promoted, before any post), unknown_commander, in_process_unavailable; verified by the command power it took (promoted).","inputSchema":{"type":"object","properties":{"general":{"type":"string","maxLength":128},"trait":{"type":"string","maxLength":128},"prefer":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":24},"list":{"type":"boolean"},"promote":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
     ]
 }
 
@@ -1610,6 +1693,44 @@ mod tests {
             c.other,
             [("organizer".to_string(), "basic_trait".to_string())]
         );
+        // the parent a leader must hold, the exclusions and the triggers come with each trait
+        assert_eq!(
+            c.assignable[0].parents,
+            vec![(vec!["organizer".to_string()], 1)]
+        );
+        assert_eq!(c.assignable[1].exclusive, ["defensive_doctrine"]);
+        assert!(c.assignable[1].parents.is_empty() && !c.assignable[1].conditional);
+    }
+
+    #[test]
+    fn parent_groups_read_any_all_and_counted_forms_and_triggers_mark_a_trait_conditional() {
+        let entries = script::parse(
+            r#"
+            leader_traits = {
+                a = { type = navy trait_type = assignable_trait all_parents = { x y } mutually_exclusive = b mutually_exclusive = c }
+                b = { type = navy trait_type = assignable_trait parent = { traits = { x y z } num_parents_needed = 2 } any_parent = { w } }
+                c = { type = navy trait_type = assignable_trait prerequisites = { always = yes } }
+            }
+            "#,
+        );
+        let (traits, _) = traits_from(&entries);
+        assert_eq!(
+            traits[0].parents,
+            vec![(vec!["x".to_string(), "y".to_string()], 2)]
+        );
+        assert_eq!(traits[0].exclusive, ["b", "c"]);
+        assert_eq!(traits[1].parents.len(), 2);
+        assert_eq!(traits[1].parents[0].1, 2);
+        assert!(traits[2].conditional && !traits[1].conditional);
+        let listed = catalog_listing(
+            &Catalog {
+                assignable: traits,
+                ..Catalog::default()
+            },
+            None,
+        );
+        assert_eq!(listed["assignable_traits"][0]["parents"][0]["needed"], 2);
+        assert_eq!(listed["assignable_traits"][2]["conditional"], true);
     }
 
     #[test]
@@ -1753,7 +1874,7 @@ mod tests {
             assert!(t["description"]
                 .as_str()
                 .unwrap()
-                .starts_with("Live-verified (a list and an assignment)"));
+                .starts_with("Live-verified (pp13, 17 Nov 2026"));
             assert!(t["inputSchema"]["required"]
                 .as_array()
                 .unwrap()
@@ -1772,6 +1893,7 @@ mod tests {
                 key: "logistics_wizard".into(),
                 kind: "all".into(),
                 terrain: false,
+                ..TraitDef::default()
             }],
             assign_cost: 15.0,
             promote_cost: Some(40.0),

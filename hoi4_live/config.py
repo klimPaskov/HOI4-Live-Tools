@@ -5,7 +5,8 @@ Every key is optional; missing keys fall back to DEFAULTS. Environment overrides
     HOI4_LIVE_GAME_DIR, HOI4_LIVE_USER_DIR, HOI4_LIVE_DLC_SOURCE_DIR, HOI4_LIVE_ARTIFACTS, HOI4_LIVE_MODE (test|campaign),
     HOI4_LIVE_CALL_LOG (a .jsonl file that records every tool call)
 Agent overrides (the `agents` section, see `agents_settings`):
-    HOI4_LIVE_AGENT_PROVIDER, HOI4_LIVE_AGENT_BINARY, HOI4_LIVE_AGENT_<ROLE>_MODEL, HOI4_LIVE_AGENT_<ROLE>_EFFORT
+    HOI4_LIVE_AGENT_PROVIDER, HOI4_LIVE_AGENT_BINARY, HOI4_LIVE_AGENT_<ROLE>_MODEL, HOI4_LIVE_AGENT_<ROLE>_EFFORT,
+    HOI4_LIVE_AGENT_<ROLE>_TIER (a tier of the provider's `tiers`: the model by role, not by name)
     (ROLE = STRATEGIST | CRITIC | PLAYER), HOI4_LIVE_AGENT_REVISION_QUICK_EFFORT, HOI4_LIVE_AGENT_REVISION_FULL_EFFORT
 """
 
@@ -22,7 +23,10 @@ DEFAULTS = {
     "user_dir": "auto",
     "dlc_source_dir": "auto",
     "artifacts_dir": "artifacts",
-    "mode": "test",
+    # review 1210 finding 8: PLAY by default, as the Rust server (no campaign rules, but no test tools and no
+    # hidden save reads); "test" is switched on explicitly (this key, or HOI4_TEST_MODE=1) for mod testing,
+    # where everything is free; "campaign" applies the FAIR/META rules.
+    "mode": "play",
     "play_mode": "fair",
     "save_prefix": "hoi4live_",
     "lock": {"path": "%TEMP%/hoi4_live_desktop.lock", "stale_seconds": 600, "wait_seconds": 20},
@@ -38,7 +42,10 @@ DEFAULTS = {
     "call_log": "",
     # Provider-neutral model settings for the strategist workflow (scripts/strategist/run.py). Effort is the
     # normalised scale below; each launcher adapter maps it to its provider and clamps a missing level.
-    # Defaults decided by the user: Claude strategist sonnet/xhigh, player haiku/medium, revisions xhigh.
+    # Models by ROLE through tiers (the owner's standing decision: strategist on the stronger tier; the
+    # planner alternates the tiers in test campaigns and uses the faster one on stream): a role names a `tier`, the
+    # provider's `tiers` name the models; a role's own `model` or HOI4_LIVE_AGENT_<ROLE>_MODEL still wins. CAMP39
+    # 9de596bb: all 20 calls ran on one tier at medium effort because the strategist's model was set by name.
     # The critic (sonnet/high, fresh context) is a proposal. OpenAI models are left for the user to set.
     # The planner makes the rolling plan's detail updates while the game runs (docs/dev/ROLLING_PLAN.md): a
     # cheaper, faster model than the strategist; strategy changes escalate to the strategist.
@@ -52,11 +59,13 @@ DEFAULTS = {
             "claude": {
                 "launcher": "claude-code",
                 "binary": "claude",
-                "strategist": {"model": "sonnet", "effort": "xhigh",
+                "tiers": {"strong": "opus", "fast": "sonnet"},
+                "strategist": {"tier": "strong", "effort": "xhigh",
                                "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]},
                 "critic": {"model": "sonnet", "effort": "high", "tools": ["Read", "Write", "Glob", "Grep", "Bash"]},
                 "player": {"model": "haiku", "effort": "medium", "tools": ["Read", "Bash", "mcp__hoi4-live"]},
-                "planner": {"model": "haiku", "effort": "medium", "tools": ["Read", "Write"]},
+                "planner": {"tier": "fast", "alternate": ["strong", "fast"], "effort": "medium",
+                            "tools": ["Read", "Write"]},
                 "researcher": {"model": "sonnet", "effort": "high",
                                "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "WebSearch", "WebFetch"]},
                 "revision": {"quick_effort": "xhigh", "full_effort": "xhigh"},
@@ -121,8 +130,16 @@ def agents_settings(agents, env=None):
             if rconf.get("tools"):
                 rconf["tools"] = list(rconf["tools"]) + [t for t in extra if t not in rconf["tools"]]
         up = role.upper()
-        model = env.get("HOI4_LIVE_AGENT_%s_MODEL" % up) or rconf.get("model")
+        tier = env.get("HOI4_LIVE_AGENT_%s_TIER" % up) or rconf.get("tier")
+        tiers = pconf.get("tiers") or {}
+        model = env.get("HOI4_LIVE_AGENT_%s_MODEL" % up) or \
+            (tiers.get(tier) if env.get("HOI4_LIVE_AGENT_%s_TIER" % up) else None) or rconf.get("model") or \
+            tiers.get(tier)
         rconf["model"] = model or None
+        if tier in tiers:
+            rconf["tier"] = tier
+        else:
+            rconf.pop("tier", None)
         effort = env.get("HOI4_LIVE_AGENT_%s_EFFORT" % up) or rconf.get("effort") or "medium"
         rconf["effort"] = normalize_effort(effort, scale)
         roles[role] = rconf

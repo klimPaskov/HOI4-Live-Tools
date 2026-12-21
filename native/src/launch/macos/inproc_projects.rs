@@ -1,4 +1,4 @@
-//! Special projects through the in-process module (engineer 85, family `projects`): the commands the experimental
+//! Special projects through the in-process module (family `projects`): the commands the experimental
 //! facilities tab posts, each after the module's own checks (a live object of the command's class through the game's
 //! own resolver, owned by the player's country) and the game's own "can do":
 //! * `projects.attach`: a scientist into a facility (the roster pick; the UI's flag 1);
@@ -90,7 +90,7 @@ pub(super) fn post_all(ch: &mut Channel, posts: &[Post]) -> Result<Option<Vec<Va
     for (k, (req, what)) in posts.iter().enumerate() {
         let reply = match ch.post_raw(req.clone()) {
             Ok(r) => routed(r, what),
-            Err(_) => Routed::Gui,
+            Err(e) => super::inproc::after_error(&e),
         };
         match reply {
             Routed::Done(v) => replies.push(v),

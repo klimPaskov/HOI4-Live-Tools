@@ -101,6 +101,24 @@ fn array(r: &Reader<'_>, address: u64, bound: usize) -> Result<Array> {
     })
 }
 
+/// A technology counts as completed by its own level when it has a positive threshold and reached it (pure).
+fn is_completed_by_level(level: i32, threshold: i32) -> bool {
+    threshold > 0 && level >= threshold
+}
+
+/// The completed rows sorted by id, one page of them, the total and the next offset (None at the end) (pure).
+fn completed_page(
+    mut rows: Vec<Value>,
+    offset: usize,
+    limit: usize,
+) -> (Vec<Value>, usize, Option<usize>) {
+    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    let count = rows.len();
+    let page: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    let next = offset.saturating_add(page.len());
+    (page, count, (next < count).then_some(next))
+}
+
 #[derive(PartialEq, Eq)]
 struct Selected {
     header: Vec<u8>,
@@ -139,6 +157,27 @@ struct Technology {
     threshold: i32,
     progress: i64,
 }
+/// An own technology's validated numbers before its key string is followed (the key is read only for a
+/// technology that is reported).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Head {
+    id: usize,
+    template: u64,
+    level: i32,
+    threshold: i32,
+    progress: i64,
+}
+impl Technology {
+    fn head(&self) -> Head {
+        Head {
+            id: self.id,
+            template: self.template,
+            level: self.level,
+            threshold: self.threshold,
+            progress: self.progress,
+        }
+    }
+}
 struct Model<'a, 'b> {
     r: &'a Reader<'b>,
     base: u64,
@@ -148,6 +187,12 @@ struct Model<'a, 'b> {
 }
 impl Model<'_, '_> {
     fn technology(&self, pointer: u64) -> Result<Technology> {
+        let head = self.head(pointer)?;
+        self.keyed(head)
+    }
+    /// Every check of an own technology (its class, owner, template and canonical join) and its numbers, without
+    /// following the template's key payload.
+    fn head(&self, pointer: u64) -> Result<Head> {
         let r = self.r;
         let l = layout(r);
         exact(r, pointer, self.base + l.technology_vtable)?;
@@ -169,7 +214,16 @@ impl Model<'_, '_> {
                 "Canonical own technology join required",
             ));
         }
-        let key = r.string_bounded(template + 8, 256)?;
+        Ok(Head {
+            id: id as usize,
+            template,
+            level: r.i32(pointer + 0x174)?,
+            threshold: r.i32(template + l.template_threshold)?,
+            progress: i64::from_le_bytes(r.read(pointer + 0x198, 8)?.try_into().unwrap()),
+        })
+    }
+    fn keyed(&self, head: Head) -> Result<Technology> {
+        let key = self.r.string_bounded(head.template + 8, 256)?;
         if key.is_empty() || key.chars().any(char::is_control) {
             return Err(Error::new(
                 "invalid_research_id",
@@ -177,12 +231,12 @@ impl Model<'_, '_> {
             ));
         }
         Ok(Technology {
-            id: id as usize,
-            template,
+            id: head.id,
+            template: head.template,
             key,
-            level: r.i32(pointer + 0x174)?,
-            threshold: r.i32(template + l.template_threshold)?,
-            progress: i64::from_le_bytes(r.read(pointer + 0x198, 8)?.try_into().unwrap()),
+            level: head.level,
+            threshold: head.threshold,
+            progress: head.progress,
         })
     }
 }
@@ -246,7 +300,7 @@ fn observe(
     value["freshness"] = json!({"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,"read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes});
     Ok((value, context))
 }
-/// engineer 79: the technology TEMPLATE of `key` in the game's technology database: the object the research view hands
+/// the technology TEMPLATE of `key` in the game's technology database: the object the research view hands
 /// to the research command (the in-process module checks its exact class again). Checked by its exact vtable and its
 /// own database index.
 pub(crate) fn template_address(r: &Reader<'_>, base: u64, key: &str) -> Result<u64> {
@@ -405,6 +459,27 @@ fn observe_model_from_reader(
         completed_output.push(json!({"id":tech.key, "level_raw":tech.level, "completion_threshold_raw":tech.threshold}));
         witnesses.insert(*pointer, tech);
     }
+    // live F71 (francebed 1940.5.1): the membership array held 100 techs while the history-set `transport` was
+    // missing. Every own technology (+0x88, one per template) whose level reached its threshold is completed too;
+    // those not in the membership array are added and counted (completed_by_level).
+    let mut by_level = 0usize;
+    // the technologies scanned for their level and not reported: an active one read again in its slot must agree
+    let mut scanned = BTreeMap::new();
+    for pointer in &own.pointers {
+        if *pointer == 0 || witnesses.contains_key(pointer) {
+            continue;
+        }
+        let head = model.head(*pointer)?;
+        if is_completed_by_level(head.level, head.threshold) && ids.insert(head.id) {
+            let tech = model.keyed(head)?;
+            completed_output.push(json!({"id":tech.key, "level_raw":tech.level,
+                "completion_threshold_raw":tech.threshold, "by_level":true}));
+            by_level += 1;
+            witnesses.insert(*pointer, tech);
+        } else {
+            scanned.insert(*pointer, head);
+        }
+    }
     let mut slot_output = Vec::new();
     let mut researching = Vec::new();
     let mut slot_witnesses = Vec::new();
@@ -433,13 +508,16 @@ fn observe_model_from_reader(
             }
             researching.push(Some(tech.key.clone()));
             slot_output.push(json!({"slot":index,"researching":tech.key,"progress_raw":tech.progress,"progress":null,"days_remaining":null}));
-            if let Some(prior) = witnesses.get(&current) {
-                if prior != &tech {
-                    return Err(Error::new(
-                        "torn_read",
-                        "Technology changed across membership/slot reads",
-                    ));
-                }
+            let changed = match (witnesses.get(&current), scanned.get(&current)) {
+                (Some(prior), _) => prior != &tech,
+                (None, Some(head)) => *head != tech.head(),
+                (None, None) => false,
+            };
+            if changed {
+                return Err(Error::new(
+                    "torn_read",
+                    "Technology changed across membership/slot reads",
+                ));
             }
             witnesses.insert(current, tech);
         }
@@ -506,15 +584,12 @@ fn observe_model_from_reader(
         own: [country, status],
         slots: slots.pointers,
     });
-    completed_output.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    let count = completed_output.len();
-    let page: Vec<_> = completed_output.iter().skip(offset).take(limit).collect();
-    let next = offset.saturating_add(page.len());
+    let (page, count, next) = completed_page(completed_output, offset, limit);
     Ok(ObservedResearch {
         body: json!({
             "source":"native own research","build_id":g.build_id,"owned":true,
             "researched":page,"researched_count":count,"offset":offset,
-            "next_offset":if next < count { Some(next) } else { None },"slots":slot_output,
+            "next_offset":next,"completed_by_level":by_level,"slots":slot_output,
             "completion_meaning":"engine completed-membership array",
             "progress_raw_units":"unverified; signed engine counter",
             "eligibility":"unavailable","observation_paused_game":false,
@@ -522,4 +597,30 @@ fn observe_model_from_reader(
         context,
         researching,
     })
+}
+
+#[cfg(test)]
+mod f71_tests {
+    use super::*;
+
+    #[test]
+    fn more_than_a_hundred_completed_techs_page_to_the_end() {
+        // F71: 125 completed, pages of 100: the second page holds the last 25 (transport among them)
+        let mut rows: Vec<Value> = (0..124)
+            .map(|i| json!({"id": format!("t{i:03}")}))
+            .collect();
+        rows.push(json!({"id": "transport", "by_level": true}));
+        let (p1, count, next) = completed_page(rows.clone(), 0, 100);
+        assert_eq!((p1.len(), count, next), (100, 125, Some(100)));
+        let (p2, _, end) = completed_page(rows, 100, 100);
+        assert_eq!((p2.len(), end), (25, None));
+        assert!(p2.iter().any(|r| r["id"] == "transport"));
+    }
+
+    #[test]
+    fn only_a_reached_positive_threshold_counts() {
+        assert!(is_completed_by_level(1, 1));
+        assert!(!is_completed_by_level(0, 1));
+        assert!(!is_completed_by_level(0, 0));
+    }
 }

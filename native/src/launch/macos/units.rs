@@ -483,10 +483,10 @@ pub(super) fn catalog(r: &Reader<'_>, image: u64) -> Result<Vec<Def>> {
     let status = r.u64(country + game::layout(r).country_technology_status)?;
     // 1.19.4.1 (f584) moved the full catalog from CTechnologyStatus +0x320 to +0x180 (98
     // definitions with these DLCs; +0xeb0 and +0x1be0 hold subsets without militia and
-    // irregular_infantry). +0x320 now holds no array at all (shakedown 10 Nov 2026: every
+    // irregular_infantry). +0x320 now holds no array at all (shakedown: every
     // hoi4_template_edit and hoi4_template_options failed with invalid_array). The macOS
     // reader takes the first candidate whose every entry is a sub-unit definition.
-    // 1.20 (B8BF4554, live 115 on 28 Nov 2026: "No sub-unit catalog found") moved it again; the
+    // 1.20 (B8BF4554, live 115: "No sub-unit catalog found") moved it again; the
     // struct fields after +0x158 were not matched by the migration. When no known offset holds it,
     // a bounded scan of the struct takes the longest array of sub-unit definitions (once per
     // process; the offset is kept).
@@ -593,7 +593,7 @@ pub(super) fn template_data(r: &Reader<'_>, image: u64, data: u64) -> Result<Lay
         priority: r.i32(data + l.data_priority)?,
     })
 }
-/// The regimental support row follows the support companies in the template data (engineer 110, read from
+/// The regimental support row follows the support companies in the template data (read from
 /// the 1.20 executable: the template writer 0x10076dd40 takes battalions at +0x38, support companies at
 /// +0x58 and the regimental supports through the getter 0x1005d81c0 = +0x78 of the same object: the same
 /// 0x20 stride after the support array as support after the battalions). Not yet confirmed live
@@ -898,7 +898,13 @@ fn read_variant(r: &Reader<'_>, image: u64, v: u64) -> Result<Variant> {
     exact(r, image, ty, l.equipment_type_vtable, "equipment type")?;
     let mut stats = BTreeMap::new();
     for (name, off) in VARIANT_STATS {
-        let off = fld(r.string_abi(), &VARIANT, *off)?;
+        // R-q20: a stat whose field this build's table cannot place is left out (noted refused in the answer),
+        // never a reason to refuse the whole read; on a build where no field moved every key resolves
+        let off = match fld(r.string_abi(), &VARIANT, *off) {
+            Ok(o) => o,
+            Err(e) if e.code == "unsupported_field" => continue,
+            Err(e) => return Err(e),
+        };
         stats.insert(*name, round(fixed(r, v + off)?, 3));
     }
     Ok(Variant {
@@ -994,6 +1000,70 @@ fn read_pool(r: &Reader<'_>, image: u64, division: u64) -> Result<Pool> {
         ));
     }
     Ok((held, variants))
+}
+/// The macOS builds whose division experience fields below are proven. 1.20.2 by value against a live game (the
+/// stream game, read-only). 1.20.3.0 (A7252CC4) by its binary: the experience tooltip's twin (0x10008c680, aligned
+/// with 1.20.2's 0x10008d660 at ratio 1.00, scripts/macos_disp_match.py --fuzzy) reads +0x428 and +0x3c8 unchanged and
+/// calls the battalion sum (0x10009bba0, the same body as 1.20.2's 0x10009cb80, 27 callers through +0x3c8 in each
+/// build); its live value check is on the 1.20.3 live list. Every other build refuses the read (`unsupported_build`).
+pub(super) const EXPERIENCE_PROVEN: &[&str] = &[
+    "AA9181B3-50A3-3503-86DE-218522A08B7A",
+    "A7252CC4-F9B2-3529-9F4A-48228933AE29",
+];
+/// CArmy (a division): its battalion list (count per sub-unit type, 8-byte entries, the count at +4; the list's
+/// data pointer at +0x10, its length at +0x1c) and its summed experience (fixed point). 1.20.2 binary-read: the
+/// division experience tooltip (FUN_10008d660, the one user of "UNIT_LEVEL_%d" with "EXP_TOOLTIP_ARMY") divides
+/// +0x428 by the battalion count (FUN_10009cb80 sums the list at +0x3c8) and compares the quotient with
+/// UNIT_EXP_LEVELS (FUN_101935bd0: the level is the number of thresholds at or below it).
+const DIVISION_BATTALIONS: u64 = 0x3c8;
+const DIVISION_EXPERIENCE: u64 = 0x428;
+
+/// division id -> its experience (0..1, the mean over its battalions, what the game's tooltip and level use);
+/// a division with no battalions reads 0. Refused on a build not in [`EXPERIENCE_PROVEN`].
+pub(super) fn division_experience(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, f64>> {
+    experience_build(crate::builds::READER_BUILD)?;
+    let l = layout(r)?;
+    let abi = r.string_abi();
+    let (battalions, total) = (
+        fld(abi, &ARMY, DIVISION_BATTALIONS)?,
+        fld(abi, &ARMY, DIVISION_EXPERIENCE)?,
+    );
+    let country = own_country(r, image)?;
+    let (_, data, count) = r.array_header(country + l.country_divisions)?;
+    let mut out = BTreeMap::new();
+    for index in 0..count.min(4096) as u64 {
+        let division = r.u64(data + index * 8)?;
+        exact(r, image, division, l.division_vtable, "division")?;
+        let id = division_id(r, division, l.division_handle)?;
+        let (_, list, n) = r.array_header(division + battalions + 0x10)?;
+        if n > 64 {
+            return Err(Error::new("invalid_array", "Battalion list too long"));
+        }
+        let mut sum = 0i64;
+        for i in 0..n as u64 {
+            sum += i64::from(r.i32(list + i * 8 + 4)?);
+        }
+        let raw = i64::from_le_bytes(r.read(division + total, 8)?.try_into().unwrap());
+        out.insert(id, experience_of(raw, sum));
+    }
+    Ok(out)
+}
+/// The game's per-battalion experience from the division's summed experience (fixed point) and battalion count.
+pub(super) fn experience_of(raw: i64, battalions: i64) -> f64 {
+    if battalions < 1 {
+        return 0.0;
+    }
+    (raw / battalions) as f64 / FIXED
+}
+pub(super) fn experience_build(build: &str) -> Result<()> {
+    if EXPERIENCE_PROVEN.contains(&build) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            "unsupported_build",
+            format!("division experience is proven on macOS 1.20.2 and 1.20.3.0 only; this reader reads {build}"),
+        ))
+    }
 }
 /// division id -> the fuel its held equipment burns: held pieces x the variant's
 /// `fuel_consumption` stat (the equipment's own figure, before the defines' multipliers for
@@ -1247,7 +1317,7 @@ pub(super) fn leaders(r: &Reader<'_>, image: u64) -> Result<Vec<Leader>> {
     }
 }
 
-/// engineer 75: the own army leader with exactly this name (for the in-process commander pick); refused when none or
+/// the own army leader with exactly this name (for the in-process commander pick); refused when none or
 /// more than one leader carries it.
 pub(super) fn leader_address(r: &Reader<'_>, image: u64, name: &str) -> Result<u64> {
     let l = layout(r)?;
@@ -1283,6 +1353,25 @@ pub(super) fn snapshot<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn division_experience_is_the_mean_over_battalions_and_only_on_a_proven_build() {
+        // 1.20.2 tooltip arithmetic: summed fixed-point experience / battalion count
+        assert_eq!(super::experience_of(9 * 30_000, 9), 0.3);
+        assert_eq!(super::experience_of(7 * 5_432, 7), 0.05432);
+        assert_eq!(super::experience_of(12_345, 0), 0.0);
+        assert!(super::experience_build("AA9181B3-50A3-3503-86DE-218522A08B7A").is_ok());
+        assert!(super::experience_build("A7252CC4-F9B2-3529-9F4A-48228933AE29").is_ok());
+        for other in [
+            "DFA875A5-25BA-35E0-9736-627F8A5C4396",
+            "B8BF4554-DC8D-3381-B277-9F4E6230CBA5",
+        ] {
+            assert_eq!(
+                super::experience_build(other).unwrap_err().code,
+                "unsupported_build"
+            );
+        }
+    }
+
     #[test]
     fn the_catalog_is_the_first_candidate_holding_only_sub_unit_definitions() {
         let def = |p: u64| p >= 0x1000;

@@ -315,6 +315,26 @@ impl Scope<'_> {
     }
 }
 
+/// Whether a view that closes by itself after a pick (an advisor list, a confirmation) reads as
+/// closed within `wait`: `closed` is polled every 20 ms. An Escape pressed while such a view is
+/// still fading lands on the free map, opens the game menu and pauses the game (S1936:
+/// every successful adviser pick paused the game once and the guard undid it).
+pub(crate) fn closes_on_its_own(
+    wait: Duration,
+    closed: &mut dyn FnMut() -> Result<bool>,
+) -> Result<bool> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if closed()? {
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        crate::phase::sleep(Duration::from_millis(20));
+    }
+}
+
 /// What one round of [`escape_close`] sees.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Seen<T> {
@@ -362,14 +382,71 @@ thread_local! {
     /// Inputs (keys, clicks, drags, cursor moves) this thread has sent through a watched binding.
     static SENT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
+/// A deliberate pause asked by a clock write (`hoi4_time` with `paused: true` and a request id: a player, a
+/// test harness, the plan's stop date): its request id, kept until the executor's next look at the clock.
+/// A pause asked is the asker's, never an order's: the pause watch must not blame the orders in flight for
+/// it nor undo it (a live war undid a harness's end pause and blamed four orders that sent no pause).
+static PAUSE_ASKED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Noted by every clock write before it runs: `paused` its pause target (None: a speed only).
+pub(crate) fn note_clock_write(request_id: &str, paused: Option<bool>) {
+    if let (Some(p), Ok(mut asked)) = (paused, PAUSE_ASKED.lock()) {
+        *asked = p.then(|| request_id.to_string());
+    }
+}
+
+/// The deliberate pause asked since the last take (its request id), taken.
+pub fn take_pause_asked() -> Option<String> {
+    PAUSE_ASKED.lock().ok().and_then(|mut a| a.take())
+}
+
 /// How many inputs this thread has sent so far. A call that sent none cannot have opened the
 /// game menu or changed the pause, so its pause bracket must not act: the resident watcher's
-/// reads ran beside hoi4_save and closed the menu the save had opened (v65g trace, 23 Nov 2026).
+/// reads ran beside hoi4_save and closed the menu the save had opened (v65g trace).
 pub(crate) fn sent_on_this_thread() -> u64 {
     SENT.with(|c| c.get())
 }
 fn note_sent() {
     SENT.with(|c| c.set(c.get() + 1));
+}
+
+/// The screen preparation an action needs only if it sends input (zoom out, close panels, the map mode): held
+/// here until the action's first input on this thread, and dropped unrun when the action sent none (an order by
+/// in-process command needs no screen).
+type Prep = Box<dyn FnOnce() -> Result<()>>;
+thread_local! {
+    static PREP: std::cell::RefCell<Option<Prep>> = const { std::cell::RefCell::new(None) };
+}
+/// Hold `prep` until this thread's next input (None drops a held one unrun).
+pub(crate) fn prepare_before_input(prep: Option<Prep>) {
+    PREP.with(|p| *p.borrow_mut() = prep);
+}
+/// Whether a preparation is held on this thread.
+pub(crate) fn preparation_held() -> bool {
+    PREP.with(|p| p.borrow().is_some())
+}
+/// Run the held preparation now (taken first: its own inputs do not run it again).
+pub(crate) fn run_preparation() -> Result<()> {
+    match PREP.with(|p| p.borrow_mut().take()) {
+        Some(prep) => prep(),
+        None => Ok(()),
+    }
+}
+/// Before an input whose caller can take an error: the preparation, then the count.
+fn sending() -> Result<()> {
+    run_preparation()?;
+    note_sent();
+    Ok(())
+}
+/// Before an input whose caller cannot take an error (a key's dispatch): a failed preparation is logged.
+fn sending_logged() {
+    if let Err(e) = run_preparation() {
+        eprintln!(
+            "[screen_prep] {}",
+            serde_json::json!({"ok": false, "error": e.code, "message": e.message})
+        );
+    }
+    note_sent();
 }
 /// Set once an input binding is watched ([`Watched::new`]): from then on
 /// [`sent_on_this_thread`] counts every input of the binding, so a call that left it unchanged
@@ -392,7 +469,7 @@ impl<'a> Watched<'a> {
         Self { inner, watch }
     }
     fn key<R>(&self, code: u16, send: impl FnOnce() -> R) -> R {
-        note_sent();
+        sending_logged();
         let before = self.watch.before_key(code);
         let result = send();
         self.watch.after_key(code, before);
@@ -412,7 +489,7 @@ impl GameInput for Watched<'_> {
         self.inner.confirm_input_idle()
     }
     fn click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.click(game, x, y)
     }
@@ -423,7 +500,7 @@ impl GameInput for Watched<'_> {
         y: f64,
         before_down: &dyn Fn() -> Result<()>,
     ) -> Result<Point> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.click_checked(game, x, y, before_down)
     }
@@ -431,7 +508,7 @@ impl GameInput for Watched<'_> {
         self.inner.confirm_cursor_at(game, x, y)
     }
     fn drag(&self, game: (u32, u32), from: (f64, f64), to: (f64, f64)) -> Result<()> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.drag(game, from, to)
     }
@@ -442,47 +519,47 @@ impl GameInput for Watched<'_> {
         to: (f64, f64),
         before_down: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.drag_checked(game, from, to, before_down)
     }
     fn shift_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.shift_click(game, x, y)
     }
     fn ctrl_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.ctrl_click(game, x, y)
     }
     fn cmd_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.cmd_click(game, x, y)
     }
     fn right_click(&self, game: (u32, u32), x: f64, y: f64) -> Result<Point> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.right_click(game, x, y)
     }
     fn right_drag(&self, game: (u32, u32), from: (f64, f64), to: (f64, f64)) -> Result<()> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.right_drag(game, from, to)
     }
     fn right_drag_path(&self, game: (u32, u32), points: &[(f64, f64)]) -> Result<()> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.right_drag_path(game, points)
     }
     fn drag_path(&self, game: (u32, u32), points: &[(f64, f64)]) -> Result<()> {
-        note_sent();
+        sending()?;
         self.watch.judge();
         self.inner.drag_path(game, points)
     }
     fn scroll(&self, game: (u32, u32), at: (f64, f64), pixels: i32) -> Result<()> {
-        note_sent();
+        sending()?;
         self.inner.scroll(game, at, pixels)
     }
     fn scroll_burst(
@@ -492,7 +569,7 @@ impl GameInput for Watched<'_> {
         pixels: i32,
         count: u32,
     ) -> Result<()> {
-        note_sent();
+        sending()?;
         self.inner.scroll_burst(game, at, pixels, count)
     }
     fn press_code(&self, code: u16) -> Result<()> {
@@ -511,7 +588,7 @@ impl GameInput for Watched<'_> {
         self.key(key.code(), || self.inner.press(key))
     }
     fn press_clock(&self, key: Key) -> Result<()> {
-        note_sent();
+        sending()?;
         self.watch.deliberate();
         self.inner.press_clock(key)
     }
@@ -519,7 +596,7 @@ impl GameInput for Watched<'_> {
         self.key(key.code(), || self.inner.press_once(key))
     }
     fn press_digit_once(&self, digit: char) -> key_once::Dispatch {
-        note_sent();
+        sending_logged();
         self.inner.press_digit_once(digit)
     }
     fn guarded<'b>(

@@ -131,6 +131,8 @@ fn persistent_opening_animation_past_the_deadline_closes_unconfirmed_without_rep
             Ok(closed_map_state()),
             Ok(closed_map_state()),
             Err(pending("[1, 0]")),
+            Err(pending("[1, 0]")),
+            Err(pending("[1, 0]")),
         ]),
         dispatched_deadline: None,
     };
@@ -147,7 +149,14 @@ fn persistent_opening_animation_past_the_deadline_closes_unconfirmed_without_rep
         )
         .unwrap_err();
     assert_eq!(e.code, "action_unconfirmed");
-    assert!(e.message.contains("rejected_open_reads=1"), "{}", e.message);
+    // every read after the dispatch sees the animation: the least number of reads, then closed
+    let rejected = crate::stage_settle::MIN_READS;
+    assert!(
+        e.message
+            .contains(&format!("rejected_open_reads={rejected}")),
+        "{}",
+        e.message
+    );
     assert!(
         e.message
             .contains("root=research_panel; transitions=[1, 0]"),
@@ -156,7 +165,7 @@ fn persistent_opening_animation_past_the_deadline_closes_unconfirmed_without_rep
     );
     assert!(e.message.len() <= 512);
     assert_eq!(f.inner.dispatches, 1);
-    assert_eq!(f.inner.calls, 3);
+    assert_eq!(f.inner.calls, 2 + rejected as usize);
     assert!(Instant::now() >= f.dispatched_deadline.unwrap());
     assert!(!j.blocks_game(&epoch().game));
     drop(j);

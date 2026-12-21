@@ -1,4 +1,4 @@
-//! Doctrines through the in-process module (engineer 85, family `doctrine`): the officer corps view's doctrine
+//! Doctrines through the in-process module (family `doctrine`): the officer corps view's doctrine
 //! selection (1.20 0x101051db0) posts one of two commands, each after the module's own checks (a live template of the
 //! exact class, the player's own tag) and the game's own "can do":
 //! * `doctrine.grand`: UnlockGrandDoctrine(own tag, the grand doctrine template); the check is the doctrine status's
@@ -148,7 +148,7 @@ pub(super) fn adopt(ch: &mut Channel, post: Post) -> Routed {
             reply,
             "this doctrine now (the experience, its cost, the folder's grand doctrine, the track)",
         ),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

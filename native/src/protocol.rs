@@ -53,6 +53,8 @@ const STATE_READS: [(&str, &str, &str); 32] = [
     ("observe", "hoi4_observe", r#"{"since":0,"limit":200}"#),
 ];
 mod assignment_wait;
+#[cfg(test)]
+mod skill_route_tests;
 pub mod worker_events;
 mod worker_wait;
 pub struct Server {
@@ -96,6 +98,22 @@ pub trait Commands: Send + Sync {
     ) -> Option<(std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> {
         None
     }
+    /// `hoi4_skill_run` with its steps sent through `call` (the server's own entry, review 1210 finding 6: each
+    /// step passes the visibility rule, the FAIR guard and the edited-save refusal); None when this adapter has
+    /// no skills.
+    fn skill_run(
+        &self,
+        _process: &dyn Process,
+        _args: &Value,
+        _call: &dyn Fn(&str, &Value) -> Result<Value>,
+    ) -> Option<Result<Value>> {
+        None
+    }
+    /// Whether the module lane takes this order now (it runs beside the input controller, never waiting for an
+    /// input order's UI run); false where there is no such lane.
+    fn order_lane_takes(&self, _name: &str, _args: &Value) -> bool {
+        false
+    }
 }
 
 /// The server's own tools as the plan runner's tool set.
@@ -111,9 +129,209 @@ impl crate::plan_run::Tools for Internal<'_> {
                 Error::new("capability_unavailable", "No server-side date watcher")
             });
         }
+        // every input-route call takes the process's one input lane (exec_loop::with_input)
+        if crate::exec_loop::is_input_call(name, args) {
+            // the old tick's own orders take the lane as they are; any other caller's (the core's
+            // input worker) is counted waiting, so the tick yields to it, and its wait measured
+            if crate::tick_cadence::in_cadence() {
+                return crate::exec_loop::with_input(|| {
+                    crate::session_mode::automation(|| {
+                        self.server.call(name, args, Some(self.commands))
+                    })
+                });
+            }
+            return crate::tick_cadence::other_input(|got| {
+                crate::exec_loop::with_input(|| {
+                    got();
+                    crate::session_mode::automation(|| {
+                        self.server.call(name, args, Some(self.commands))
+                    })
+                })
+            });
+        }
         crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands)))
     }
 }
+
+/// THE HOSTED CORE (CONTRACT "the core owns the loop"): the server runs the executor core on its
+/// own thread from the run's start to its stop, whether or not a plan-run call is in flight (a
+/// player takes seconds to minutes between calls; a live 1939 declaration bed: no core row for 80 s, then 1,575
+/// hours missed). A plan-run call only attaches its plan and lease. The core's input-route
+/// orders run on one input worker under the input lane.
+pub fn core_host(server: &Server, commands: &dyn Commands, stop: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
+    let tools = Internal { server, commands };
+    crate::exec_loop::CORE_HOSTED.store(true, Ordering::Relaxed);
+    // until a plan-run call attaches a plan with executor.core on
+    let key = loop {
+        if stop.load(Ordering::Relaxed) {
+            crate::exec_loop::CORE_HOSTED.store(false, Ordering::Relaxed);
+            return;
+        }
+        if let Some((p, _)) = crate::exec_loop::ATTACH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            break p;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    crate::plan_run::cores()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.clone())
+        .or_insert_with(|| crate::plan_run::new_core(&key));
+    let cached: std::sync::Mutex<(Option<std::time::SystemTime>, Option<Value>)> =
+        std::sync::Mutex::new((None, None));
+    let plan = || -> Option<Value> {
+        let m = std::fs::metadata(&key).and_then(|m| m.modified()).ok();
+        let mut c = cached.lock().unwrap_or_else(|e| e.into_inner());
+        if c.1.is_none() || c.0 != m {
+            *c = (
+                m,
+                std::fs::read_to_string(&key)
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok()),
+            );
+        }
+        c.1.clone().filter(|p| p["executor"]["core"] == json!(true))
+    };
+    let lease = || {
+        crate::exec_loop::ATTACH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.1.clone())
+    };
+    #[cfg(target_os = "macos")]
+    let ring = crate::launch::macos::hour_ring::RingSignal::start(5).ok();
+    #[cfg(not(target_os = "macos"))]
+    let ring: Option<crate::exec_loop::PollSignal> = None;
+    let poll = crate::exec_loop::PollSignal {
+        every: Duration::from_millis(50),
+    };
+    let signal: &dyn crate::exec_loop::HourSignal = match &ring {
+        Some(r) => r,
+        None => &poll,
+    };
+    // the old tick's daily cadence beside the core, stopping with it (tick_cadence)
+    let core_done = std::sync::atomic::AtomicBool::new(false);
+    let hours = std::thread::scope(|s| {
+        s.spawn(|| daily_ticks(&tools, &key, stop, &core_done));
+        let hours = crate::exec_loop::run_core(
+            crate::plan_run::cores(),
+            &key,
+            &tools,
+            &plan,
+            &lease,
+            signal,
+            stop,
+            true,
+        );
+        core_done.store(true, Ordering::Relaxed);
+        hours
+    });
+    eprintln!("[core] {}", json!({"hosted": true, "hours": hours}));
+    crate::exec_loop::CORE_HOSTED.store(false, Ordering::Relaxed);
+}
+/// The old tick's one driver beside the hosted core (tick_cadence), on wherever the core is
+/// hosted and stopping with it: `hoi4_plan_run` with the attached lease, run again at once while
+/// it acts, else on the next game hour; aside for a plan-run call in flight (the autopilot's step
+/// stands aside while this runs). Rows to stderr (`[cadence]`), counters and the waiting work to
+/// the core memory (`tick:cadence`, `tick:waiting`).
+fn daily_ticks(
+    tools: &Internal,
+    key: &std::path::Path,
+    stop: &std::sync::atomic::AtomicBool,
+    core_done: &std::sync::atomic::AtomicBool,
+) {
+    use crate::plan_run::Tools as _;
+    use std::sync::atomic::Ordering;
+    let halt = std::sync::atomic::AtomicBool::new(false);
+    let clock = || {
+        if stop.load(Ordering::Relaxed) || core_done.load(Ordering::Relaxed) {
+            halt.store(true, Ordering::Relaxed);
+        }
+        tools
+            .call("hoi4_time", &json!({}))
+            .ok()
+            .and_then(|t| t["date"]["raw"].as_i64())
+    };
+    let tick = || -> std::result::Result<crate::tick_cadence::TickResult, String> {
+        let lease = crate::exec_loop::ATTACH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.1.clone())
+            .ok_or("no lease attached")?;
+        let body = tools
+            .call(
+                "hoi4_plan_run",
+                &json!({"seconds": crate::plan_run::run_yield_secs(), "lease_token": lease}),
+            )
+            .map_err(|e| format!("{}: {}", e.code, e.message))?;
+        let acted = body["actions"].as_array().is_some_and(|a| !a.is_empty());
+        let hour = tools
+            .call("hoi4_time", &json!({}))
+            .ok()
+            .and_then(|t| t["date"]["raw"].as_i64())
+            .unwrap_or(0);
+        let (carried, due_cut, starved, turns, waits) = PLAN_STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|s| {
+                let (c, d) = crate::plan_run::tick_carry(s);
+                (
+                    c.map(str::to_string),
+                    d,
+                    crate::plan_run::lanes_without_turn(s, hour),
+                    crate::plan_run::lane_turns_today(s, hour),
+                    crate::plan_run::lane_waits(s, hour),
+                )
+            })
+            .unwrap_or_default();
+        let turn = body["turn"].clone();
+        Ok(crate::tick_cadence::TickResult {
+            acted,
+            carried,
+            due_cut,
+            starved,
+            turns,
+            waits,
+            turn,
+        })
+    };
+    let record = |rows: Vec<Value>, counters: Value, fact: Option<Value>| {
+        for r in &rows {
+            eprintln!("[cadence] {r}");
+        }
+        let mut map = crate::plan_run::cores()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = map.get_mut(key) {
+            c.mem
+                .insert(crate::tick_cadence::CADENCE_ROW.into(), counters);
+            if let Some(f) = fact {
+                c.mem.insert(crate::tick_cadence::WAITING_ROW.into(), f);
+            }
+        }
+    };
+    let c = crate::tick_cadence::host(
+        &halt,
+        Duration::from_millis(100),
+        &clock,
+        &crate::plan_run::run_in_flight,
+        &tick,
+        &record,
+    );
+    eprintln!(
+        "[cadence] {}",
+        json!({"kind": "end", "by": "tick_cadence", "counters": c.counters()})
+    );
+}
+
 /// The server's read tools for a rule that only reads (with or without a command adapter).
 struct Reads<'a> {
     server: &'a Server,
@@ -136,6 +354,36 @@ pub(crate) fn focus_content(
 /// Whether this call runs in a testing session (session_mode.rs), the plan file's verdict cached
 /// by its path, length and modification time (the plan runner calls the server many times a
 /// tick; the plan is parsed again only when it changed).
+/// The session kind for the visibility rule, read at most once a second (the plan file and the
+/// test-mode switch; session_mode.rs).
+fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
+    type Seen = (
+        Option<std::path::PathBuf>,
+        Instant,
+        crate::session_mode::Kind,
+    );
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let path = commands.and_then(|c| c.plan_path());
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((p, at, kind)) = seen.as_ref() {
+        if *p == path && at.elapsed() < Duration::from_secs(1) {
+            return *kind;
+        }
+    }
+    let kind = crate::session_mode::kind_kept(path.as_deref());
+    *seen = Some((path, Instant::now(), kind));
+    kind
+}
+
+/// The session kind as the overview names it.
+fn session_label(kind: crate::session_mode::Kind) -> &'static str {
+    match kind {
+        crate::session_mode::Kind::Play => "play",
+        crate::session_mode::Kind::Testing => "testing",
+        crate::session_mode::Kind::Campaign => "campaign",
+    }
+}
+
 fn testing_session(commands: Option<&dyn Commands>) -> bool {
     type Seen = (std::path::PathBuf, u64, Option<std::time::SystemTime>, bool);
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
@@ -152,7 +400,8 @@ fn testing_session(commands: Option<&dyn Commands>) -> bool {
             return *testing;
         }
     }
-    let testing = crate::session_mode::of(Some(&path)).kind == crate::session_mode::Kind::Testing;
+    // the loaded game's calendar applies outside a campaign (PLAY and TESTING; bridge c9)
+    let testing = crate::session_mode::of(Some(&path)).kind != crate::session_mode::Kind::Campaign;
     *seen = Some((path, len, modified, testing));
     testing
 }
@@ -211,7 +460,7 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         {"name":"hoi4_army","description":"Bounded own-country divisions with observation-scoped full handles, selected own location joins and raw signed strength/organisation. No persistent IDs, normalized units, enemies or actions.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"hoi4_economy","description":"Own-country named factory trigger counts, civilian project capacity and signed fixed-point political power. Pure reads; UI totals, stability, war support and shortages unavailable.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"hoi4_production_lines","description":"Fresh own equipment-line collection only, validated in full before paging; default page 32. Exact Military/Naval snapshot-scoped opaque handles and signed active/damaged/requested factory counters. Unsupported types are metadata only, ownership unproved; completeness describes this collection's type coverage. Known owned lines can expose a base equipment type key after fresh canonical membership and variant/type checks; explicit unavailability covers unreviewed types. Custom variant identity, general production, allocation/idle capacity, eligibility and input authority unavailable. Each line also has `output` (macOS build): unit_cost (IC per unit), ic_last_day (IC put in on the last daily tick), units_per_day, progress (0..1 of the unit in progress, a ship's completion) with progress_ic and days_to_next_unit, units_left (null = runs until stopped), and for military lines efficiency (percent, mean of the working factory slots), efficiency_min, efficiency_cap (the line's cap with country modifiers and its organisation bonus), efficiency_start (a new line's start) and at_cap. Naval lines have no efficiency. Pure reads; never pauses.","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0,"maximum":2048,"default":0},"limit":{"type":"integer","minimum":1,"maximum":128,"default":32}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-        {"name":"hoi4_construction_queue","description":"Read-only preview of own construction collection, validated fully before paging. Exact Building/Railway types, reciprocal owner and snapshot-scoped full handles; named cost/produced/speed and factory counters. Building keys use fresh template catalog joins. Unknown types are metadata only. Progress ratio is unclamped produced/cost, not ETA or completion; optional include_location adds selected-building state/province IDs only for own-owned-and-controlled territory with reciprocal catalog/status joins. Default false avoids location reads. Optional include_ui requires the verified Linux layout and refuses native macOS before process reads; it implies location reads and joins visible-panel row text to exact own located building handles; displayed text may be stale and never authorizes input. It also reports owned construction selection modes 0/1/3 and canonical building key, independent of queued lines; selection does not prove placement eligibility or map routing. Railway paths, allocation and input remain unavailable. Live runs observed one dockyard advancing across days, and its state and label. Selection, province and railway live validation pending. Never pauses.","inputSchema":{"type":"object","properties":{"include_location":{"type":"boolean","default":false},"include_ui":{"type":"boolean","default":false},"offset":{"type":"integer","minimum":0,"maximum":2048,"default":0},"limit":{"type":"integer","minimum":1,"maximum":128,"default":32}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+        {"name":"hoi4_construction_queue","description":"Read-only preview of own construction collection, validated fully before paging. Exact Building/Railway types, reciprocal owner and snapshot-scoped full handles; named cost/produced/speed and factory counters. Building keys use fresh template catalog joins. Unknown types are metadata only. Progress ratio is unclamped produced/cost, not ETA or completion; optional include_location adds selected-building state/province IDs only for own-owned-and-controlled territory with reciprocal catalog/status joins. Default false avoids location reads. Optional include_ui requires the verified Linux layout and refuses native macOS before process reads; it implies location reads and joins visible-panel row text to exact own located building handles; displayed text may be stale and never authorizes input. It also reports owned construction selection modes 0/1/3 and canonical building key, independent of queued lines; selection does not prove placement eligibility or map routing. Railway paths, allocation and input remain unavailable. Run071 observed one advancing dockyard; Run072 observed its state/label with a late-lease protocol deviation. Selection, province and railway live validation pending. Never pauses.","inputSchema":{"type":"object","properties":{"include_location":{"type":"boolean","default":false},"include_ui":{"type":"boolean","default":false},"offset":{"type":"integer","minimum":0,"maximum":2048,"default":0},"limit":{"type":"integer","minimum":1,"maximum":128,"default":32}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
         {"name":"hoi4_research_node_detail","description":"One exact own current technology key: complete current-record ownership checks, target-only raw renderer/hierarchy and own detail-state diagnostics. Unrelated GUI is outside scope; no client rectangle or input authorization.","inputSchema":{"type":"object","properties":{"technology_id":{"type":"string","minLength":1,"maxLength":256}},"required":["technology_id"],"additionalProperties":false}},
         {"name":"hoi4_research_nodes","description":"Current own-tree nodes joined to public technology keys and conditional ordinary-control diagnostics. Full model validated before prefix filtering/pagination; default page 25. Visibility, eligibility and click routing unavailable. Pure reads; never pauses.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","maxLength":128},"offset":{"type":"integer","minimum":0,"maximum":512},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}},
         {"name":"hoi4_focus_list","description":"Bounded own canonical focus keys; filter is a case-sensitive key prefix. Linux also reports own selected details; Mac reports catalog only. All own memberships and keys validated before pagination; branch visibility, eligibility and input authorization unavailable. Pure reads; never pauses.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","maxLength":128},"offset":{"type":"integer","minimum":0,"maximum":4096},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}},
@@ -219,12 +468,15 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         {"name":"hoi4_focus_search_state","description":"Read-only current own Focus search highlight and match counts for an exact canonical focus_id. Validates all search-cache/current-item joins before returning the selected key. A highlight is not an open detail, assignment or eligibility proof. Optional include_control adds exact own query text, listener and renderer diagnostics. Independent keyboard/text receiver identities are diagnostic; effective delivery and input authority remain unavailable.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128},"include_control":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
         {"name":"hoi4_focus_node_detail","description":"Exact own focus key joined to complete current-item ownership and only the requested control/callback metadata. Optional raw Sprite/Text/Frame diagnostics; no input or eligibility authority.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128},"include_geometry":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false}},
         {"name":"hoi4_focus_selected_detail","description":"Compact fresh exact own selected focus detail window. Start binding is window.start.ordinary_binding; the node symbol is a separate control. Refuses missing, different or multiple selected details. Optional existing raw renderer diagnostics; no client point, input or eligibility authority.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128},"include_geometry":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
-        {"name":"hoi4_technology_list","description":"Canonical loaded public technology IDs with bounded filtering/pagination. Catalog membership does not imply player research eligibility; available:true lists only techs not yet researched whose prerequisites are all researched. Pure reads; never pauses.","inputSchema":{"type":"object","properties":{"available":{"type":"boolean"},"filter":{"type":"string","maxLength":128},"offset":{"type":"integer","minimum":0,"maximum":8192},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}},
+        {"name":"hoi4_technology_list","description":"Canonical loaded public technology IDs with bounded filtering/pagination. Catalog membership does not imply player research eligibility; available:true lists only techs not yet researched whose prerequisites are all researched, with start_years and details per tech from the game files (effects: every modifier it grants, nested unit/equipment stats as block.key; enables: equipment, subunits and buildings it unlocks; research_cost; categories); toward:[tech ids] adds, per id, the technologies not yet researched that lead to it (itself included, nearest first); enabling:[building, equipment or subunit ids] adds, per id, the technologies whose files unlock it (by), whether one is researched, and the path to the first (toward). Pure reads; never pauses.","inputSchema":{"type":"object","properties":{"available":{"type":"boolean"},"toward":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":32},"enabling":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":16},"filter":{"type":"string","maxLength":128},"offset":{"type":"integer","minimum":0,"maximum":8192},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}},
         {"name":"hoi4_wait_for","description":"Bounded server wait for own focus/research change, game date, research UI, or all explicit until_assignments targets. Assignment targets check the first sample too and mean active focus/current slot assignment, not completion over game time or a durable plan receipt. Choose one target family. Date/assignment waits pin the current owned worker and wake on its terminal disposition or owner retirement; lifecycle evidence is historical and proves no completion. A wait begun without a worker does not attach to a later plan. UI/assignment matches do not authorize input. Wall timeout returns only an explicitly historical earlier accepted sample; no late target is accepted. Never pauses.","inputSchema":{"type":"object","properties":{"timeout_seconds":{"type":"integer","minimum":1,"maximum":50},"until_date":{"type":"array","items":{"type":"integer"},"minItems":3,"maxItems":3},"until_assignments":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"research":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":31},"technology_id":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[A-Za-z0-9_]+$"}},"required":["slot","technology_id"],"additionalProperties":false}}},"anyOf":[{"required":["focus_id"]},{"required":["research"],"properties":{"research":{"minItems":1}}}],"additionalProperties":false},"until_research_ui":{"type":"object","properties":{"view":{"type":"string","enum":["panel","tree"]},"selected_slot":{"type":"integer","minimum":0,"maximum":31}},"required":["view"],"additionalProperties":false}},"additionalProperties":false}}
     ]});
     if let Some(list) = value["tools"].as_array_mut() {
         list.push(json!({"name":"hoi4_operations","description":"Read-only: intelligence operations against a target and whether each can be prepared now, decided without opening the agency. Definitions come from the running game's content (common/operations and common/operation_phases with mods layered): days, network strength, operatives, equipment and civilian factories, required and awarded tokens, allowed targets and the phase choices with their extra costs. Each operation is judged against the own state read from memory (network strength in the target = its strongest covered state, recruited operatives not on an operation, collaboration, ruling ideology and its rules, wars, the equipment stockpile, the install's DLCs): verdict.visible and verdict.ready are true | false | unknown; false lists every failing piece with a code (network_too_weak, not_enough_operatives, missing_token, not_allowed, unavailable, requirements_unmet, not_visible, not_a_target); waits_for lists equipment the stockpile lacks now (missing_equipment: Prepare still works and the preparation takes it as it arrives, so it delays the commencement); unknown names the triggers the server cannot read (flags, focuses, national coverage, other countries' affairs). target = a tag (default: every country with an own network); operations = keys to judge; include_hidden lists operations whose visible conditions fail. No input, no lease, never pauses.","inputSchema":{"type":"object","properties":{"target":{"type":"string","minLength":3,"maxLength":3},"operations":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_]+$"},"maxItems":32},"include_hidden":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
-        list.push(json!({"name":"hoi4_focus_available","description":"Read-only: whether own national focuses can be started now, decided without opening the focus tree. The rules come from the focus files of the running game's content (the install with the enabled mods layered over it): prerequisites, mutually exclusive focuses and the available, bypass and allow_branch triggers, with scripted triggers expanded. They are judged against the own state read from memory: completed focuses, the loaded tree's keys, wars, the date, state owners and controllers, stability, war support, political power, manpower, factory counts, faction, overlord and subjects, researched technologies, and the install's DLCs. Each focus answers state available | unavailable | unknown: unavailable is certain and comes with why (the failing requirement in the game's own script words); unknown lists the triggers that cannot be read (ideas, flags, the ruling ideology, variables, leaders, other countries' affairs, any_/all_ scopes), and then only hoi4_focus_start can tell; bypass:true means taking the focus completes it at once without its reward. No input, no lease, never pauses.","inputSchema":{"type":"object","properties":{"focuses":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"minItems":1,"maxItems":32}},"required":["focuses"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
+        list.push(json!({"name":"hoi4_focus_available","description":"Read-only: whether own national focuses can be started now, decided without opening the focus tree. The rules come from the focus files of the running game's content (the install with the enabled mods layered over it): prerequisites, mutually exclusive focuses and the available, bypass and allow_branch triggers, with scripted triggers expanded. They are judged against the own state read from memory: completed focuses, the loaded tree's keys, wars, the date, state owners and controllers, stability, war support, political power, manpower, factory counts, faction, overlord and subjects, researched technologies, and the install's DLCs. Each focus answers state available | unavailable | unknown: unavailable is certain and comes with why (the failing requirement in the game's own script words); unknown lists the triggers that cannot be read (ideas, flags, the ruling ideology, variables, leaders, other countries' affairs, any_/all_ scopes), and then only hoi4_focus_start can tell; bypass:true means taking the focus completes it at once without its reward. When the in-process module serves the picks family, the game's own answer is the go/no-go: each row then says state_source \"game\", keeps the script verdict as script_state and adds game {can_start, key (the game's own reason key, e.g. FOCUS_CANNOT_START, FOCUS_OTHER_IN_PROGRESS), part (prerequisites | mutually_exclusive | capitulated | branch_not_allowed | not_available | not_in_tree), needs_one_of / completed / other}; nothing is posted. No input, no lease, never pauses.","inputSchema":{"type":"object","properties":{"focuses":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"minItems":1,"maxItems":32}},"required":["focuses"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
+        list.push(json!({"name":"hoi4_snapshot","description":"Everything an executor tick needs in one call, from one image of the game's memory taken in one game hour: sections clock, country, wars, armies, battles, supply, production, shortages, stockpile, construction, research, focus, events, alerts, diplomacy, fleets, air, commanders, occupation, mios, special_projects; by name only: orders (verdicts of hoi4_orders) and divisions (per own division: army, province, strength, organisation and its ratio, supply, the battle it fights in with side and engaged or reserve, organisation and strength change per game hour over 1 and 6 hours, the controllers of the neighbouring provinces with the foreign ones listed) and signals (typed happenings with a rising seq, derived from consecutive images of the divisions, wars and events sections: arrival, combat_start, combat_end, controller_changed, war_declared, capitulation, war_ended, event_window; ask for those sections too). Each section's body is exactly the answer of its read tool with default arguments, with a counter that rises only when the body changes; pass the counters you hold in `since` and an unchanged section comes back with body null. A section whose input bytes did not change is not read again. Every section carries its own game hour and item count. In a campaign or play session the sections show what the player's interface shows (view player); view full is for testing. A torn or stale image is an error (torn_read, stale_image), never an old answer. Pure read: no lease, no input, never pauses.","inputSchema":{"type":"object","properties":{"sections":{"type":"array","items":{"type":"string","maxLength":32},"maxItems":32},"since":{"type":"object"},"max_age_ms":{"type":"integer","minimum":0,"maximum":10000},"same_hour":{"type":"boolean"},"sized":{"type":"string","enum":["game"],"description":"game: sections sized to the game for the executor's lanes (every own battle up to the read's maximum, every production and construction line and completed focus by reading all pages); a section still cut short carries truncated"},"args":{"type":"object"},"view":{"type":"string","enum":["player","full"]}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
+        list.push(json!({"name":"hoi4_orders","description":"A list of orders in one call: each {id, tool, args} goes through its own order tool with every guard, in process only: no window, no click, no key, no zoom, no pause. An order kind without an in-process route, or a path that would need the mouse, is refused ui_route_only (send it alone). The call answers at once: an order whose effect is not visible yet is pending, and its verdict (applied, refused with a code, diverged, or never_ran two game hours after the post) comes in the orders section of the next newer hoi4_snapshot; verify wait keeps each tool's own settlement instead. Idempotent per request_id + order id.","inputSchema":{"type":"object","properties":{"orders":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"object","properties":{"id":{"type":"string","maxLength":64},"tool":{"type":"string","maxLength":64},"args":{"type":"object"}},"required":["tool"]}},"verify_ms":{"type":"integer","minimum":0,"maximum":5000},"verify":{"type":"string","enum":["next_snapshot","wait"]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["orders","request_id","lease_token"],"additionalProperties":false}}));
+        list.push(json!({"name":"hoi4_step","description":"TESTS ONLY (testing session, RUN/lockstep.json, game paused; refused in campaigns): the lockstep test clock. Posts the orders as hoi4_orders does without waiting, advances `hours` game hours (1..744) through the in-process module's own hourly update and session drain (no input, no unpause), then answers the hoi4_snapshot of the hour reached: {hour, hours_run, orders, snapshot, ms, module}. after_load:true first drops everything that names an object address (image, sections and counters, pending orders, trends) after an in-session save load. Errors: test_mode_required, not_lockstep, not_paused, smoothing_on, step_refused.","inputSchema":{"type":"object","properties":{"orders":{"type":"array","maxItems":256,"items":{"type":"object"}},"hours":{"type":"integer","minimum":1,"maximum":744},"sections":{"type":"array","items":{"type":"string","maxLength":32},"maxItems":32},"since":{"type":"object"},"args":{"type":"object"},"after_load":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"additionalProperties":false}}));
         list.push(json!({"name":"hoi4_observe","description":"What changed since your last look, from the server's watcher (it samples your own situation a few times a second): typed changes with a sequence number (event_opened, own_state_lost, war_started, army_moved, army_organisation_low, army_supply_low, army_plan_stopped, army_gone, alert_raised, research_slot_idle, focus_finished, peace_conference_opened ...; urgent ones marked) plus a short brief of now. Pass `since` = the `seq` of your previous reply; 0 gives the brief and the current seq. Optional kinds filter, urgent_only, limit. Pure read; answers at once even while an action runs.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"kinds":{"type":"array","items":{"type":"string"},"maxItems":32},"urgent_only":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}}));
         list.push(json!({"name":"hoi4_state_snapshot","description":"Everything the pure reads can see, in one call: the bodies of every read tool that takes no lease (overview, country status, economy and its detail, resources, production lines and shortages, stockpile, construction queue, research bonuses, doctrines, commanders, armies with their orders, supply per division, province and state, wars, war statistics, diplomacy, air wings and regions, fleets, convoys, occupation, intelligence, MIOs, special projects, division templates, the game's alert row, open events, completed focuses and the watcher's brief with its open omissions), each under reads.<key> with its read time in read_ms.<key>; a read that fails answers {error} in its place. `since` is passed to the watcher (hoi4_observe) so its typed changes since that sequence come too; `skip` leaves keys out. The state recorder takes one per game week. Pure read: no lease, no input, no panel, never pauses.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"skip":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":64}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
         list.push(json!({"name":"hoi4_autopilot","description":"Turn the resident executor on or off: while on, the server runs one standing-plan step (the same rules as hoi4_plan_run) whenever no request of yours is waiting, so routine play (events, research, focus, construction, production, armies, war rules) goes on between your turns without blocking you; your requests always go first. What it did appears in hoi4_observe as autopilot_action. An army you order yourself (any hoi4_army_* action) is left to you by its war rules for war.player_claim_seconds (default 300); release:[names] hands armies back at once. {enabled:false} stops it; {} returns its status.","inputSchema":{"type":"object","properties":{"enabled":{"type":"boolean"},"interval_ms":{"type":"integer","minimum":250,"maximum":10000},"release":{"type":"array","items":{"type":"string"},"maxItems":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}));
@@ -259,16 +511,24 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(production_lines::control_snapshot::tool());
-    // the analytics reads, only when the runtime was given the interpreter
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::testplan::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::save_edit::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::sim::tool());
+    // analytics-1209 patch A: the analytics reads, only when the runtime was given the interpreter
     if let Some(extra) = crate::analytics_bridge::tool_list() {
         if let Some(list) = value["tools"].as_array_mut() {
             list.extend(extra);
         }
     }
-    value["tools"]
-        .as_array_mut()
-        .unwrap()
-        .push(crate::testplan::tool());
     if let Some(commands) = commands {
         value["tools"]
             .as_array_mut()
@@ -306,6 +566,12 @@ impl crate::testplan::Host for TestHost<'_> {
         let plan = self.commands?.plan_path()?;
         plan.parent().map(std::path::Path::to_path_buf)
     }
+    fn campaign(&self) -> bool {
+        self.commands.is_some_and(|c| {
+            crate::session_mode::of(c.plan_path().as_deref()).kind
+                == crate::session_mode::Kind::Campaign
+        })
+    }
 }
 /// Bounded whole-snapshot replacement for read-only construction tools, the same
 /// policy as action pre-input reads: only torn_read, at most four reads.
@@ -335,6 +601,13 @@ fn content(mut value: Value) -> Value {
     let mut items = vec![json!({"type":"text","text":serde_json::to_string(&value).unwrap()})];
     items.extend(images.into_iter().filter(|i| i["type"] == "image"));
     json!({ "content": items })
+}
+/// A tool answer with where its milliseconds went in `_meta.phases_ms` (crate::call_ms), outside the content.
+fn with_phases(mut result: Value, phases: Option<Value>) -> Value {
+    if let (Some(p), Some(o)) = (phases, result.as_object_mut()) {
+        o.insert("_meta".into(), json!({ "phases_ms": p }));
+    }
+    result
 }
 fn page_bounds(object: &serde_json::Map<String, Value>) -> Result<(usize, usize)> {
     let integer = |key: &str, default: u64, low: u64, high: u64| -> Result<usize> {
@@ -659,7 +932,55 @@ impl Server {
             current_received = Instant::now();
         }
     }
+    /// Every tool call: the visibility rule of the session (visibility.rs, bridge c9) around the call.
+    /// In a campaign or a play session, arguments that ask for hidden state are refused before any read
+    /// and answers are reduced to what the player's interface shows; test mode is unrestricted.
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
+        let class = crate::visibility::class_of(name);
+        // F80 (live zs c5): a test tool in a campaign is refused here, before any adapter or skill step runs it
+        if class == Some(crate::visibility::Class::Test) {
+            crate::session_mode::refuse_in_campaign(name, session_kind(commands))?;
+        }
+        // review 1210 finding 7: a tool with no class is refused outside TESTING (the most restricted default)
+        if class.is_none()
+            && !crate::analytics_bridge::is_analytics(name)
+            && crate::visibility::applies(session_kind(commands))
+        {
+            return Err(Error::new(
+                "unclassified_tool",
+                format!("{name} has no visibility class (visibility.rs POLICY); refused outside a testing session"),
+            ));
+        }
+        if class != Some(crate::visibility::Class::Restricted) {
+            return self.call_unscoped(name, args, commands);
+        }
+        if !crate::visibility::applies(session_kind(commands)) {
+            return self.call_unscoped(name, args, commands);
+        }
+        crate::visibility::check(name, args)?;
+        let mut out = self.call_unscoped(name, args, commands)?;
+        let player = if crate::visibility::needs_player(name) {
+            self.process.as_ref().and_then(|p| {
+                let read = crate::game::snapshot(p.as_ref())
+                    .ok()
+                    .and_then(|v| v["player"].as_str().map(str::to_string));
+                if read.is_none() {
+                    eprintln!("[visibility] {name}: the player's tag read failed; the tag this process last read stands in");
+                }
+                crate::visibility::player_for(p.image_base(), read)
+            })
+        } else {
+            None
+        };
+        crate::visibility::reduce(name, &mut out, player.as_deref())?;
+        Ok(out)
+    }
+    fn call_unscoped(
+        &self,
+        name: &str,
+        args: &Value,
+        commands: Option<&dyn Commands>,
+    ) -> Result<Value> {
         // the date gate follows the session: a testing session reads the loaded game's own
         // calendar, a campaign keeps the verified window (calendar.rs); plan file only, no
         // process access here
@@ -669,9 +990,84 @@ impl Server {
             .ok_or_else(|| Error::new("invalid_arguments", "Tool arguments must be an object"))?;
         match name {
             "hoi4_capabilities" if object.is_empty() => Ok(
-                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"testing","session_kinds":"testing (default: every tool, no FAIR/META guard) and campaign (a standing plan; test tools allowed on request and marked); see hoi4_session","mod_qa":"testing session: hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
+                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"play","session_kinds":"play (default without a plan: the player's own view, test tools refused), testing (explicit: HOI4_TEST_MODE=1, session.json test_mode, or a plan with mode test; every tool and observation) and campaign (a standing plan; test tools refused: test_tool_not_in_campaign); see hoi4_session","mod_qa":"testing session (switch it on: HOI4_TEST_MODE=1 or \"test_mode\": true in the run directory's session.json): hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
             ),
             "hoi4_state_snapshot" => self.state_snapshot(object, commands),
+            "hoi4_snapshot" => {
+                let process = self.process.as_ref().ok_or_else(|| {
+                    Error::new("capability_unavailable", "Owned process required")
+                })?;
+                // the view is the session's, enforced here once: in a campaign or play session the
+                // sections pass the visibility rule (fog of war); `view:"full"` only in testing
+                let player_view = crate::visibility::applies(session_kind(commands));
+                if object.get("view").and_then(Value::as_str) == Some("full") && player_view {
+                    return Err(Error::new(
+                        "hidden_by_fog",
+                        "view full is for testing sessions and the post-mortem; a campaign or play session sees what the player sees",
+                    ));
+                }
+                if let Some(v) = object.get("view") {
+                    if !matches!(v.as_str(), Some("player" | "full")) {
+                        return Err(Error::new("invalid_arguments", "view: player or full"));
+                    }
+                }
+                crate::image::store().set_view(!player_view);
+                let clock = || self.overview();
+                let call = |tool: &str, a: &Value| self.call(tool, a, commands);
+                crate::image_route::snapshot(process.as_ref(), object, &clock, &call)
+            }
+            "hoi4_orders" => {
+                let call = |tool: &str, a: &Value| self.call(tool, a, commands);
+                // the orders the module lane takes run first and post together; the ones that wait for the input
+                // controller run apart, after them (image_route::orders_on_lanes)
+                let lane =
+                    |tool: &str, a: &Value| commands.is_some_and(|c| c.order_lane_takes(tool, a));
+                crate::image_route::orders_on_lanes(object, &call, &lane, crate::image::flusher())
+            }
+            "hoi4_step" => {
+                let process = self.process.as_ref().ok_or_else(|| {
+                    Error::new("capability_unavailable", "Owned process required")
+                })?;
+                // tests only: a testing session, RUN/lockstep.json written by the launcher, the game paused
+                let gate = || -> Result<()> {
+                    if session_kind(commands) != crate::session_mode::Kind::Testing {
+                        return Err(Error::new(
+                            "test_mode_required",
+                            "hoi4_step is a test clock: testing sessions only",
+                        ));
+                    }
+                    let marked = commands
+                        .and_then(|c| c.plan_path())
+                        .and_then(|p| p.parent().map(|d| d.join("lockstep.json")))
+                        .or_else(|| {
+                            std::env::var_os("HOI4_RUN_DIR")
+                                .map(|d| std::path::PathBuf::from(d).join("lockstep.json"))
+                        })
+                        .and_then(|f| std::fs::read_to_string(f).ok())
+                        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                        .is_some_and(|v| v["lockstep"] == json!(true));
+                    if !marked {
+                        return Err(Error::new(
+                            "not_lockstep",
+                            "no RUN/lockstep.json with lockstep true (the launcher writes it with HOI4_LOCKSTEP=1)",
+                        ));
+                    }
+                    if self.overview()?["paused"] != json!(true) {
+                        return Err(Error::new(
+                            "not_paused",
+                            "the game runs: a lockstep step needs it paused (a running clock would race the step)",
+                        ));
+                    }
+                    Ok(())
+                };
+                let call = |tool: &str, a: &Value| self.call(tool, a, commands);
+                let snap = |a: &serde_json::Map<String, Value>| {
+                    crate::image::store().set_view(true);
+                    let clock = || self.overview();
+                    crate::image_route::snapshot(process.as_ref(), a, &clock, &call)
+                };
+                crate::image_route::step(object, &gate, &call, &snap)
+            }
             "hoi4_session"
                 if object.len() == 1 && object.get("probe_automation") == Some(&json!(true)) =>
             {
@@ -682,7 +1078,13 @@ impl Server {
                 let dir = plan.as_deref().and_then(std::path::Path::parent);
                 Ok(crate::session_mode::status(dir, plan.as_deref()))
             }
-            "hoi4_overview" if object.is_empty() => self.overview(),
+            "hoi4_overview" if object.is_empty() => {
+                // the snapshot knows only the default (play); the session itself comes from the plan file and the
+                // test-mode switch (session_mode.rs), as hoi4_session reports it
+                let mut out = self.overview()?;
+                out["session_mode"] = json!(session_label(session_kind(commands)));
+                Ok(out)
+            }
             "hoi4_autopilot" => {
                 let known = [
                     "enabled",
@@ -819,8 +1221,15 @@ impl Server {
                 own_focus::completion_snapshot(self.process()?, offset, limit)
             }
             "hoi4_focus_available" => {
+                // live F70 (-zq): an extra argument was answered "focuses must list 1 to 32 focus keys"
+                if let Some(bad) = object.keys().find(|k| k.as_str() != "focuses") {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        format!("Unexpected input argument {bad:?}; this tool takes: focuses"),
+                    ));
+                }
                 let focuses: Vec<String> = match object.get("focuses").and_then(Value::as_array) {
-                    Some(list) if object.len() == 1 && (1..=32).contains(&list.len()) => list
+                    Some(list) if (1..=32).contains(&list.len()) => list
                         .iter()
                         .map(|v| {
                             v.as_str()
@@ -871,9 +1280,16 @@ impl Server {
                 let mut ctx = crate::plan_predicate::Ctx::new(&tools, now);
                 let wars = ctx.war_enemies();
                 let facts = crate::focus_rules::live::Live::new(&mut ctx, Some(&dlcs));
-                Ok(crate::focus_rules::live::report(
-                    &catalog, &facts, &focuses, wars,
-                ))
+                let mut report = crate::focus_rules::live::report(&catalog, &facts, &focuses, wars);
+                // what completing each focus should change (its reward through the events it
+                // sends): the focus lane reads it back after completion (outcome rows)
+                let events = crate::focus_rules::effects::Events::load(&content);
+                crate::focus_rules::live::add_expected(&mut report, &catalog, &events);
+                // bridge c9 slice 2: the game's own "can start" and its reason, asked through the in-process module
+                // (nothing posted), is the go/no-go where it answers; the script reading stays the fallback
+                let answers = crate::launch::macos::focus_game_answers(self.process()?, &focuses);
+                crate::launch::macos::merge_focus_answers(&mut report, answers);
+                Ok(report)
             }
             "hoi4_operations" => {
                 if object
@@ -1353,7 +1769,7 @@ impl Server {
                 } else {
                     // a long list is read whole on every page and the running game rewrites it:
                     // a torn snapshot is read again inside the bounded window, never handed on
-                    // (bu161c-f, 29 Nov 2026: with ~400 lines one page in seven failed torn_read
+                    // (bu161c-f: with ~400 lines one page in seven failed torn_read
                     // and the snapshot list stopped at 0, 128, 256 or 384 lines)
                     let process = self.process()?;
                     read_only_recovered(|| production_lines::page(process, offset, limit))
@@ -1505,10 +1921,17 @@ impl Server {
                 own_focus::snapshot(self.process()?, offset, limit, filter)
             }
             "hoi4_technology_list" => {
-                if object
-                    .keys()
-                    .any(|k| !["filter", "offset", "limit", "available"].contains(&k.as_str()))
-                {
+                if object.keys().any(|k| {
+                    ![
+                        "filter",
+                        "offset",
+                        "limit",
+                        "available",
+                        "toward",
+                        "enabling",
+                    ]
+                    .contains(&k.as_str())
+                }) {
                     return Err(Error::new("invalid_arguments", "Unknown catalog argument"));
                 }
                 // `available`: only techs not done whose prerequisites (the game's technology
@@ -1565,9 +1988,73 @@ impl Server {
                         .iter()
                         .filter_map(|t| years.get(t).map(|y| (t.clone(), json!(y))))
                         .collect();
-                    return Ok(json!({"technologies": open, "available_only": true,
-                        "start_years": start_years,
-                        "note": "not researched, every path parent and dependency researched, no exclusive partner researched, no scripted allow gate (game files); a DLC-dependent folder may still be inactive"}));
+                    // what each open technology grants and costs, and what leads to the
+                    // technologies the caller works toward (both from the files)
+                    let all_details = crate::tech_tree::details(&dir).unwrap_or_default();
+                    let details: serde_json::Map<String, Value> = open
+                        .iter()
+                        .filter_map(|t| all_details.get(t).map(|d| (t.clone(), d.clone())))
+                        .collect();
+                    let toward: serde_json::Map<String, Value> = object
+                        .get("toward")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .take(32)
+                        .map(|x| {
+                            (
+                                x.to_string(),
+                                json!(crate::tech_tree::toward(&prereqs, &metas, &done, x)),
+                            )
+                        })
+                        .collect();
+                    // the parent a sub-technology hangs under: a refusal of one holds its
+                    // siblings (the game refused sub-technologies offered as open, live 1936)
+                    let parents = crate::tech_tree::sub_parents(&metas);
+                    let sub_of: serde_json::Map<String, Value> = open
+                        .iter()
+                        .filter_map(|t| parents.get(t).map(|p| (t.clone(), json!(p))))
+                        .collect();
+                    // what unlocks a building (equipment, subunit): the technologies whose files
+                    // enable it, whether one is researched, the path to the first; a refused
+                    // building whose unlock is not researched waits on that technology
+                    let enabling: serde_json::Map<String, Value> = object
+                        .get("enabling")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .take(16)
+                        .map(|x| {
+                            let mut by: Vec<&String> = all_details
+                                .iter()
+                                .filter(|(_, d)| {
+                                    d["enables"]
+                                        .as_array()
+                                        .is_some_and(|e| e.iter().any(|v| v == x))
+                                })
+                                .map(|(t, _)| t)
+                                .collect();
+                            by.sort();
+                            let researched = by.iter().any(|t| done.contains(t.as_str()));
+                            let path = by
+                                .iter()
+                                .map(|t| crate::tech_tree::toward(&prereqs, &metas, &done, t))
+                                .filter(|p| !p.is_empty())
+                                .min_by_key(Vec::len)
+                                .unwrap_or_default();
+                            (
+                                x.to_string(),
+                                json!({"by": by, "researched": researched, "toward": path}),
+                            )
+                        })
+                        .collect();
+                    return Ok(
+                        json!({"technologies": open, "available_only": true, "enabling": enabling,
+                        "start_years": start_years, "details": details, "toward": toward, "sub_of": sub_of,
+                        "note": "not researched, every path parent and dependency researched, no exclusive partner researched, no scripted allow gate (game files); a DLC-dependent folder may still be inactive"}),
+                    );
                 }
                 let filter = object
                     .get("filter")
@@ -1741,7 +2228,25 @@ impl Server {
                                 false,
                                 json!({"reason": reason, "mode": "quick", "by": "player"}),
                             );
-                            Ok(json!({"recorded": true, "reason": reason,
+                            // continuous planning on (plan key `continuous`, seat 303): the
+                            // request goes to the stage writer, which answers with a new stage
+                            // merged while the game runs (feed plan_revised or stage_refused)
+                            if crate::plan_run::stage_ask(&path, &reason)? {
+                                return Ok(json!({"recorded": true, "applied": false, "reason": reason,
+                                    "executor_changed": false, "stage_requested": true,
+                                    "why_not_applied": "the stage writer answers it in the background; the plan in force runs until then",
+                                    "act_now": "to change what the executor does now, change the plan itself with {op:set, plan:{<key>: <value>}}, or give the order with the domain's own tool",
+                                    "next": "keep playing the plan in force; the answer arrives as the feed change plan_revised (re-read the goals and plan.brief.md) or stage_refused"}));
+                            }
+                            // NOT APPLIED, SAID SO (seat 300): a request changes nothing the
+                            // executor does until a revised plan arrives; the reply says it in
+                            // typed fields and names the means that act now (c13w2:
+                            // the player's "hold the 1940.5.10 attack 7 days" was answered
+                            // "recorded" and the attack went out on the day, no reviser ran)
+                            Ok(json!({"recorded": true, "applied": false, "reason": reason,
+                                "executor_changed": false,
+                                "why_not_applied": "a revision request is a note for the plan's author: no step of the executor reads it; the plan in force runs unchanged until the feed change plan_revised",
+                                "act_now": "to change what the executor does now, change the plan itself with {op:set, plan:{<key>: <value>}} (for example an operation's execute_on or a phase's exit), or give the order with the domain's own tool",
                                 "next": "the plan in force stays; keep playing it. A revised plan arrives as the feed change plan_revised"}))
                         }
                         _ => Err(Error::new(
@@ -1773,46 +2278,82 @@ impl Server {
                 };
                 let mut guard = PLAN_STATE.lock().unwrap_or_else(|p| p.into_inner());
                 let state = guard.get_or_insert_with(Default::default);
-                crate::plan_run::run(state, &tools, &path, lease, seconds)
-            }
-            // engineer 159 (T155-4): the end save of a leg answers the events in the way by the
-            // executor's own rule (plan_run::end_save) and tries again; false is the plain save
-            "hoi4_save" if object.contains_key("answer_events") => {
-                let mut plain = object.clone();
-                let answer = plain.remove("answer_events");
-                if answer != Some(json!(true)) {
-                    if answer != Some(json!(false)) {
-                        return Err(Error::new(
-                            "invalid_arguments",
-                            "answer_events must be a boolean",
-                        ));
-                    }
-                    return self.call(name, &Value::Object(plain), commands);
+                // the executor core, when on, runs on its own thread beside the run (every game hour)
+                let body = crate::plan_run::run_with_core(state, &tools, &path, lease, seconds)?;
+                // the executor's actions in a run the PLAYER called reach the feed
+                // too, as the background step's do (resident::autopilot_step), marked by whom.
+                // pr9b 1939.09.07-12: the orders went out in the player's hoi4_plan_run calls,
+                // their lines went back only to the player, and the decisions log had no row.
+                if !crate::autopilot::autopilot().in_step() {
+                    note_player_run_actions(
+                        &body,
+                        if crate::tick_cadence::in_cadence() {
+                            "core_daily_tick"
+                        } else {
+                            "player_plan_run"
+                        },
+                    );
                 }
-                let (Some(commands), Some(path)) = (commands, commands.and_then(|c| c.plan_path()))
-                else {
+                Ok(body)
+            }
+            // live F19 (w14a/f19_save.json): answer_events:true made the save answer our own news.22 and
+            // germany_mefo_bills.1 (plan_run::end_save). A save never answers an event (that is the player's or the
+            // plan's event rule's decision): answer_events is accepted for old callers and ignored; the plain save
+            // refuses with the open events named (events_open)
+            "hoi4_save" if object.contains_key("answer_events") => {
+                let plain = save_plain_args(object)?;
+                self.call(name, &Value::Object(plain), commands)
+            }
+            crate::save_edit::TOOL => {
+                // a testing tool that writes a marked copy: refused in PLAY, in a campaign and to automation before
+                // anything is read (visibility.rs class Test, session_mode.rs COPY_TOOLS)
+                let plan = commands.and_then(|c| c.plan_path());
+                let dir = plan
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default();
+                crate::session_mode::guard_test_tool(
+                    name,
+                    &Value::Object(object.clone()),
+                    &dir,
+                    plan.as_deref(),
+                    None,
+                )?;
+                // the run's own save folder (-userdir RUN/userdata); never a path relative to the server's folder
+                if !dir.is_absolute() {
                     return Err(Error::new(
                         "capability_unavailable",
-                        "answer_events needs the standing plan (the executor's event rule) in this server",
+                        "hoi4_save_edit needs an owned run (its save folder RUN/userdata/save games); nothing was written",
                     ));
-                };
-                let text = |k: &str| {
-                    plain
-                        .get(k)
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .ok_or_else(|| Error::new("invalid_arguments", format!("{k} required")))
-                };
-                let (lease, id) = (text("lease_token")?, text("request_id")?);
-                let tools = Internal {
-                    server: self,
-                    commands,
-                };
-                let mut guard = PLAN_STATE.lock().unwrap_or_else(|p| p.into_inner());
-                let state = guard.get_or_insert_with(Default::default);
-                crate::plan_run::end_save(state, &tools, &path, &lease, &id)
+                }
+                crate::save_edit::call_in_run(&dir, object)
             }
-            crate::testplan::TOOL => crate::testplan::call(
+            crate::testplan::TOOL => {
+                // a testing tool: refused to a playing agent (PLAY) and to automation before anything runs
+                // (visibility.rs class Test, session_mode.rs RUNNING_TOOLS)
+                let plan = commands.and_then(|c| c.plan_path());
+                let dir = plan
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default();
+                crate::session_mode::guard_test_tool(
+                    name,
+                    &Value::Object(object.clone()),
+                    &dir,
+                    plan.as_deref(),
+                    None,
+                )?;
+                crate::testplan::call(
+                    &TestHost {
+                        server: self,
+                        commands,
+                    },
+                    object,
+                )
+            }
+            crate::sim::TOOL => crate::sim::call(
                 &TestHost {
                     server: self,
                     commands,
@@ -1824,18 +2365,65 @@ impl Server {
                     Error::new("capability_unavailable", "Owned process required for input")
                 })?;
                 let commands = commands.unwrap();
-                // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
-                // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
-                if crate::fair_guard::GUARDED_TOOLS.contains(&name)
-                    && crate::session_mode::of(commands.plan_path().as_deref()).kind
-                        == crate::session_mode::Kind::Campaign
-                {
-                    let run = crate::fair_guard::run_of(commands.plan_path().as_deref());
-                    if run.fair {
-                        let facts = commands.fair_facts(process.as_ref());
-                        crate::fair_guard::check(name, args, &run, facts.as_deref())?;
+                // LT-3: a campaign never plays on an edited save (save_edit.rs): every acting tool refuses
+                crate::call_ms::part("guards", || -> Result<()> {
+                    let kind = crate::session_mode::kind_kept(commands.plan_path().as_deref());
+                    if kind != crate::session_mode::Kind::Campaign {
+                        return Ok(());
                     }
+                    if let Some(dir) = commands
+                        .plan_path()
+                        .as_deref()
+                        .and_then(std::path::Path::parent)
+                    {
+                        crate::save_edit::refuse_in_campaign(dir)?;
+                    }
+                    // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
+                    // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
+                    if crate::fair_guard::GUARDED_TOOLS.contains(&name) {
+                        let run = crate::fair_guard::run_of(commands.plan_path().as_deref());
+                        if run.fair {
+                            let facts = commands.fair_facts(process.as_ref());
+                            crate::fair_guard::check(name, args, &run, facts.as_deref())?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                // an interface input with `verify` is proved from the game: each probe's read
+                // before and after goes through this server (the visibility rule applies to it), the
+                // adapter gets the input without `verify`, the receipt is Verified or Diverged
+                if name == "hoi4_ui_act" && args.get("verify").is_some() {
+                    let listed = commands.tools();
+                    let is_read = |tool: &str| {
+                        listed.iter().any(|t| {
+                            t["name"] == tool
+                                && t["inputSchema"]["properties"].get("lease_token").is_none()
+                        })
+                    };
+                    let read = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    let act = |a: &Value| commands.call(process.as_ref(), name, a);
+                    return crate::learn::verify::act_verified(args, &is_read, &read, &act);
                 }
+                // review 1210 finding 6: a skill's steps go through this server, never straight to the adapter
+                if name == "hoi4_skill_run" {
+                    let step = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    return commands
+                        .skill_run(process.as_ref(), args, &step)
+                        .unwrap_or_else(|| {
+                            Err(Error::new(
+                                "capability_unavailable",
+                                "hoi4_skill_run: this adapter runs no skills",
+                            ))
+                        });
+                }
+                // c10 fast reads: a listed read runs on the current image (and its memo); any
+                // other call drops the image so the next read is fresh (image_route.rs)
+                if crate::image_route::enabled() && crate::image_route::is_image_read(name) {
+                    return crate::image_route::read(process.as_ref(), name, args, &|p| {
+                        commands.call(p, name, args)
+                    });
+                }
+                crate::image_route::note_call(name);
                 commands.call(process.as_ref(), name, args)
             }
             _ => Err(Error::new(
@@ -1944,14 +2532,13 @@ impl Server {
             "tools/list" => Ok(tools(commands)),
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
-                // answered by the Python package, no game access; the role from the session (only a testing
-                // session may be other than player), never from an argument
+                // analytics-1209 patch A: answered by the Python package, no game access; the role from the
+                // session (only a testing session may be other than player), never from an argument
                 if crate::analytics_bridge::is_analytics(name)
                     && crate::analytics_bridge::tool_list().is_some()
                 {
+                    let player_only = session_kind(commands) != crate::session_mode::Kind::Testing;
                     let plan = commands.and_then(|c| c.plan_path());
-                    let player_only = crate::session_mode::of(plan.as_deref()).kind
-                        != crate::session_mode::Kind::Testing;
                     let v = crate::analytics_bridge::call(
                         name,
                         msg["params"].get("arguments").unwrap_or(&json!({})),
@@ -1983,31 +2570,37 @@ impl Server {
                     return Some(json!({"jsonrpc":"2.0","id":id,"result":v}));
                 }
                 let args = &args;
-                Ok(match self.call(name, args, commands) {
-                    Ok(v) => content(v),
-                    Err(mut e)
-                        if e.code == "invalid_date" && crate::calendar::wants_game_window() =>
-                    {
-                        // a testing session whose game calendar is not read yet (no initialize
-                        // reached it): read it now, the process was used by this call anyway
-                        resolve_game_calendar(
-                            self.process.as_ref().map(|p| p.as_ref() as &dyn Process),
-                        );
-                        if !crate::calendar::wants_game_window() {
-                            e.message.push_str(
+                let book = crate::call_ms::begin();
+                let answered = self.call(name, args, commands);
+                let phases = book.finish();
+                Ok(with_phases(
+                    match answered {
+                        Ok(v) => content(v),
+                        Err(mut e)
+                            if e.code == "invalid_date" && crate::calendar::wants_game_window() =>
+                        {
+                            // a testing session whose game calendar is not read yet (no initialize
+                            // reached it): read it now, the process was used by this call anyway
+                            resolve_game_calendar(
+                                self.process.as_ref().map(|p| p.as_ref() as &dyn Process),
+                            );
+                            if !crate::calendar::wants_game_window() {
+                                e.message.push_str(
                                 "; the loaded game's own calendar is now read (testing session): call again",
                             );
+                            }
+                            let mut v = content(json!({"error":e}));
+                            v["isError"] = json!(true);
+                            v
                         }
-                        let mut v = content(json!({"error":e}));
-                        v["isError"] = json!(true);
-                        v
-                    }
-                    Err(e) => {
-                        let mut v = content(json!({"error":e}));
-                        v["isError"] = json!(true);
-                        v
-                    }
-                })
+                        Err(e) => {
+                            let mut v = content(json!({"error":e}));
+                            v["isError"] = json!(true);
+                            v
+                        }
+                    },
+                    phases,
+                ))
             }
             _ => Err((-32601, "Method not found")),
         };
@@ -2020,8 +2613,43 @@ impl Server {
     }
 }
 
+/// The actions of a standing-plan run the player called, as `autopilot_action` feed notes with
+/// `by: "player_plan_run"`.
+fn note_player_run_actions(body: &Value, by: &str) {
+    for a in body["actions"].as_array().into_iter().flatten() {
+        if let Some(a) = a.as_str() {
+            crate::watch::feed().note("autopilot_action", false, json!({"action": a, "by": by}));
+        }
+    }
+}
+
+/// live F19 (pure): hoi4_save's arguments without answer_events (a boolean, ignored: a save never answers an event).
+fn save_plain_args(
+    object: &serde_json::Map<String, Value>,
+) -> Result<serde_json::Map<String, Value>> {
+    let mut plain = object.clone();
+    match plain.remove("answer_events") {
+        None | Some(Value::Bool(_)) => Ok(plain),
+        Some(_) => Err(Error::new(
+            "invalid_arguments",
+            "answer_events must be a boolean",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_save_never_answers_an_event() {
+        // live F19: answer_events:true answered news.22 and germany_mefo_bills.1 inside the save
+        let o = json!({"answer_events": true, "request_id": "r", "lease_token": "l"});
+        let plain = super::save_plain_args(o.as_object().unwrap()).unwrap();
+        assert!(!plain.contains_key("answer_events"));
+        assert_eq!(plain.len(), 2);
+        let bad = json!({"answer_events": 1});
+        assert!(super::save_plain_args(bad.as_object().unwrap()).is_err());
+    }
+
     use super::*;
     use std::cell::Cell;
 
@@ -2070,6 +2698,17 @@ mod tests {
         assert!(server
             .call("hoi4_state_snapshot", &json!({"since": -1}), None)
             .is_err());
+    }
+
+    #[test]
+    fn the_overview_names_play_as_default_and_each_session_kind() {
+        assert_eq!(session_label(crate::session_mode::Kind::Play), "play");
+        assert_eq!(session_label(crate::session_mode::Kind::Testing), "testing");
+        assert_eq!(
+            session_label(crate::session_mode::Kind::Campaign),
+            "campaign"
+        );
+        assert!(!include_str!("game.rs").contains(concat!("\"default_mode\":", "\"testing\"")));
     }
 
     #[test]

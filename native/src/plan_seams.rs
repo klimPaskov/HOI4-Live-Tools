@@ -65,7 +65,7 @@
 //!                 the set changed (a line added or gone) a round sends hoi4_production_priority
 //!                 {line, equipment, to: top} for each, last first, one per tick, so the first
 //!                 key ends on top. Done-memory `po:<handles>` (the round), `po:<handles>:<n>`
-//!   commanders [{"general","promote":bool,"traits":[trait keys or names]}] (promote: engineer 131,
+//!   commanders [{"general","promote":bool,"traits":[trait keys or names]}] (promote:
 //!                 G004: field marshal first, hoi4_general_trait promote:true, done-memory
 //!                 `cpm:<general>`), manage.cp_trait_prefer [trait keys
 //!                 or names], manage.command_power_max (rule cp_spend, manage.off "cp_spend"):
@@ -82,6 +82,11 @@ use std::collections::BTreeMap;
 /// What these steps keep (this server life).
 #[derive(Default)]
 pub(super) struct Memory {
+    /// exercise lane: army -> (its division ids at our start order, the game hour of the order)
+    ex_started: std::collections::HashMap<String, (Vec<String>, GameHour)>,
+    /// exercise lane: army -> (its division ids, the game hour) when the game stopped it at the
+    /// training maximum (or refused it, exercise_unavailable)
+    ex_at_max: std::collections::HashMap<String, (Vec<String>, GameHour)>,
     /// The last status line per step and item (the run result's `seams`).
     notes: BTreeMap<String, String>,
     /// army -> the highest organisation_mean seen (organisation is absolute, not a percent: the
@@ -175,6 +180,25 @@ fn wake(state: &mut State, plan: &Value, now: GameHour, rule: &str, reason: &str
     );
 }
 
+/// THE EXERCISES IN ANY TICK: the exercise lanes (`exercise_step`, then
+/// `exercise_default_step`) offered from the tick itself, not only when the seams lane gets its
+/// pass: their own timers (a read a game day, each army looked at once a week) keep it cheap.
+/// pr7a: no seams pass from 1936.10 to 1937.01 and pr7b none from 1939.03 to 09 ([lanes]), so
+/// no army was asked again after the game's stop at the maximum (Armee Pommern stopped 1936.08.15,
+/// due again 11.13; Armee Süd 1939.01.19, due 04.19) and new armies never started.
+pub(super) fn exercise_tick(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if let Some(done) = exercise_step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
+    exercise_default_step(state, tools, plan, lease, now)
+}
+
 /// The seam steps in order, at most one action.
 pub(super) fn step(
     state: &mut State,
@@ -249,6 +273,17 @@ const CP_GENERAL_REST_DAYS: i64 = 180;
 const CP_WAR_REST_DAYS: i64 = 14;
 /// The rest key of the generals picked by division count (no plan trait), as one.
 const CP_AUTO: &str = "(any general)";
+/// answers of the trait tool whose input lost its target (a click that reached the
+/// map, a selection or window that did not follow): a screen fault, not the general's.
+const CP_INPUT_FAULTS: &[&str] = &[
+    "input_readback_failed",
+    "army_card_not_drawn",
+    "action_uncertain",
+    "gui_target_unavailable",
+    "gui_geometry_unavailable",
+];
+/// A game month: the trait tool is asked at most this often per general after an input fault.
+const CP_INPUT_REST_DAYS: i64 = 30;
 const CP_PICK_REFUSALS: &[&str] = &[
     "unknown_commander",
     "general_not_listed",
@@ -282,7 +317,7 @@ pub(super) fn general_level(read: &Value, general: &str) -> Option<i64> {
     Some(skill * 100 + traits)
 }
 
-/// What a promotion's answer means for the next decision (engineer 131).
+/// What a promotion's answer means for the next decision.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PromotionAnswer {
     /// promoted, or the game's own check says there is nothing to promote (already a field marshal)
@@ -346,6 +381,261 @@ pub(super) fn promotion_answer(ok: bool, code: &str) -> PromotionAnswer {
     }
 }
 
+/// A8: whether command power sits at its cap: the last two weekly readings, a day or
+/// more apart, are the same (the game stops the gain at the cap; record_cp keeps them), or the
+/// plan's own `manage.command_power_max` is reached. The cap itself is not read by any tool.
+fn cp_at_cap(state: &State, plan: &Value, cp: f64) -> bool {
+    super::plan_omissions::cp_stuck(&state.manage.cp_samples).is_some()
+        || plan["manage"]["command_power_max"]
+            .as_f64()
+            .is_some_and(|m| m > 0.0 && cp + 0.5 >= m)
+}
+
+/// A8: the assignable traits a leader can be seen to take from the game's own trait
+/// scripts (hoi4_general_trait list:true without a general: `parents`, `mutually_exclusive`,
+/// `conditional`), before any window opens: every parent group held, none of its exclusions held,
+/// not held already, no trigger the scripts cannot judge, of an army leader's type (a field
+/// marshal's traits only for a field marshal; admirals' never: the tool serves army leaders).
+/// A trait with no parent is not predicted (the trees show them locked in peace: film179, every
+/// general's 'Offensive Doctrine (locked)'). Ordered by `prefer` (keys or shown names), then the
+/// scripts' order; pure.
+pub(super) fn ready_traits(
+    catalog: &Value,
+    held: &[String],
+    field_marshal: bool,
+    prefer: &[String],
+) -> Vec<String> {
+    let rows = list(catalog, "assignable_traits");
+    let excluded_by_held = |key: &str| {
+        rows.iter().any(|r| {
+            held.iter().any(|h| h == text(&r["key"]))
+                && strings(r, "mutually_exclusive").iter().any(|x| x == key)
+        })
+    };
+    let mut out: Vec<(usize, usize, String)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        let key = text(&r["key"]);
+        let kind = text(&r["type"]);
+        let parents = list(r, "parents");
+        if key.is_empty()
+            || kind == "navy"
+            || (kind == "field_marshal" && !field_marshal)
+            || r["conditional"] == json!(true)
+            || parents.is_empty()
+            || held.iter().any(|h| h == key)
+            || strings(r, "mutually_exclusive")
+                .iter()
+                .any(|x| held.contains(x))
+            || excluded_by_held(key)
+        {
+            continue;
+        }
+        let ok = parents.iter().all(|g| {
+            let needed = g["needed"].as_u64().unwrap_or(1) as usize;
+            strings(g, "traits")
+                .iter()
+                .filter(|t| held.contains(t))
+                .count()
+                >= needed.max(1)
+        });
+        if !ok {
+            continue;
+        }
+        let rank = prefer
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(key) || p.eq_ignore_ascii_case(text(&r["name"])))
+            .unwrap_or(usize::MAX);
+        out.push((rank, i, key.to_string()));
+    }
+    out.sort();
+    out.into_iter().map(|(_, _, k)| k).collect()
+}
+
+/// A8: the generals the plan's army groups will need as field marshals and who are
+/// not yet: per `army_group` row in order, the first of its `marshal` names no earlier row took;
+/// one already a field marshal (hoi4_commanders rank) needs nothing; a name the read does not
+/// list is left out (unknown). Bought ahead only with power that would otherwise be lost at the
+/// cap: the promotion is paid on the day the group forms anyway (hoi4_army_commander promotes);
+/// pure.
+pub(super) fn marshals_to_promote(plan: &Value, commanders: &Value) -> Vec<String> {
+    let rows = list(commanders, "commanders");
+    let mut claimed: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for g in list(plan, "army_group") {
+        let names: Vec<String> = match &g["marshal"] {
+            Value::String(s) => vec![s.trim().to_string()],
+            Value::Array(a) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let Some(name) = names
+            .into_iter()
+            .find(|n| !n.is_empty() && !claimed.contains(n))
+        else {
+            continue;
+        };
+        claimed.push(name.clone());
+        match rows.iter().find(|c| text(&c["name"]).trim() == name) {
+            Some(c) if text(&c["rank"]) != "field_marshal" => out.push(name),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(super) const ABILITY_TOOL: &str = "hoi4_army_abilities";
+
+/// The situation an army's ability is chosen for, from its hoi4_armies row (pure): a division in
+/// combat with an offensive of its own is attacking, in combat without one defending; an
+/// offensive and no combat is an attack being prepared. None: the row does not show it.
+pub(super) fn army_situation(row: &Value) -> Option<&'static str> {
+    fn combat(v: &Value) -> Option<bool> {
+        match v {
+            Value::Object(m) => {
+                let mut seen = m.get("in_combat").and_then(Value::as_bool);
+                for x in m.values() {
+                    match combat(x) {
+                        Some(true) => return Some(true),
+                        Some(false) => seen = Some(seen.unwrap_or(false)),
+                        None => {}
+                    }
+                }
+                seen
+            }
+            Value::Array(a) => a
+                .iter()
+                .filter_map(combat)
+                .fold(None, |s, c| Some(s.unwrap_or(false) || c)),
+            _ => None,
+        }
+    }
+    let offensive = row["offensives"].as_array().is_some_and(|a| !a.is_empty());
+    match (combat(row), offensive) {
+        (Some(true), true) => Some("attack"),
+        (Some(true), false) => Some("defend"),
+        (_, true) => Some("prepare_attack"),
+        _ => None,
+    }
+}
+
+/// The best ability for `situation` in a hoi4_army_abilities read and the days it runs (None:
+/// until cancelled or unread); pure.
+pub(super) fn ability_for(read: &Value, situation: &str) -> Option<(String, f64, Option<f64>)> {
+    let best = &read["best_by_situation"][situation];
+    let key = text(&best["ability"]).to_string();
+    if key.is_empty() {
+        return None;
+    }
+    let gain = best["gain_per_cost"].as_f64().unwrap_or(0.0);
+    let days = list(read, "abilities")
+        .iter()
+        .find(|a| text(&a["ability"]) == key)
+        .and_then(|a| a["duration_days"].as_f64());
+    Some((key, gain, days))
+}
+
+/// At war: the commander of the largest army without an ability running gets the ability its
+/// situation pays most for. Inputs in the line: the army's situation, the ability's gain per
+/// command power, the power and its cap. A refusal by the game rests that commander a day with
+/// its cause; a route that is not built rests the step a week and names the missing route.
+#[allow(clippy::too_many_arguments)]
+fn cp_ability_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+    cp: f64,
+    max: f64,
+    armies: &[Value],
+) -> Result<Option<String>> {
+    let mut rows: Vec<&Value> = armies
+        .iter()
+        .filter(|a| !text(&a["commander"]).is_empty())
+        .collect();
+    rows.sort_by_key(|a| std::cmp::Reverse(a["division_count"].as_u64().unwrap_or(0)));
+    let mut read: Option<Value> = None;
+    let mut unknown: Vec<String> = Vec::new();
+    for row in rows {
+        let general = text(&row["commander"]).to_string();
+        if state.skipped(now, "cpa", &general) {
+            continue;
+        }
+        let Some(situation) = army_situation(row) else {
+            unknown.push(general);
+            continue;
+        };
+        if read.is_none() {
+            match tools.call(ABILITY_TOOL, &json!({})) {
+                Ok(r) => read = Some(r),
+                Err(e) => {
+                    state.skip(now, "cpa", "x", DAY);
+                    note(state, "cp_ability", format!("command power {cp:.0} of {max:.0}: abilities unread ({ABILITY_TOOL}: {e}): UNKNOWN, none used"));
+                    return Ok(None);
+                }
+            }
+        }
+        let Some((ability, gain, days)) = read.as_ref().and_then(|r| ability_for(r, situation))
+        else {
+            continue;
+        };
+        let args = json!({"trigger": ability, "leaders": [general]});
+        let (ok, why) = state.act(tools, lease, ABILITY_TOOL, args, "ca")?;
+        let code = super::plan_military::code(&why).to_string();
+        if ok {
+            // an ability runs its days, one until cancelled is looked at again in a week
+            let rest = days
+                .filter(|d| *d > 0.0)
+                .map_or(7 * DAY, |d| (d.ceil() as GameHour).max(1) * DAY);
+            state.skip(now, "cpa", &general, rest);
+        } else if code == "not_yet_built" || code == "tool_without_receipt" {
+            state.skip(now, "cpa", "x", 7 * DAY);
+        } else {
+            state.skip(now, "cpa", &general, DAY);
+        }
+        return Ok(Some(format!(
+            "command power {cp:.0} of {max:.0}: ability {ability} for {general} (situation {situation}, gain {gain:+.2} per command power): {ok} {why}"
+        )));
+    }
+    if !unknown.is_empty() {
+        state.skip(now, "cpa", "x", DAY);
+        note(state, "cp_ability", format!(
+            "command power {cp:.0} of {max:.0}: no ability for {}: the army read shows no combat and no offensive (situation UNKNOWN)",
+            unknown.join(", ")
+        ));
+    }
+    Ok(None)
+}
+
+/// One promotion (hoi4_general_trait promote:true) and what its answer changes; the line.
+fn cp_promote(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    general: &str,
+    now: GameHour,
+) -> Result<(bool, String)> {
+    let args = json!({"general": general, "promote": true});
+    let (ok, why) = state.act(tools, lease, TRAIT_TOOL, args, "cp")?;
+    let code = super::plan_military::code(&why).to_string();
+    match promotion_answer(ok, &code) {
+        PromotionAnswer::Done => {
+            state.done.insert(format!("cpm:{general}"), now);
+            // his traits (or the next promotion) next tick, not next week
+            state.skip(now, "cps", "x", DAY);
+        }
+        PromotionAnswer::WaitPower => {
+            let days = super::plan_military::cp_wait_days(&why);
+            state.skip(now, "cps", "x", days * DAY);
+        }
+        PromotionAnswer::NoRoute => state.skip(now, "cpm", "x", CP_WINDOW_REST_DAYS * DAY),
+        PromotionAnswer::RestGeneral => state.skip(now, "cpm", general, 30 * DAY),
+    }
+    Ok((ok, why))
+}
+
 /// Rule (manage.off "cp_spend"): command power is not left at its cap. Once a week command
 /// power is read (hoi4_country_status fields.command_power.value; the cap from
 /// manage.command_power_max, else the 1.19.4 BASE_MAX_COMMAND_POWER 80, never below the power
@@ -407,7 +697,7 @@ fn cp_spend_step(
         );
         return Ok(None);
     }
-    // engineer 131 (guide row G004): the plan's promotions before any trait, each once
+    // guide row G004: the plan's promotions before any trait, each once
     // (done-memory `cpm:<general>`): a general marked promote:true is made field marshal
     // (hoi4_general_trait promote:true, the game's own promote command) so his field-marshal traits
     // can follow. Short power waits until it has grown; the game's own refusal (already a field
@@ -422,22 +712,7 @@ fn cp_spend_step(
             {
                 continue;
             }
-            let args = json!({"general": general, "promote": true});
-            let (ok, why) = state.act(tools, lease, TRAIT_TOOL, args, "cp")?;
-            let code = super::plan_military::code(&why).to_string();
-            match promotion_answer(ok, &code) {
-                PromotionAnswer::Done => {
-                    state.done.insert(format!("cpm:{general}"), now);
-                    // his traits (or the next promotion) next tick, not next week
-                    state.skip(now, "cps", "x", DAY);
-                }
-                PromotionAnswer::WaitPower => {
-                    let days = super::plan_military::cp_wait_days(&why);
-                    state.skip(now, "cps", "x", days * DAY);
-                }
-                PromotionAnswer::NoRoute => state.skip(now, "cpm", "x", CP_WINDOW_REST_DAYS * DAY),
-                PromotionAnswer::RestGeneral => state.skip(now, "cpm", general, 30 * DAY),
-            }
+            let (ok, why) = cp_promote(state, tools, lease, general, now)?;
             let line = format!("command power {cp:.0} of {max:.0}: promote {general}: {ok} {why}");
             note(state, key, line.clone());
             return Ok(Some(line));
@@ -445,14 +720,12 @@ fn cp_spend_step(
     }
     // the plan's own picks first, in order. The game's own list (common/unit_leader through
     // hoi4_general_trait list:true, no window) drops a trait no player can assign (the game grants
-    // it) and one the general holds already, before any input (g141b, 29 Nov 2026: the plan's
+    // it) and one the general holds already, before any input (g141b: the plan's
     // `organizer` sent for two generals, trait_not_assignable each). Unread: every pick is sent.
-    let wants_traits = list(plan, "commanders")
-        .iter()
-        .any(|c| !strings(c, "traits").is_empty());
-    let catalog = wants_traits
-        .then(|| tools.call(TRAIT_TOOL, &json!({"list": true})).ok())
-        .flatten();
+    // the game's own trait list (no window): the plan's picks are checked against it, and
+    // every general's traits whose parents he holds are seen before any window opens
+    let catalog = tools.call(TRAIT_TOOL, &json!({"list": true})).ok();
+    let at_cap = cp_at_cap(state, plan, cp);
     let mut picks: Vec<(String, Option<String>)> = Vec::new();
     for c in list(plan, "commanders") {
         let general = text(&c["general"]);
@@ -481,18 +754,106 @@ fn cp_spend_step(
             }
         }
     }
-    // then the first enabled trait of the generals leading the most divisions
+    let prefer = strings(&plan["manage"], "cp_trait_prefer");
+    // the generals' levels and ranks, read once when needed (hoi4_commanders, memory)
+    let mut levels: Option<Option<Value>> = None;
+    // A8: a general whose traits the catalog read has the traits his parents open
+    // (ready_traits); None: unread, asked blind as before. film179: every peace ask went to army
+    // commanders whose trees were all locked (no parent trait), while Guderian (panzer_leader),
+    // Rommel (trickster), Student (commando), Nehring and others held parents and led no army.
+    let generals_read: Vec<(String, Vec<String>)> = catalog
+        .as_ref()
+        .map(|c| {
+            list(c, "generals")
+                .iter()
+                .filter_map(|g| {
+                    let traits = g["traits"].as_array()?;
+                    Some((
+                        text(&g["name"]).trim().to_string(),
+                        traits
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
+                    ))
+                })
+                .filter(|(n, _)| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut ready_of = |state: &State, general: &str| -> Option<Option<String>> {
+        let (_, held_traits) = generals_read.iter().find(|(n, _)| n == general.trim())?;
+        let read = levels
+            .get_or_insert_with(|| tools.call("hoi4_commanders", &json!({})).ok())
+            .as_ref();
+        let marshal = read.is_some_and(|r| {
+            list(r, "commanders").iter().any(|c| {
+                text(&c["name"]).trim() == general.trim() && text(&c["rank"]) == "field_marshal"
+            })
+        });
+        let catalog = catalog.as_ref()?;
+        // a trait bought this run counts as held before memory shows it (its exclusions too)
+        let prefix = format!("cps:{general}:");
+        let mut held: Vec<String> = held_traits.clone();
+        held.extend(
+            state
+                .done
+                .keys()
+                .filter_map(|k| k.strip_prefix(&prefix))
+                .map(str::to_string),
+        );
+        Some(
+            ready_traits(catalog, &held, marshal, &prefer)
+                .into_iter()
+                .next(),
+        )
+    };
+    let mut held: Vec<String> = Vec::new();
+    let mut asked: Vec<String> = picks.iter().map(|(g, _)| g.clone()).collect();
+    // the plan's commanders (who are given commands) with an empty trait list: their ready trait
+    for c in list(plan, "commanders") {
+        let general = text(&c["general"]).trim().to_string();
+        if general.is_empty() || !strings(c, "traits").is_empty() || asked.contains(&general) {
+            continue;
+        }
+        if let Some(Some(t)) = ready_of(state, &general) {
+            asked.push(general.clone());
+            picks.push((general, Some(t)));
+        }
+    }
+    // then the generals leading the most divisions: in peace only a ready trait (an all-locked
+    // tree is not opened); at war, or unread, the first enabled trait as before
     let armies = tools.call("hoi4_armies", &json!({"threat": false}));
     let armies_read = armies.is_ok();
     if let Ok(read) = &armies {
         for general in generals_by_divisions(list(read, "armies")) {
-            picks.push((general, None));
+            if asked.contains(&general) {
+                continue;
+            }
+            asked.push(general.clone());
+            match ready_of(state, &general) {
+                Some(Some(t)) => picks.push((general, Some(t))),
+                Some(None) if !war => held.push(format!(
+                    "{general}: no assignable trait his traits open (the trait scripts' parents); his tree is not opened"
+                )),
+                _ => picks.push((general, None)),
+            }
         }
     }
-    let prefer = strings(&plan["manage"], "cp_trait_prefer");
-    let mut held: Vec<String> = Vec::new();
-    // the generals' levels, read once when a level fact stands (hoi4_commanders, memory)
-    let mut levels: Option<Option<Value>> = None;
+    // at the cap, power not spent is lost: every other general with a ready trait (the game's
+    // traits keep: a general given a command later has it then)
+    if at_cap {
+        let others: Vec<String> = generals_read
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| !asked.contains(n))
+            .collect();
+        for general in others {
+            if let Some(Some(t)) = ready_of(state, &general) {
+                picks.push((general, Some(t)));
+            }
+        }
+    }
     for (general, trait_name) in picks {
         let pick = match &trait_name {
             Some(t) => format!("{general}:{t}"),
@@ -521,6 +882,12 @@ fn cp_spend_step(
         if state.skipped(now, "cpp", &pick) {
             let why = state.seams.cp_why.get(&pick).cloned().unwrap_or_default();
             held.push(format!("{pick}: {why}"));
+            continue;
+        }
+        if state.skipped(now, "cpg", &general) {
+            held.push(format!(
+                "{general}: the trait tool's input failed for him this month; not asked again until then"
+            ));
             continue;
         }
         if trait_name.is_none() && state.skipped(now, "cpp", CP_AUTO) {
@@ -566,9 +933,28 @@ fn cp_spend_step(
             state.skip(now, "cps", "x", days * DAY);
         } else if code == "window_not_found" {
             // The tool cannot reach the trait tree (a build where the Leader Details window is
-            // not at its mapped place; before pp13, 17 Nov 2026, every run): no input is spent
+            // not at its mapped place; before pp13, every run): no input is spent
             // on it again this run (a yearly retry only repeated the same refusal, g17b, g17c).
             state.skip(now, "cps", "x", CP_WINDOW_REST_DAYS * DAY);
+            state.seams.cp_why.insert(pick.clone(), why.clone());
+        } else if matches!(
+            code.as_str(),
+            "events_open" | "event_open" | "popup_interrupt"
+        ) {
+            // a popup stood over the screen (an event, or one arrived mid-assignment): not an
+            // answer about the pick. The turn is blocked (plan_run BLOCK_CODES), the next tick's
+            // event step answers first and the same pick is offered again then; never a month's
+            // rest (stream run: a trait refused events_open was not asked again after the event);
+            // the weekly wait this step set on entry is cut to a day, so the next day asks again
+            state.skip(now, "cps", "x", DAY);
+            state.seams.cp_why.insert(pick.clone(), why.clone());
+        } else if CP_INPUT_FAULTS.contains(&code.as_str()) {
+            // the window path lost its target (fx193a and film179, 5 failures each,
+            // 16-19 s apiece, clicks on Africa): until that path is proven live the tool is asked
+            // at most once per general per game month, whichever trait, and the next general
+            // waits a week (the screen that failed one fails the next)
+            state.skip(now, "cpg", &general, CP_INPUT_REST_DAYS * DAY);
+            state.skip(now, "cps", "x", 7 * DAY);
             state.seams.cp_why.insert(pick.clone(), why.clone());
         } else {
             if CP_PICK_REFUSALS.contains(&code.as_str()) {
@@ -580,7 +966,7 @@ fn cp_spend_step(
             // times each in two game years until the ledger gave them up).
             // A trait the game does not let this general take (its parent trait, skill or type
             // missing), or a general not in the roster yet, stays so until he gains experience or
-            // the game adds him: the same long rest from the first refusal (g129a, 28 Nov 2026:
+            // the game adds him: the same long rest from the first refusal (g129a:
             // trait_not_assignable 21 times and general_not_listed 6 times in half a year)
             let rest = match (
                 matches!(
@@ -598,7 +984,7 @@ fn cp_spend_step(
                 (false, _) => 30,
             };
             // the same answer again: the rest doubles each time, so an unchanged refusal is not
-            // re-sent on a fixed beat (it27a, 18 Nov 2026: three generals refused 3-5 times each
+            // re-sent on a fixed beat (it27a: three generals refused 3-5 times each
             // with the same locked list at war)
             let same = state.seams.cp_why.get(&pick) == Some(&why);
             let repeats = if same {
@@ -627,8 +1013,8 @@ fn cp_spend_step(
             state.seams.cp_why.insert(pick.clone(), why.clone());
             // In peace a general whose open slots show only locked traits has none because their
             // parent traits are earned in combat, and so has every other general who has not
-            // fought: the next general is not opened for the same answer (bu150b/bu153b, 29 Nov
-            // 2026: Küchler, List, Weichs, Witzleben, Kesselring... refused 'every entry locked'
+            // fought: the next general is not opened for the same answer (bu150b/bu153b:
+            // Küchler, List, Weichs, Witzleben, Kesselring... refused 'every entry locked'
             // one after another, 40 answers in two runs). The first war reading lifts it.
             if trait_name.is_none() && !war && code == "no_enabled_trait" {
                 state.skip(now, "cpp", CP_AUTO, CP_GENERAL_REST_DAYS * DAY);
@@ -641,6 +1027,42 @@ fn cp_spend_step(
         let line = format!("command power {cp:.0} of {max:.0}: trait for {pick}: {ok} {why}");
         note(state, key, line.clone());
         return Ok(Some(line));
+    }
+    // A8: power at the cap with no trait to buy pays the promotions the plan's army
+    // groups will need (paid at the group's forming otherwise): bought now, none of it is lost
+    if at_cap && built(TRAIT_TOOL) && !state.skipped(now, "cpm", "x") {
+        let read = levels
+            .get_or_insert_with(|| tools.call("hoi4_commanders", &json!({})).ok())
+            .clone();
+        if let Some(read) = read {
+            for general in marshals_to_promote(plan, &read) {
+                if state.done.contains_key(&format!("cpm:{general}"))
+                    || state.skipped(now, "cpm", &general)
+                {
+                    continue;
+                }
+                let (ok, why) = cp_promote(state, tools, lease, &general, now)?;
+                let line = format!(
+                    "command power {cp:.0} of {max:.0} at the cap: promote {general} ahead (the plan's army group marshal): {ok} {why}"
+                );
+                note(state, key, line.clone());
+                return Ok(Some(line));
+            }
+        }
+    }
+    // At war, power the traits and promotions above did not take buys the commander ability the
+    // army's situation pays most for (hoi4_army_abilities: its gain per command power from the
+    // game's common/abilities), never at the cap and never blind: an army whose situation the
+    // read does not show is named and gets none.
+    if war && !state.skipped(now, "cpa", "x") {
+        if let Ok(read) = &armies {
+            if let Some(line) =
+                cp_ability_step(state, tools, lease, now, cp, max, list(read, "armies"))?
+            {
+                note(state, key, line.clone());
+                return Ok(Some(line));
+            }
+        }
     }
     let why = if !armies_read && held.is_empty() {
         "no general to give a trait: no plan commanders and hoi4_armies unreadable".to_string()
@@ -657,7 +1079,7 @@ fn cp_spend_step(
         note(
             state,
             key,
-            format!("command power {cp:.0} of {max:.0} unspent: no general has an enabled trait in peace ({why}); promotions go with the army groups, preferred tactics have no tool yet, army HQ need the Thunder at Our Gates DLC (hoi4_army_hq)"),
+            format!("command power {cp:.0} of {max:.0} unspent{}: no general has an enabled trait in peace ({why}); nothing else it buys has a tool: recruiting a general (NPolitics ARMY_LEADER_COST per leader held), a preferred tactic (skill 5), raids (not built), commander abilities (hoi4_army_abilities trigger, the module's ability family not live-passed), an attaché (the volunteers rule)", if at_cap { " at the cap" } else { "" }),
         );
         return Ok(None);
     }
@@ -898,6 +1320,36 @@ fn garrison_step(
     Ok(Some(format!("garrison template {name}: {ok} {why}")))
 }
 
+/// The exercise lane (FILM-2). Every division that is not in use and is below the
+/// training maximum exercises, in peace and at war, where supply and equipment allow; an army at
+/// the maximum is not ordered again; an army an operation will use stops in time to get its
+/// organisation back; nothing is ordered twice.
+///
+/// The game rules it relies on, from the 1.20 install's common/defines/00_defines.lua
+/// (NDefines.NMilitary) and the wiki's Experience page (archived 2026-07-16 in
+/// hoi4-research-private/raw-1128/web/wiki-experience-20260716064125.txt):
+/// - TRAINING_MAX_LEVEL = 2 with UNIT_EXP_LEVELS { 0.1, 0.3, 0.75, 0.9 }: exercises raise a
+///   division to level 2, Regular, and no further (the wiki: "Exercising units in the field allows
+///   them to advance up to regular experience level ... Higher levels can only be gained through
+///   combat").
+/// - TRAINING_ATTRITION = 0.05 extra attrition (equipment) while exercising, ARMY_TRAINING_FUEL_MULT
+///   = 1.0 (fuel at the normal rate), OUT_OF_FUEL_TRAINING_XP_GAIN_MULT = 0.0 (no experience
+///   without fuel), TRAINING_MIN_STRENGTH = 0.1 (a division under 10% strength pauses).
+/// - TRAINING_MAX_DAILY_COUNTRY_EXP = 0.08: the country's army experience from exercises is capped
+///   at 0.08 a day, however many armies exercise.
+/// - "Stop at the maximum" is the bar's Shift+click (the tool's stop_at_max): the game ends the
+///   army's exercise by itself; the button is disabled (exercise_unavailable) when no division of
+///   the army can train.
+///
+/// The training level of a division is NOT read by any tool yet (hoi4_armies and hoi4_supply carry
+/// no division experience). Until it is, the lane takes the game's own word: an army this lane
+/// started that later reads not exercising, with no division it did not hold at the order and not
+/// taken into use meanwhile, was stopped by the game at the maximum (stop_at_max), and a refusal
+/// exercise_unavailable says the same. Such an army is not ordered again until it takes a
+/// division it did not hold (a new division is below the maximum), or, because replacing losses
+/// and template changes lower experience (wiki; BATALION_CHANGED_EXPERIENCE_DROP 0.5), after
+/// EXERCISE_MAX_RECHECK_PEACE / _WAR days. An army row that carries
+/// `divisions_below_training_max` (a read to be added) is judged by that number instead.
 fn exercise_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -910,7 +1362,6 @@ fn exercise_step(
         .enumerate()
         .filter(|(_, e)| text(&e["purpose"]) == "exercise")
         .map(|(i, e)| (item_id(e).unwrap_or_else(|| format!("#{i}")), e))
-        .filter(|(id, _)| !state.done.contains_key(&format!("ex:{id}:off")))
         .collect();
     if entries.is_empty() || state.skipped(now, "sex", "x") {
         return Ok(None);
@@ -923,224 +1374,797 @@ fn exercise_step(
         state.skip(now, "sex", "x", DAY);
         return Ok(None);
     };
-    // A dated declaration close ahead counts as the war: exercising divisions lose
-    // organisation, and the standing order restarted five armies twelve days before the
-    // declaration on the Poland bed (e1h1, 18 Nov 2026: day 7 61:1,832 against 2,483:15,184
-    // with no exercise).
-    let war_near = declaration_near(plan, now);
-    let mut roster: Option<Vec<String>> = None;
     for (id, entry) in entries {
         if state.skipped(now, "ex", &id) {
             continue;
         }
         let key = format!("xp_budget.army:{id}");
         let running = state.done.contains_key(&format!("ex:{id}:on"));
-        let at_war = at_war || war_near;
-        let (on, done) = if running {
-            if !at_war && when_holds(state, tools, &entry["when"], now) == Truth::False {
-                // The entry's `when` no longer holds (a plan changed during play, a fuel line
-                // crossed): the exercise is paused, not left running until the war. bu141a (29 Nov
-                // 2026): a swapped plan gated the exercise on fuel_ratio >= 0.87, yet all eight
-                // armies kept exercising and the fuel fell 0.39 -> 0.25 in five months, because
-                // only the start read `when`. The entry starts again once `when` holds.
-                let Ok(read) = tools.call("hoi4_armies", &json!({"threat": false})) else {
-                    note(state, &key, "hoi4_armies unreadable");
-                    state.skip(now, "ex", &id, DAY);
-                    continue;
-                };
-                let named: Vec<String> = strings(entry, "armies")
-                    .iter()
-                    .map(|a| resolve(state, a))
-                    .filter(|a| !a.is_empty())
-                    .collect();
-                let busy: Vec<String> = list(&read, "armies")
-                    .iter()
-                    .filter(|a| a["exercising"].as_bool() == Some(true))
-                    .map(|a| text(&a["army"]).to_string())
-                    .filter(|a| !a.is_empty() && (named.is_empty() || named.contains(a)))
-                    .collect();
-                if busy.is_empty() {
-                    state.done.remove(&format!("ex:{id}:on"));
-                    note(
-                        state,
-                        &key,
-                        "paused: when no longer holds, no army exercises",
-                    );
-                    continue;
-                }
-                let args = json!({"armies": busy, "on": false});
-                let (ok, why) = state.act(tools, lease, EXERCISE_TOOL, args, "ex")?;
-                if ok {
-                    state.done.remove(&format!("ex:{id}:on"));
-                } else {
-                    state.skip(now, "ex", &id, 2 * DAY);
-                }
-                note(
-                    state,
-                    &key,
-                    format!(
-                        "pause exercises, when no longer holds ({} armies): {ok} {why}",
-                        busy.len()
-                    ),
-                );
-                return Ok(Some(format!(
-                    "exercise {id}: pause {} armies: {ok} {why}",
-                    busy.len()
-                )));
-            }
-            if !at_war {
-                if let Some(done) = exercise_fuel_hold(state, tools, plan, lease, now, &id, entry)?
-                {
-                    return Ok(Some(done));
-                }
-                // A standing order, not a one-off: armies raised after the first start, armies that
-                // took new divisions and armies the game stopped at the maximum are started again
-                // every 14 days. Without it every division built after the first start went to war
-                // untrained (bp2 1939: all new divisions Trained at 0% while the 1936 ones were
-                // Regular); the tool refuses an army whose divisions are all at the maximum.
-                if state.skipped(now, "exidle", &id) {
-                    note(
-                        state,
-                        &key,
-                        "exercising (idle armies are checked every 14 days)",
-                    );
-                    continue;
-                }
-                state.skip(now, "exidle", &id, 14 * DAY);
-                let Ok(read) = tools.call("hoi4_armies", &json!({"threat": false})) else {
-                    note(state, &key, "hoi4_armies unreadable");
-                    continue;
-                };
-                let named: Vec<String> = strings(entry, "armies")
-                    .iter()
-                    .map(|a| resolve(state, a))
-                    .filter(|a| !a.is_empty())
-                    .collect();
-                let short = fuel_reason(tools, plan, entry, true);
-                let mut held_back = 0;
-                let idle: Vec<String> = list(&read, "armies")
-                    .iter()
-                    .filter(|a| a["exercising"].as_bool() == Some(false))
-                    .filter(|a| a["division_count"].as_u64().unwrap_or(1) > 0)
-                    .filter(|a| {
-                        let keep = short.is_none() || !burns_fuel(a);
-                        held_back += usize::from(!keep);
-                        keep
-                    })
-                    .map(|a| text(&a["army"]).to_string())
-                    .filter(|a| !a.is_empty() && (named.is_empty() || named.contains(a)))
-                    .collect();
-                if idle.is_empty() {
-                    let line = match short {
-                        Some(s) if held_back > 0 => {
-                            format!("exercising; {held_back} idle armies burn fuel and wait: {s}")
-                        }
-                        _ => "exercising (every army exercises)".to_string(),
-                    };
-                    note(state, &key, line);
-                    continue;
-                }
-                let args = json!({"armies": idle, "on": true, "stop_at_max": true});
-                let (ok, why) = state.act(tools, lease, EXERCISE_TOOL, args, "ex")?;
-                note(
-                    state,
-                    &key,
-                    format!("restart exercises ({} idle armies): {ok} {why}", idle.len()),
-                );
-                return Ok(Some(format!(
-                    "exercise {id}: restart {} idle armies: {ok} {why}",
-                    idle.len()
-                )));
-            }
-            (false, format!("ex:{id}:off"))
-        } else {
-            if at_war {
-                note(state, &key, "at war: no exercise started");
-                continue;
-            }
-            let when = when_holds(state, tools, &entry["when"], now);
-            if when != Truth::True {
-                note(state, &key, format!("waits, when {}", when.label()));
-                continue;
-            }
-            (true, format!("ex:{id}:on"))
-        };
+        let when = when_holds(state, tools, &entry["when"], now);
         let named: Vec<String> = strings(entry, "armies")
             .iter()
             .map(|a| resolve(state, a))
             .filter(|a| !a.is_empty())
             .collect();
-        if roster.is_none() {
-            match tools.call("hoi4_armies", &json!({"threat": false})) {
-                Ok(r) => {
-                    roster = Some(
-                        list(&r, "armies")
-                            .iter()
-                            .map(|a| text(&a["army"]).to_string())
-                            .filter(|a| !a.is_empty())
-                            .collect(),
-                    )
+        if running && when == Truth::False {
+            // The entry's `when` no longer holds (a plan changed during play, a fuel line
+            // crossed): the exercise is paused, not left running. bu141a: a swapped
+            // plan gated the exercise on fuel_ratio >= 0.87, yet all eight armies kept exercising
+            // and the fuel fell 0.39 -> 0.25 in five months, because only the start read `when`.
+            // The entry starts again once `when` holds.
+            let Ok(read) = tools.call("hoi4_armies", &json!({"threat": false})) else {
+                note(state, &key, "hoi4_armies unreadable");
+                state.skip(now, "ex", &id, DAY);
+                continue;
+            };
+            let busy: Vec<String> = list(&read, "armies")
+                .iter()
+                .filter(|a| a["exercising"].as_bool() == Some(true))
+                .map(|a| text(&a["army"]).to_string())
+                .filter(|a| !a.is_empty() && (named.is_empty() || named.contains(a)))
+                .collect();
+            if busy.is_empty() {
+                state.done.remove(&format!("ex:{id}:on"));
+                note(
+                    state,
+                    &key,
+                    "paused: when no longer holds, no army exercises",
+                );
+                continue;
+            }
+            let args = json!({"armies": busy, "on": false});
+            let (ok, why) = state.act(tools, lease, EXERCISE_TOOL, args, "ex")?;
+            if ok {
+                state.done.remove(&format!("ex:{id}:on"));
+                for a in &busy {
+                    state.seams.ex_started.remove(a);
                 }
-                Err(e) => {
-                    note(state, &key, format!("hoi4_armies unreadable: {e}"));
-                    state.skip(now, "sex", "x", DAY);
-                    return Ok(None);
-                }
+            } else {
+                state.skip(now, "ex", &id, 2 * DAY);
+            }
+            note(
+                state,
+                &key,
+                format!(
+                    "pause exercises, when no longer holds ({} armies): {ok} {why}",
+                    busy.len()
+                ),
+            );
+            return Ok(Some(format!(
+                "exercise {id}: pause {} armies: {ok} {why}",
+                busy.len()
+            )));
+        }
+        if !running {
+            if when != Truth::True {
+                note(state, &key, format!("waits, when {}", when.label()));
+                continue;
+            }
+            // the entry runs from now: its lane looks at every army at once
+            state.done.insert(format!("ex:{id}:on"), now);
+            state.unskip("exidle", &id);
+        }
+        if running {
+            if let Some(done) = exercise_fuel_hold(state, tools, plan, lease, now, &id, entry)? {
+                return Ok(Some(done));
             }
         }
-        let have = roster.as_deref().unwrap_or_default();
-        let mut armies: Vec<String> = if named.is_empty() {
-            have.to_vec()
-        } else {
-            named.into_iter().filter(|a| have.contains(a)).collect()
+        if state.skipped(now, "exidle", &id) {
+            continue;
+        }
+        state.skip(now, "exidle", &id, EXERCISE_LANE_DAYS * DAY);
+        let fuel = fuel_reason(tools, plan, entry, true);
+        let lane = Lane {
+            key: &key,
+            label: format!("exercise {id}"),
+            named: &named,
+            fuel,
+            at_war,
         };
-        if armies.is_empty() {
-            note(state, &key, "no own army to exercise yet");
-            continue;
+        if let Some(done) = exercise_lane(state, tools, plan, lease, now, &lane)? {
+            return Ok(Some(done));
         }
-        // Under the plan's fuel floor an army whose divisions burn fuel does not start: one
-        // armoured army's exercise burned 568 fuel a day for ~0.01 army XP a day (bu141a, 29 Nov
-        // 2026: the stock 0.80 -> 0.24 in eighteen months of peace).
-        if on {
-            if let Some(short) = fuel_reason(tools, plan, entry, true) {
-                let burners = burning_armies(tools);
-                let before = armies.len();
-                armies.retain(|a| !burners.as_ref().is_none_or(|b| b.contains(a)));
-                if armies.is_empty() {
-                    note(
-                        state,
-                        &key,
-                        format!(
-                            "waits: all {before} armies burn fuel (or their fuel use is unreadable): {short}"
-                        ),
-                    );
-                    state.skip(now, "ex", &id, 7 * DAY);
-                    continue;
-                }
-            }
-        }
-        let mut args = json!({"armies": armies, "on": on});
-        if on {
-            args["stop_at_max"] = json!(true);
-        }
-        if !built(EXERCISE_TOOL) {
-            let line = unbuilt(EXERCISE_TOOL, &args, "training.exercises");
-            note(state, &key, line);
-            state.skip(now, "ex", &id, 7 * DAY);
-            continue;
-        }
-        let (ok, why) = state.act(tools, lease, EXERCISE_TOOL, args, "ex")?;
-        if ok {
-            state.done.insert(done, now);
-        } else {
-            state.skip(now, "ex", &id, 2 * DAY);
-        }
-        let verb = if on { "start" } else { "stop" };
-        note(state, &key, format!("{verb} exercises: {ok} {why}"));
-        return Ok(Some(format!("exercise {id}: {verb}: {ok} {why}")));
     }
     state.skip(now, "sex", "x", DAY);
     Ok(None)
+}
+
+/// How often the lane looks at the armies (game days): every day, with one `exercise_day` row per army; a war,
+/// an operation's orders and a declaration ahead are seen the day they come.
+const EXERCISE_LANE_DAYS: GameHour = 1;
+/// After this long an army the game stopped at the maximum is offered one order again, in peace
+/// (template changes lower experience) and at war (replacing losses lowers it, wiki Experience).
+const EXERCISE_MAX_RECHECK_PEACE: GameHour = 90;
+const EXERCISE_MAX_RECHECK_WAR: GameHour = 30;
+/// At most this many armies in one order (the tool's own limit).
+const EXERCISE_ORDER_MAX: usize = 24;
+
+/// One exercise lane pass: the plan entry (or the default rule) it serves.
+struct Lane<'a> {
+    /// the note key
+    key: &'a str,
+    /// the result line's head ("exercise x", "exercises")
+    label: String,
+    /// the armies it may order (empty: every own army)
+    named: &'a [String],
+    /// why fuel-burning armies do not start now (None: they may)
+    fuel: Option<String>,
+    at_war: bool,
+}
+
+/// What one army is, for the lane.
+#[derive(Debug, PartialEq)]
+enum ArmyCase {
+    /// exercising and free: left alone
+    Running,
+    /// exercising and wanted elsewhere: stopped (the reason)
+    Stop(String),
+    /// not exercising and free, below the maximum as far as is known: started
+    Start,
+    /// left alone, with the reason
+    Leave(String),
+}
+
+/// The division ids of an army row (hoi4_armies `divisions`).
+fn roster(army: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = army["divisions"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// Why an army is in use (it is not taken off its work for an exercise), or None: it holds a
+/// front or offensive line, executes its plan, or an operation that is at war or whose
+/// declaration is near names it.
+///
+/// A garrison is not use: an area defence or a fallback line holds no front. The army's own order
+/// rows (hoi4_armies `plan`, each with its `kind`) decide when they are read; the counts only
+/// without them (on 1.20.1 the station's area defence read as battle_plan_orders 1,
+/// defensive_orders 0, and no stationed army exercised in pr193a or pr193b).
+///
+/// A PEACE LINE IS NO USE EITHER (a chain36 game: the units lane drew every army's share of the
+/// borders at peace, and the exercise lane read each front as use: no exercise in 242 days): with
+/// no war and no operation near its declaration naming the army (`wanted`), a front row is a
+/// station like the area defence; an offensive row stays use. At war a front is use.
+fn army_in_use(army: &Value, wanted: &BTreeMap<String, String>, at_war: bool) -> Option<String> {
+    let name = text(&army["army"]);
+    let rows = list(army, "plan");
+    let station = |k: &str| matches!(k, "area_defense" | "fallback") || (!at_war && k == "front");
+    let lines = if rows.is_empty() {
+        let orders = army["battle_plan_orders"].as_u64().unwrap_or(0);
+        let defensive = army["defensive_orders"].as_u64().unwrap_or(0);
+        orders > defensive
+    } else {
+        rows.iter().any(|o| !station(text(&o["kind"])))
+    };
+    if lines {
+        return Some("holds a front or offensive line".into());
+    }
+    if army["plan_executing"].as_bool() == Some(true) {
+        return Some("executes its battle plan".into());
+    }
+    wanted.get(name).cloned()
+}
+
+/// The lane's judgement of one army row (no reads, no input).
+fn army_case(
+    memory: &Memory,
+    army: &Value,
+    wanted: &BTreeMap<String, String>,
+    fuel: Option<&str>,
+    at_war: bool,
+    now: GameHour,
+) -> ArmyCase {
+    let name = text(&army["army"]);
+    let in_use = army_in_use(army, wanted, at_war);
+    match army["exercising"].as_bool() {
+        Some(true) => {
+            return match in_use {
+                Some(why) => ArmyCase::Stop(why),
+                None => ArmyCase::Running,
+            }
+        }
+        Some(false) => {}
+        None => return ArmyCase::Leave("exercise state unreadable".into()),
+    }
+    if army["division_count"].as_u64() == Some(0) {
+        return ArmyCase::Leave("no divisions".into());
+    }
+    if let Some(why) = in_use {
+        return ArmyCase::Leave(format!("in use: {why}"));
+    }
+    if let Some(at_max) = army["experience"]["at_training_max"].as_bool() {
+        if at_max {
+            return ArmyCase::Leave(
+                "every division at the training maximum (hoi4_armies experience)".into(),
+            );
+        }
+    } else if let Some((held, at)) = memory.ex_at_max.get(name) {
+        let recheck = if at_war {
+            EXERCISE_MAX_RECHECK_WAR
+        } else {
+            EXERCISE_MAX_RECHECK_PEACE
+        };
+        let new = roster(army).iter().filter(|d| !held.contains(d)).count();
+        if new == 0 && now < *at + recheck * DAY {
+            return ArmyCase::Leave(format!(
+                "at the training maximum (the game stopped it); asked again after {recheck} days or a new division"
+            ));
+        }
+    }
+    if let Some(short) = fuel {
+        if burns_fuel(army) {
+            return ArmyCase::Leave(format!("burns fuel: {short}"));
+        }
+    }
+    ArmyCase::Start
+}
+
+/// The order of the game's experience levels (localisation UNIT_LEVEL_0..4; a mod's further levels `level_N`).
+fn level_rank(name: &str) -> Option<usize> {
+    ["green", "trained", "regular", "seasoned", "veteran"]
+        .iter()
+        .position(|l| *l == name)
+        .or_else(|| name.strip_prefix("level_")?.parse().ok())
+}
+
+/// What an exercise of one army would buy and cost now, per division (pure): `gain` divisions below the training
+/// maximum that stand where supply has headroom (they rise toward the maximum), `short` divisions that stand where
+/// supply has none (hoi4_supply province_headroom <= 0, or supplied under 99% where the headroom is not read: they
+/// pay the exercise's extra attrition, NMilitary TRAINING_ATTRITION, on top of a supply shortage), `idle` divisions
+/// with supply at the maximum already (they pay the attrition for nothing), `unread` divisions of `gain` whose
+/// training level the lane's read lacks (UNKNOWN, named in the row), and the lowest equipment fill.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Drill {
+    gain: usize,
+    short: usize,
+    idle: usize,
+    unread: usize,
+    total: usize,
+    fill: Option<f64>,
+}
+
+impl Drill {
+    fn json(&self) -> Value {
+        json!({"gain": self.gain, "short": self.short, "idle": self.idle, "unread": self.unread,
+            "divisions": self.total, "fill_min": self.fill})
+    }
+}
+
+/// The [`Drill`] of `army` (its hoi4_armies row) from the supply read and the army read's per-division
+/// experience (`division_experience`, keyed by division id; the army's `experience.training_max_level` is the
+/// level exercises stop at). Pure.
+fn drill(supply: &Value, army: &Value, experience: &Value) -> Drill {
+    let name = text(&army["army"]);
+    let max = level_rank(text(&army["experience"]["training_max_level"]));
+    let mut d = Drill::default();
+    let mut fill = f64::INFINITY;
+    for row in list(supply, "divisions")
+        .iter()
+        .filter(|r| text(&r["army"]) == name)
+    {
+        d.total += 1;
+        if let Some(f) = row["equipment_fill_min"].as_f64() {
+            fill = fill.min(f);
+        }
+        let supplied = match row["province_headroom"].as_f64() {
+            Some(h) => h > 0.0,
+            None => row["supply_ratio"].as_f64().is_some_and(|r| r >= 0.99),
+        };
+        let below = match (max, row["id"].as_str()) {
+            (Some(max), Some(id)) => level_rank(text(&experience[id]["level"])).map(|l| l < max),
+            _ => None,
+        };
+        // a division whose own level is unread: the army's summary decides (every division at the maximum, or not)
+        let below = below.or_else(|| {
+            army["experience"]["at_training_max"]
+                .as_bool()
+                .map(|at| !at)
+        });
+        match (supplied, below) {
+            (false, _) => d.short += 1,
+            (true, Some(true)) => d.gain += 1,
+            (true, Some(false)) => d.idle += 1,
+            // UNKNOWN in the lane's read: counted as a gain and named in the row; the exercise tool reads the
+            // army's experience itself at the order and names an army at the maximum instead of posting it
+            (true, None) => {
+                d.gain += 1;
+                d.unread += 1;
+            }
+        }
+    }
+    d.fill = fill.is_finite().then_some(fill);
+    d
+}
+
+/// Why an exercise of the army is not worth it now (None: it is), from its [`Drill`]: no division of it in the
+/// supply read; no division that would rise toward the maximum where supply allows; fewer such divisions than
+/// divisions that would pay the exercise's attrition on top of a supply shortage (every exercising division pays
+/// TRAINING_ATTRITION; the order buys levels only for the first); or the lowest equipment fill under the plan's
+/// floor (manage.exercise_fill, default 0.9: the attrition wears equipment).
+fn drill_blocks(d: &Drill, fill_floor: f64) -> Option<String> {
+    if d.total == 0 {
+        return Some("its divisions are not in the supply read".into());
+    }
+    if d.gain == 0 {
+        return Some(format!(
+            "no division below the training maximum stands where supply has headroom ({} of {} where it has none)",
+            d.short, d.total
+        ));
+    }
+    if d.gain < d.short {
+        return Some(format!(
+            "{} of {} divisions stand where supply has no headroom against {} that would gain a level",
+            d.short, d.total, d.gain
+        ));
+    }
+    if let Some(fill) = d.fill.filter(|f| *f < fill_floor) {
+        return Some(format!(
+            "equipment fill {fill:.2} under {fill_floor:.2} (exercises wear equipment)"
+        ));
+    }
+    None
+}
+
+/// The game hour of the next dated declaration of the plan that lies ahead (the latest date of each declare
+/// entry's `when`; None: none ahead).
+fn next_declaration(plan: &Value, now: GameHour) -> Option<GameHour> {
+    let mut best: Option<GameHour> = None;
+    for d in list(plan, "diplomacy")
+        .iter()
+        .filter(|d| text(&d["action"]) == "declare")
+    {
+        let mut at = Vec::new();
+        declaration_dates(&d["when"], &mut at);
+        if let Some(h) = at.into_iter().max().filter(|h| *h > now) {
+            best = Some(best.map_or(h, |b| b.min(h)));
+        }
+    }
+    best
+}
+
+/// Why a start is not worth it before the next war's lead (None: it is): the lead begins EXERCISE_WAR_GAP_DAYS
+/// before the next dated declaration; when the army's first division needs more days of exercise to gain a
+/// level (hoi4_armies experience.days_to_next_level, from the defines' UNIT_EXPERIENCE_PER_TRAINING_DAY) than are
+/// left, the exercise costs equipment and fuel for no level. Pure.
+fn war_lead_blocks(army: &Value, lead_days: Option<GameHour>) -> Option<String> {
+    let left = lead_days?;
+    let need = army["experience"]["days_to_next_level"].as_i64()?;
+    (need > left).then(|| {
+        format!(
+            "the war's lead begins in {left} days and the first level needs {need} days of exercise"
+        )
+    })
+}
+
+/// One daily row per army of the exercise lane (decision_record.jsonl, `exercise_day`): exercising, started,
+/// stopped, or why not, with the inputs it was judged on.
+fn exercise_day_rows(
+    state: &mut State,
+    now: GameHour,
+    days: &BTreeMap<String, (String, String, Value)>,
+) {
+    let mut rows = Vec::new();
+    for (army, (status, why, inputs)) in days {
+        if state.skipped(now, "exday", army) {
+            continue;
+        }
+        state.skip(now, "exday", army, DAY);
+        rows.push(
+            json!({"v": 1, "hour": now, "by": "lane:exercise", "kind": "exercise_day",
+            "army": army, "status": status, "why": why, "inputs": inputs}),
+        );
+    }
+    if !rows.is_empty() {
+        crate::owners::append_records(state.issues.run_dir(), &rows);
+    }
+}
+
+/// The armies operations will use soon: every army an operation names (formations, holds) while
+/// one of its enemies is at war with us and not capitulated, or our dated declaration on it is
+/// EXERCISE_WAR_GAP_DAYS or less ahead (or due). Without operations in the plan, `all` says
+/// whether every army is wanted (a declaration near, as before operations existed).
+fn operation_armies(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> (BTreeMap<String, String>, Option<String>) {
+    let mut hot: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut is_hot = |state: &mut State, enemy: &str| -> Option<String> {
+        if let Some(h) = hot.get(enemy) {
+            return h.clone();
+        }
+        let truth = |state: &mut State, p: String| when_holds(state, tools, &json!(p), now);
+        let h = if truth(state, format!("capitulated:{enemy}")) == Truth::True {
+            None
+        } else if truth(state, format!("at_war_with:{enemy}")) == Truth::True {
+            Some(format!("at war with {enemy}"))
+        } else if declaration_near_for(plan, Some(enemy), now) {
+            Some(format!("the declaration on {enemy} is near"))
+        } else {
+            None
+        };
+        hot.insert(enemy.to_string(), h.clone());
+        h
+    };
+    let ops = list(plan, "operations");
+    if ops.is_empty() {
+        let targets: Vec<String> = list(plan, "diplomacy")
+            .iter()
+            .filter(|d| text(&d["action"]) == "declare")
+            .map(|d| text(&d["target"]).to_string())
+            .collect();
+        for t in targets {
+            if t.is_empty() {
+                if declaration_near(plan, now) {
+                    return (BTreeMap::new(), Some("a declaration is near".into()));
+                }
+                continue;
+            }
+            if let Some(why) = is_hot(state, &t) {
+                if !why.starts_with("at war") {
+                    return (BTreeMap::new(), Some(why));
+                }
+            }
+        }
+        return (BTreeMap::new(), None);
+    }
+    let mut wanted = BTreeMap::new();
+    for op in ops {
+        let Some(why) = strings(op, "enemies").iter().find_map(|e| is_hot(state, e)) else {
+            continue;
+        };
+        let id = text(&op["id"]);
+        let mut names: Vec<String> = list(op, "formations")
+            .iter()
+            .map(|f| text(&f["army"]).to_string())
+            .collect();
+        for h in list(op, "holds") {
+            names.extend(
+                list(h, "armies")
+                    .iter()
+                    .map(|a| text(&a["army"]).to_string()),
+            );
+        }
+        for n in names.iter().filter(|n| !n.is_empty()) {
+            wanted
+                .entry(resolve(state, n))
+                .or_insert_with(|| format!("operation {id}: {why}"));
+        }
+    }
+    (wanted, None)
+}
+
+/// One pass of the exercise lane over the armies of `lane`: stop the exercising armies now in
+/// use, start the free ones below the maximum where supply and equipment allow, one order each.
+fn exercise_lane(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lane: &Lane<'_>,
+) -> Result<Option<String>> {
+    let key = lane.key;
+    let read = match tools.call("hoi4_armies", &json!({"threat": false})) {
+        Ok(r) => r,
+        Err(e) => {
+            note(state, key, format!("hoi4_armies unreadable: {e}"));
+            return Ok(None);
+        }
+    };
+    let pick = |named: &[String]| -> Vec<Value> {
+        list(&read, "armies")
+            .iter()
+            .filter(|a| {
+                let n = text(&a["army"]);
+                !n.is_empty() && (named.is_empty() || named.iter().any(|x| x == n))
+            })
+            .cloned()
+            .collect()
+    };
+    let mut armies = pick(lane.named);
+    let mut bound = String::new();
+    if armies.is_empty() && !lane.named.is_empty() {
+        // the plan names armies the game does not field (another install's names, armies not
+        // formed yet): the entry binds to every own army and the lane's own judgement (in use,
+        // supply, fuel, the maximum) decides which are free, never a step marked running that
+        // orders nothing
+        armies = pick(&[]);
+        bound = format!(
+            "none of the {} armies the plan names is fielded: every own army judged; ",
+            lane.named.len()
+        );
+    }
+    if armies.is_empty() {
+        note(state, key, "no own army to exercise yet");
+        exercise_row(
+            state,
+            now,
+            "hold",
+            None,
+            format!("{}: {bound}no own army to exercise yet", lane.label),
+        );
+        return Ok(None);
+    }
+    let (wanted, all) = operation_armies(state, tools, plan, now);
+    let mut wanted = match all {
+        Some(why) => armies
+            .iter()
+            .map(|a| (text(&a["army"]).to_string(), why.clone()))
+            .collect(),
+        None => wanted,
+    };
+    // A volunteer force's armies are its own step's alone from the plan's start to the recall
+    // (plan_volunteers::own): the lane neither starts nor keeps an exercise on them.
+    for (army, owner) in &state.op_owned {
+        if owner.starts_with("volunteers:") {
+            wanted
+                .entry(army.clone())
+                .or_insert_with(|| format!("volunteer force {owner}"));
+        }
+    }
+    // The game's word on the armies this lane started: one that reads not exercising, holds no
+    // division it did not hold at the order and was not taken into use, was stopped at the
+    // maximum.
+    for a in &armies {
+        let name = text(&a["army"]);
+        if a["exercising"].as_bool() != Some(false) {
+            continue;
+        }
+        let Some((held, _)) = state.seams.ex_started.remove(name) else {
+            continue;
+        };
+        let now_held = roster(a);
+        if army_in_use(a, &wanted, lane.at_war).is_none()
+            && now_held.iter().all(|d| held.contains(d))
+        {
+            state
+                .seams
+                .ex_at_max
+                .insert(name.to_string(), (now_held, now));
+        }
+    }
+    let mut stop = Vec::new();
+    let mut start = Vec::new();
+    let mut running = 0;
+    let mut left: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // the days left before the next war's lead (the lead starts EXERCISE_WAR_GAP_DAYS before the next dated
+    // declaration; None: no dated declaration ahead)
+    let lead_days =
+        next_declaration(plan, now).map(|h| ((h - now) / DAY - EXERCISE_WAR_GAP_DAYS).max(0));
+    // the daily row per army: status, why, the inputs it was judged on
+    let mut days: BTreeMap<String, (String, String, Value)> = BTreeMap::new();
+    let inputs = |a: &Value| -> Value {
+        let x = &a["experience"];
+        json!({"division_count": a["division_count"], "states": a["states"],
+            "at_training_max": if x["at_training_max"].is_null() { json!("UNKNOWN") } else { x["at_training_max"].clone() },
+            "levels": x["levels"], "days_to_next_level": x["days_to_next_level"],
+            "days_to_training_max": x["days_to_training_max"], "war_lead_days": lead_days,
+            "in_use": army_in_use(a, &wanted, lane.at_war), "fuel_short": lane.fuel, "at_war": lane.at_war})
+    };
+    for a in &armies {
+        let name = text(&a["army"]).to_string();
+        if state.skipped(now, "exa", &name) {
+            days.insert(
+                name.clone(),
+                ("not".into(), "waits after a failed order".into(), inputs(a)),
+            );
+            left.entry("waits after a failed order".into())
+                .or_default()
+                .push(name);
+            continue;
+        }
+        match army_case(
+            &state.seams,
+            a,
+            &wanted,
+            lane.fuel.as_deref(),
+            lane.at_war,
+            now,
+        ) {
+            ArmyCase::Running => {
+                days.insert(name, ("exercising".into(), String::new(), inputs(a)));
+                running += 1
+            }
+            ArmyCase::Stop(why) => {
+                days.insert(name.clone(), ("stop".into(), why.clone(), inputs(a)));
+                stop.push((name, why))
+            }
+            ArmyCase::Start => {
+                days.insert(name.clone(), ("start".into(), String::new(), inputs(a)));
+                start.push(name)
+            }
+            ArmyCase::Leave(why) => {
+                days.insert(name.clone(), ("not".into(), why.clone(), inputs(a)));
+                left.entry(why).or_default().push(name)
+            }
+        }
+    }
+    let summary = |left: &BTreeMap<String, Vec<String>>| -> String {
+        left.iter()
+            .map(|(why, names)| format!("{} {why}", names.len()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    if !built(EXERCISE_TOOL) {
+        let args = json!({"armies": start, "on": true, "stop_at_max": true});
+        let line = unbuilt(EXERCISE_TOOL, &args, "training.exercises");
+        note(state, key, line);
+        return Ok(None);
+    }
+    if !stop.is_empty() {
+        for n in &start {
+            if let Some(d) = days.get_mut(n) {
+                *d = (
+                    "not".into(),
+                    "waits: the lane's stop order goes first this day".into(),
+                    d.2.clone(),
+                );
+            }
+        }
+        let names: Vec<String> = stop.iter().map(|(n, _)| n.clone()).collect();
+        let why = stop[0].1.clone();
+        let (ok, answer) = state.act(
+            tools,
+            lease,
+            EXERCISE_TOOL,
+            json!({"armies": names, "on": false}),
+            "ex",
+        )?;
+        for n in &names {
+            state.seams.ex_started.remove(n);
+            if !ok {
+                state.skip(now, "exa", n, 2 * DAY);
+            }
+        }
+        if !ok {
+            for n in &names {
+                if let Some(d) = days.get_mut(n) {
+                    d.0 = "refused".into();
+                    d.1 = format!("{}; the stop was refused: {answer}", d.1);
+                }
+            }
+        }
+        exercise_day_rows(state, now, &days);
+        let line = format!(
+            "stop {} armies now in use ({}: {why}): {ok} {answer}",
+            names.len(),
+            names[0]
+        );
+        exercise_row(
+            state,
+            now,
+            if ok { "choose" } else { "refused" },
+            Some(&names),
+            format!("{}: {line}", lane.label),
+        );
+        note(state, key, line.clone());
+        return Ok(Some(format!("{}: {line}", lane.label)));
+    }
+    if !start.is_empty() {
+        let floor = plan["manage"]["exercise_fill"].as_f64().unwrap_or(0.9);
+        let row = |n: &str| {
+            armies
+                .iter()
+                .find(|a| text(&a["army"]) == n)
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        match super::plan_manage::supply(state, tools, now) {
+            Some(sup) => start.retain(|n| {
+                let army = row(n);
+                let d = drill(&sup, &army, &read["division_experience"]);
+                let why = drill_blocks(&d, floor).or_else(|| war_lead_blocks(&army, lead_days));
+                if let Some(day) = days.get_mut(n) {
+                    day.2["drill"] = d.json();
+                    if let Some(why) = &why {
+                        day.0 = "not".into();
+                        day.1 = why.clone();
+                    }
+                }
+                match why {
+                    Some(why) => {
+                        left.entry(why).or_default().push(n.clone());
+                        false
+                    }
+                    None => true,
+                }
+            }),
+            None => {
+                // UNKNOWN supply counts against the start
+                for n in &start {
+                    if let Some(day) = days.get_mut(n) {
+                        day.0 = "not".into();
+                        day.1 = "supply unreadable (UNKNOWN)".into();
+                    }
+                }
+                left.entry("supply unreadable (UNKNOWN)".into())
+                    .or_default()
+                    .append(&mut start);
+            }
+        }
+    }
+    if start.is_empty() {
+        exercise_day_rows(state, now, &days);
+        let mut line = format!("{running} armies exercise");
+        if !left.is_empty() {
+            line.push_str(&format!("; left: {}", summary(&left)));
+        }
+        exercise_row(
+            state,
+            now,
+            "hold",
+            None,
+            format!("{}: {bound}{line}", lane.label),
+        );
+        note(state, key, line);
+        return Ok(None);
+    }
+    start.truncate(EXERCISE_ORDER_MAX);
+    let (ok, answer) = state.act(
+        tools,
+        lease,
+        EXERCISE_TOOL,
+        json!({"armies": start, "on": true, "stop_at_max": true}),
+        "ex",
+    )?;
+    for n in &start {
+        let held = armies
+            .iter()
+            .find(|a| text(&a["army"]) == n)
+            .map(roster)
+            .unwrap_or_default();
+        if ok {
+            state.seams.ex_started.insert(n.clone(), (held, now));
+        } else if answer.contains("exercise_unavailable") || answer.contains("at_training_max") {
+            // the game's own button is disabled, or the tool read every division at the maximum: no division of
+            // the army can train
+            state.seams.ex_at_max.insert(n.clone(), (held, now));
+        } else {
+            // re-decided the next day with every input read again (another army, a moved one, a cause gone)
+            state.skip(now, "exa", n, DAY);
+        }
+        if !ok {
+            if let Some(d) = days.get_mut(n) {
+                d.0 = "refused".into();
+                d.1 = answer.chars().take(300).collect();
+            }
+        }
+    }
+    exercise_day_rows(state, now, &days);
+    let mut line = format!(
+        "start {} armies ({} already exercise): {ok} {answer}",
+        start.len(),
+        running
+    );
+    if !left.is_empty() {
+        line.push_str(&format!("; left: {}", summary(&left)));
+    }
+    exercise_row(
+        state,
+        now,
+        if ok { "choose" } else { "refused" },
+        Some(&start),
+        format!("{}: {bound}{line}", lane.label),
+    );
+    note(state, key, line.clone());
+    Ok(Some(format!("{}: {line}", lane.label)))
+}
+
+/// The exercise lane's decision row of one pass (decision_record.jsonl, `lane:exercise`): the
+/// armies ordered (start or stop) or why none, so a later audit counts exercise decisions a day.
+fn exercise_row(state: &State, now: GameHour, kind: &str, armies: Option<&[String]>, why: String) {
+    let row = json!({"v": 1, "hour": now, "by": "lane:exercise", "kind": kind,
+        "chose": {"id": "exercise", "order": EXERCISE_TOOL, "objects": armies.unwrap_or(&[])}, "why": why});
+    crate::owners::append_records(state.issues.run_dir(), &[row]);
 }
 
 /// The fuel line for army exercises: manage.exercise_fuel (a share of the fuel capacity), else
@@ -1225,18 +2249,6 @@ fn burns_fuel(army: &Value) -> bool {
     army["fuel_use_base"].as_f64().is_none_or(|f| f > 0.0)
 }
 
-/// The armies whose divisions burn fuel (None: the roster is unreadable, every army counts).
-fn burning_armies(tools: &dyn Tools) -> Option<Vec<String>> {
-    let read = tools.call("hoi4_armies", &json!({"threat": false})).ok()?;
-    Some(
-        list(&read, "armies")
-            .iter()
-            .filter(|a| burns_fuel(a))
-            .map(|a| text(&a["army"]).to_string())
-            .collect(),
-    )
-}
-
 /// While an exercise entry runs: armies whose divisions burn fuel stop exercising when the stock
 /// falls under the floor (one order; they start again with the 14-day restart once the stock is
 /// back at the resume level). Armies that burn no fuel keep exercising. Checked at most every 7
@@ -1301,53 +2313,51 @@ fn exercise_fuel_hold(
     )))
 }
 
-/// The mean equipment fill of the fielded divisions (hoi4_supply equipment_fill_min).
-fn mean_fill(read: &Value) -> Option<f64> {
-    let fills: Vec<f64> = list(read, "divisions")
-        .iter()
-        .filter_map(|d| d["equipment_fill_min"].as_f64())
-        .collect();
-    (!fills.is_empty()).then(|| fills.iter().sum::<f64>() / fills.len() as f64)
-}
-
-/// Rule (manage.off "exercises"; a plan with its own xp_budget.army "exercise" entries keeps
-/// them instead): at peace the armies keep exercising, each stopping by itself at the training
-/// maximum, so army experience accrues for doctrines, templates and designs and new divisions
-/// reach the maximum before a war (pr3b, 17 Nov 2026: no exercise in two years, doctrines
-/// waited 412 days on experience). Exercises wear equipment, so they start only while the
-/// fielded divisions hold their equipment (mean fill >= manage.exercise_fill, default 0.9).
-/// Every 14 game days the armies not exercising are started together; a set of armies the game
-/// refuses (all at the maximum) waits 60 days. At war the rule stops the armies it started.
 /// Days before a dated declaration (`diplomacy[]` action declare, `when` with "date >= ...") in
-/// which no exercise runs, so the divisions start the war at full organisation.
+/// which the armies an operation against that enemy names do not exercise, so they start the war
+/// at full organisation (e1h1: the standing order restarted five armies twelve days
+/// before the declaration on the Poland bed; day 7 61:1,832 against 2,483:15,184 with no
+/// exercise).
 const EXERCISE_WAR_GAP_DAYS: GameHour = 21;
-fn declaration_near(plan: &Value, now: GameHour) -> bool {
-    fn dates(v: &Value, out: &mut Vec<GameHour>) {
-        match v {
-            Value::String(s) => {
-                if let Some(rest) = s.trim().strip_prefix("date") {
-                    let rest = rest.trim_start().trim_start_matches(">=").trim();
-                    if let Some(h) = crate::plan_predicate::date_hour(rest) {
-                        out.push(h);
-                    }
+/// Whether our dated declaration on `target` (None: any target) is EXERCISE_WAR_GAP_DAYS or
+/// less ahead, or due.
+/// The dates (`date >= Y.M.D`) a declaration's `when` names, as game hours.
+fn declaration_dates(v: &Value, out: &mut Vec<GameHour>) {
+    match v {
+        Value::String(s) => {
+            if let Some(rest) = s.trim().strip_prefix("date") {
+                let rest = rest.trim_start().trim_start_matches(">=").trim();
+                if let Some(h) = crate::plan_predicate::date_hour(rest) {
+                    out.push(h);
                 }
             }
-            Value::Array(a) => a.iter().for_each(|x| dates(x, out)),
-            Value::Object(o) => o.values().for_each(|x| dates(x, out)),
-            _ => {}
         }
+        Value::Array(a) => a.iter().for_each(|x| declaration_dates(x, out)),
+        Value::Object(o) => o.values().for_each(|x| declaration_dates(x, out)),
+        _ => {}
     }
+}
+fn declaration_near_for(plan: &Value, target: Option<&str>, now: GameHour) -> bool {
     list(plan, "diplomacy")
         .iter()
         .filter(|d| text(&d["action"]) == "declare")
+        .filter(|d| target.is_none_or(|t| text(&d["target"]) == t))
         .any(|d| {
             let mut at = Vec::new();
-            dates(&d["when"], &mut at);
+            declaration_dates(&d["when"], &mut at);
             at.into_iter()
                 .max()
                 .is_some_and(|h| now + EXERCISE_WAR_GAP_DAYS * DAY >= h)
         })
 }
+fn declaration_near(plan: &Value, now: GameHour) -> bool {
+    declaration_near_for(plan, None, now)
+}
+/// The default exercise rule (a plan with no xp_budget.army "exercise" entry, manage.off
+/// "exercises" switches it off): the exercise lane over every own army, in peace and at war (see
+/// [`exercise_step`]); under the plan's fuel line armies that burn fuel neither keep nor start an
+/// exercise (pr3b: no exercise in two years, doctrines waited 412 days on
+/// experience).
 fn exercise_default_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -1374,57 +2384,19 @@ fn exercise_default_step(
         state.skip(now, "exd", "x", DAY);
         return Ok(None);
     };
-    let armies = match tools.call("hoi4_armies", &json!({"threat": false})) {
-        Ok(r) => list(&r, "armies").to_vec(),
-        Err(_) => {
-            state.skip(now, "exd", "x", DAY);
-            return Ok(None);
-        }
-    };
-    let exercising = |want: bool| -> Vec<String> {
-        armies
-            .iter()
-            .filter(|a| a["exercising"].as_bool() == Some(want))
-            .filter(|a| a["division_count"].as_u64().unwrap_or(1) > 0)
-            .map(|a| text(&a["army"]).to_string())
-            .filter(|a| !a.is_empty())
-            .collect()
-    };
-    if at_war {
-        let running = exercising(true);
-        if running.is_empty() || !state.done.contains_key("exd:started") {
-            state.skip(now, "exd", "x", 7 * DAY);
-            return Ok(None);
-        }
-        let (ok, why) = state.act(
-            tools,
-            lease,
-            EXERCISE_TOOL,
-            json!({"armies": running, "on": false}),
-            "xd",
-        )?;
-        if ok {
-            state.done.remove("exd:started");
-        } else {
-            state.skip(now, "exd", "x", 2 * DAY);
-        }
-        note(
-            state,
-            "exercises",
-            format!("at war: exercises stopped: {ok} {why}"),
-        );
-        return Ok(Some(format!("exercises stopped at war: {ok} {why}")));
-    }
-    state.skip(now, "exd", "x", 14 * DAY);
-    // Under the plan's fuel line armies whose divisions burn fuel neither keep nor start an
-    // exercise (the same line as the planned exercise entries).
+    state.skip(now, "exd", "x", EXERCISE_LANE_DAYS * DAY);
     if let Some(short) = exercise_fuel_short(tools, plan, false) {
-        let burning: Vec<String> = armies
-            .iter()
-            .filter(|a| a["exercising"].as_bool() == Some(true) && burns_fuel(a))
-            .map(|a| text(&a["army"]).to_string())
-            .filter(|a| !a.is_empty())
-            .collect();
+        let burning: Vec<String> = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .map(|r| {
+                list(&r, "armies")
+                    .iter()
+                    .filter(|a| a["exercising"].as_bool() == Some(true) && burns_fuel(a))
+                    .map(|a| text(&a["army"]).to_string())
+                    .filter(|a| !a.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
         if !burning.is_empty() {
             let (ok, why) = state.act(
                 tools,
@@ -1433,6 +2405,9 @@ fn exercise_default_step(
                 json!({"armies": burning, "on": false}),
                 "xd",
             )?;
+            for a in &burning {
+                state.seams.ex_started.remove(a);
+            }
             note(
                 state,
                 "exercises",
@@ -1448,70 +2423,15 @@ fn exercise_default_step(
             )));
         }
     }
-    let short = exercise_fuel_short(tools, plan, true);
-    let idle: Vec<String> = match short {
-        None => exercising(false),
-        Some(_) => armies
-            .iter()
-            .filter(|a| a["exercising"].as_bool() == Some(false))
-            .filter(|a| a["division_count"].as_u64().unwrap_or(1) > 0)
-            .filter(|a| !burns_fuel(a))
-            .map(|a| text(&a["army"]).to_string())
-            .filter(|a| !a.is_empty())
-            .collect(),
+    let fuel = exercise_fuel_short(tools, plan, true).map(|s| s.label());
+    let lane = Lane {
+        key: "exercises",
+        label: "exercises".into(),
+        named: &[],
+        fuel,
+        at_war,
     };
-    if idle.is_empty() {
-        let line = match short {
-            Some(s) => format!("idle armies burn fuel and wait: {}", s.label()),
-            None => "every army exercises or none can".to_string(),
-        };
-        note(state, "exercises", line);
-        return Ok(None);
-    }
-    let floor = plan["manage"]["exercise_fill"].as_f64().unwrap_or(0.9);
-    match super::plan_manage::supply(state, tools, now)
-        .as_ref()
-        .and_then(mean_fill)
-    {
-        Some(fill) if fill < floor => {
-            note(
-                state,
-                "exercises",
-                format!("waits: divisions' mean equipment fill {fill:.2} below {floor:.2} (exercises wear equipment)"),
-            );
-            return Ok(None);
-        }
-        None => {
-            note(state, "exercises", "waits: equipment fill unreadable");
-            return Ok(None);
-        }
-        _ => {}
-    }
-    let set = format!("exdset:{}", idle.join("|"));
-    if state.skipped(now, "exdset", &set) {
-        return Ok(None);
-    }
-    let (ok, why) = state.act(
-        tools,
-        lease,
-        EXERCISE_TOOL,
-        json!({"armies": idle, "on": true, "stop_at_max": true}),
-        "xd",
-    )?;
-    if ok {
-        state.done.insert("exd:started".into(), now);
-    } else {
-        state.skip(now, "exdset", &set, 60 * DAY);
-    }
-    note(
-        state,
-        "exercises",
-        format!("start exercises ({} armies): {ok} {why}", idle.len()),
-    );
-    Ok(Some(format!(
-        "exercises start {} armies: {ok} {why}",
-        idle.len()
-    )))
+    exercise_lane(state, tools, plan, lease, now, &lane)
 }
 
 fn when_holds(state: &mut State, tools: &dyn Tools, when: &Value, now: GameHour) -> Truth {
@@ -1813,6 +2733,30 @@ mod tests {
                 }
                 return Ok(json!({"receipt": {"status": "Verified"}}));
             }
+            // a peace fixture without a supply read: every division of the armies read stands where supply has
+            // headroom, fully equipped (the exercise lane counts an unread supply against a start)
+            if name == "hoi4_supply"
+                && !self.replies.contains_key(name)
+                && self
+                    .replies
+                    .get("hoi4_wars")
+                    .is_some_and(|w| w["wars"]["at_war"] == json!(false))
+            {
+                let divisions: Vec<Value> = list(&self.replies["hoi4_armies"], "armies")
+                    .iter()
+                    .flat_map(|a| {
+                        let mut ids = roster(a);
+                        if ids.is_empty() {
+                            let n = a["division_count"].as_u64().unwrap_or(0);
+                            ids = (0..n).map(|i| format!("{}#{i}", text(&a["army"]))).collect();
+                        }
+                        ids.into_iter().map(move |id| {
+                            json!({"id": id, "army": a["army"], "province_headroom": 1.0, "equipment_fill_min": 1.0})
+                        })
+                    })
+                    .collect();
+                return Ok(json!({ "divisions": divisions }));
+            }
             self.replies
                 .get(name)
                 .cloned()
@@ -2083,60 +3027,66 @@ mod tests {
     }
 
     #[test]
-    fn idle_armies_exercise_by_default_at_peace_while_the_equipment_holds() {
+    fn idle_armies_exercise_by_default_in_peace_and_at_war_while_the_equipment_holds() {
         let mut f = game();
         f.replies
             .insert("hoi4_wars", json!({"wars": {"at_war": false}}));
         f.replies.insert(
             "hoi4_armies",
             json!({"armies": [
-                {"army": "Armee Nord", "exercising": false, "division_count": 12},
-                {"army": "Armee Sued", "exercising": true, "division_count": 10},
+                {"army": "Armee Nord", "exercising": false, "division_count": 2,
+                 "divisions": ["1", "2"]},
+                {"army": "Armee Sued", "exercising": true, "division_count": 1,
+                 "divisions": ["3"]},
                 {"army": "Leer", "exercising": false, "division_count": 0}]}),
         );
-        f.replies.insert(
-            "hoi4_supply",
-            json!({"divisions": [{"equipment_fill_min": 0.6}, {"equipment_fill_min": 0.8}]}),
-        );
+        let sup = |fill: f64| {
+            json!({"divisions": [
+                {"army": "Armee Nord", "equipment_fill_min": fill, "province_headroom": 2.0},
+                {"army": "Armee Nord", "equipment_fill_min": 0.95, "province_headroom": 1.0},
+                {"army": "Armee Sued", "equipment_fill_min": 1.0, "province_headroom": 1.0}]})
+        };
+        f.replies.insert("hoi4_supply", sup(0.6));
         let plan = json!({});
         let mut state = State::default();
-        // fill 0.7 < 0.9: waits, no input
+        // Armee Nord's fill 0.6 < 0.9: it waits, no input
         assert_eq!(
             step(clocked(&mut state, START), &f, &plan, "l", START).unwrap(),
             None
         );
-        assert!(state.seams.notes["exercises"].contains("below 0.90"));
-        f.replies.insert(
-            "hoi4_supply",
-            json!({"divisions": [{"equipment_fill_min": 1.0}, {"equipment_fill_min": 0.95}]}),
+        assert!(
+            state.seams.notes["exercises"].contains("equipment fill 0.60 under 0.90"),
+            "{:?}",
+            state.seams.notes
         );
-        let out = step(
-            clocked(&mut state, START + 15 * DAY),
-            &f,
-            &plan,
-            "l",
-            START + 15 * DAY,
-        )
-        .unwrap()
-        .unwrap();
-        assert!(out.contains("exercises start 1 armies: true"), "{out}");
+        f.replies.insert("hoi4_supply", sup(1.0));
+        let t = START + 8 * DAY;
+        let out = step(clocked(&mut state, t), &f, &plan, "l", t)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("exercises: start 1 armies"), "{out}");
         let sent = actions(&f);
         assert_eq!(sent[0].1["armies"], json!(["Armee Nord"]));
         assert_eq!(sent[0].1["stop_at_max"], json!(true));
-        // a war: the armies still exercising are stopped once
+        // a war: an army that holds no line keeps exercising ("even at war
+        // time you should train units ... the ones not being used")
         f.replies
             .insert("hoi4_wars", json!({"wars": {"at_war": true}}));
-        let out = step(
-            clocked(&mut state, START + 30 * DAY),
-            &f,
-            &plan,
-            "l",
-            START + 30 * DAY,
-        )
-        .unwrap()
-        .unwrap();
-        assert!(out.contains("exercises stopped at war: true"), "{out}");
-        assert_eq!(actions(&f)[1].1["on"], json!(false));
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Armee Nord", "exercising": true, "division_count": 2,
+                 "divisions": ["1", "2"]},
+                {"army": "Armee Sued", "exercising": true, "division_count": 1,
+                 "divisions": ["3"]}]}),
+        );
+        let t = START + 30 * DAY;
+        assert_eq!(
+            step(clocked(&mut state, t), &f, &plan, "l", t).unwrap(),
+            None
+        );
+        assert_eq!(actions(&f).len(), 1);
+        assert!(state.seams.notes["exercises"].starts_with("2 armies exercise"));
         // switched off by the plan
         let off = json!({"manage": {"off": ["exercises"]}});
         let mut state = State::default();
@@ -2219,7 +3169,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(out.contains("exercise x: start: true"), "{out}");
+        assert!(out.contains("exercise x: start 1 armies"), "{out}");
         assert!(state.done.contains_key("ex:x:on"));
     }
 
@@ -2271,7 +3221,7 @@ mod tests {
             state.done.contains_key("ex:x:on"),
             "the entry keeps running"
         );
-        // the 14-day restart leaves out the burners and the unreadable army
+        // the lane leaves out the burners and the unreadable army
         let out = step(
             clocked(&mut state, START + 2 * DAY),
             &f,
@@ -2281,11 +3231,12 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(out.contains("restart 1 idle armies: true"), "{out}");
+        assert!(out.contains("start 1 armies"), "{out}");
         let sent = actions(&f);
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[1].1["armies"], json!(["Armee Mitte"]));
-        // above the floor every idle army restarts
+        // above the floor the idle burners start; Armee Mitte, started on day 2 and read not
+        // exercising with the same divisions, was stopped by the game at the maximum
         f.replies
             .insert("hoi4_resources", json!({"fuel": {"ratio": 0.90}}));
         let out = step(
@@ -2297,7 +3248,11 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(out.contains("restart 3 idle armies: true"), "{out}");
+        assert!(out.contains("start 2 armies"), "{out}");
+        assert_eq!(
+            actions(&f)[2].1["armies"],
+            json!(["Panzergruppe Nord", "Unread"])
+        );
     }
 
     #[test]
@@ -2323,7 +3278,7 @@ mod tests {
         let out = step(clocked(&mut state, START), &f, &plan, "l", START)
             .unwrap()
             .unwrap();
-        assert!(out.contains("exercise x: start: true"), "{out}");
+        assert!(out.contains("exercise x: start"), "{out}");
         assert_eq!(actions(&f)[0].1["armies"], json!(["Armee Nord"]));
         // a plan with no fuel line holds nobody
         let mut f2 = game();
@@ -2373,7 +3328,7 @@ mod tests {
         let out = step(clocked(&mut state, START), &f, &plan, "l", START)
             .unwrap()
             .unwrap();
-        assert!(out.contains("exercise x: start: true"), "{out}");
+        assert!(out.contains("exercise x: start"), "{out}");
         assert_eq!(actions(&f)[0].1["armies"], json!(["Army 1", "Armee Nord"]));
         // Army 1 takes a Panzer division while it exercises: the hold stops it, with no fuel
         // line in the plan and a full stock
@@ -2406,7 +3361,7 @@ mod tests {
     }
 
     #[test]
-    fn exercises_start_at_peace_for_the_named_armies_and_stop_when_a_war_starts() {
+    fn exercises_start_at_peace_for_the_named_armies_only() {
         let mut f = game();
         f.replies.insert(
             "hoi4_wars",
@@ -2416,6 +3371,12 @@ mod tests {
             {"id": "drill", "cost": 0, "purpose": "exercise", "armies": ["west_guard", "Ghost"]},
             {"id": "later", "cost": 0, "purpose": "exercise", "when": "at_war_with:SOV"},
             {"id": "t", "cost": 50, "purpose": "template", "ref": "template:inf"}]}});
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Armia Poznan", "division_count": 6, "exercising": false},
+                {"army": "Armia Krakow", "division_count": 6, "exercising": false}]}),
+        );
         let mut state = State::default();
         state
             .layout
@@ -2423,7 +3384,7 @@ mod tests {
         let out = step(clocked(&mut state, START), &f, &plan, "l", START)
             .unwrap()
             .unwrap();
-        assert!(out.contains("exercise drill: start: true"), "{out}");
+        assert!(out.contains("exercise drill: start 1 armies"), "{out}");
         assert!(state.done.contains_key("ex:drill:on"));
         let sent = actions(&f);
         assert_eq!(sent.len(), 1);
@@ -2443,69 +3404,266 @@ mod tests {
         assert!(state.seams.notes["xp_budget.army:later"].starts_with("waits, when"));
         assert!(!state.seams.notes.contains_key("xp_budget.army:t"));
         assert_eq!(actions(&f).len(), 1);
-        // 14 days on: an army of the entry that does not exercise (the game stopped it, or it took
-        // new divisions) is started again; an army outside the entry is not
+    }
+
+    /// The measured fault: the plan's exercise entry named armies of another install (none
+    /// fielded) and was marked running with no order all campaign. The entry binds to the own
+    /// armies the lane judges free and orders them.
+    #[test]
+    fn an_exercise_entry_whose_named_armies_are_not_fielded_exercises_the_free_own_armies() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        let plan = json!({"xp_budget": {"army": [
+            {"id": "drill", "cost": 0, "purpose": "exercise", "armies": ["Ghost One", "Ghost Two"]}]}});
         f.replies.insert(
             "hoi4_armies",
             json!({"armies": [
                 {"army": "Armia Poznan", "division_count": 6, "exercising": false},
                 {"army": "Armia Krakow", "division_count": 6, "exercising": false}]}),
         );
-        let out = step(
-            clocked(&mut state, START + 15 * DAY),
-            &f,
-            &plan,
-            "l",
-            START + 15 * DAY,
-        )
-        .unwrap()
-        .unwrap();
-        assert!(out.contains("restart 1 idle armies: true"), "{out}");
+        let mut state = State::default();
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("exercise drill: start 2 armies"), "{out}");
         let sent = actions(&f);
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1].1["armies"], json!(["Armia Poznan"]));
-        assert_eq!(sent[1].1["stop_at_max"], json!(true));
-        // the restart is not repeated within 14 days
-        step(
-            clocked(&mut state, START + 16 * DAY),
-            &f,
-            &plan,
-            "l",
-            START + 16 * DAY,
-        )
-        .unwrap();
-        assert_eq!(actions(&f).len(), 2);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["armies"], json!(["Armia Poznan", "Armia Krakow"]));
+    }
+
+    /// pr7b (ex217.jsonl, decisions.jsonl, mcp.stderr [lanes]): Armee Süd exercised with
+    /// stop_at_max from 1938.09.06, the game stopped it on 1939.01.19 (no division came), and it
+    /// was due again 90 days later; no seams pass ran from 1939.03 to 09, so it never was asked.
+    /// The tick offers the exercise lane itself: it waits out the 90 days, then asks once.
+    #[test]
+    fn pr7b_a_capped_army_is_asked_again_after_its_recheck_from_the_tick() {
+        let mut f = game();
         f.replies.insert(
             "hoi4_wars",
             json!({"wars": {"at_war": false, "enemies": []}}),
         );
-        // a war starts: the running entry stops once
+        let army = |exercising: bool| {
+            json!({"armies": [{"army": "Armee Süd", "exercising": exercising,
+                "division_count": 2, "divisions": ["s1", "s2"],
+                "plan": [{"kind": "area_defense"}, {"kind": "area_defense"}]}]})
+        };
+        f.replies.insert("hoi4_armies", army(false));
+        let plan = json!({"xp_budget": {"army": [
+            {"id": "x", "cost": 0, "purpose": "exercise", "armies": ["Armee Süd"]}]}});
+        let mut state = State::default();
+        // a widened station (two area defences) is no use: it starts
+        let out = exercise_tick(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("start 1 armies"), "{out}");
+        // the game stops it at the maximum; for 90 days nothing more
+        let mut t = START;
+        for _ in 0..12 {
+            t += 7 * DAY;
+            exercise_tick(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
+        }
+        assert_eq!(actions(&f).len(), 1);
+        // after the recheck (90 days from the stop) the tick asks once
+        let mut asked = None;
+        for _ in 0..4 {
+            t += 7 * DAY;
+            if let Some(line) = exercise_tick(clocked(&mut state, t), &f, &plan, "l", t).unwrap() {
+                asked = Some(line);
+                break;
+            }
+        }
+        assert!(asked.is_some_and(|l| l.contains("start 1 armies")));
+        assert_eq!(actions(&f).len(), 2);
+    }
+
+    /// bu193fa / bu193fb: the standing order restarted every army that read not
+    /// exercising every 14 days (1938.12.01 and 12.15 NotApplied, 12.31 Verified; 20 orders in
+    /// two legs, all 'posted' by the module), and the armies read not exercising again 19-91 s
+    /// later, the verified ones included: the game had stopped them at the maximum. An army the
+    /// game stopped is not ordered again until it takes a division it did not hold.
+    #[test]
+    fn an_army_the_game_stopped_at_the_maximum_is_not_ordered_again_until_a_new_division_joins() {
+        let mut f = game();
         f.replies.insert(
             "hoi4_wars",
-            json!({"wars": {"at_war": true, "enemies": ["GER"]}}),
+            json!({"wars": {"at_war": false, "enemies": []}}),
         );
-        let out = step(
-            clocked(&mut state, START + 17 * DAY),
-            &f,
-            &plan,
-            "l",
-            START + 17 * DAY,
-        )
-        .unwrap()
-        .unwrap();
-        assert!(out.contains("exercise drill: stop: true"), "{out}");
-        let sent = actions(&f);
-        assert_eq!(sent.len(), 3);
-        assert_eq!(sent[2].1["on"], json!(false));
-        assert!(sent[2].1.get("stop_at_max").is_none());
-        assert!(state.done.contains_key("ex:drill:off"));
-        // at war nothing new starts
+        let army = |exercising: bool, divisions: &[&str]| {
+            json!({"armies": [{"army": "Armee Mitte", "exercising": exercising,
+                "division_count": divisions.len(), "divisions": divisions}]})
+        };
+        f.replies
+            .insert("hoi4_armies", army(false, &["11", "12", "13"]));
+        let plan = json!({"xp_budget": {"army": [
+            {"id": "x", "cost": 0, "purpose": "exercise", "armies": ["Armee Mitte"]}]}});
         let mut state = State::default();
-        step(clocked(&mut state, START), &f, &plan, "l", START).unwrap();
-        assert_eq!(
-            state.seams.notes["xp_budget.army:later"],
-            "at war: no exercise started"
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("start 1 armies"), "{out}");
+        // the game ends the exercise at the maximum: the card reads not exercising, no
+        // division came or went
+        let mut t = START;
+        for _ in 0..12 {
+            t += 3 * DAY;
+            step(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
+        }
+        assert_eq!(actions(&f).len(), 1, "{:?}", actions(&f));
+        assert!(
+            state.seams.notes["xp_budget.army:x"].contains("at the training maximum"),
+            "{:?}",
+            state.seams.notes
         );
+        // a division it lost changes nothing (the others are still at the maximum)
+        f.replies.insert("hoi4_armies", army(false, &["11", "12"]));
+        t += 8 * DAY;
+        step(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
+        assert_eq!(actions(&f).len(), 1);
+        // a new division (below the maximum) joins: one order
+        f.replies
+            .insert("hoi4_armies", army(false, &["11", "12", "14"]));
+        t += 8 * DAY;
+        let out = step(clocked(&mut state, t), &f, &plan, "l", t)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("start 1 armies"), "{out}");
+        assert_eq!(actions(&f).len(), 2);
+        // the game refuses an army whose divisions are all at the maximum: not asked again
+        let mut g = game();
+        g.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        g.replies.insert("hoi4_armies", army(false, &["21"]));
+        g.refusing.insert(
+            EXERCISE_TOOL,
+            ("exercise_unavailable", "no division of the army can train"),
+        );
+        let mut state = State::default();
+        let mut t = START;
+        for _ in 0..10 {
+            step(clocked(&mut state, t), &g, &plan, "l", t).unwrap();
+            t += 4 * DAY;
+        }
+        assert_eq!(actions(&g).len(), 1, "{:?}", actions(&g));
+    }
+
+    #[test]
+    fn at_war_idle_armies_exercise_where_supply_allows_and_armies_in_use_stop() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": true, "enemies": ["POL"]}}),
+        );
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Front", "exercising": true, "division_count": 2, "divisions": ["1", "2"],
+                 "battle_plan_orders": 2, "defensive_orders": 0},
+                {"army": "Reserve", "exercising": false, "division_count": 1, "divisions": ["3"],
+                 "battle_plan_orders": 0, "defensive_orders": 0},
+                {"army": "Hungry", "exercising": false, "division_count": 1, "divisions": ["4"],
+                 "battle_plan_orders": 0, "defensive_orders": 0},
+                {"army": "Garrison", "exercising": false, "division_count": 1, "divisions": ["5"],
+                 "battle_plan_orders": 1, "defensive_orders": 1}]}),
+        );
+        // bu193fd 1938.12.29: 13 divisions in province 3545 at headroom -4.3
+        f.replies.insert(
+            "hoi4_supply",
+            json!({"divisions": [
+                {"army": "Reserve", "province_headroom": 3.2, "equipment_fill_min": 1.0},
+                {"army": "Hungry", "province_headroom": -4.3, "equipment_fill_min": 1.0},
+                {"army": "Garrison", "province_headroom": 0.8, "equipment_fill_min": 0.97}]}),
+        );
+        let plan = json!({"xp_budget": {"army": [{"id": "x", "cost": 0, "purpose": "exercise"}]}});
+        let mut state = State::default();
+        // first the army now on a front line stops
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("stop 1 armies now in use (Front"), "{out}");
+        let sent = actions(&f);
+        assert_eq!(sent[0].1["armies"], json!(["Front"]));
+        assert_eq!(sent[0].1["on"], json!(false));
+        // then the idle armies standing where supply has headroom start; the hungry one waits
+        let mut armies = f.replies["hoi4_armies"].clone();
+        armies["armies"][0]["exercising"] = json!(false);
+        f.replies.insert("hoi4_armies", armies);
+        let t = START + 8 * DAY;
+        let out = step(clocked(&mut state, t), &f, &plan, "l", t)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("start 2 armies"), "{out}");
+        assert_eq!(actions(&f)[1].1["armies"], json!(["Reserve", "Garrison"]));
+        assert!(
+            state.seams.notes["xp_budget.army:x"].contains(
+                "no division below the training maximum stands where supply has headroom (1 of 1"
+            ),
+            "{:?}",
+            state.seams.notes
+        );
+        // at war an unreadable supply holds the start
+        let mut g = game();
+        g.replies
+            .insert("hoi4_wars", f.replies["hoi4_wars"].clone());
+        g.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [{"army": "Reserve", "exercising": false, "division_count": 1,
+                "divisions": ["3"]}]}),
+        );
+        let mut state = State::default();
+        assert_eq!(
+            step(clocked(&mut state, START), &g, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&g).is_empty());
+    }
+
+    #[test]
+    fn the_armies_of_an_operation_stop_before_its_declaration_the_others_keep_on() {
+        let at = |d: &str| crate::plan_predicate::date_hour(d).unwrap();
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Armee Nord", "exercising": true, "division_count": 1, "divisions": ["1"]},
+                {"army": "Armee West", "exercising": true, "division_count": 1, "divisions": ["2"]},
+                {"army": "Armee Rhein", "exercising": false, "division_count": 1, "divisions": ["3"]}]}),
+        );
+        let plan = json!({
+            "xp_budget": {"army": [{"id": "x", "cost": 0, "purpose": "exercise"}]},
+            "diplomacy": [{"action": "declare", "target": "POL",
+                "when": {"all": ["date >= 1939.9.1", "focus_completed:GER_danzig_or_war"]}}],
+            "operations": [{"id": "op_poland", "enemies": ["POL"],
+                "formations": [{"army": "Armee Nord"}],
+                "holds": [{"armies": [{"army": "Armee West"}]}]}]});
+        // a month ahead: nobody is wanted, Armee Rhein starts
+        let mut state = State::default();
+        let t = at("1939.8.1");
+        let out = step(clocked(&mut state, t), &f, &plan, "l", t)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("start 1 armies"), "{out}");
+        assert_eq!(actions(&f)[0].1["armies"], json!(["Armee Rhein"]));
+        // 21 days before: the operation's armies stop (one order), Armee Rhein keeps on
+        let t = at("1939.8.15");
+        let out = step(clocked(&mut state, t), &f, &plan, "l", t)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("stop 2 armies now in use"), "{out}");
+        assert!(out.contains("operation op_poland"), "{out}");
+        assert_eq!(
+            actions(&f)[1].1["armies"],
+            json!(["Armee Nord", "Armee West"])
+        );
+        assert_eq!(actions(&f)[1].1["on"], json!(false));
     }
 
     #[test]
@@ -2648,6 +3806,226 @@ mod tests {
         f
     }
 
+    /// The trait scripts as hoi4_general_trait list:true gives them (1.20.1 common/unit_leader).
+    fn trait_catalog(generals: Value) -> Value {
+        json!({"assignable_traits": [
+            {"key": "logistics_wizard", "name": "Logistics Wizard", "type": "field_marshal",
+             "parents": [{"traits": ["organizer"], "needed": 1}]},
+            {"key": "offensive_doctrine", "name": "Offensive Doctrine", "type": "field_marshal", "parents": []},
+            {"key": "panzer_expert", "name": "Panzer Expert", "type": "corps_commander",
+             "parents": [{"traits": ["panzer_leader"], "needed": 1}],
+             "mutually_exclusive": ["combined_arms_expert", "cavalry_expert"]},
+            {"key": "combined_arms_expert", "name": "Combined Arms Expert", "type": "corps_commander",
+             "parents": [{"traits": ["cavalry_leader", "panzer_leader"], "needed": 1}],
+             "mutually_exclusive": ["panzer_expert", "cavalry_expert"]},
+            {"key": "silent_hunter", "name": "Silent Hunter", "type": "navy",
+             "parents": [{"traits": ["seawolf"], "needed": 1}]}],
+            "generals": generals})
+    }
+
+    #[test]
+    fn a_ready_trait_needs_its_parent_and_no_exclusion_and_matches_the_rank() {
+        let c = trait_catalog(json!([]));
+        let held = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Guderian (panzer_leader): both armour traits, preferred first
+        assert_eq!(
+            ready_traits(&c, &held(&["panzer_leader", "trickster"]), false, &[]),
+            ["panzer_expert", "combined_arms_expert"]
+        );
+        assert_eq!(
+            ready_traits(
+                &c,
+                &held(&["panzer_leader"]),
+                false,
+                &["Combined Arms Expert".into()]
+            ),
+            ["combined_arms_expert", "panzer_expert"]
+        );
+        // one held excludes the other
+        assert!(
+            ready_traits(&c, &held(&["panzer_leader", "panzer_expert"]), false, &[]).is_empty()
+        );
+        // no parent: nothing (Kluge in peace); a field marshal trait only for a field marshal
+        assert!(ready_traits(&c, &held(&["career_officer"]), false, &[]).is_empty());
+        assert!(ready_traits(&c, &held(&["organizer"]), false, &[]).is_empty());
+        assert_eq!(
+            ready_traits(&c, &held(&["organizer"]), true, &[]),
+            ["logistics_wizard"]
+        );
+        // an admiral's trait is never an army leader's
+        assert!(ready_traits(&c, &held(&["seawolf"]), true, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_marshals_the_army_groups_need_are_promoted_once_each_never_one_already_a_field_marshal()
+    {
+        let plan = json!({"army_group": [
+            {"id": "ag_ost", "marshal": ["Fedor von Bock", "Gerd von Rundstedt"]},
+            {"id": "ag_west", "marshal": ["Fedor von Bock", "Gerd von Rundstedt"]},
+            {"id": "ag_nord", "marshal": "Ghost General"}]});
+        let read = json!({"commanders": [
+            {"name": "Fedor von Bock", "rank": "field_marshal"},
+            {"name": "Gerd von Rundstedt", "rank": null}]});
+        assert_eq!(marshals_to_promote(&plan, &read), ["Gerd von Rundstedt"]);
+    }
+
+    #[test]
+    fn in_peace_a_general_with_a_parent_trait_is_asked_for_it_and_a_locked_tree_is_never_opened() {
+        // film179: 1936.09-1937.10 at 100 of 100, every ask an army commander with every entry
+        // locked (Kluge, List, Witzleben) while Guderian (panzer_leader) led no army
+        let mut f = cp_game(100.0);
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        f.replies.insert(
+            TRAIT_TOOL,
+            trait_catalog(json!([
+                {"name": "Erwin Rommel", "traits": ["career_officer"]},
+                {"name": "Gerd von Rundstedt", "traits": ["brilliant_strategist"]},
+                {"name": "Heinz Guderian", "traits": ["panzer_leader", "armor_officer"]},
+                {"name": "Kurt Student", "traits": ["commando"]}])),
+        );
+        f.replies.insert(
+            "hoi4_commanders",
+            json!({"commanders": [
+                {"name": "Gerd von Rundstedt", "rank": null, "skill": 4, "traits": ["brilliant_strategist"]},
+                {"name": "Fedor von Bock", "rank": "field_marshal", "skill": 4, "traits": []}]}),
+        );
+        let plan = json!({"commanders": [{"general": "Heinz Guderian", "traits": []}],
+            "army_group": [{"id": "ag", "marshal": ["Fedor von Bock"]},
+                           {"id": "ag2", "marshal": ["Gerd von Rundstedt"]}]});
+        let mut state = State::default();
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("trait for Heinz Guderian:panzer_expert: true"),
+            "{out}"
+        );
+        let sent = actions(&f);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["trait"], json!("panzer_expert"));
+        // the army commanders' locked trees are not opened; below the cap (the power moved since
+        // the last reading) nothing else is bought
+        f.replies.insert(
+            "hoi4_country_status",
+            json!({"fields": {"command_power": {"value": 99.0}}}),
+        );
+        let mut now = START + DAY;
+        for _ in 0..8 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        assert_eq!(actions(&f).len(), 1, "{:?}", actions(&f));
+        assert!(!state.seams.notes["cp_spend"].contains("at the cap"));
+        assert!(
+            state.seams.notes["cp_spend"]
+                .contains("Erwin Rommel: no assignable trait his traits open"),
+            "{}",
+            state.seams.notes["cp_spend"]
+        );
+        assert!(
+            take_alarms(&mut state).is_empty(),
+            "peace: the power is held, no wake"
+        );
+        // at the cap (two weekly readings the same): the army group's marshal is promoted ahead,
+        // once, and Bock (already a field marshal) never
+        now += 7 * DAY;
+        let out = step(clocked(&mut state, now), &f, &plan, "l", now)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("promote Gerd von Rundstedt ahead"), "{out}");
+        let promotions: Vec<_> = actions(&f)
+            .into_iter()
+            .filter(|(_, a)| a["promote"] == json!(true))
+            .collect();
+        assert_eq!(promotions.len(), 1);
+        assert_eq!(promotions[0].1["general"], json!("Gerd von Rundstedt"));
+        assert!(state.done.contains_key("cpm:Gerd von Rundstedt"));
+        // Student (commando) leads nothing: his trait waits for the cap, then nothing ready is
+        // left (the catalog's other traits need parents nobody holds)
+        assert!(actions(&f)
+            .iter()
+            .all(|(_, a)| a["general"] != json!("Kurt Student")));
+    }
+
+    #[test]
+    fn a_trait_refused_by_an_open_event_is_asked_again_once_the_event_is_answered() {
+        // stream run: a trait order refused events_open rested a month and was
+        // never sent again after the event closed
+        let mut f = cp_game(100.0);
+        f.replies.insert(
+            TRAIT_TOOL,
+            trait_catalog(json!([
+                {"name": "Heinz Guderian", "traits": ["panzer_leader"]}])),
+        );
+        f.refusing.insert(
+            TRAIT_TOOL,
+            ("events_open", "Answer the open event(s) first: germany.14"),
+        );
+        let plan = json!({"commanders": [{"general": "Heinz Guderian", "traits": []}]});
+        let mut state = State::default();
+        let _ = step(clocked(&mut state, START), &f, &plan, "l", START).unwrap();
+        let asked = |f: &Fake| {
+            actions(f)
+                .iter()
+                .filter(|(n, a)| n == TRAIT_TOOL && a.get("list") != Some(&json!(true)))
+                .count()
+        };
+        assert_eq!(asked(&f), 1);
+        // the event is answered: the refusal is gone and the next day's turn asks again
+        f.refusing.remove(TRAIT_TOOL);
+        let _ = step(
+            clocked(&mut state, START + DAY),
+            &f,
+            &plan,
+            "l",
+            START + DAY,
+        )
+        .unwrap();
+        assert_eq!(asked(&f), 2, "{:?}", actions(&f));
+    }
+
+    #[test]
+    fn a_trait_call_whose_input_lost_its_target_is_asked_again_for_that_general_a_month_later() {
+        // fx193a and film179: input_readback_failed 5 times each, 16-19 s apiece, clicks on Africa
+        let mut f = cp_game(100.0);
+        f.replies.insert(
+            TRAIT_TOOL,
+            trait_catalog(json!([
+                {"name": "Heinz Guderian", "traits": ["panzer_leader"]}])),
+        );
+        f.refusing.insert(
+            TRAIT_TOOL,
+            (
+                "input_readback_failed",
+                "select army: expected game change not observed",
+            ),
+        );
+        let plan = json!({"commanders": [{"general": "Heinz Guderian", "traits": []}]});
+        let mut state = State::default();
+        let mut now = START;
+        for _ in 0..29 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        let asked = |f: &Fake| {
+            actions(f)
+                .iter()
+                .filter(|(n, a)| n == TRAIT_TOOL && a["general"] == json!("Heinz Guderian"))
+                .count()
+        };
+        assert_eq!(asked(&f), 1, "{:?}", actions(&f));
+        assert!(state.seams.notes["cp_spend"]
+            .contains("Heinz Guderian: the trait tool's input failed for him this month"));
+        for _ in 0..8 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        assert_eq!(asked(&f), 2, "a month later he is asked once more");
+    }
+
     #[test]
     fn a_plan_trait_the_game_grants_or_the_general_holds_is_never_sent() {
         let catalog = json!({"assignable_traits": [
@@ -2773,6 +4151,71 @@ mod tests {
             promotion_answer(false, "unknown_commander"),
             PromotionAnswer::RestGeneral
         );
+    }
+
+    #[test]
+    fn an_armys_situation_is_read_from_its_combat_and_offensives_and_unknown_gets_no_ability() {
+        let attacking = json!({"commander": "A", "offensives": [{"to": 1}],
+            "divisions": {"d1": {"in_combat": true}, "d2": {"in_combat": false}}});
+        assert_eq!(army_situation(&attacking), Some("attack"));
+        let held = json!({"commander": "A", "divisions": {"d1": {"in_combat": true}}});
+        assert_eq!(army_situation(&held), Some("defend"));
+        let planning = json!({"commander": "A", "offensives": [{"to": 1}],
+            "divisions": {"d1": {"in_combat": false}}});
+        assert_eq!(army_situation(&planning), Some("prepare_attack"));
+        assert_eq!(army_situation(&json!({"commander": "A"})), None);
+    }
+
+    #[test]
+    fn at_war_command_power_buys_the_ability_the_armys_situation_pays_most_for() {
+        let mut f = cp_game(150.0);
+        f.replies.insert(
+            ABILITY_TOOL,
+            json!({"command_power": 150.0,
+            "abilities": [{"ability": "assault_tactics", "duration_days": 5.0}],
+            "best_by_situation": {"attack": {"ability": "assault_tactics", "gain_per_cost": 0.4},
+                                  "prepare_attack": null}}),
+        );
+        let armies = vec![
+            json!({"army": "Armee 1", "commander": "Erwin Rommel", "division_count": 10}),
+            json!({"army": "Armee 2", "commander": "Gerd von Rundstedt", "division_count": 24,
+                   "offensives": [{"to": 7}], "divisions": {"d": {"in_combat": true}}}),
+        ];
+        let mut state = State::default();
+        let out = cp_ability_step(
+            clocked(&mut state, START),
+            &f,
+            "l",
+            START,
+            150.0,
+            200.0,
+            &armies,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            out.contains("assault_tactics for Gerd von Rundstedt (situation attack"),
+            "{out}"
+        );
+        let sent = actions(&f);
+        assert_eq!(sent[0].0, ABILITY_TOOL);
+        assert_eq!(sent[0].1["trigger"], json!("assault_tactics"));
+        assert_eq!(sent[0].1["leaders"], json!(["Gerd von Rundstedt"]));
+        // the ability runs its days: not sent again the next day; the unknown army gets none
+        let again = cp_ability_step(
+            clocked(&mut state, START + DAY),
+            &f,
+            "l",
+            START + DAY,
+            150.0,
+            200.0,
+            &armies,
+        )
+        .unwrap();
+        assert_eq!(again, None);
+        assert_eq!(actions(&f).len(), 1);
+        assert!(note_of(&state, "cp_ability")
+            .is_some_and(|n| n.contains("Erwin Rommel") && n.contains("UNKNOWN")));
     }
 
     #[test]
@@ -3016,8 +4459,9 @@ mod tests {
             None
         );
         assert!(
-            state.seams.notes["cp_spend"]
-                .contains("75 of 80 unspent: no general has an enabled trait in peace"),
+            state.seams.notes["cp_spend"].contains("75 of 80 unspent")
+                && state.seams.notes["cp_spend"]
+                    .contains("no general has an enabled trait in peace"),
             "{}",
             state.seams.notes["cp_spend"]
         );
@@ -3101,5 +4545,281 @@ mod tests {
         )
         .unwrap()
         .is_some());
+    }
+
+    /// Seat A meets seat B (cut4): an army that only holds its peace station by
+    /// one area defence (not executed; the reader counts it in battle_plan_orders and in
+    /// defensive_orders alike) is not in use: a garrison order in peace is not use, so it still
+    /// exercises. A front or offensive line above the defensive orders keeps it in use.
+    #[test]
+    fn an_army_holding_only_its_peace_station_still_exercises() {
+        let row = |orders: u64, defensive: u64| {
+            json!({"army": "1. Armee", "battle_plan_orders": orders, "defensive_orders": defensive,
+                "plan_executing": false, "exercising": false, "division_count": 12,
+                "divisions_below_training_max": 12, "divisions": ["1", "2"]})
+        };
+        let free = BTreeMap::new();
+        let memory = Memory::default();
+        assert_eq!(
+            army_case(&memory, &row(1, 1), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        assert_eq!(
+            army_case(&memory, &row(0, 0), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        assert!(matches!(
+            army_case(&memory, &row(2, 1), &free, None, false, 0),
+            ArmyCase::Leave(why) if why.contains("in use")
+        ));
+    }
+
+    /// pr193b (1.20.1, 1939.03.05 hoi4_armies): every stationed army read battle_plan_orders 1,
+    /// defensive_orders 0, its one plan row an area defence; the lane took it for a front and no
+    /// stationed army exercised from 1938.09.22 on. Its order rows decide: the area defence is no
+    /// use, a front or an offensive is.
+    #[test]
+    fn a_stationed_army_read_as_one_line_and_no_defensive_order_still_exercises() {
+        let row = |kind: &str| {
+            json!({"army": "Armee Mitte", "battle_plan_orders": 1, "defensive_orders": 0,
+                "plan": [{"divisions": 23, "executing": false, "id": 3, "kind": kind,
+                          "states": [66, 68, 64]}],
+                "plan_executing": false, "exercising": false, "division_count": 23,
+                "divisions": ["00000033:00000017", "00001269:000012be"]})
+        };
+        let free = BTreeMap::new();
+        let memory = Memory::default();
+        assert_eq!(
+            army_case(&memory, &row("area_defense"), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        assert_eq!(
+            army_case(&memory, &row("fallback"), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        for kind in ["front", "offensive"] {
+            assert!(matches!(
+                army_case(&memory, &row(kind), &free, None, true, 0),
+                ArmyCase::Leave(why) if why.contains("in use")
+            ));
+        }
+        // chain36 (fd9d9670): at peace the units lane's border-share front is a station; the army
+        // exercises on its line. An offensive at peace, and a front an operation near its
+        // declaration names, stay use
+        assert_eq!(
+            army_case(&memory, &row("front"), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        assert!(matches!(
+            army_case(&memory, &row("offensive"), &free, None, false, 0),
+            ArmyCase::Leave(why) if why.contains("in use")
+        ));
+        let lead: BTreeMap<String, String> = [(
+            "Armee Mitte".to_string(),
+            "operation op_poland declares in 20 days".to_string(),
+        )]
+        .into();
+        assert!(matches!(
+            army_case(&memory, &row("front"), &lead, None, false, 0),
+            ArmyCase::Leave(why) if why.contains("op_poland")
+        ));
+        // exercising and stationed: left running, not stopped as "in use" (1938.09.22 stopped 3)
+        let mut running = row("area_defense");
+        running["exercising"] = json!(true);
+        assert_eq!(
+            army_case(&memory, &running, &free, None, false, 0),
+            ArmyCase::Running
+        );
+    }
+
+    /// Seat D meets seat B (cut4): a volunteer force's armies are its own step's
+    /// alone (plan_volunteers::own puts them in op_owned): the lane starts no exercise on them
+    /// and stops one that runs; the other idle armies still exercise.
+    #[test]
+    fn a_volunteer_force_army_is_not_exercised_by_the_lane() {
+        let mut f = game();
+        f.replies
+            .insert("hoi4_wars", json!({"wars": {"at_war": false}}));
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Armee Nord", "exercising": false, "division_count": 2,
+                 "divisions": ["1", "2"]},
+                {"army": "Legion Condor", "exercising": false, "division_count": 2,
+                 "divisions": ["3", "4"]},
+                {"army": "Legion Sued", "exercising": true, "division_count": 1,
+                 "divisions": ["5"]}]}),
+        );
+        f.replies.insert(
+            "hoi4_supply",
+            json!({"divisions": [
+                {"army": "Armee Nord", "equipment_fill_min": 1.0, "province_headroom": 2.0},
+                {"army": "Legion Condor", "equipment_fill_min": 1.0, "province_headroom": 2.0},
+                {"army": "Legion Sued", "equipment_fill_min": 1.0, "province_headroom": 2.0}]}),
+        );
+        let plan = json!({});
+        let mut state = State::default();
+        for a in ["Legion Condor", "Legion Sued"] {
+            state
+                .op_owned
+                .insert(a.to_string(), "volunteers:spain".to_string());
+        }
+        let names = |a: &Value| -> Vec<String> {
+            a["armies"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // first pass: the running exercise on the force's army is stopped (a stop is the pass's
+        // one order)
+        let _ = step(clocked(&mut state, START), &f, &plan, "l", START).unwrap();
+        let sent = actions(&f);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1["on"], json!(false), "{sent:?}");
+        assert_eq!(
+            names(&sent[0].1),
+            vec!["Legion Sued".to_string()],
+            "{sent:?}"
+        );
+        // the game reads it stopped: the next pass starts the free army only
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Armee Nord", "exercising": false, "division_count": 2,
+                 "divisions": ["1", "2"]},
+                {"army": "Legion Condor", "exercising": false, "division_count": 2,
+                 "divisions": ["3", "4"]},
+                {"army": "Legion Sued", "exercising": false, "division_count": 1,
+                 "divisions": ["5"]}]}),
+        );
+        let t = START + 8 * DAY;
+        let _ = step(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
+        let sent = actions(&f);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1].1["stop_at_max"], json!(true), "{sent:?}");
+        assert_eq!(
+            names(&sent[1].1),
+            vec!["Armee Nord".to_string()],
+            "{sent:?}"
+        );
+    }
+
+    /// Stream run (W/c10b-e646c24c-2151p70082-1, 1937.02.17): Army 3 stood 19 of 23 divisions where
+    /// supply had no headroom, Army 1 9 of 22, Army 2 13 of 13 at the training maximum. The old rule held an army
+    /// for ONE short division and sent Army 2, which the game took without effect. Now: an army is exercised when
+    /// its divisions that would gain a level where supply allows are at least as many as those short of supply,
+    /// an army at the maximum is named, not sent, and an army whose first level needs more days than are left
+    /// before the next war's lead waits.
+    #[test]
+    fn an_army_exercises_where_its_gain_outweighs_its_supply_shortage_and_never_at_the_maximum() {
+        let mut f = game();
+        f.replies
+            .insert("hoi4_wars", json!({"wars": {"at_war": false}}));
+        let xp = |at_max: bool| json!({"at_training_max": at_max, "training_max_level": "regular"});
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Army 1", "exercising": false, "division_count": 3, "divisions": ["a1", "a2", "a3"],
+                 "experience": xp(false)},
+                {"army": "Army 2", "exercising": false, "division_count": 2, "divisions": ["b1", "b2"],
+                 "experience": xp(true)},
+                {"army": "Army 3", "exercising": false, "division_count": 3, "divisions": ["c1", "c2", "c3"],
+                 "experience": xp(false)}],
+             "division_experience": {
+                "a1": {"level": "trained"}, "a2": {"level": "regular"}, "a3": {"level": "trained"},
+                "b1": {"level": "regular"}, "b2": {"level": "seasoned"},
+                "c1": {"level": "trained"}, "c2": {"level": "trained"}, "c3": {"level": "trained"}}}),
+        );
+        let div = |id: &str, army: &str, headroom: f64| json!({"id": id, "army": army, "province_headroom": headroom, "equipment_fill_min": 1.0});
+        f.replies.insert(
+            "hoi4_supply",
+            json!({"divisions": [
+                // Army 1: a1 gains with supply, a2 at the maximum, a3 short: 1 gain against 1 short -> exercises
+                div("a1", "Army 1", 2.0), div("a2", "Army 1", 2.0), div("a3", "Army 1", -1.0),
+                div("b1", "Army 2", 2.0), div("b2", "Army 2", 2.0),
+                // Army 3: stacked, two of three short -> waits (the spread lane moves it to supply)
+                div("c1", "Army 3", 1.0), div("c2", "Army 3", -3.0), div("c3", "Army 3", -3.0)]}),
+        );
+        let plan = json!({});
+        let mut state = State::default();
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("start 1 armies"), "{out}");
+        assert_eq!(actions(&f)[0].1["armies"], json!(["Army 1"]));
+        assert!(
+            out.contains("every division at the training maximum"),
+            "{out}"
+        );
+        assert!(
+            out.contains("2 of 3 divisions stand where supply has no headroom against 1"),
+            "{out}"
+        );
+        // pure parts: the drill of each army, and the war lead
+        let sup = f.replies["hoi4_supply"].clone();
+        let read = f.replies["hoi4_armies"].clone();
+        let d = drill(&sup, &read["armies"][0], &read["division_experience"]);
+        assert_eq!(
+            (d.gain, d.short, d.idle, d.unread, d.total),
+            (1, 1, 1, 0, 3)
+        );
+        assert_eq!(drill_blocks(&d, 0.9), None);
+        let d = drill(&sup, &read["armies"][1], &read["division_experience"]);
+        assert_eq!((d.gain, d.idle), (0, 2));
+        assert!(drill_blocks(&d, 0.9)
+            .unwrap()
+            .starts_with("no division below the training maximum"));
+        let army = json!({"experience": {"days_to_next_level": 40}});
+        assert_eq!(war_lead_blocks(&army, None), None);
+        assert_eq!(war_lead_blocks(&army, Some(60)), None);
+        assert!(war_lead_blocks(&army, Some(30))
+            .unwrap()
+            .contains("needs 40 days"));
+        let plan = json!({"diplomacy": [{"action": "declare", "target": "X", "when": "date >= 1939.9.1"}]});
+        let h = crate::plan_predicate::date_hour("1939.9.1").unwrap();
+        assert_eq!(next_declaration(&plan, h - 100 * DAY), Some(h));
+        assert_eq!(next_declaration(&plan, h + 1), None);
+    }
+
+    /// The stream run's refused exercise (NotApplied, 1937.02.17) was held 246 game days on an army row that
+    /// never changes at peace. A refused order is decided again: its hold doubles from a day to at most
+    /// REDECIDE_MAX_DAYS, and at each re-decision any change of the object's whole row (an army moved to other
+    /// states, its experience risen) ends it; an unchanged row holds it again, never resent unchanged.
+    #[test]
+    fn a_refused_exercise_is_decided_again_when_the_armys_row_moves_and_never_held_for_the_run() {
+        use super::super::plan_refusal::{redecide_after, REDECIDE_MAX_DAYS};
+        assert_eq!(redecide_after(1), DAY);
+        assert_eq!(redecide_after(2), 2 * DAY);
+        assert_eq!(redecide_after(4), 8 * DAY);
+        assert_eq!(redecide_after(40), REDECIDE_MAX_DAYS * DAY);
+        let mut f = game();
+        let row = |states: Value| {
+            json!({"armies": [{"army": "Army 2", "exercising": false, "stop_at_max": false,
+                "divisions": ["b1"], "states": states}]})
+        };
+        f.replies.insert("hoi4_armies", row(json!({"56": 1})));
+        f.refusing.insert(
+            "hoi4_army_exercise",
+            ("action_not_applied", "the card did not change"),
+        );
+        let order = json!({"armies": ["Army 2"], "on": true, "stop_at_max": true});
+        let mut state = State::default();
+        fn sent(f: &Fake, state: &mut State, at: GameHour, order: &Value) -> usize {
+            clocked(state, at);
+            let _ = state.act(f, "l", EXERCISE_TOOL, order.clone(), "ex");
+            actions(f).len()
+        }
+        assert_eq!(sent(&f, &mut state, START, &order), 1);
+        // the same day and the next days on an unchanged row: held (the re-decision reads the whole row again)
+        assert_eq!(sent(&f, &mut state, START + 2, &order), 1);
+        assert_eq!(sent(&f, &mut state, START + 3 * DAY, &order), 1);
+        // the army moved: the row changed, the order is decided again and goes once more
+        f.replies.insert("hoi4_armies", row(json!({"58": 1})));
+        assert_eq!(sent(&f, &mut state, START + 40 * DAY, &order), 2);
     }
 }

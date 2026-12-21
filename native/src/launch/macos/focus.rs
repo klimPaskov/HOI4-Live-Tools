@@ -121,7 +121,7 @@ fn on_tree(rect: &Rect) -> bool {
 pub(super) type Progress = own_focus::ProgressSnapshot;
 pub(super) fn progress(process: &dyn Process) -> Result<Progress> {
     // A game day can rewrite the focus records under the read (a focus start failed with
-    // torn_read, live 8 Nov 2026).
+    // torn_read, live).
     super::ui::retry_torn(|| own_focus::progress_snapshot(process))
 }
 /// Refusals that need no input.
@@ -130,7 +130,7 @@ pub(super) fn check(before: &Progress, key: &str) -> Result<()> {
 }
 fn check_state(active: Option<&str>, completed: &BTreeSet<String>, key: &str) -> Result<()> {
     // distinct codes, so a caller can tell a focus already running or done (nothing to do) and
-    // a busy slot (wait for it) from a focus the game refuses (g129a, 28 Nov 2026: all three read
+    // a busy slot (wait for it) from a focus the game refuses (g129a: all three read
     // invalid_target and the executor rested the key as if the game had refused it)
     if completed.contains(key) {
         return Err(Error::new("focus_completed", "Focus already completed"));

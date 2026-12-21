@@ -4,7 +4,7 @@
 //! `MapmodesInterface_Ingame`): each slot is a button whose `shortcut` is a function key (F1 the
 //! first slot, F2 the strategic navy map, F3 the strategic air map, ...). A function key is the
 //! one class of key the desktops reserve with modifiers (macOS Control+F2 stopped the game in
-//! build-up bu4e, 29 Nov 2026), so a slot is switched by a left click on its button wherever the
+//! build-up bu4e), so a slot is switched by a left click on its button wherever the
 //! button is readable, and by its plain key (modifiers cleared by the input backend) only when it
 //! is not. The button is found by the shortcut the game's (or a mod's) .gui file gives it and by
 //! its name in the interface, never by a fixed position. `HOI4_MAPMODE_KEYS=1` keeps the keys

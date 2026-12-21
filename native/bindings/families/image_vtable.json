@@ -1,0 +1,21 @@
+{
+ "schema": "hoi4-bindings-family/1",
+ "family": "image_vtable",
+ "what": "Vtables the runtime reads by layout key: the class's primary vtable, or the vtable of one base sub-object named by its base path.",
+ "members": "members/image_vtables.json",
+ "templates": [
+  {
+   "id": "{id}",
+   "kind": "vtable",
+   "what": "vtable of {rtti} (primary, or the sub-object of the base path given; its offset-to-top is resolved per build from the RTTI base lists)",
+   "anchors": [{"kind": "rtti", "name": "{rtti}", "base_path": "{=base_path}"}],
+   "pins": [
+    {"kind": "rtti_at", "name": "{rtti}", "base_path": "{=base_path}"},
+    {"kind": "typeinfo_symbol", "name": "{rtti}"}
+   ],
+   "tools": "{=tools}",
+   "legacy": {"layout_key": "{layout_key}", "rows": ["{row}"]},
+   "evidence": {"level": "static-confirmed", "build": "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"}
+  }
+ ]
+}

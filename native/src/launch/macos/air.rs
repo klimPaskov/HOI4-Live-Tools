@@ -87,7 +87,7 @@ impl Ui {
 const GAME: (u32, u32) = (1920, 1080);
 /// Visible band of the overview's wing rows.
 // 1.19.4.1: the overview list runs down to the "Active in N strategic areas" footer at
-// y about 1050 (measured live 1 November 2026 with 70 wings).
+// y about 1050 (measured live with 70 wings).
 const ROWS: (i32, i32) = (380, 1040);
 
 /// Mission names and their icon frames (AIR_MISSION_SPOTTING_FACTORS order + 1).
@@ -357,7 +357,7 @@ pub(super) fn select_wing(
 
 /// Screen point for the region click: one of `state`'s provinces that lie in `region` (all of
 /// its provinces when the region is unknown), nearest their mean, away from the air base icons
-/// and the wings' map markers, which take a right click for themselves (live 8 Nov 2026: the
+/// and the wings' map markers, which take a right click for themselves (live: the
 /// mean of Tigray's Danakil provinces sat on the Eritrean base and the order did nothing).
 fn region_points(
     process: &dyn Process,
@@ -520,7 +520,7 @@ pub(super) fn assign(
     });
     // Training (Pilot Exercises) has no region: the mission button alone starts it over the
     // wing's base and the region click is refused ("None of the selected Air Wings can be
-    // assigned here"); in memory the bit is set and the region stays 0 (st2, 17 Nov 2026).
+    // assigned here"); in memory the bit is set and the region stays 0 (st2).
     let regionless = mission == "training";
     if regionless
         && read(process, |r, i| super::airact::own_wing(r, i, name))?
@@ -611,7 +611,7 @@ pub(super) fn assign(
         }))
     };
     // A point can lie under a map marker (an air region's mission marker took the click while
-    // the same point worked for a wing with no region, live 8 Nov 2026): try the next one.
+    // the same point worked for a wing with no region, live): try the next one.
     let mut result = Err(Error::new(
         "input_readback_failed",
         "The wing's mission or region did not change (the region is out of the wing's range, or every point clicked lay under a map marker)",
@@ -656,7 +656,7 @@ pub(super) fn assign(
 /// One mission for several wings in one call: the per-order costs of `assign` (the air mode,
 /// the camera over the region) are paid once and each wing is selected and ordered in turn.
 /// The game takes no multi-selection from the Air Forces Overview: a click on a row, Shift or
-/// not, closes it and selects that wing alone (rt2, 19 Nov 2026). Returns each wing's outcome
+/// not, closes it and selects that wing alone (rt2). Returns each wing's outcome
 /// (None = it flies the mission over the region).
 pub(super) fn assign_many(
     process: &dyn Process,

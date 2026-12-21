@@ -24,6 +24,22 @@ class ValueTest(unittest.TestCase):
     def test_weights_match_the_rust_table(self):
         self.assertEqual(value.WEIGHTS, rust_weights())
 
+    def test_bases_cover_every_weight_like_the_rust_base(self):
+        class Sit:
+            def factories(self):
+                return {"military": 20.0, "civilian": 30.0, "naval": 5.0}
+
+            def research_slots(self):
+                return 3
+
+        base = value.bases(Sit())
+        # pick_value.rs base(): All is military + civilian (dockyards apart), One is 1.0
+        self.assertEqual(base["All"], 50.0)
+        self.assertEqual(base["One"], 1.0)
+        for key in value.WEIGHTS:
+            self.assertIsNotNone(value.weight(key, base), key)
+        self.assertEqual(value.weight("civilian_factory_use", base), -1.0)
+
     def test_held_and_compounding(self):
         base = {"Military": 20.0, "Civilian": 30.0, "All": 50.0, "Dockyards": 0.0, "Slots": 3.0}
         v, parts, unvalued = value.held({"industrial_capacity_factory": 0.1, "soft_attack": 0.1}, base, 2)

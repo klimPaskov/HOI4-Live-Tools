@@ -1,6 +1,6 @@
-//! ONE PATH FOR EVERY REFUSED ORDER (LEARN-1, builder 188, 4 Dec 2026).
+//! ONE PATH FOR EVERY REFUSED ORDER (LEARN-1).
 //!
-//! Owner, 4 Dec 2026, about film179: "The runner is still doing lots of repeated actions and
+//! about film179: "The runner is still doing lots of repeated actions and
 //! does not learn from mistakes". Builder 184 cured trade, general traits and special projects
 //! each with its own "held until this read changes" rule in its lane; every other order kind
 //! still re-sent a refused order on a timer (focus_start of a focus behind a cooldown flag 5
@@ -67,6 +67,11 @@ pub(super) struct Fact {
     pub(super) checked: GameHour,
     /// the latest game hour the game's own script lets the refusal stand (a `days < N` clause)
     pub(super) until: Option<GameHour>,
+    /// the game hour the order is decided again ([`redecide_after`]): the object's whole row is read and any
+    /// change in it (not only the fields the hold compares) ends the hold; an unchanged row holds it again
+    pub(super) redecide: GameHour,
+    /// the object's whole row at the refusal (every field but the clock's; None: not a read)
+    pub(super) wide: Option<String>,
     /// re-sends stopped by this fact
     pub(super) stopped: u32,
 }
@@ -78,11 +83,31 @@ pub(super) struct Refusals {
     pub(super) facts: HashMap<String, Fact>,
     /// classes refused with no known dependency, raised once each
     pub(super) raised: std::collections::HashSet<String>,
+    /// per class: the refusals in a row against the same dependency signature, and that signature (the
+    /// re-decision bound doubles with each, see [`redecide_after`])
+    pub(super) strikes: HashMap<String, (u32, Option<String>)>,
+}
+
+/// The longest a refused order is held before its lane decides it again, in game days: a month, the span over
+/// which the lanes plan (an army with no job this month, a construction or research month).
+pub(super) const REDECIDE_MAX_DAYS: GameHour = 30;
+
+/// How long the `strikes`-th refusal in a row of one order against an unchanged dependency holds it before the
+/// lane decides it again (game hours): a day, doubling with each refusal, at most REDECIDE_MAX_DAYS. A hold
+/// that waits only for its read to change could last the run (stream run: an exercise refused at
+/// peace held 246 days on an army row that never changes at peace); the lane's re-decision reads every input
+/// again (a moved army, a refilled stock, a cause gone) and changes its approach or names why not. Pure.
+pub(super) fn redecide_after(strikes: u32) -> GameHour {
+    let days: GameHour = (1 as GameHour)
+        .checked_shl(strikes.saturating_sub(1).min(16))
+        .unwrap_or(REDECIDE_MAX_DAYS)
+        .min(REDECIDE_MAX_DAYS);
+    days * DAY
 }
 
 /// Refusals that name a window held by something else (an event open over it): passing, not a
 /// fact of the order.
-const WINDOW_HELD: [&str; 1] = ["events_open"];
+const WINDOW_HELD: [&str; 2] = ["events_open", "popup_interrupt"];
 
 /// Keys a read carries that move with the clock alone, never with the situation.
 const VOLATILE: [&str; 9] = [
@@ -184,11 +209,18 @@ pub(super) fn dependency(name: &str, args: &Value) -> Option<Dep> {
             &[],
             "the special projects (hoi4_special_projects)",
         ),
+        // the army's place (a moved army stands where supply may allow), its divisions and their training
         "hoi4_army_exercise" => read(
             "hoi4_armies",
             json!({}),
             args["armies"][0].as_str().map(str::to_string),
-            &["exercising", "stop_at_max", "divisions"],
+            &[
+                "exercising",
+                "stop_at_max",
+                "divisions",
+                "states",
+                "experience",
+            ],
             "the army's row (hoi4_armies)",
         ),
         "hoi4_research_start" => read(
@@ -315,7 +347,7 @@ pub(super) fn fact_class(name: &str, args: &Value) -> String {
                 "index",
                 "option",
                 "operative",
-                // a trait named by its position in the organisation's tree (builder 206: trait 5
+                // a trait named by its position in the organisation's tree (trait 5
                 // refused held trait 3 and every other numbered trait of the organisation)
                 "trait",
                 // a research facility named by its number (faction programs)
@@ -340,15 +372,15 @@ pub(super) fn fact_class(name: &str, args: &Value) -> String {
     format!("fact:{name} {}", strip("", args))
 }
 
-/// Whether a refusal with no known dependency is held (builder 197 wrote it OFF; builder 206
-/// switched it ON after a verdict on each of the 23 tests that encoded a re-send, NOTES-1129
+/// Whether a refusal with no known dependency is held (an earlier version had it OFF;
+/// it was switched ON after a verdict on each of the 23 tests that encoded a re-send, NOTES-1129
 /// HANDOFF 206: real retries are declared in `retry_reason`, the construction lane keeps its own
 /// facts, the rest now expect the hold). The hold ends when the inputs epoch moves (an alert
 /// raised or cleared, a war begun or ended), an order of the same tool is taken, or a step
 /// reports the game moved under the order (`refusal_forget`); never on a timer.
 pub(super) const DEFAULT_HOLD: bool = true;
 
-/// LANES THAT RETRY A REFUSAL WITH NO KNOWN DEPENDENCY, each with why (builder 197). Everything
+/// LANES THAT RETRY A REFUSAL WITH NO KNOWN DEPENDENCY, each with why. Everything
 /// else is held by default (see `refusal_fact`). A retry is right only where the refusal says the
 /// moment, not the order, was wrong: the window or panel the order needs is not open yet, the
 /// object is busy for a while, or the tool lost its place in a list it re-reads anyway. Pure.
@@ -378,7 +410,7 @@ pub(super) fn retry_reason(name: &str, cause: &str) -> Option<&'static str> {
     if let Some((_, why)) = PASSING.iter().find(|(c, _)| code.contains(c)) {
         return Some(why);
     }
-    // builder 206, the verdicts on the 23 tests that encoded a re-send (NOTES-1129 HANDOFF 206):
+    // the verdicts on the 23 tests that encoded a re-send (NOTES-1129 HANDOFF 206):
     // these refusals can pass while nothing the order reads changes
     const MOVES_BY_ITSELF: [(&str, &str); 4] = [
         (
@@ -432,8 +464,9 @@ pub(super) fn give_up_alarm(
         "evidence": {"tool": tool, "args": shown, "last_refusal": last_refusal}})
 }
 
-/// Reads `dep` now: (signature, the script's days bound). None: not a read, or unreadable.
-fn read_dep(tools: &dyn Tools, dep: &Dep) -> Option<(String, Option<i64>)> {
+/// Reads `dep` now: (signature, the script's days bound, the object's whole row). None: not a read, or
+/// unreadable.
+fn read_dep(tools: &dyn Tools, dep: &Dep) -> Option<(String, Option<i64>, String)> {
     let Dep::Read {
         read,
         args,
@@ -447,7 +480,7 @@ fn read_dep(tools: &dyn Tools, dep: &Dep) -> Option<(String, Option<i64>)> {
     let body = tools.call(read, args).ok()?;
     let sig = signature(&body, object.as_deref(), fields);
     let days = script_days(&sig);
-    Some((sig, days))
+    Some((sig, days, signature(&body, object.as_deref(), &[])))
 }
 
 impl State {
@@ -465,8 +498,22 @@ impl State {
             return;
         }
         let class = fact_class(name, args);
+        let clock = self.clock;
+        // the refusals in a row of this class against the same signature bound its hold (redecide_after)
+        let mut strike = |sig: &Option<String>| -> GameHour {
+            let e = self
+                .refusals
+                .strikes
+                .entry(class.clone())
+                .or_insert((0, None));
+            if e.1 != *sig {
+                *e = (0, sig.clone());
+            }
+            e.0 += 1;
+            clock + redecide_after(e.0)
+        };
         match dependency(name, args) {
-            // no rule yet: HELD by default (builder 197) until something the order meets
+            // no rule yet: HELD by default until something the order meets
             // changes (a step reports the game moved under it, or an order of the same tool is
             // taken), and raised once as a case needing a rule. Only a lane that declares why it
             // retries (`retry_reason`: a window not yet open, a passing state) keeps its
@@ -474,8 +521,9 @@ impl State {
             None => {
                 let held = DEFAULT_HOLD && retry_reason(name, cause).is_none();
                 if held {
-                    let clock = self.clock;
-                    // builder 206: the hold ends when the inputs epoch moves (an alert raised or
+                    let sig = Some(format!("epoch:{}", self.inputs_epoch));
+                    let redecide = strike(&sig);
+                    // the hold ends when the inputs epoch moves (an alert raised or
                     // cleared, a war begun or ended, an order of the same tool taken: the real
                     // changes the unchanged-situation hold already answers), never on a timer
                     self.refusals.facts.insert(
@@ -483,10 +531,12 @@ impl State {
                         Fact {
                             cause: cause.to_string(),
                             dep: None,
-                            sig: Some(format!("epoch:{}", self.inputs_epoch)),
+                            sig,
                             at: clock,
                             checked: clock,
                             until: None,
+                            redecide,
+                            wide: None,
                             stopped: 0,
                         },
                     );
@@ -514,7 +564,7 @@ impl State {
             Some(Dep::Lane(_)) => {}
             Some(dep) => {
                 // an unreadable dependency holds nothing: it could never be seen to change
-                let Some((sig, days)) = read_dep(tools, &dep) else {
+                let Some((sig, days, wide)) = read_dep(tools, &dep) else {
                     return;
                 };
                 if days.is_none()
@@ -528,16 +578,19 @@ impl State {
                 {
                     return;
                 }
-                let clock = self.clock;
+                let sig = Some(sig);
+                let redecide = strike(&sig);
                 self.refusals.facts.insert(
                     class,
                     Fact {
                         cause: cause.to_string(),
                         dep: Some(dep),
-                        sig: Some(sig),
+                        sig,
                         at: clock,
                         checked: clock,
                         until: days.map(|d| clock + d * DAY),
+                        redecide,
+                        wide: Some(wide),
                         stopped: 0,
                     },
                 );
@@ -567,6 +620,12 @@ impl State {
                 self.refusals.facts.remove(&class);
                 return None;
             }
+            // no read is known: time is the only input that moves; at the re-decision the order goes once more
+            // (a refusal again doubles the next wait)
+            None if clock >= fact.redecide => {
+                self.refusals.facts.remove(&class);
+                return None;
+            }
             None => format!(
                 "skipped: held: refused ({}) {} game days ago and no read is known that could change it; \
                  not sent until the game moves under it (an alert raised or cleared, a war begun \
@@ -580,23 +639,47 @@ impl State {
                 fact.cause
             ),
             Some(dep @ Dep::Read { what, .. }) => {
-                if clock >= fact.checked + DAY {
-                    let now = read_dep(tools, dep).map(|(s, _)| s);
+                if clock >= fact.checked + DAY || clock >= fact.redecide {
+                    let now = read_dep(tools, dep);
                     if let Some(f) = self.refusals.facts.get_mut(&class) {
                         f.checked = clock;
                     }
-                    if now.is_some() && now != fact.sig {
-                        // the situation changed: the order goes once more
+                    let (sig, wide) = match &now {
+                        Some((s, _, w)) => (Some(s.clone()), Some(w.clone())),
+                        None => (None, None),
+                    };
+                    // the situation changed (the hold's fields, or at the re-decision anything in the
+                    // object's row: an input the hold does not compare may be the cause): the order goes once
+                    // more; an unreadable row at the re-decision is UNKNOWN and holds
+                    let changed = sig.is_some() && sig != fact.sig;
+                    let moved = clock >= fact.redecide && wide.is_some() && wide != fact.wide;
+                    if changed || moved {
                         self.refusals.facts.remove(&class);
                         self.ledger_forget(name, args);
                         return None;
                     }
+                    if clock >= fact.redecide {
+                        let strikes = self.refusals.strikes.get(&class).map_or(1, |s| s.0) + 1;
+                        if let Some(s) = self.refusals.strikes.get_mut(&class) {
+                            s.0 = strikes;
+                        }
+                        if let Some(f) = self.refusals.facts.get_mut(&class) {
+                            f.redecide = clock + redecide_after(strikes);
+                        }
+                    }
                 }
+                let redecide = self
+                    .refusals
+                    .facts
+                    .get(&class)
+                    .map_or(clock, |f| f.redecide);
                 format!(
                     "skipped: held: refused ({}) {} game days ago; {what} reads as it did at the refusal, \
-                     so the same order cannot be met now: not sent until it changes",
+                     so the same order cannot be met now: not sent until it changes; its whole row is read \
+                     again in {} game days",
                     fact.cause,
-                    (clock - fact.at) / DAY
+                    (clock - fact.at) / DAY,
+                    ((redecide - clock).max(0) + DAY - 1) / DAY
                 )
             }
         };
@@ -611,10 +694,25 @@ impl State {
     /// again: what it meets may have changed for its siblings too).
     pub(super) fn refusal_taken(&mut self, name: &str, args: &Value) {
         self.refusals.facts.remove(&fact_class(name, args));
+        self.refusals.strikes.remove(&fact_class(name, args));
         let prefix = format!("fact:{name} ");
         self.refusals
             .facts
             .retain(|k, f| !(f.dep.is_none() && k.starts_with(&prefix)));
+    }
+
+    /// F77 / C12 ONE REFUSAL LEDGER: the reason of the order's standing refusal has gone (the
+    /// means it named are there now): its fact ends whatever it depends on.
+    pub(super) fn refusal_release(&mut self, name: &str, args: &Value) {
+        self.refusals.facts.remove(&fact_class(name, args));
+    }
+
+    /// The cause of the order's standing refusal fact, if one stands.
+    pub(super) fn refusal_cause(&self, name: &str, args: &Value) -> Option<String> {
+        self.refusals
+            .facts
+            .get(&fact_class(name, args))
+            .map(|f| f.cause.clone())
     }
 
     /// A step reports the game moved under the order (`ledger_forget`: a focus completed, a war
@@ -697,11 +795,11 @@ mod tests {
             let _ = state.act(&g, "l", "hoi4_air_mission", order.clone(), "ai");
         }
         assert_eq!(sends(&g, "hoi4_air_mission"), 1, "one refusal, then held");
-        // another wing's change and a clock-only field do not free it
+        // another wing's change does not free it, not even at a re-decision (the wing's own row is compared)
         g.reads.borrow_mut().insert(
             "hoi4_air",
             json!({"wings": [{"name": "LG 'Greifswald'", "aircraft": 10, "state_id": 64,
-                "fuel": 0.9}, {"name": "JG 1", "aircraft": 12}]}),
+                "fuel": 0.5}, {"name": "JG 1", "aircraft": 12}]}),
         );
         state.clock += 2 * DAY;
         let _ = state.act(&g, "l", "hoi4_air_mission", order.clone(), "ai");
@@ -835,7 +933,10 @@ mod tests {
             .as_str()
             .is_some_and(|c| c.starts_with("refused_by_game_check")));
         if DEFAULT_HOLD {
-            assert_eq!(sends(&g, "hoi4_army_create"), 1, "held after one refusal");
+            // held after one refusal, and decided again only at the doubling re-decision points (days 1, 3, 7,
+            // 15, 31 at most, the ledger's own rests spacing them further): never every day, never for the run
+            let n = sends(&g, "hoi4_army_create");
+            assert!((1..=6).contains(&n), "{n} sends in 40 days");
         }
     }
 
@@ -854,7 +955,7 @@ mod tests {
             // another army of the same tool taken: the game took that kind of order again
             state.refusal_taken("hoi4_army_create", &json!({"army": "B"}));
             assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_none());
-            // builder 206: refused again, held; the game moved under it (the inputs epoch: an
+            // refused again, held; the game moved under it (the inputs epoch: an
             // alert raised or cleared, a war begun or ended): it goes once more
             state.clock = T0 + 2 * DAY;
             let _ = state.act(&g, "l", "hoi4_army_create", a.clone(), "nk");

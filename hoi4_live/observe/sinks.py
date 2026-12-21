@@ -294,7 +294,7 @@ def waits(snap, prev):
             continue
         if o.get("owner_silent") or not note:
             # a lane past the row's deadline that never said why it does not act is a fault of the
-            # rule, not a wait: its own code, counted by the gate packet (t1939n, 27 Nov 2026: 20
+            # rule, not a wait: its own code, counted by the gate packet (t1939n: 20
             # rows read "lane training says: no reason given" for 100-150 game days)
             out.append(F("lane_silent", "high",
                          f"{o['item']} open {days} days, past its {limit}-day deadline, and lane {o.get('owner')} "

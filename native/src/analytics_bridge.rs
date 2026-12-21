@@ -1,5 +1,5 @@
 //! The analytics reads (hoi4_metrics, hoi4_series, hoi4_events_query) answered by the Python package
-//! (`python -m hoi4_live.analytics.mcp`). Read-only, no game access,
+//! (`python -m hoi4_live.analytics.mcp`, patch A of analytics-1209/PATCH-M2-runtime.md). Read-only, no game access,
 //! never pauses. The tools exist only when the runtime was given the interpreter (`HOI4_ANALYTICS_PYTHON`, with
 //! `HOI4_ANALYTICS_PYTHONPATH` the package's folder); without it nothing is listed.
 //!

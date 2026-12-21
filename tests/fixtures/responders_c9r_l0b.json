@@ -1,0 +1,277 @@
+{
+  "classes": [
+    {
+      "class": "losing_exchange",
+      "end_default": {
+        "does": "the own army attacking there stops executing (lines kept)",
+        "responder": "stop_attack",
+        "runs": "executor"
+      },
+      "first_step": "at_first_sight",
+      "measured": {
+        "better": "higher",
+        "by": "dealt / lost",
+        "read": "the monitor's row numbers"
+      },
+      "repeats_last": true,
+      "source": "default",
+      "steps": [
+        {
+          "does": "the own army attacking there stops executing (lines kept)",
+          "due": "at_first_sight",
+          "responder": "stop_attack",
+          "runs": "executor",
+          "step": 0
+        },
+        {
+          "does": "lane war runs now",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 1
+        },
+        {
+          "does": "the own army attacking there stops executing (lines kept)",
+          "due": "one_deadline_after_previous",
+          "responder": "stop_attack",
+          "runs": "executor",
+          "step": 2
+        }
+      ]
+    },
+    {
+      "class": "battle_being_lost",
+      "end_default": {
+        "does": "the own army attacking there stops executing (lines kept)",
+        "responder": "stop_attack",
+        "runs": "executor"
+      },
+      "first_step": "at_first_sight",
+      "measured": {
+        "measured": "none",
+        "why": "the monitor's row carries no number and only the monitor reads hoi4_battles: the measure is whether its issue stays open (it ends with the battle)"
+      },
+      "repeats_last": true,
+      "source": "default",
+      "steps": [
+        {
+          "does": "the own army attacking there stops executing (lines kept)",
+          "due": "at_first_sight",
+          "responder": "stop_attack",
+          "runs": "executor",
+          "step": 0
+        },
+        {
+          "does": "lane war runs now",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 1
+        },
+        {
+          "does": "the own army attacking there stops executing (lines kept)",
+          "due": "one_deadline_after_previous",
+          "responder": "stop_attack",
+          "runs": "executor",
+          "step": 2
+        }
+      ]
+    },
+    {
+      "class": "attacking_exhausted",
+      "end_default": {
+        "does": "the own army attacking there stops executing (lines kept)",
+        "responder": "stop_attack",
+        "runs": "executor"
+      },
+      "first_step": "at_first_sight",
+      "measured": {
+        "better": "lower",
+        "by": "lost_worn",
+        "read": "the monitor's row numbers"
+      },
+      "repeats_last": true,
+      "source": "default",
+      "steps": [
+        {
+          "does": "the own army attacking there stops executing (lines kept)",
+          "due": "at_first_sight",
+          "responder": "stop_attack",
+          "runs": "executor",
+          "step": 0
+        },
+        {
+          "does": "lane war runs now",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 1
+        },
+        {
+          "does": "the own army attacking there stops executing (lines kept)",
+          "due": "one_deadline_after_previous",
+          "responder": "stop_attack",
+          "runs": "executor",
+          "step": 2
+        }
+      ]
+    },
+    {
+      "class": "own_state_enemy_held",
+      "end_default": {
+        "does": "nearest army (released from its operation): front and execute on the state; fighters and CAS over it",
+        "responder": "lane:war",
+        "runs": "executor"
+      },
+      "first_step": "at_first_sight",
+      "measured": {
+        "better": "back in own hands (1 from 0)",
+        "by": "the state's controller",
+        "read": "hoi4_wars occupied_own_states"
+      },
+      "repeats_last": true,
+      "source": "default",
+      "steps": [
+        {
+          "does": "nearest army (released from its operation): front and execute on the state; fighters and CAS over it",
+          "due": "at_first_sight",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 0
+        },
+        {
+          "does": "stage revision asked (the player decides when planning is off)",
+          "due": "one_deadline_after_previous",
+          "responder": "revise",
+          "runs": "planner",
+          "step": 1
+        },
+        {
+          "does": "nearest army (released from its operation): front and execute on the state; fighters and CAS over it",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 2
+        }
+      ]
+    },
+    {
+      "class": "threatened_state_undefended",
+      "end_default": {
+        "does": "nearest army (released from its operation) moves in; fighters and CAS over it",
+        "responder": "lane:war",
+        "runs": "executor"
+      },
+      "first_step": "at_first_sight",
+      "measured": {
+        "better": "higher; resolved when defended, failed when the enemy holds it",
+        "by": "own divisions in the state",
+        "read": "hoi4_wars threatened_own_states"
+      },
+      "repeats_last": true,
+      "source": "default",
+      "steps": [
+        {
+          "does": "nearest army (released from its operation) moves in; fighters and CAS over it",
+          "due": "at_first_sight",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 0
+        },
+        {
+          "does": "lane formations runs now",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:formations",
+          "runs": "executor",
+          "step": 1
+        },
+        {
+          "does": "nearest army (released from its operation) moves in; fighters and CAS over it",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 2
+        }
+      ]
+    },
+    {
+      "class": "front_without_divisions",
+      "end_default": {
+        "does": "lane formations runs now",
+        "responder": "lane:formations",
+        "runs": "executor"
+      },
+      "first_step": "at_first_sight",
+      "measured": {
+        "better": "higher",
+        "by": "division_count",
+        "read": "hoi4_armies, the army the issue names"
+      },
+      "repeats_last": true,
+      "source": "default",
+      "steps": [
+        {
+          "does": "lane formations runs now",
+          "due": "at_first_sight",
+          "responder": "lane:formations",
+          "runs": "executor",
+          "step": 0
+        },
+        {
+          "does": "lane war runs now",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:war",
+          "runs": "executor",
+          "step": 1
+        },
+        {
+          "does": "lane formations runs now",
+          "due": "one_deadline_after_previous",
+          "responder": "lane:formations",
+          "runs": "executor",
+          "step": 2
+        }
+      ]
+    }
+  ],
+  "deadline_days": {
+    "high": 2,
+    "medium": 7
+  },
+  "idle": "idle capacity (the monitor's class idling; at war a front without divisions is not idle) is answered at once by its lane, never obliged",
+  "low": "never obliged",
+  "obliged_off": false,
+  "other": {
+    "end_default": {
+      "does": "the player is woken",
+      "responder": "player",
+      "runs": "player"
+    },
+    "first_step": "one_deadline_after_first_sight",
+    "repeats_last": true,
+    "steps": [
+      {
+        "does": "lane <its lane> runs now",
+        "due": "one_deadline_after_first_sight",
+        "responder": "lane:<its lane>",
+        "runs": "executor",
+        "step": 0
+      },
+      {
+        "does": "stage revision asked (the player decides when planning is off)",
+        "due": "one_deadline_after_previous",
+        "responder": "revise",
+        "runs": "planner",
+        "step": 1
+      },
+      {
+        "does": "the player is woken",
+        "due": "one_deadline_after_previous",
+        "responder": "player",
+        "runs": "player",
+        "step": 2
+      }
+    ]
+  },
+  "version": 1
+}

@@ -1,7 +1,7 @@
 """Run one agent role (strategist, critic or player) through the configured launcher.
 
     python3 scripts/strategist/run.py --role strategist --run RUN --prompt FILE
-        [--revision quick|full] [--provider P] [--model M] [--effort E] [--config config.json]
+        [--revision quick|full] [--provider P] [--model M] [--tier T] [--effort E] [--config config.json]
         [--timeout SECONDS] [--dry-run]
     python3 scripts/strategist/run.py --role player --print-settings
 
@@ -47,6 +47,8 @@ def settings_for(args, env=None):
         env["HOI4_LIVE_AGENT_%s_MODEL" % args.role.upper()] = args.model
     if args.effort:
         env["HOI4_LIVE_AGENT_%s_EFFORT" % args.role.upper()] = args.effort
+    if getattr(args, "tier", None):
+        env["HOI4_LIVE_AGENT_%s_TIER" % args.role.upper()] = args.tier
     settings = config.load_agents(args.config, env)
     effort = settings["roles"][args.role]["effort"]
     if getattr(args, "revision", None):
@@ -97,6 +99,7 @@ def entry_for(args, adapter, settings, effort, binary, version, invocation):
         "provider": settings["provider"],
         "launcher": settings["launcher"],
         "model_alias": settings["roles"][args.role]["model"],
+        "tier": settings["roles"][args.role].get("tier"),
         "resolved_model": None,
         "effort_requested": effort,
         "effort_applied": applied,
@@ -121,6 +124,7 @@ def main(argv=None):
     p.add_argument("--revision", choices=("quick", "full"), help="strategist revision: use revision.<mode>_effort")
     p.add_argument("--provider")
     p.add_argument("--model")
+    p.add_argument("--tier", help="a tier of the provider's `tiers` (strong, fast): the model by role")
     p.add_argument("--effort", choices=config.EFFORT_SCALE)
     p.add_argument("--config", help="config file (default $HOI4_LIVE_CONFIG or the repo config.json)")
     p.add_argument("--timeout", type=float, default=None, help="seconds before the child is stopped")

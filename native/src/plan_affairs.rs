@@ -28,7 +28,7 @@
 //!                (default 5 per module or upgrade row named: a floor, not the price; the price is in
 //!                hoi4_design_options); an entry short of XP waits and blocks the later entries of the same
 //!                branch; an unreadable XP leaves the check to the tool (insufficient_experience). A design
-//!                `name` that already exists (hoi4_designs) counts as done. Tool: tank and plane live 1-2 Nov
+//!                `name` that already exists (hoi4_designs) counts as done. Tool: tank and plane live
 //!                with 10 DLC, ship 31 Oct with 3 DLC
 //!   designs[].refresh  {"slots"?:{slot:[candidate, ..best first]},"bases"?:[candidate, ..best first],
 //!                "xp"?,"names"?:[..]}: the design follows the technology. A candidate is a module key (a
@@ -89,7 +89,9 @@
 //!                with "equipment":[the licensor's design names or equipment type keys] (by command; target = the
 //!                licensor),
 //!                or any other canonical key or exact row name of hoi4_diplomacy; "try_anyway":true sends a
-//!                row the AI would refuse. `world_tension_max` (fraction or percent): only while world
+//!                row the AI would refuse. A row the game disabled or refused (or whose view never
+//!                showed) is held until our faction, wars, world tension or our other rows toward the target
+//!                read changed, or "retry_days" (default 30) pass. `world_tension_max` (fraction or percent): only while world
 //!                tension is at most that (rule 30; unknown waits). A declaration is sent only when
 //!                (1) every justify item of the plan for that target is done and, with "justify_days" on
 //!                either item, that many game days have passed since; (2) the target's diplomacy view
@@ -108,9 +110,9 @@
 //!                the player "war_goal_expiring" "expiry_warn_days" (default 50) game days later while the item still
 //!                waits; a declaration that was possible and no longer is wakes "war_goal_expired", and
 //!                with "rejustify":true the plan's justify items for the target run again. Tools: justify
-//!                and declare live 1-2 Nov with 10 DLC; guarantee, NAP, access 1.19.3 only; hoi4_war_risk
+//!                and declare live with 10 DLC; guarantee, NAP, access 1.19.3 only; hoi4_war_risk
 //!                never live-verified; hoi4_diplomacy_countries and hoi4_diplomacy_state read live
-//!   continuous_focus [ID | {"focus","when"?}] (engineer 133): the first entry whose `when` holds is
+//!   continuous_focus [ID | {"focus","when"?}]: the first entry whose `when` holds is
 //!                the continuous focus (hoi4_focus_start continuous set, the module's cfocus family);
 //!                "none" drops the active one. Asked again every 30 days (nothing_to_change costs no
 //!                input), so a focus the game reset comes back; the game's refusal (the palette not
@@ -124,7 +126,7 @@
 //!                hoi4_diplomacy_act join_faction is sent; a refusal by the AI or the game lets `create`
 //!                go ahead and retries the join after 30 game days. `create` founds the faction once
 //!                through hoi4_faction_create (already_in_faction counts as done). Tools: faction_create
-//!                opened live 6 Nov (descriptor UNVALIDATED); invite_accept and diplomacy_incoming never
+//!                opened live (descriptor UNVALIDATED); invite_accept and diplomacy_incoming never
 //!   faction.call_allies  "all" | [TAG..] | "none": while at war, faction members outside our war are
 //!                called to arms (hoi4_diplomacy_act call_to_arms), each again after 30 days; absent: no
 //!                call and a weekly note naming the members left out
@@ -163,8 +165,8 @@
 //!                with hoi4_operation_start when hoi4_operations judges it ready and it does not run
 //!                already; `runs` times (default 1) or until the target's collaboration reaches the
 //!                goal (at most `runs`, default 5). Refusals and the agency state come from memory
-//!                (receipts verified by memory readback, live 14 Nov)
-//!                `decrypt` [TAG | {"target","when"?}] (engineer 133): the agency decrypts the first
+//!                (receipts verified by memory readback, live)
+//!                `decrypt` [TAG | {"target","when"?}]: the agency decrypts the first
 //!                listed country whose `when` holds, whose cipher's bonus is not active and that the game
 //!                did not refuse lately, while it decrypts none (hoi4_agency_upgrade decryption start, the
 //!                module's decrypt family); the game's refusal (not a valid target, the cipher broken
@@ -188,7 +190,7 @@
 //!                trait_already_queued counts as done; trait_unavailable/trait_not_visible leave the
 //!                organisation 14 game days; mio_system_absent leaves the whole key 30 days. No tool reads
 //!                trait points (hoi4_mios state_read:false), and the game's `mio_traits` alert still wakes
-//!                the player (plan_manage). Tools: mio_trait live 6 Nov with 10 DLC (descriptor UNVALIDATED);
+//!                the player (plan_manage). Tools: mio_trait live with 10 DLC (descriptor UNVALIDATED);
 //!                mio_design_team and mio_policy never live
 //!   trade        [{"id"?,"resource","amount":N|"max"|"needed","from"? ("partner" too),"when"?}] (or
 //!                {"deals":[..]}) purchases made once per `id` (else resource and partner) through
@@ -207,8 +209,12 @@
 //!                team to one research (D8): no tool does it (hoi4_research_start has no MIO argument,
 //!                hoi4_mio_design_team fills the politics view's design-team slot: `mio[].design_team`)
 use super::{item_id, list, strings, text, GameHour, State, Tools, DAY};
+
+#[path = "plan_affairs_route.rs"]
+mod route;
 use crate::error::Result;
 use crate::plan_predicate::Truth;
+pub use route::{declaration_route, row_when};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -223,6 +229,28 @@ pub(super) struct Memory {
     extras: Option<(GameHour, Value)>,
     /// hoi4_intelligence, read at most once a game day.
     intel: Option<(GameHour, Value)>,
+    /// A diplomacy row the game disabled, refused or whose view never showed, by its key: what
+    /// read when it failed (see [`dip_cause`]), the game's reason and the hour. It is not sent
+    /// again until that reading changes or its retry days pass.
+    dip_held: HashMap<String, CauseHold>,
+    /// The unit layer's border coverage per neighbour (`units:coverage:<TAG>`, mirrored each
+    /// game hour the executor core runs): war need and divisions standing per border segment,
+    /// and the live land operations on that neighbour with their odds. Empty: no unit layer.
+    unit_borders: BTreeMap<String, Value>,
+}
+
+/// The unit layer's border coverage for the declaration check (see `Memory::unit_borders`).
+pub(super) fn set_unit_borders(state: &mut State, borders: BTreeMap<String, Value>) {
+    state.affairs.unit_borders = borders;
+}
+
+/// A failed diplomacy row's cause as it read at the failure (see `Memory::dip_held`).
+#[derive(Clone, Debug, PartialEq)]
+struct CauseHold {
+    cause: String,
+    why: String,
+    at: GameHour,
+    days: i64,
 }
 
 /// The wake alarms raised since the last call (the run result's `alarms`).
@@ -297,7 +325,23 @@ fn gate(state: &mut State, tools: &dyn Tools, when: &Value, now: GameHour) -> Op
                 format!("when not met ({} false)", false_atoms.join(", "))
             })
         }
-        Truth::Unknown => Some("when unknown".to_string()),
+        // the wait names the conditions it could not read and why (R-q12, J2k: Norway's landing
+        // 'waits: when unknown' for 47 game days with no word of which condition)
+        Truth::Unknown => {
+            let mut ctx = crate::plan_predicate::Ctx::new(tools, now);
+            ctx.phase = state.strategy.phase_id();
+            crate::plan_predicate::check(when, &mut ctx);
+            let unknown: Vec<String> = ctx
+                .take_unknown()
+                .into_iter()
+                .map(|(atom, why)| format!("{atom}: {why}"))
+                .collect();
+            Some(if unknown.is_empty() {
+                "when unknown".to_string()
+            } else {
+                format!("when unknown ({})", unknown.join("; "))
+            })
+        }
     }
 }
 
@@ -518,8 +562,8 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                     continue;
                 }
                 // the game refused this design at a pool this large: its price (every module
-                // and modifier) is above it, whatever the plan estimated (bu150b/bu153b, 29 Nov
-                // 2026: d_ju87a and d_he115a priced 9-10 by the plan, refused at 10.9 air XP,
+                // and modifier) is above it, whatever the plan estimated (bu150b/bu153b:
+                // d_ju87a and d_he115a priced 9-10 by the plan, refused at 10.9 air XP,
                 // re-sent weekly)
                 if let Some(at) = state.done.get(&format!("{DESIGN_XP_REFUSED}{key}")) {
                     let refused_at = *at as f64 / 100.0;
@@ -1409,7 +1453,7 @@ fn line_design_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
                 }
             }
         }
-        // A switch the game did not take SWITCH_TRIES times in a row (t1939n, 27 Nov 2026: the
+        // A switch the game did not take SWITCH_TRIES times in a row (t1939n: the
         // read-back showed the old design four times, NotApplied, tried every 3 days for 259
         // days): the new design starts on a separate line and the old line keeps building; the
         // balance moves factories between them by need.
@@ -1632,7 +1676,6 @@ fn dip_action(action: &str) -> Option<String> {
         "attache" | "send_attache" => "send_attache",
         "invite" | "invite_to_faction" => "invite_to_faction",
         "call" | "call_ally" | "call_to_arms" | "call_to_war" => "call_to_arms",
-        // engineer 132
         "join_ally" | "join_allies" | "join_war" => "join_allies",
         "licence"
         | "license"
@@ -1657,14 +1700,21 @@ fn dip_key(item: &Value, action: &str, target: &str) -> String {
 }
 
 fn diplomacy_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
-    diplomacy_items(state, run, false)
+    // an urgent dated turn for a declaration goes the declarations' way: checked, then posted
+    // back to back with the declarations that go with it, in one turn
+    let declares = state.sched.dated_focus.as_deref().is_some_and(|f| {
+        list(run.plan, "diplomacy").iter().any(|i| {
+            text(&i["id"]) == f && dip_action(text(&i["action"])).as_deref() == Some("declare_war")
+        })
+    });
+    diplomacy_items(state, run, declares)
 }
 
 /// Whether a declaration of war against the enemy of an operation that is prepared and waits
 /// for its war (see `plan_operation::awaiting_war`) is due now or within `ahead` game hours
 /// (its `when` judged at that hour). Judged at most every six game hours. The slow peace-time
 /// orders (air rebases and missions, 10-25 s each) wait while it holds: they ran past the war
-/// day and the declaration came six to nine days late on the Poland bed (rs1-rs6, 19 Nov 2026).
+/// day and the declaration came six to nine days late on the Poland bed (rs1-rs6).
 pub fn declaration_near(
     state: &mut State,
     tools: &dyn Tools,
@@ -1674,7 +1724,7 @@ pub fn declaration_near(
 ) -> bool {
     // one remembered answer PER `ahead`: with one shared answer the declaration's own check
     // (ahead 0, false before the day) answered the air's three-day look-ahead for six game hours,
-    // so the slow air orders never waited (t1939n, 27 Nov 2026: a 35-second air burst ran from
+    // so the slow air orders never waited (t1939n: a 35-second air burst ran from
     // 29 August to 1 September and Poland was declared on the 2nd)
     let (at_key, v_key) = (
         format!("declnear:at:{ahead}"),
@@ -1693,7 +1743,13 @@ pub fn declaration_near(
         if state
             .done
             .contains_key(&dip_key(item, "declare_war", &target))
-            || !super::plan_operation::awaiting_war_on(state, plan, &target)
+        {
+            continue;
+        }
+        // a declaration whose plan-bounded wait is over is due whether its operation prepared
+        // or not (J2c: op_west never read ready, so nothing counted the declaration as due)
+        if !super::plan_operation::awaiting_war_on(state, plan, &target)
+            && !wait_over(state, plan, item, &target, now + ahead)
         {
             continue;
         }
@@ -1707,13 +1763,146 @@ pub fn declaration_near(
     near
 }
 
+/// The targets whose declaration of war is due now (as `declaration_near` with no look-ahead,
+/// not remembered): the pre-declaration burst executes only the operations against them
+/// (s2aw: Denmark's and Norway's declaration burst executed op_france).
+pub fn declarations_due(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in list(plan, "diplomacy") {
+        if dip_action(text(&item["action"])).as_deref() != Some("declare_war") {
+            continue;
+        }
+        let target = dip_target(item);
+        if out.contains(&target)
+            || state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            || (!super::plan_operation::awaiting_war_on(state, plan, &target)
+                && !wait_over(state, plan, item, &target, now))
+        {
+            continue;
+        }
+        if when_holds(state, tools, &item["when"], now) == Truth::True {
+            out.push(target);
+        }
+    }
+    out
+}
+
+/// How many game hours past its planned day the latest-planned declaration due now is (None when
+/// none is due or none of those due is dated). J2e: the tick that found Denmark
+/// and Norway due began six days after their date and still sent four army orders first.
+pub fn due_overdue_by(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> Option<GameHour> {
+    let due = declarations_due(state, tools, plan, now);
+    list(plan, "diplomacy")
+        .iter()
+        .filter(|item| dip_action(text(&item["action"])).as_deref() == Some("declare_war"))
+        .filter(|item| due.contains(&dip_target(item)))
+        .filter_map(planned_day)
+        .map(|day| now.saturating_sub(day))
+        .min()
+}
+
+/// Whether a declaration's plan-bounded wait for its unprepared operation is over at `at` (see
+/// [`declare_wait_window`]): it is due then whatever its operation reads.
+fn wait_over(state: &State, plan: &Value, item: &Value, target: &str, at: GameHour) -> bool {
+    let key = dip_key(item, "declare_war", target);
+    let first = state
+        .done
+        .get(&format!("declwait:{key}"))
+        .copied()
+        .unwrap_or(at);
+    let Some(day) = planned_day(item) else {
+        return false;
+    };
+    at >= day && at >= declare_wait_window(state, plan, item, target, first).1
+}
+
+/// A dated declaration of war whose plan-bounded wait is over and that is not sent: the tick's
+/// declaration block opens for it even though no operation reads prepared (J2c: the war lane's
+/// operation work took the ticks from 05.10 and the declaration step first ran on 05.12.03).
+pub fn declaration_overdue(state: &State, plan: &Value, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|item| {
+        let target = dip_target(item);
+        dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+            && !state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            && wait_over(state, plan, item, &target, now)
+    })
+}
+
+/// A dated declaration of war, not sent, whose day has come (its `when` date or `war_day` at or
+/// before `now`): the tick's declaration block opens for it on the day, ahead of the obliged
+/// duties, whether or not an operation reads prepared; `declare_first` judges its gates and its
+/// bounded hold. J2f: op_weser_den never read ready (its offensive refused), so
+/// `awaiting_war` stayed false, `declaration_overdue` waited for the 10-day window (04.19), and
+/// the block never opened from 04.09 to 04.16 while obliged air and MIO work took the ticks.
+pub fn dated_due(state: &State, plan: &Value, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|item| {
+        let target = dip_target(item);
+        dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+            && !state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            && planned_day(item).is_some_and(|d| now >= d)
+    })
+}
+
+/// How long a due dated declaration heads the tick (game hours after its day).
+pub const DATED_HEAD_SPAN: GameHour = 2 * DAY;
+
+/// [`dated_due`] bounded to its first DATED_HEAD_SPAN: only then does it head the tick (the
+/// judgement reads wait for it). J3b: dip_declare_den, due since 04.09 and never
+/// sent (Denmark out of the war), read due on every tick from 05.01 to 07.11; the strategy, the
+/// stage and every lane's due rows were never judged, so cp_1940_lowlands was never missed and
+/// C_france_stall never applied. A declaration that has not gone out in its span still goes
+/// through the declaration block; it no longer starves the judgement.
+pub fn dated_heading(state: &State, plan: &Value, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|item| {
+        let target = dip_target(item);
+        dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+            && !state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            && planned_day(item).is_some_and(|d| now >= d && now < d + DATED_HEAD_SPAN)
+    })
+}
+
+/// The earliest day of a dated declaration not sent and not yet due (after `now`): a tick that
+/// runs past it stops sending other orders (see `State::fence_defers`).
+pub fn next_dated_day(state: &State, plan: &Value, now: GameHour) -> Option<GameHour> {
+    list(plan, "diplomacy")
+        .iter()
+        .filter(|item| {
+            let target = dip_target(item);
+            dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+                && !state
+                    .done
+                    .contains_key(&dip_key(item, "declare_war", &target))
+        })
+        .filter_map(planned_day)
+        .filter(|d| *d > now)
+        .min()
+}
+
 /// Forgets every remembered `declaration_near` answer: the next call judges again.
 pub fn declaration_near_forget(state: &mut State) {
     state.done.retain(|k, _| !k.starts_with("declnear:"));
 }
 
 /// The plan's war declarations whose condition holds, ahead of everything else: a declaration
-/// rides the war-first block, never a domain's overdue turn (b1a, 18 Nov 2026: Danzig or War was
+/// rides the war-first block, never a domain's overdue turn (b1a: Danzig or War was
 /// done and the date had come on 1 September, and the declaration went out on the 13th as an
 /// overdue affairs turn). Nothing but `declare_war` items; their gates, waits and the
 /// done-record are the diplomacy section's own.
@@ -1734,7 +1923,7 @@ pub fn declare_due_step(
 }
 
 /// Game hours a read of the target's diplomacy view that offered Declare war stands for: the
-/// declaration on its day does not open the view again (r3a, 19 Nov 2026: the read took 15 s,
+/// declaration on its day does not open the view again (r3a: the read took 15 s,
 /// three game days, on the war day; 2.5 s in r1a).
 const DECLARE_READ_FRESH: GameHour = 3 * DAY;
 
@@ -1787,10 +1976,20 @@ fn diplomacy_items(
 ) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
     let items = list(plan, "diplomacy");
-    if items.is_empty() || (!declarations_only && state.skipped(now, "mdip", "x")) {
+    // an urgent dated turn works its own row whatever the lane's daily rest says
+    let focus = state.sched.dated_focus.clone();
+    // THE JOINERS ARE READ IN THE DAILY DIPLOMACY TURN TOO (war beds: the declaration block opens
+    // only on the war's day, so the guarantor's border was never war-due before it and stood at
+    // 1 of its need when the war came): each pending declaration's read keeps its own daily skip
+    if !items.is_empty() {
+        joiner_lead_reads(state, run);
+    }
+    if items.is_empty()
+        || (!declarations_only && focus.is_none() && state.skipped(now, "mdip", "x"))
+    {
         return Ok(None);
     }
-    if declarations_only && state.skipped(now, "mdecl", "x") {
+    if declarations_only && focus.is_none() && state.skipped(now, "mdecl", "x") {
         return Ok(None);
     }
     if declarations_only
@@ -1802,17 +2001,21 @@ fn diplomacy_items(
     }
     let mut waits: Vec<String> = Vec::new();
     // ONE OPENING, ONE HOUR: the declarations of the enemies one operation names go out in the
-    // same pass once the first of them is posted; no burst or lane comes between (w96d, 28 Nov
-    // 2026: Holland 05.10 06h, Belgium 18 h later, Luxembourg 79 h later, each behind the burst
+    // same pass once the first of them is posted; no burst or lane comes between (w96d:
+    // Holland 05.10 06h, Belgium 18 h later, Luxembourg 79 h later, each behind the burst
     // that executed its own armies and Luxembourg behind two days of a failed view read)
     let mut declared: Vec<String> = Vec::new();
     let mut opening: HashSet<String> = HashSet::new();
-    // COLLECT, THEN POST (engineer 104): every declaration of the opening is checked first (its
+    // COLLECT, THEN POST: every declaration of the opening is checked first (its
     // gates, the target's diplomacy view, who would join), then all are posted back to back with
-    // no read between, then verified (w101c, 28 Nov 2026: Luxembourg's view read of 1.6 s and its
+    // no read between, then verified (w101c: Luxembourg's view read of 1.6 s and its
     // checks came between Belgium's post and its own, five game hours at speed 2)
     let mut ready: Vec<(String, String, Value)> = Vec::new();
-    for item in items {
+    // ONE DAY, ONE BLOCK: the dated declarations of the first one's day go
+    // with it though no operation names them together (DEN and NOR on 04.09, each its own
+    // operation: DEN went 04.10.14, NOR never)
+    let mut day_of_first: Option<GameHour> = None;
+    for item in dated_first(state, items, now) {
         let Some(action) = dip_action(text(&item["action"])) else {
             continue;
         };
@@ -1820,13 +2023,30 @@ fn diplomacy_items(
             continue;
         }
         let target = dip_target(item);
+        if focus
+            .as_deref()
+            .is_some_and(|f| !dated_focus_admits(plan, items, f, item, &action, &target))
+        {
+            continue;
+        }
         let gathering = !declared.is_empty() || !ready.is_empty();
-        if gathering && (action != "declare_war" || !opening.contains(&target)) {
+        if gathering
+            && (action != "declare_war"
+                || !(opening.contains(&target) || same_day(day_of_first, planned_day(item))))
+        {
             continue;
         }
         let key = dip_key(item, &action, &target);
         if state.done.contains_key(&key) {
             continue;
+        }
+        // M3: a row bound to an operation (`operation`: its id) goes only while that operation
+        // runs (prepared, not ended or aborted): a dated declaration never fires without it
+        if let Some(op) = item["operation"].as_str() {
+            if !super::plan_operation::started(state, op) {
+                waits.push(format!("{target}: waits for its operation {op}"));
+                continue;
+            }
         }
         let label = item_id(item).unwrap_or_else(|| format!("{action} {target}"));
         if target.len() != 3 {
@@ -1837,7 +2057,38 @@ fn diplomacy_items(
             // at war with the target already: nothing left to justify or declare
             let at_war = json!(format!("at_war_with:{target}"));
             if super::judge(state, tools, &at_war, now) == Truth::True {
+                if action == "declare_war" {
+                    let mine = format!("joinsof:{}:", target.to_uppercase());
+                    state.done.retain(|k, _| !k.starts_with(&mine));
+                    sync_joins(state);
+                }
                 state.done.insert(key, now);
+                continue;
+            }
+        }
+        if action == "declare_war" {
+            // a target that no longer exists or has capitulated: the declaration is closed with
+            // a named row, never retried (LW-DENNOR, a 1940 save: the 1939 declaration on an
+            // annexed Poland was refused by the game five times)
+            let gone =
+                super::judge(state, tools, &json!(format!("exists:{target}")), now) == Truth::False;
+            let fallen = !gone
+                && super::judge(state, tools, &json!(format!("capitulated:{target}")), now)
+                    == Truth::True;
+            if gone || fallen {
+                let why = if gone {
+                    "no longer exists"
+                } else {
+                    "has capitulated"
+                };
+                state.done.insert(key, now);
+                super::dated_row(
+                    now,
+                    json!({"lane": "diplomacy", "row": label, "target": target,
+                    "planned": planned_day(item).map(super::hour_ymd), "outcome": "closed",
+                    "why": format!("{target} {why}: the declaration is closed, not sent")}),
+                );
+                waits.push(format!("{label}: closed ({target} {why})"));
                 continue;
             }
         }
@@ -1852,13 +2103,16 @@ fn diplomacy_items(
             }
         }
         if state.skipped(now, "dip", &key) {
-            waits.push(format!("{label}: waiting"));
+            match state.sched.skip_why.get(&key) {
+                Some(why) => waits.push(format!("{label}: waiting ({why})")),
+                None => waits.push(format!("{label}: waiting")),
+            }
             continue;
         }
         // a goal about to lapse before the war day with the operation prepared: no gate
         let early = action == "declare_war" && state.done.contains_key(&format!("dipearly:{key}"));
         if let Some(why) = (!early)
-            .then(|| gate(state, tools, &item["when"], now))
+            .then(|| gate(state, tools, &row_when(state, item), now))
             .flatten()
         {
             // a war goal on the target and the war day reached: the declaration does not wait
@@ -1878,26 +2132,28 @@ fn diplomacy_items(
         // An operation against the target still preparing holds the declaration, at most
         // OP_DECLARE_WAIT from the day the declaration itself was due. The wait used to count
         // from the first tick of the prepare, weeks before the declaration's own `when`, so it
-        // had always run out: b1f (18 Nov 2026) declared on the day its focus completed with the
+        // had always run out: b1f declared on the day its focus completed with the
         // West hold undrawn, and France took four states while no attack executed.
-        // ONE HOLD FOR THE WHOLE OPENING (war engineer 151): an operation still preparing against
+        // ONE HOLD FOR THE WHOLE OPENING: an operation still preparing against
         // ANY member of the opening holds every member, so the gate that holds one holds all and
         // the group goes in one hour once the wait ends; a member gathered behind the first is
-        // never held again here. w150a (29 Nov 2026): Holland and Belgium went at 05.10 09h,
+        // never held again here. w150a: Holland and Belgium went at 05.10 09h,
         // Luxembourg was held 10 days by op_france's prepare and declared on 05.21.
         if action == "declare_war" && declared.is_empty() && ready.is_empty() {
             let held = opening_holds_by_ops(state, tools, plan, &target, now);
             if !held.is_empty() {
                 let first = *state.done.entry(format!("declwait:{key}")).or_insert(now);
-                if now - first < OP_DECLARE_WAIT {
+                let (start, end, by) = declare_wait_window(state, plan, item, &target, first);
+                if now < end {
                     waits.push(format!(
-                        "{label}: the opening waits for {} ({} of {} days waited), declared together",
+                        "{label}: the opening waits for {} ({} of {} days waited, {by}), declared together",
                         held.join("; "),
-                        (now - first) / DAY,
-                        OP_DECLARE_WAIT / DAY
+                        (now - start) / DAY,
+                        (end - start) / DAY
                     ));
                     continue;
                 }
+                wait_ended(state, plan, now, &key, &target, &held.join("; "), &by);
             }
         }
         if let Some(max) = item["world_tension_max"].as_f64() {
@@ -1931,7 +2187,8 @@ fn diplomacy_items(
                 .collect::<Vec<_>>();
             if !behind.is_empty() {
                 let first = *state.done.entry(format!("declwait:{key}")).or_insert(now);
-                if now - first < OP_DECLARE_WAIT {
+                let (_, end, _) = declare_wait_window(state, plan, item, &target, first);
+                if now < end {
                     waits.push(format!(
                         "{label}: waits for the opening's other declarations ({}), declared together",
                         behind.join(", ")
@@ -1944,9 +2201,10 @@ fn diplomacy_items(
             if let Some(args) = declare_check(state, run, item, &key, &target, &mut waits)? {
                 if ready.is_empty() && declared.is_empty() {
                     opening = opening_members(plan, &target);
+                    day_of_first = planned_day(item);
                 }
                 ready.push((key, target, args));
-                if opening.len() > 1 {
+                if opening.len() > 1 || day_of_first.is_some() {
                     continue;
                 }
                 break;
@@ -1956,7 +2214,7 @@ fn diplomacy_items(
         let acted = match action.as_str() {
             "justify_war_goal" => justify(state, run, item, &key, &target, &mut waits)?,
             "declare_war" => declare(state, run, item, &key, &target, &mut waits)?,
-            _ => relation(state, run, item, &action, &key, &target)?,
+            _ => relation(state, run, item, &action, &key, &target, &mut waits)?,
         };
         if let Some(line) = acted {
             let posted =
@@ -1972,6 +2230,41 @@ fn diplomacy_items(
                 break;
             }
             return Ok(Some(line));
+        }
+    }
+    // THE OPENING GOES TOGETHER: while a member of the first ready declaration's opening (or a
+    // declaration of its day) is still pending, the ready ones wait for it, within the opening's
+    // wait window, named with what holds each (LW-DENNOR: Norway 04.09, Denmark 04.28; the
+    // France bed: Luxembourg 05.11, Belgium 05.16, the Netherlands never)
+    if declared.is_empty() {
+        if let Some((first_key, first_target, _)) = ready.first().cloned() {
+            let missing = opening_pending(state, tools, items, &ready, &opening, day_of_first, now);
+            if !missing.is_empty() {
+                let start = *state
+                    .done
+                    .entry(format!("declwait:{first_key}"))
+                    .or_insert(now);
+                let item = declaration_item(plan, &first_target).unwrap_or(&Value::Null);
+                let (_, end, by) = declare_wait_window(state, plan, item, &first_target, start);
+                if now < end {
+                    let held: Vec<String> = missing
+                        .iter()
+                        .map(|(t, id)| {
+                            waits
+                                .iter()
+                                .find(|w| w.starts_with(&format!("{id}:")))
+                                .map_or(format!("{t}: not ready"), |w| w.clone())
+                        })
+                        .collect();
+                    let ready_tags: Vec<String> = ready.iter().map(|(_, t, _)| t.clone()).collect();
+                    waits.push(format!(
+                        "{}: waits for the opening's other declarations ({}), declared together ({by})",
+                        ready_tags.join(", "),
+                        held.join("; ")
+                    ));
+                    ready.clear();
+                }
+            }
         }
     }
     if !ready.is_empty() {
@@ -2013,7 +2306,9 @@ fn diplomacy_items(
     if declarations_only {
         // checked again in a quarter of a game day (the predicates are reads); a held opening
         // stands in the notes with the army that holds it (the monitor reads it)
-        state.skip(now, "mdecl", "x", DAY / 4);
+        if focus.is_none() {
+            state.skip(now, "mdecl", "x", DAY / 4);
+        }
         let together: Vec<&String> = waits
             .iter()
             .filter(|w| w.contains("declared together"))
@@ -2026,17 +2321,67 @@ fn diplomacy_items(
                 .join("; ");
             note(state, "diplomacy", line);
         }
+        // THE DECLARATION'S WAITS ARE NEVER SILENT (no declaration attempt
+        // seen after 05.09 while HOL, BEL and LUX waited): every check names what each waits
+        // on, with the date it was judged
+        if !waits.is_empty() {
+            note(
+                state,
+                "declarations",
+                format!("{} (judged {})", waits.join("; "), super::hour_ymd(now)),
+            );
+        } else {
+            state.affairs.notes.remove("declarations");
+        }
     } else if !waits.is_empty() {
         note(state, "diplomacy", waits.join("; "));
-        state.skip(now, "mdip", "x", DAY);
+        if focus.is_none() {
+            state.skip(now, "mdip", "x", DAY);
+        }
     }
     Ok(None)
+}
+
+/// The opening's declarations still pending while `ready` goes: (target, row id) of each member of
+/// `opening`, and each declaration of the day `day`, not ready, not done and not at war.
+#[allow(clippy::too_many_arguments)]
+fn opening_pending(
+    state: &mut State,
+    tools: &dyn Tools,
+    items: &[Value],
+    ready: &[(String, String, Value)],
+    opening: &HashSet<String>,
+    day: Option<GameHour>,
+    now: GameHour,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for item in items {
+        if dip_action(text(&item["action"])).as_deref() != Some("declare_war") {
+            continue;
+        }
+        let target = dip_target(item);
+        if !(opening.contains(&target) || same_day(day, planned_day(item)))
+            || ready.iter().any(|(_, t, _)| *t == target)
+            || out.iter().any(|(t, _)| *t == target)
+        {
+            continue;
+        }
+        let key = dip_key(item, "declare_war", &target);
+        if state.done.contains_key(&key)
+            || super::judge(state, tools, &json!(format!("at_war_with:{target}")), now)
+                == Truth::True
+        {
+            continue;
+        }
+        out.push((target, text(&item["id"]).to_string()));
+    }
+    out
 }
 
 /// THE OPENING (the declarations made in one hour): `target`, every declaration whose `when` is
 /// the same condition as `target`'s (one condition, one hour), and every enemy of each plan
 /// operation that names one of those. A declaration with no condition joins only by an
-/// operation. w150a (29 Nov 2026): Holland, Belgium and Luxembourg had the same `when`, but
+/// operation. w150a: Holland, Belgium and Luxembourg had the same `when`, but
 /// Luxembourg was op_france's enemy and Holland op_lowlands': the opening read {HOL, BEL} and
 /// Luxembourg went 11 days later.
 fn opening_members(plan: &Value, target: &str) -> HashSet<String> {
@@ -2080,6 +2425,113 @@ fn condition_empty(when: &Value) -> bool {
 /// The operations still preparing against the opening's members whose war is still to be
 /// declared, each with what holds it (its short army notes): empty when none holds. Each such
 /// operation is marked due (its secondary steps stop holding the war).
+/// THE DECLARATION'S WAIT HAS THE PLAN'S BOUND (J2c France leg on -zz:
+/// the plan's opening "may hold all three up to 3 days" (op_west planning_gate max_wait_days 3,
+/// checkpoint cp_declared by 1940.5.13) and the executor held Luxembourg, Holland and Belgium from
+/// 05.12 on its own ten days, past the leg's end). The window: from the declaration's own day
+/// (its `when` date; else the first hold), for the shortest wait an operation of the opening
+/// names (`planning_gate.max_wait_days`, `max_wait_days`), else OP_DECLARE_WAIT; and never past
+/// a checkpoint that wants the war with the target by its date. (start, end, what bounds it).
+fn declare_wait_window(
+    state: &State,
+    plan: &Value,
+    item: &Value,
+    target: &str,
+    first: GameHour,
+) -> (GameHour, GameHour, String) {
+    let start = planned_day(item).map_or(first, |d| d.min(first));
+    let mut members: Vec<String> = opening_members(plan, target).into_iter().collect();
+    members.push(target.to_string());
+    let named = list(plan, "operations")
+        .iter()
+        .filter(|op| strings(op, "enemies").iter().any(|e| members.contains(e)))
+        .filter_map(|op| {
+            let days = op["planning_gate"]["max_wait_days"]
+                .as_i64()
+                .or_else(|| op["max_wait_days"].as_i64())?;
+            Some((days.max(0) * DAY, text(&op["id"]).to_string()))
+        })
+        .min();
+    let (mut end, mut by) = match named {
+        Some((wait, op)) => (
+            start + wait,
+            format!("the plan's bound: {op} waits {} days", wait / DAY),
+        ),
+        None => (
+            start + OP_DECLARE_WAIT,
+            format!("at most {} days", OP_DECLARE_WAIT / DAY),
+        ),
+    };
+    let want = format!("at_war_with:{target}");
+    for c in list(plan, "checkpoints") {
+        let wants = c["must"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m.as_str().is_some_and(|m| m.trim() == want));
+        let Some(due) = c["by"].as_str().and_then(super::date_hour) else {
+            continue;
+        };
+        if wants && due < end {
+            end = due.max(start);
+            by = format!("checkpoint {} wants the war by its date", text(&c["id"]));
+        }
+    }
+    // the row's own latest date bounds the wait
+    if let Some(latest) = latest_day(item) {
+        if latest < end {
+            end = latest.max(start);
+            by = format!("the row's latest date {}", text(&item["latest"]));
+        }
+    }
+    // THE GOAL'S LIFE BOUNDS THE WAIT (S1936: "war with poland should
+    // start asap once the battleplans are properly drawn, because the war goal will expire"): the
+    // declaration waits for nothing past two days before the war goal it needs lapses
+    if let Some(lapse) = state.done.get(&format!("goalend:{target}")).copied() {
+        let last = lapse.saturating_sub(GOAL_LAPSE_MARGIN).max(start);
+        if last < end {
+            end = last;
+            by = format!(
+                "the war goal on {target} lapses at {}",
+                super::hour_ymd(lapse)
+            );
+        }
+    }
+    (start, end, by)
+}
+
+/// The declaration goes out this long before the war goal it needs lapses, whatever it waits for.
+const GOAL_LAPSE_MARGIN: GameHour = 2 * DAY;
+
+/// The bounded wait is over: the declaration goes out with what stands, and the player is told
+/// ONCE, by name, what it did not wait for.
+fn wait_ended(
+    state: &mut State,
+    plan: &Value,
+    now: GameHour,
+    key: &str,
+    target: &str,
+    held: &str,
+    by: &str,
+) {
+    let told = format!("declwaitover:{key}");
+    if state.done.contains_key(&told) {
+        return;
+    }
+    state.done.insert(told, now);
+    wake(
+        state,
+        plan,
+        now,
+        29,
+        &format!("declaration_wait_over:{key}"),
+        format!(
+            "the declaration on {target} waited its bound ({by}): it goes out now with what stands, not waiting for {held}"
+        ),
+        json!({"target": target, "held": held, "bound": by}),
+    );
+}
+
 fn opening_holds_by_ops(
     state: &mut State,
     tools: &dyn Tools,
@@ -2101,6 +2553,26 @@ fn opening_holds_by_ops(
             || super::judge(state, tools, &json!(format!("at_war_with:{m}")), now) == Truth::True
         {
             continue;
+        }
+        // A HOLD MUST BE WORTH ITS WAIT: an operation against the member whose peace steps have
+        // all been refused or unverified for a game day holds nothing; the note names the step
+        for (i, o) in list(plan, "operations").iter().enumerate() {
+            let id = item_id(o).unwrap_or_else(|| format!("#{i}"));
+            if !strings(o, "enemies").contains(&m)
+                || !state.done.contains_key(&format!("op:{id}:prep"))
+                || state.done.contains_key(&format!("op:{id}:ready"))
+            {
+                continue;
+            }
+            if let Some(step) = super::plan_operation::stalled(state, &id) {
+                note(
+                    state,
+                    &format!("declhold:{id}"),
+                    format!(
+                        "the declaration on {m} does not wait for operation {id}: its step left undone for a game day, nothing changed: {step}"
+                    ),
+                );
+            }
         }
         let Some(op) = super::plan_operation::unready(state, plan, &m) else {
             continue;
@@ -2157,7 +2629,7 @@ fn justify(
     }
     let war_goal = text(&item["war_goal"]).trim().to_string();
     let states = strings(item, "states");
-    // engineer 125: by the game's own war goal key and state ids (the module's justify by command), else by the
+    // by the game's own war goal key and state ids (the module's justify by command), else by the
     // view's names (the dialog)
     let goal_key = text(&item["war_goal_key"]).trim().to_string();
     let args = if !goal_key.is_empty() {
@@ -2170,7 +2642,13 @@ fn justify(
         waits.push(format!(
             "{label}: justify needs war_goal_key (and state_ids for a goal on states) or war_goal and states (names as hoi4_diplomacy lists them)"
         ));
-        state.skip(now, "dip", key, 30 * DAY);
+        hold_dip(
+            state,
+            now,
+            key,
+            30 * DAY,
+            "justify needs its war goal named",
+        );
         return Ok(None);
     } else {
         json!({"action": "justify_war_goal", "country": target, "war_goal": war_goal, "states": states})
@@ -2184,7 +2662,7 @@ fn justify(
             "action_not_offered" => 14,
             _ => 3,
         };
-        state.skip(now, "dip", key, days * DAY);
+        hold_dip(state, now, key, days * DAY, &why);
     }
     Ok(Some(format!(
         "diplomacy justify_war_goal {target}: {ok} {why}"
@@ -2198,6 +2676,16 @@ const JUSTIFY_DAYS: i64 = 30;
 
 /// The war day a declaration row plans: its `war_day`, else the date atom of its `when`
 /// ("date >= 1939.9.1", also inside `all`).
+/// Two dated declarations fall on the same game day. Pure.
+fn same_day(first: Option<GameHour>, other: Option<GameHour>) -> bool {
+    matches!((first, other), (Some(a), Some(b)) if a / DAY == b / DAY)
+}
+
+/// The plan's date of the declaration of war on `target`, when it has one.
+pub(super) fn declaration_day(plan: &Value, target: &str) -> Option<GameHour> {
+    declaration_item(plan, target).and_then(planned_day)
+}
+
 fn planned_day(item: &Value) -> Option<GameHour> {
     if let Some(d) = item["war_day"].as_str().and_then(super::date_hour) {
         return Some(d);
@@ -2215,7 +2703,222 @@ fn planned_day(item: &Value) -> Option<GameHour> {
             _ => None,
         }
     }
-    find(&item["when"])
+    // else the row's expected date (the route's `expect`): a row dated only by it was never
+    // dated, so its declaration waited for its operation and went out when the diplomacy lane
+    // happened to get a turn (three beds of one save: 08.27, 09.28, 11.02 against expect 08.14,
+    // latest 10.13)
+    find(&item["when"]).or_else(|| item["expect"].as_str().and_then(super::date_hour))
+}
+
+/// A row's latest date (`latest`), None when it has none.
+fn latest_day(item: &Value) -> Option<GameHour> {
+    item["latest"].as_str().and_then(super::date_hour)
+}
+
+/// Any plan row's planned day: its `war_day`, a date atom in its `when`, else the route's
+/// `expect` (see [`planned_day`]).
+pub fn row_planned_day(row: &Value) -> Option<GameHour> {
+    planned_day(row)
+}
+
+/// Why lane `lane`'s row waits on a retry timer of its own now (a refusal, held borders), None
+/// when no timer runs (a diplomacy row: its `dip` timer, with the cause kept when one was set).
+pub fn row_waiting(state: &State, lane: &str, row: &Value, now: GameHour) -> Option<String> {
+    if lane != "diplomacy" {
+        return None;
+    }
+    let action = dip_action(text(&row["action"]))?;
+    let key = dip_key(row, &action, &dip_target(row));
+    state.skipped(now, "dip", &key).then(|| {
+        state
+            .sched
+            .skip_why
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| "its retry timer runs".to_string())
+    })
+}
+
+/// What holds a plan row's `when` now (the condition and what of it fails), None when it holds.
+pub fn row_gate(
+    state: &mut State,
+    tools: &dyn Tools,
+    row: &Value,
+    now: GameHour,
+) -> Option<String> {
+    gate(state, tools, &row_when(state, row), now)
+}
+
+/// A diplomacy row's retry timer, with its cause kept: while it runs the row names the cause and
+/// when the timer ends rather than only "waiting".
+fn hold_dip(state: &mut State, now: GameHour, key: &str, hours: GameHour, why: &str) {
+    state.skip(now, "dip", key, hours);
+    let why: String = why.chars().take(160).collect();
+    state.sched.skip_why.insert(
+        key.to_string(),
+        format!("{why}; again {}", super::hour_ymd(now + hours)),
+    );
+}
+
+/// The rows an urgent dated turn admits: the row it serves, and, when that row declares war, the
+/// declarations that go with it (its opening, or the same planned day); pure.
+fn dated_focus_admits(
+    plan: &Value,
+    items: &[Value],
+    focus: &str,
+    item: &Value,
+    action: &str,
+    target: &str,
+) -> bool {
+    if text(&item["id"]) == focus {
+        return true;
+    }
+    if action != "declare_war" {
+        return false;
+    }
+    let Some(first) = items.iter().find(|i| text(&i["id"]) == focus) else {
+        return false;
+    };
+    if dip_action(text(&first["action"])).as_deref() != Some("declare_war") {
+        return false;
+    }
+    opening_members(plan, &dip_target(first)).contains(target)
+        || same_day(planned_day(first), planned_day(item))
+}
+
+/// Any plan row's latest date (`latest`).
+pub fn row_latest_day(row: &Value) -> Option<GameHour> {
+    latest_day(row)
+}
+
+/// Whether lane `lane`'s row is done, where the lane's memory says (a diplomacy row: its done
+/// key); None when the lane keeps no such record.
+pub fn row_done(state: &State, lane: &str, row: &Value) -> Option<bool> {
+    if lane != "diplomacy" {
+        return None;
+    }
+    let action = dip_action(text(&row["action"]))?;
+    let target = dip_target(row);
+    Some(state.done.contains_key(&dip_key(row, &action, &target)))
+}
+
+/// The diplomacy rows in the order the lane works them: the rows whose planned day has come and
+/// that are not done first, furthest past (or nearest to) their latest date first (a row with no
+/// latest after those with one, by its day), then the rest in the plan's order. q67 war bed (14
+/// Dec 2026): each diplomacy turn before the war worked a faction invite first and was blocked,
+/// while the declaration due since 08.14 waited behind it; pure.
+fn dated_first<'a>(state: &State, items: &'a [Value], now: GameHour) -> Vec<&'a Value> {
+    let mut dated: Vec<((u8, GameHour), usize, &'a Value)> = Vec::new();
+    let mut rest: Vec<&'a Value> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let due = planned_day(item).filter(|d| now >= *d);
+        match due {
+            Some(day) if row_done(state, "diplomacy", item) == Some(false) => {
+                let order = match latest_day(item) {
+                    Some(l) => (0, l - now),
+                    None => (1, day),
+                };
+                dated.push((order, i, item));
+            }
+            _ => rest.push(item),
+        }
+    }
+    dated.sort_by_key(|(order, i, _)| (*order, *i));
+    dated
+        .into_iter()
+        .map(|(_, _, item)| item)
+        .chain(rest)
+        .collect()
+}
+
+/// Dated plan rows past their latest date and not done: one fault row a game day each
+/// (`plan_row_overdue`), with its dates and the game days past, in the feed and the digest. Every
+/// diplomacy row with a `latest` (a declaration, a call to arms, an invite), and every operation
+/// with a `latest` not executing by then (an operation runs on its `execute_on` condition: nothing
+/// read its route dates, so a late operation raised no fault). A diplomacy row with only an
+/// `expect`, past it with its condition holding, is a `plan_row_late` row (no fault: it has no
+/// latest date).
+pub fn note_overdue_rows(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
+    for item in list(plan, "diplomacy") {
+        let Some(action) = dip_action(text(&item["action"])) else {
+            continue;
+        };
+        let target = dip_target(item);
+        let key = dip_key(item, &action, &target);
+        if state.done.contains_key(&key) {
+            continue;
+        }
+        let latest = latest_day(item);
+        let expect = item["expect"].as_str().and_then(super::date_hour);
+        let (kind, past) = match (latest, expect) {
+            (Some(l), _) if now > l => ("plan_row_overdue", l),
+            (None, Some(e)) if now > e + DAY => ("plan_row_late", e),
+            _ => continue,
+        };
+        let told = format!("overdue:{key}");
+        if state
+            .done
+            .get(&told)
+            .is_some_and(|t| now.saturating_sub(*t) < DAY)
+        {
+            continue;
+        }
+        // judged once a game day; a late row (no latest date) is told only while its condition
+        // holds
+        state.done.insert(told, now);
+        if kind == "plan_row_late"
+            && !item["when"].is_null()
+            && super::judge(state, tools, &item["when"], now) != Truth::True
+        {
+            continue;
+        }
+        let tries = state.failures.get(&key).map_or(0, Vec::len);
+        let which = if kind == "plan_row_overdue" {
+            "latest"
+        } else {
+            "expected"
+        };
+        let row = json!({"fault": kind, "row": item_id(item), "action": action, "target": target,
+            "expect": item["expect"], "latest": item["latest"], "days_past": (now - past) / DAY,
+            "failed_tries": tries,
+            "why": format!("{action} {target} is {} game days past its {which} date {} and not done ({tries} failed tries on its key)",
+                (now - past) / DAY, if kind == "plan_row_overdue" { text(&item["latest"]) } else { text(&item["expect"]) })});
+        crate::watch::feed().note(kind, kind == "plan_row_overdue", row.clone());
+        super::plan_manage::note(state, kind, row["why"].as_str().unwrap_or("").to_string());
+    }
+    for op in list(plan, "operations") {
+        let id = text(&op["id"]).to_string();
+        let Some(latest) = latest_day(op) else {
+            continue;
+        };
+        if id.is_empty() || now <= latest || super::plan_operation::executed_or_ended(state, &id) {
+            continue;
+        }
+        let told = format!("overdue:op:{id}");
+        if state
+            .done
+            .get(&told)
+            .is_some_and(|t| now.saturating_sub(*t) < DAY)
+        {
+            continue;
+        }
+        state.done.insert(told, now);
+        let phase = if super::plan_operation::started(state, &id) {
+            "prepared, not executing"
+        } else {
+            "not started"
+        };
+        let row = json!({"fault": "plan_row_overdue", "row": id, "action": "operation", "expect": op["expect"],
+            "latest": op["latest"], "days_past": (now - latest) / DAY, "phase": phase,
+            "why": format!("operation {id} is {} game days past its latest date {} and {phase} (it executes on {})",
+                (now - latest) / DAY, text(&op["latest"]), op["execute_on"])});
+        crate::watch::feed().note("plan_row_overdue", true, row.clone());
+        super::plan_manage::note(
+            state,
+            "plan_row_overdue",
+            row["why"].as_str().unwrap_or("").to_string(),
+        );
+    }
 }
 
 /// `when` without its focus atoms (a `focus_completed:` atom holds).
@@ -2296,8 +2999,11 @@ fn war_goal_watch(
             }
         }
         let Some(end) = end else {
+            state.done.remove(&format!("goalend:{target}"));
             return Ok(None);
         };
+        // the goal's lapse bounds the declaration's wait (see `declare_wait_window`)
+        state.done.insert(format!("goalend:{target}"), end);
         if day < end - DAY || now < end - 7 * DAY {
             return Ok(None);
         }
@@ -2328,8 +3034,35 @@ fn war_goal_watch(
         );
         return Ok(None);
     }
-    state.done.remove(&format!("dipgoal:{key}"));
+    // a goal the watch saw is gone: it expired (or was spent); said once, exactly,
+    // with the day it was first seen, so the lane names why the declaration cannot go out (pr8b:
+    // the take_state goal on POL, seen 1939.07.15, lapsed in September and the declaration
+    // waited on with no word)
+    if let Some(had) = state.done.remove(&format!("dipgoal:{key}")) {
+        let seen: Vec<String> = state
+            .done
+            .iter()
+            .filter(|(k, _)| k.starts_with(&format!("goalseen:{target}:")))
+            .map(|(k, t)| format!("{} seen at hour {t}", k.rsplit(':').next().unwrap_or("")))
+            .collect();
+        state
+            .done
+            .retain(|k, _| !k.starts_with(&format!("goalseen:{target}:")));
+        wake(
+            state,
+            run.plan,
+            now,
+            29,
+            &format!("war_goal_expired:{key}"),
+            format!(
+                "war_goal_expired: the war goal on {target} ({}) is gone, last read at hour {had}: the declaration cannot go out until a new goal stands (a justification row makes one)",
+                seen.join(", ")
+            ),
+            json!({"target": target, "item": item}),
+        );
+    }
     state.done.remove(&format!("dipearly:{key}"));
+    state.done.remove(&format!("goalend:{target}"));
     let days = justifies
         .iter()
         .find_map(|j| j["justify_days"].as_i64())
@@ -2454,6 +3187,29 @@ fn own_goal_on(tools: &dyn Tools, target: &str) -> Truth {
     }))
 }
 
+/// Whether the memory read lists a war goal of ours on `target` whose justification is complete
+/// (no progress figure, or a figure of one or more); Unknown when it does not read. Pure over the
+/// read.
+fn own_goal_complete(tools: &dyn Tools, target: &str) -> Truth {
+    let Ok(read) = tools.call("hoi4_diplomacy_state", &json!({})) else {
+        return Truth::Unknown;
+    };
+    let me = text(&read["player"]["tag"]).to_uppercase();
+    let Some(goals) = read["own_war_goals"].as_array() else {
+        return Truth::Unknown;
+    };
+    if me.is_empty() {
+        return Truth::Unknown;
+    }
+    Truth::from_bool(goals.iter().any(|g| {
+        text(&g["attacker"]["tag"]).eq_ignore_ascii_case(&me)
+            && text(&g["target"]["tag"]).eq_ignore_ascii_case(target)
+            && g["justification_progress"]
+                .as_f64()
+                .is_none_or(|p| p >= 1.0)
+    }))
+}
+
 /// Whether the target's diplomacy view offers Declare war enabled (hoi4_diplomacy rows).
 fn declare_ready(run: &Run<'_>, target: &str) -> Truth {
     let Ok(view) = run.tools.call(
@@ -2473,17 +3229,344 @@ fn declare_ready(run: &Run<'_>, target: &str) -> Truth {
 }
 
 enum Widen {
-    Clear,
+    /// nothing in the way (the joiners hoi4_war_risk names)
+    Clear(Vec<String>),
     /// unlisted joiners at least `widen_ratio` of our size (why, evidence)
     Blocked(String, Value),
-    /// borders with the target or a joiner not held
-    Borders(String),
+    /// borders with the target or a joiner not held (and the joiners)
+    Borders(String, Vec<String>),
     Unknown(String),
+    /// a read was cut by the tick's budget: no evidence; the check runs again next tick
+    Cut,
 }
 
-fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
-    let Ok(risk) = run.tools.call("hoi4_war_risk", &json!({"country": target})) else {
-        return Widen::Unknown("hoi4_war_risk unreadable".into());
+/// The country tags of hoi4_war_risk's `borders_not_held` lines ("FRA: 0 divisions in 3 border
+/// states, 3 empty"); pure.
+fn border_tags(borders: &str) -> Vec<String> {
+    borders
+        .split("; ")
+        .filter_map(|line| line.split_once(':').map(|(t, _)| t.trim().to_string()))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// The verdict of a declaration's "may it fire" check, with its decision-record row.
+#[derive(Debug)]
+struct FireCheck {
+    /// fire, forced_latest, wait_borders, wait_operation, wait_borders_operation
+    branch: &'static str,
+    fire: bool,
+    /// still waiting past its planned day plus `war.border_wait_days`
+    late: bool,
+    /// what was not ready, said whole
+    why: String,
+    row: Value,
+    /// wait_stretch: the arrival this wait holds to (the caller keeps the first one as the promise)
+    wait_until: Option<GameHour>,
+}
+
+/// MAY IT FIRE (campaign game 6: the Low Countries declaration was moved to today and went out
+/// through a past-date bypass with 0 own divisions on the Dutch border and its operation released
+/// at odds 0.00, planning 0.00; the Dutch took two states with 1-4 divisions and the run was lost
+/// five days later). A declaration goes out only when (a) every border the new war opens (the
+/// target's and each joiner's) has its war need STANDING there as read (divisions present, never
+/// those still marching; `widen`: the reads' own borders not held), and (b) the target's
+/// operation is ready (attacking, or its odds at the current planning clear the plan's attack
+/// confidence), unless the row is `defensive` (a war we only hold) or the target has no land
+/// border with us. A planned day is never a reason to go unready; only the row's `latest` date
+/// forces it, and that row names what was not ready. `unit`: the unit layer's coverage per
+/// neighbour (empty: no unit layer runs, nothing to read beyond `widen`); pure.
+#[allow(clippy::too_many_arguments)]
+fn fire_check(
+    item: &Value,
+    label: &str,
+    target: &str,
+    side: &[String],
+    unit: &BTreeMap<String, Value>,
+    widen: Option<&str>,
+    now: GameHour,
+    grace_days: f64,
+    promise: Option<GameHour>,
+) -> FireCheck {
+    let mut tags: Vec<String> = Vec::new();
+    for t in std::iter::once(target.to_string()).chain(side.iter().cloned()) {
+        let t = t.trim().to_uppercase();
+        if !t.is_empty() && !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    // the target's operation first: an operation ready on the target (attacking, its odds at its
+    // planning over the line, or its group plan prepared ahead and fronted there) holds the
+    // target's own border itself
+    let defensive = item["defensive"] == json!(true);
+    let cov = unit.get(target);
+    let op = cov.map_or(Value::Null, |c| c["operation"].clone());
+    let prepared = cov.is_some_and(|c| c["prepared"] == json!(true));
+    let (op_ready, op_state) = if defensive {
+        (true, "defensive: the row's war is only held")
+    } else if unit.is_empty() {
+        (true, "unread: no unit layer")
+    } else if cov.is_none() {
+        (true, "no land border with the target")
+    } else if prepared {
+        (true, "ready: its group plan is prepared on the border")
+    } else if op.is_null() {
+        (
+            true,
+            "none: the war is held on its borders until an operation forms",
+        )
+    } else if op["ready"] == json!(true) {
+        (true, "ready")
+    } else {
+        (
+            false,
+            "not ready: no operation attacks or clears the attack line at its planning",
+        )
+    };
+    let op_holds_target = !defensive && (prepared || op["ready"] == json!(true));
+    // every border the new war opens stands at its HOLD need (the allocation's: what it can and
+    // does man there; the reads' own floors are said, never waited on: nothing mans them)
+    let planned = planned_day(item);
+    let mut held = true;
+    let mut short_at: Vec<String> = Vec::new();
+    // a joiner's border short of its hold (a war bed: France's border stood at 1-2 of the 9 the
+    // allocation held there for six weeks while the prepared Polish front had the divisions, and
+    // Poland was never declared) does not hold a DATED declaration past its day: it is said in a
+    // fault row and held at war; the target's own border and its operation still gate
+    let mut joiner_short: Vec<String> = Vec::new();
+    let mut target_short: Vec<String> = Vec::new();
+    let borders: Vec<Value> = tags
+        .iter()
+        .map(|t| match unit.get(t) {
+            // A PREPARED OPERATION HOLDS ITS BORDER ONLY WHERE ITS DIVISIONS STAND (a war bed:
+            // a border with a war need of 42, 20 standing and two states empty, read "held by its
+            // operation"; both states were lost on the second day): the target's border is
+            // counted segment by segment, standing against the war need. Short on a dated row
+            // past its day, the war still goes on its date (the plan's dates never move) and
+            // the row names each short segment; an undated row waits for it
+            Some(c) if *t == target.to_uppercase() && op_holds_target => {
+                let segs = c["segments"].as_array().map_or(&[][..], Vec::as_slice);
+                let at = |s: &Value, i: usize| s[i].as_u64().unwrap_or(0);
+                let war_need: u64 = segs.iter().map(|s| at(s, 3)).sum();
+                let standing: u64 = segs.iter().map(|s| at(s, 2)).sum();
+                let short_segs: Vec<String> = segs.iter().filter(|s| at(s, 3) > at(s, 2)).map(|s| format!("{} {} of {}", text(&s[0]), at(s, 2), at(s, 3))).collect();
+                let short: u64 = segs.iter().map(|s| at(s, 3).saturating_sub(at(s, 2))).sum();
+                if short > 0 {
+                    let line = format!("{t}: {short} short of its war need ({standing} standing of {war_need}; {})", short_segs.join(", "));
+                    if planned.is_some() {
+                        target_short.push(line);
+                    } else {
+                        held = false;
+                        short_at.push(line);
+                    }
+                }
+                json!({"tag": t, "read": if short > 0 { "operation prepared; border short of its war need" } else { "held by its operation" },
+                    "war_need": war_need, "standing": standing, "short": short, "short_segments": short_segs, "segments": c["segments"]})
+            }
+            Some(c) => {
+                let segs = c["segments"].as_array().map_or(&[][..], Vec::as_slice);
+                let at = |s: &Value, i: usize| s[i].as_u64().unwrap_or(0);
+                // the hold need (5th element), else the war need (rows written before it)
+                let hold = |s: &Value| s.get(4).and_then(Value::as_u64).unwrap_or_else(|| at(s, 3));
+                let need: u64 = segs.iter().map(hold).sum();
+                let war_need: u64 = segs.iter().map(|s| at(s, 3)).sum();
+                let standing: u64 = segs.iter().map(|s| at(s, 2)).sum();
+                let short = c["standing_short"]
+                    .as_u64()
+                    .unwrap_or_else(|| segs.iter().map(|s| hold(s).saturating_sub(at(s, 2))).sum());
+                if short > 0 {
+                    let line = format!("{t}: {short} short ({standing} standing of {need} held there)");
+                    if *t != target.to_uppercase() && planned.is_some() {
+                        joiner_short.push(line);
+                    } else {
+                        held = false;
+                        short_at.push(line);
+                    }
+                }
+                json!({"tag": t, "need": need, "war_need": war_need, "standing": standing, "short": short, "segments": c["segments"]})
+            }
+            None => json!({"tag": t, "read": if unit.is_empty() { "no unit layer" } else { "no land border" }}),
+        })
+        .collect();
+    // without a unit layer the reads' borders are all there is to judge
+    if unit.is_empty() && widen.is_some() {
+        held = false;
+    }
+    let latest = latest_day(item);
+    let late = planned.is_some_and(|p| now >= p + (grace_days.max(0.0) * DAY as f64) as GameHour);
+    let mut missing: Vec<String> = Vec::new();
+    if unit.is_empty() {
+        if let Some(w) = widen {
+            missing.push(format!("borders not held by the reads ({w})"));
+        }
+    }
+    if !short_at.is_empty() {
+        missing.push(format!("hold need not standing ({})", short_at.join("; ")));
+    }
+    if !op_ready {
+        missing.push(format!("operation {op_state}"));
+    }
+    // NEVER BEFORE ITS PLANNED DAY (a war bed on the hold-need check declared on Poland on
+    // 08.17 against its planned 09.01, with no operation formed: the plan's date is the time
+    // its preparation was given); only a row without a date goes when it is ready
+    // THE TARGET'S STRETCHES SPLIT OFF THE MAIN BORDER (the units lane's `stretches`: a war bed
+    // series lost 5 to 23 provinces of land cut off from the main border in every run with fewer
+    // than four divisions there at the war hour, while the operation's readiness held the border
+    // "held"): each needs its holder's divisions standing there. While one is short and its
+    // holder's divisions are still on the way, the declaration waits for them, only up to their
+    // arrival and only before the row's own latest date (no latest date: it never waits); after
+    // that the war goes as planned and the shortage is a fault. An unread need never holds it.
+    let mut stretch_wait: Vec<String> = Vec::new();
+    let mut stretch_short: Vec<String> = Vec::new();
+    let mut stretch_hold: Vec<Value> = Vec::new();
+    let mut wait_until: Option<GameHour> = None;
+    for c in cov
+        .and_then(|c| c["stretches"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        let (Some(need), Some(standing)) = (c["need"].as_u64(), c["standing"].as_u64()) else {
+            continue;
+        };
+        let short = need.saturating_sub(standing);
+        if short == 0 {
+            continue;
+        }
+        let arriving = c["arriving"].as_u64().unwrap_or(0);
+        let at = c["arrives_hour"].as_i64();
+        let line = format!("stretch {}: {short} short of {need} ({standing} standing, holder {}, {arriving} on the way{})", c["states"], c["holder"],
+            at.map_or(String::new(), |a| format!(" by {}", super::hour_ymd(a))))
+            + &[("idle", "not moving there"), ("no_land_route", "without a land route")].iter().filter_map(|(k, t)| c[*k].as_u64().filter(|n| *n > 0).map(|n| format!(", {n} {t}"))).collect::<String>()
+            + if c["holder_grouped"] == true { ", holder in a group's front" } else { "" };
+        // THE FIRST PROMISE MISSED ENDS THE WAIT (a war bed waited 39 days past its planned
+        // day on "24 on the way" whose arrival moved one day later every check while nothing
+        // moved, and lost 14 provinces of the stretch it waited for; its sister bed declared on
+        // the day and lost none): `arriving` counts only divisions whose march toward it is read
+        // back, and the arrival may never pass the one promised at the first wait
+        // THE PLAN'S DATE NEVER MOVES (war beds: the declaration waited a day past its date on the
+        // exclave's cover "on the way", 7 of it without a land route, 0 of 11-13 kept every day
+        // from three weeks before): a dated row never waits for a stretch's cover; what the land
+        // could not bring by the date is the named hold decision below. Only an undated row waits
+        let on_way = planned.is_none()
+            && arriving > 0
+            && at.is_some_and(|a| a > now && promise.is_none_or(|p| a <= p));
+        if on_way && latest.is_some_and(|l| now < l && at.is_some_and(|a| a <= l)) {
+            wait_until = wait_until.max(at);
+            stretch_wait.push(line);
+        } else {
+            stretch_hold.push(json!({"states": c["states"], "need": need, "standing": standing, "short": short, "arriving": arriving,
+                "no_land_route": c["no_land_route"].as_u64().unwrap_or(0), "holder": c["holder"],
+                "decision": if standing > 0 { "hold_with_what_stands" } else { "uncovered_until_relieved" }}));
+            stretch_short.push(line);
+        }
+    }
+    if !stretch_wait.is_empty() {
+        missing.push(format!(
+            "cut-off stretch cover on the way ({})",
+            stretch_wait.join("; ")
+        ));
+    }
+    let early = planned.is_some_and(|p| now < p);
+    let (branch, fire) = match (held, op_ready) {
+        _ if early => ("wait_date", false),
+        _ if !stretch_wait.is_empty() && latest.is_none_or(|l| now < l) => ("wait_stretch", false),
+        (true, true) => ("fire", true),
+        _ if latest.is_some_and(|l| now >= l) => ("forced_latest", true),
+        (false, true) => ("wait_borders", false),
+        (true, false) => ("wait_operation", false),
+        (false, false) => ("wait_borders_operation", false),
+    };
+    let why = if early {
+        format!(
+            "{label}: waits for its planned day {}",
+            planned.map(super::hour_ymd).unwrap_or_default()
+        )
+    } else if missing.is_empty() && !target_short.is_empty() {
+        format!("{label}: declared on its planned day with the operation {op_state}, the target's border short of its war need: {}", target_short.join("; "))
+    } else if missing.is_empty() {
+        format!("{label}: every border of the war stands at its hold need and the operation is {op_state}")
+    } else if branch == "forced_latest" {
+        format!(
+            "{label}: declared on its latest date {} unready: {}",
+            text(&item["latest"]),
+            missing.join("; ")
+        )
+    } else {
+        format!("{label}: waits: {}", missing.join("; "))
+    };
+    let mut row = json!({"v": 1, "hour": now, "by": "affairs:declare", "kind": "declare_check", "chose": branch,
+        "target": target, "item": label, "borders": borders, "widen_borders": widen, "operation": op,
+        "operation_state": op_state, "defensive": defensive, "late": late,
+        "planned": planned.map(super::hour_ymd), "latest": latest.map(super::hour_ymd), "why": why});
+    // A PLANNED WAR HELD PAST ITS DATE IS A FAULT, never a silent wait (a war bed ran 42 days
+    // past its planned declaration with no war and only wait rows)
+    if branch == "forced_latest" {
+        row["fault"] = json!("declared_unready");
+    } else if !fire && late {
+        row["fault"] = json!("declaration_held_past_date");
+    } else if fire && !target_short.is_empty() {
+        row["fault"] = json!("declared_target_border_short");
+        if !joiner_short.is_empty() {
+            row["also_fault"] = json!("declared_joiner_border_short");
+        }
+    } else if fire && !joiner_short.is_empty() {
+        row["fault"] = json!("declared_joiner_border_short");
+    }
+    // A CUT-OFF STRETCH THE LAND CANNOT FILL BY THE DATE IS A NAMED DECISION, not a fault and
+    // not a wait: the war goes on its day and the stretch holds with what stands there (nothing
+    // standing: uncovered until the main force relieves it); each stretch's need, standing and
+    // the divisions without a land route are its inputs
+    if fire && !stretch_hold.is_empty() {
+        row["stretch_decision"] = json!({"decision": "declare_on_the_date", "stretches": stretch_hold,
+            "reason": "the plan's date never moves: a cut-off stretch short of its need holds with what stands there until relieved"});
+        row["stretch_short"] = json!(stretch_short);
+    }
+    // the shortfalls are said whenever they stand (a wait row too), never folded into "held"
+    if !target_short.is_empty() {
+        row["target_short"] = json!(target_short);
+    }
+    if !joiner_short.is_empty() {
+        row["joiner_short"] = json!(joiner_short);
+    }
+    // the wait's inputs: the arrival promised at the first wait, this check's, and whether broken
+    if promise.is_some() || wait_until.is_some() {
+        row["stretch_promise"] = json!({"promised": promise.or(wait_until).map(super::hour_ymd), "arrival_now": wait_until.map(super::hour_ymd),
+            "missed": promise.is_some() && branch != "wait_stretch" && !early});
+    }
+    FireCheck {
+        branch,
+        fire,
+        late,
+        why,
+        row,
+        wait_until: if branch == "wait_stretch" {
+            wait_until
+        } else {
+            None
+        },
+    }
+}
+
+/// One decision-record row of the declaration check (kind `declare_check`).
+fn declare_row(state: &mut State, now: GameHour, mut row: Value) {
+    for (k, v) in [
+        ("v", json!(1)),
+        ("hour", json!(now)),
+        ("by", json!("affairs:declare")),
+        ("kind", json!("declare_check")),
+    ] {
+        if row.get(k).is_none() {
+            row[k] = v;
+        }
+    }
+    crate::owners::append_records(state.issues.run_dir(), &[row]);
+}
+
+fn widening(run: &Run<'_>, item: &Value, target: &str, units: &HashMap<String, GameHour>) -> Widen {
+    let risk = match run.tools.call("hoi4_war_risk", &json!({"country": target})) {
+        Ok(risk) => risk,
+        Err(e) if e.code == "tick_budget" => return Widen::Cut,
+        Err(_) => return Widen::Unknown("hoi4_war_risk unreadable".into()),
     };
     if !risk["would_join"].is_array() {
         return Widen::Unknown("hoi4_war_risk names no joiners list".into());
@@ -2499,11 +3582,13 @@ fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
         .filter(|t| !listed.contains(&t.to_uppercase()))
         .collect();
     if !unlisted.is_empty() {
-        let Ok(countries) = run
+        let countries = match run
             .tools
             .call("hoi4_diplomacy_countries", &json!({"limit": 200}))
-        else {
-            return Widen::Unknown("hoi4_diplomacy_countries unreadable".into());
+        {
+            Ok(c) => c,
+            Err(e) if e.code == "tick_budget" => return Widen::Cut,
+            Err(_) => return Widen::Unknown("hoi4_diplomacy_countries unreadable".into()),
         };
         let rows = list(&countries, "countries");
         let states_of = |tag: &str| {
@@ -2534,11 +3619,88 @@ fn widening(run: &Run<'_>, item: &Value, target: &str) -> Widen {
             );
         }
     }
-    let borders = strings(&risk, "borders_not_held");
-    if !borders.is_empty() && item["accept_widening"] != json!(true) {
-        return Widen::Borders(borders.join("; "));
+    // FT row 1 (S1936): every declaration of the plan carried accept_widening:true,
+    // which also waived this check; Poland was declared with 0 own divisions on the French border
+    // against 19 French and 56 own states were lost. accept_widening lets the war widen to the
+    // joiners; it never lets a border with the target or a joiner stand unmanned.
+    let mut borders = strings(&risk, "borders_not_held");
+    // the attack the target and its joiners can bring: where the wars read counts their
+    // divisions in the states facing ours, ours must stand at `war.border_defence_share` of them
+    // (default one half: a dug-in defender holds about twice its number); unread counts leave
+    // the tool's own floor (a division in every border state, two per state)
+    let share = run.plan["war"]["border_defence_share"]
+        .as_f64()
+        .unwrap_or(0.5);
+    if let Ok(wars) = run.tools.call("hoi4_wars", &json!({})) {
+        let side: HashSet<String> = strings(&risk, "would_join")
+            .into_iter()
+            .chain([target.to_string()])
+            .map(|t| t.to_uppercase())
+            .collect();
+        for row in list(&wars, "borders") {
+            let tag = text(&row["neighbour_tag"]).to_uppercase();
+            let (Some(theirs), Some(ours)) = (
+                row["neighbour_divisions_in_border_states"].as_f64(),
+                row["own_divisions_in_border_states"].as_f64(),
+            ) else {
+                continue;
+            };
+            if side.contains(&tag)
+                && ours < (theirs * share).ceil()
+                && !borders.iter().any(|b| b.starts_with(&format!("{tag}:")))
+            {
+                borders.push(format!(
+                    "{tag}: {ours} divisions against {theirs} facing them (need {})",
+                    (theirs * share).ceil()
+                ));
+            }
+        }
     }
-    Widen::Clear
+    // the front plan's own need per border (CONNECT-QUEUE row 1, built and never called): every
+    // front the plan holds (each joiner's, and the target's other borders) has no division missing
+    let mut side: Vec<String> = vec![target.to_string()];
+    side.extend(strings(&risk, "would_join"));
+    if let Ok(fp) = run
+        .tools
+        .call("hoi4_front_plan", &json!({"enemy": side.clone()}))
+    {
+        for f in list(&fp, "fronts") {
+            let missing = f["divisions"]["missing"].as_i64().unwrap_or(0);
+            if f["role"] != json!("hold") || missing <= 0 {
+                continue;
+            }
+            let tag = text(&f["enemy"]).to_uppercase();
+            if !borders.iter().any(|b| b.starts_with(&format!("{tag}:"))) {
+                borders.push(format!(
+                    "{tag}: {missing} divisions missing to hold front {} ({} within two states, {} \
+                     needed)",
+                    text(&f["front"]),
+                    f["divisions"]["within_2_states"],
+                    f["divisions"]["required_to_hold"]
+                ));
+            }
+        }
+    }
+    // the unit layer's coverage (exec_units front model, mirrored each game hour while the
+    // executor core runs): divisions missing on the segments facing the target or a joiner,
+    // need from the odds against the force it could bring
+    for tag in &side {
+        let tag = tag.to_uppercase();
+        if let Some(n) = units
+            .get(&format!("units:missing:{tag}"))
+            .filter(|n| **n > 0)
+        {
+            if !borders.iter().any(|b| b.starts_with(&format!("{tag}:"))) {
+                borders.push(format!(
+                    "{tag}: {n} divisions missing on its border segments (unit layer)"
+                ));
+            }
+        }
+    }
+    if !borders.is_empty() {
+        return Widen::Borders(borders.join("; "), strings(&risk, "would_join"));
+    }
+    Widen::Clear(strings(&risk, "would_join"))
 }
 
 fn declare(
@@ -2557,6 +3719,114 @@ fn declare(
 
 /// Every check of a declaration (the justification, the target's view, who would join): the
 /// act's arguments when it may go out now, else None with the wait in `waits`.
+/// The unit layer's joiner rows (`intent:joins:<TAG>`) from every pending declaration's last
+/// joiner read (`joinsof:<TARGET>:<TAG>`): one country per row, whichever declaration names it.
+fn sync_joins(state: &mut State) {
+    let joins: HashSet<String> = state
+        .done
+        .keys()
+        .filter_map(|k| {
+            k.strip_prefix("joinsof:")?
+                .split_once(':')
+                .map(|(_, j)| j.to_string())
+        })
+        .collect();
+    state.done.retain(|k, _| {
+        k.strip_prefix("intent:joins:")
+            .is_none_or(|j| joins.contains(j))
+    });
+    let since: Vec<(String, GameHour)> = state
+        .done
+        .iter()
+        .filter_map(|(k, v)| {
+            Some((
+                k.strip_prefix("joinsof:")?.split_once(':')?.1.to_string(),
+                *v,
+            ))
+        })
+        .collect();
+    for (j, at) in since {
+        state.done.entry(format!("intent:joins:{j}")).or_insert(at);
+    }
+}
+
+/// THE JOINERS ARE READ DURING THE LEAD, NOT ON THE DAY (a war bed: a guarantor joined the war at 0
+/// of its border's war need of 10; who would join was read only once the declaration's gate
+/// opened, in the check that fired the war, so the unit layer never held that border ahead): the
+/// next dated declaration's target, and any later one whose lead has begun, has its war risk read
+/// once a game day before its planned day, and the joiners it names go to the unit layer
+/// (`intent:joins:<TAG>`) before the gate opens. The lead is the unit layer's
+/// (`units:lead:<TAG>`: the longest march to the target's and the joiners' borders, the planning
+/// time and the allocation's settle); the next dated declaration is read whatever its lead (its
+/// joiners are what the lead is computed from). An unread risk is UNKNOWN: the last read's joiners
+/// stand (never dropped for it) and the row names it.
+fn joiner_lead_reads(state: &mut State, run: &Run<'_>) {
+    let now = run.now;
+    let next = next_dated_day(state, run.plan, now);
+    for item in list(run.plan, "diplomacy") {
+        if dip_action(text(&item["action"])).as_deref() != Some("declare_war") {
+            continue;
+        }
+        let target = dip_target(item);
+        let key = dip_key(item, "declare_war", &target);
+        let Some(day) = planned_day(item) else {
+            continue;
+        };
+        if state.done.contains_key(&key) || day <= now {
+            continue;
+        }
+        let tag = target.to_uppercase();
+        let lead = state.done.get(&format!("units:lead:{tag}")).copied();
+        if !(Some(day) == next || lead.is_some_and(|l| now >= day - l))
+            || state.skipped(now, "joinread", &key)
+        {
+            continue;
+        }
+        let label = item_id(item).unwrap_or_else(|| format!("declare {target}"));
+        let read = match run.tools.call("hoi4_war_risk", &json!({"country": target})) {
+            Err(e) if e.code == "tick_budget" => continue,
+            Ok(r) if r["would_join"].is_array() => Some(strings(&r, "would_join")),
+            _ => None,
+        };
+        let mine = format!("joinsof:{tag}:");
+        let joiners: Vec<String> = match &read {
+            Some(list) => {
+                state.done.retain(|k, _| !k.starts_with(&mine));
+                let list: Vec<String> = list
+                    .iter()
+                    .map(|t| t.trim().to_uppercase())
+                    .filter(|t| !t.is_empty() && *t != tag)
+                    .collect();
+                for t in &list {
+                    state.done.insert(format!("{mine}{t}"), now);
+                }
+                list
+            }
+            None => state
+                .done
+                .keys()
+                .filter_map(|k| k.strip_prefix(&mine).map(str::to_string))
+                .collect(),
+        };
+        sync_joins(state);
+        state.skip(
+            now,
+            "joinread",
+            &key,
+            if read.is_some() { DAY } else { DAY / 4 },
+        );
+        declare_row(
+            state,
+            now,
+            json!({"chose": "joiners_read_ahead", "target": target, "item": label,
+            "planned": super::hour_ymd(day), "lead_hours": lead, "lead_read": lead.is_some(), "next_dated": Some(day) == next,
+            "risk": if read.is_some() { "read" } else { "UNKNOWN" }, "joiners": joiners,
+            "why": if read.is_some() { "the joiners go to the unit layer before the gate opens: their borders are war-due with the target's" }
+                   else { "hoi4_war_risk unreadable: the last read's joiners stand" }}),
+        );
+    }
+}
+
 fn declare_check(
     state: &mut State,
     run: &Run<'_>,
@@ -2585,7 +3855,7 @@ fn declare_check(
         }
     }
     // why it waits, said whole: a plan with no justification for the target waits for a war goal
-    // the plan never makes (w129a, 28 Nov 2026: the Danish and Norwegian declarations were checked
+    // the plan never makes (w129a: the Danish and Norwegian declarations were checked
     // every three days, read "justification not complete" and never went out; nothing said that
     // no war goal on them existed or would be justified)
     let unjustified = || {
@@ -2602,10 +3872,17 @@ fn declare_check(
         return Ok(None);
     }
     let ready_key = format!("dipready:{key}");
+    // THE WAR GOAL FROM MEMORY FIRST: a completed war goal of ours on the target in the memory
+    // read (hoi4_diplomacy_state, milliseconds, no input) is the readiness the view's Declare war
+    // row shows; the view (a panel, 2-3 s of the shared input, refused input_busy or events_open
+    // while another order holds it: "whether war can be declared is unknown") is opened only when
+    // the memory read shows no goal or does not read. The act's own check still refuses an
+    // expired goal (war_goal_required).
     let read_fresh = state
         .done
         .get(&ready_key)
-        .is_some_and(|t| now >= *t && now - t < DECLARE_READ_FRESH);
+        .is_some_and(|t| now >= *t && now - t < DECLARE_READ_FRESH)
+        || own_goal_complete(run.tools, target) == Truth::True;
     // the view said no war goal and the plan justifies none: the view (a panel, about 4.5 s, a
     // third of the war turns' slow reads in w129a: 57 opens for Denmark and Norway) is opened
     // again only once the memory read shows an own war goal on the target, or after
@@ -2629,7 +3906,7 @@ fn declare_check(
         declare_ready(run, target)
     } {
         // the view did not read, but it offered Declare war before: the declaration goes out
-        // (the act's own check refuses an expired goal, war_goal_required); w96d (28 Nov 2026):
+        // (the act's own check refuses an expired goal, war_goal_required); w96d:
         // the read failed twice and Luxembourg waited two days behind Holland and Belgium
         Truth::Unknown if state.done.contains_key(&ready_key) => {}
         Truth::Unknown => {
@@ -2685,8 +3962,15 @@ fn declare_check(
             state.done.entry(ready_key.clone()).or_insert(now);
         }
     }
-    match widening(run, item, target) {
-        Widen::Clear => {}
+    let (widen, side) = match widening(run, item, target, &state.done) {
+        Widen::Clear(side) => (None, side),
+        Widen::Cut => {
+            // a tick_budget answer is no evidence: no wake, no skip; next tick checks again
+            waits.push(format!(
+                "{label}: widening read cut by the tick's budget, again next tick"
+            ));
+            return Ok(None);
+        }
         Widen::Unknown(why) => {
             wake(
                 state,
@@ -2698,7 +3982,7 @@ fn declare_check(
                 json!({"target": target}),
             );
             waits.push(format!("{label}: widening unknown ({why})"));
-            state.skip(now, "dip", key, DAY);
+            hold_dip(state, now, key, DAY, &format!("widening unknown ({why})"));
             return Ok(None);
         }
         Widen::Blocked(why, evidence) => {
@@ -2711,27 +3995,172 @@ fn declare_check(
                 format!("war on {target} is not declared: {why}"),
                 evidence,
             );
+            declare_row(
+                state,
+                now,
+                json!({"chose": "blocked_widening", "target": target, "item": label, "why": why}),
+            );
             waits.push(format!("{label}: would widen ({why})"));
-            state.skip(now, "dip", key, 7 * DAY);
+            hold_dip(state, now, key, 7 * DAY, &format!("would widen ({why})"));
             return Ok(None);
         }
-        Widen::Borders(borders) => {
-            wake(
-                state,
-                plan,
-                now,
-                29,
-                &format!("declaration_borders_not_held:{key}"),
-                format!("war on {target} waits for held borders (hoi4_war_risk): {borders}"),
-                json!({"target": target, "borders_not_held": borders}),
-            );
-            waits.push(format!("{label}: borders not held ({borders})"));
-            state.skip(now, "dip", key, 2 * DAY);
-            return Ok(None);
+        Widen::Borders(borders, side) => {
+            // the enabling work: a guard intent per country whose border is not held, read by
+            // the unit-control layer (CONTRACT "executor core interface": intent rows)
+            for tag in border_tags(&borders) {
+                state
+                    .done
+                    .entry(format!("intent:guard:{tag}"))
+                    .or_insert(now);
+            }
+            (Some(borders), side)
+        }
+    };
+    // THE JOINERS' BORDERS ARE THE WAR'S BORDERS (a war bed: France, a joiner, stood at 1-2 of
+    // its 9 on the declaration day): the joiners this check reads go to the unit layer
+    // (`intent:joins:<TAG>`, the core's memory), which holds their borders with the war due;
+    // the rows are this declaration's only (the last check's are replaced)
+    let mine = format!("joinsof:{}:", target.to_uppercase());
+    state.done.retain(|k, _| !k.starts_with(&mine));
+    for t in &side {
+        let t = t.trim().to_uppercase();
+        if !t.is_empty() && t != target.to_uppercase() {
+            state.done.insert(format!("{mine}{t}"), now);
         }
     }
+    sync_joins(state);
+    // `war.border_wait_days`: days past the planned day the wait for held borders and a ready
+    // operation runs before each further check of it is a late wake (default 0); it never
+    // sends the declaration (only the row's latest date does)
+    let grace = run.plan["war"]["border_wait_days"]
+        .as_f64()
+        .unwrap_or(0.0)
+        .max(0.0);
+    // the first arrival a cut-off stretch's wait promised (kept: a missed one never waits again)
+    let promise_key = format!("stretch_promise:{label}");
+    let check = fire_check(
+        item,
+        &label,
+        target,
+        &side,
+        &state.affairs.unit_borders,
+        widen.as_deref(),
+        now,
+        grace,
+        state.done.get(&promise_key).copied(),
+    );
+    if let Some(at) = check.wait_until {
+        state.done.entry(promise_key).or_insert(at);
+    }
+    declare_row(state, now, check.row.clone());
+    for fault in ["fault", "also_fault"]
+        .iter()
+        .filter_map(|k| check.row.get(*k).cloned())
+    {
+        declare_row(
+            state,
+            now,
+            json!({"kind": "fault", "fault": fault, "code": fault, "target": target, "item": label,
+            "chose": check.branch, "why": check.why}),
+        );
+    }
+    if check.branch == "forced_latest" {
+        wake(
+            state,
+            plan,
+            now,
+            29,
+            &format!("declaration_forced_at_latest:{key}"),
+            format!(
+                "war on {target} is declared unready on its latest date: {}",
+                check.why
+            ),
+            check.row.clone(),
+        );
+        // the tool's own floor (a division in every border state) would refuse it war_would_widen
+        return Ok(Some(
+            json!({"action": "declare_war", "country": target, "confirm": "declare_war",
+            "accept_widening": true}),
+        ));
+    }
+    if check.branch == "wait_date" {
+        waits.push(check.why.clone());
+        let wait = planned_day(item).map_or(DAY, |at| (at - now).max(1));
+        hold_dip(state, now, key, wait, &check.why);
+        return Ok(None);
+    }
+    if !check.fire {
+        let reason = if check.late {
+            "declaration_late_unready"
+        } else if check.branch == "wait_operation" {
+            "declaration_operation_not_ready"
+        } else {
+            "declaration_borders_not_held"
+        };
+        wake(
+            state,
+            plan,
+            now,
+            29,
+            &format!("{reason}:{key}"),
+            format!("war on {target} waits ({}): {}", check.branch, check.why),
+            check.row.clone(),
+        );
+        waits.push(check.why.clone());
+        // checked again within a day, and on its latest date at the latest
+        let wait = latest_day(item).map_or(DAY, |at| (at - now).clamp(1, DAY));
+        hold_dip(state, now, key, wait, &check.why);
+        return Ok(None);
+    }
+    // THE CHECK THAT FIRED IS THE AUTHORITY OVER THE TOOL'S OWN FLOOR (bed v1203-declare-4: the
+    // check fired on Poland from 09.05 with its front prepared and France's border short, and
+    // every post came back war_would_widen, the tool's floor of two divisions in every border
+    // state, Poland's two empty states included, which the prepared operation holds; the war
+    // came on the bed's latest date): with the unit layer's reads the declaration goes past
+    // that floor, never past a border to a joiner with no division standing on it
+    let unmanned: Vec<String> = check.row["borders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| {
+            b["tag"].as_str() != Some(target.to_uppercase().as_str())
+                && b["standing"].as_u64() == Some(0)
+                && b["need"].as_u64().is_some_and(|n| n > 0)
+        })
+        .filter_map(|b| b["tag"].as_str().map(str::to_string))
+        .collect();
+    let past_floor = widen.is_some() && !state.affairs.unit_borders.is_empty();
+    // (a DATED declaration is not held past its day plus `war.border_wait_days` by an unmanned
+    // joiner border, as by a short one: trial bed on 12793b20 held Poland from 09.02 to the
+    // latest date on France's empty border while the allocation's 9 holds there never arrived;
+    // it goes with a fault row naming the border)
+    if past_floor && !unmanned.is_empty() && check.late {
+        declare_row(
+            state,
+            now,
+            json!({"kind": "fault", "fault": "declared_joiner_border_unmanned", "code": "declared_joiner_border_unmanned",
+            "target": target, "item": label, "unmanned": unmanned, "why": "a dated declaration past its day and border wait goes with no division on a joiner's border"}),
+        );
+    } else if past_floor && !unmanned.is_empty() {
+        let why = format!(
+            "{label}: waits: no division stands on the border with {}",
+            unmanned.join(", ")
+        );
+        declare_row(
+            state,
+            now,
+            json!({"chose": "wait_borders", "target": target, "item": label, "why": why, "unmanned": unmanned}),
+        );
+        for t in &unmanned {
+            state.done.entry(format!("intent:guard:{t}")).or_insert(now);
+        }
+        waits.push(why.clone());
+        hold_dip(state, now, key, DAY, &why);
+        return Ok(None);
+    }
+    state.done.retain(|k, _| !k.starts_with("intent:guard:"));
     let mut args = json!({"action": "declare_war", "country": target, "confirm": "declare_war"});
-    if item["accept_widening"] == json!(true) {
+    if item["accept_widening"] == json!(true) || past_floor {
         args["accept_widening"] = json!(true);
     }
     Ok(Some(args))
@@ -2754,9 +4183,17 @@ fn declare_post(
         if code(&why) == "war_goal_required" {
             state.done.remove(&ready_key);
         }
+        // a fired declaration the game or the tool refused is a fault, never a quiet wait (a war bed:
+        // every post refused war_would_widen for four days with no fault row naming it)
+        declare_row(
+            state,
+            now,
+            json!({"kind": "fault", "fault": "declaration_refused", "code": "declaration_refused",
+            "target": target, "item": key, "refusal": code(&why), "why": why}),
+        );
         // a declaration the game simply did not take (NotApplied: no dialog, nothing refused)
         // is tried again within the day: a war declared with others is one opening blow
-        // (w47r1, 23 Nov 2026: Luxembourg's declaration came back NotApplied beside Holland's
+        // (w47r1: Luxembourg's declaration came back NotApplied beside Holland's
         // and Belgium's and waited three days while the armour stood on its border); a typed
         // refusal keeps the three days
         let wait = if why.starts_with("NotApplied") || why.starts_with("Diverged") {
@@ -2764,11 +4201,205 @@ fn declare_post(
         } else {
             3 * DAY
         };
-        state.skip(now, "dip", key, wait);
+        hold_dip(state, now, key, wait, &why);
     }
     Ok((ok, format!("diplomacy declare_war {target}: {ok} {why}")))
 }
 
+/// The failures of a diplomacy row that say something about the game's state toward the target
+/// (it disabled the action, the target would refuse, the game's check refused, the action is not
+/// offered) or that held the input for nothing (the view never showed the country): the row is
+/// held until its cause can have changed. Other failures (an open event, a window) keep their
+/// own short timers.
+fn cause_held(code: &str) -> bool {
+    matches!(
+        code,
+        "action_disabled"
+            | "ai_would_refuse"
+            | "action_not_offered"
+            | "refused_by_game_check"
+            | "input_readback_failed"
+    )
+}
+
+/// Game days a row held by its cause waits at most before it is sent once more although nothing
+/// read changed: its `retry_days`, else 30 (a view that never showed: 7, it said nothing about
+/// the target).
+fn cause_days(item: &Value, code: &str) -> i64 {
+    item["retry_days"]
+        .as_i64()
+        .filter(|d| *d >= 1)
+        .unwrap_or(if code == "input_readback_failed" {
+            7
+        } else {
+            30
+        })
+}
+
+/// What a diplomatic action toward `target` depends on that the runner can read without the
+/// view: our faction (leader and members), our wars, the world tension (in tenths) and the plan's
+/// other diplomacy rows toward the target done so far (an improved relation, an attaché).
+/// Pure over the read.
+fn dip_cause(
+    ds: &Value,
+    plan: &Value,
+    done: &HashSet<String>,
+    action: &str,
+    target: &str,
+) -> String {
+    let tags = |v: &Value| -> Vec<String> {
+        let mut t: Vec<String> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| {
+                let t = if e.is_string() {
+                    text(e)
+                } else {
+                    text(&e["tag"])
+                };
+                t.trim().to_uppercase()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        t.sort();
+        t.dedup();
+        t
+    };
+    let f = &ds["faction"];
+    let faction = format!(
+        "{}:{}:{}",
+        f["in_faction"].as_bool().unwrap_or(false),
+        text(&f["faction"]["leader"]["tag"]).to_uppercase(),
+        tags(&f["faction"]["members"]).join(",")
+    );
+    let mut enemies = tags(&ds["wars"]["enemies"]);
+    enemies.extend(tags(&Value::Array(
+        ds["wars"]["wars"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|w| w["enemy"].clone())
+            .collect(),
+    )));
+    enemies.sort();
+    enemies.dedup();
+    let tension = ds["world_tension"]["value"]
+        .as_f64()
+        .map_or(-1, |v| (v * 10.0).floor() as i64);
+    let mut ours: Vec<String> = list(plan, "diplomacy")
+        .iter()
+        .filter_map(|i| {
+            let a = dip_action(text(&i["action"]))?;
+            (a != action && dip_target(i) == target)
+                .then(|| dip_key(i, &a, target))
+                .filter(|k| done.contains(k))
+        })
+        .collect();
+    ours.sort();
+    format!(
+        "faction {faction}; wars {}; tension {tension}; done {}",
+        enemies.join(","),
+        ours.join(",")
+    )
+}
+
+/// The cause reading now for `key` (None when the memory read fails).
+fn cause_now(state: &State, run: &Run<'_>, action: &str, target: &str) -> Option<String> {
+    let ds = run.tools.call("hoi4_diplomacy_state", &json!({})).ok()?;
+    let done: HashSet<String> = state.done.keys().cloned().collect();
+    Some(dip_cause(&ds, run.plan, &done, action, target))
+}
+
+/// Whether a row held by its cause stays held now: Some(why) while what it waits on reads the
+/// same and its retry days have not passed; None (and the hold forgotten) otherwise. A cause that
+/// does not read keeps the hold until the days pass.
+fn still_held(
+    state: &mut State,
+    run: &Run<'_>,
+    key: &str,
+    action: &str,
+    target: &str,
+) -> Option<String> {
+    let hold = state.affairs.dip_held.get(key)?.clone();
+    let until = hold.at + hold.days * DAY;
+    if run.now >= until {
+        // its days passed: sent once more, the executor's own rests still apply
+        state.affairs.dip_held.remove(key);
+        return None;
+    }
+    if cause_now(state, run, action, target).is_some_and(|c| c != hold.cause) {
+        // what the action depends on read changed: the game moved under the order, so the
+        // executor's ledger hold on it (which waits for exactly that) ends too
+        state.affairs.dip_held.remove(key);
+        state.ledger_forget_where("hoi4_diplomacy_act", |a| {
+            text(&a["action"]) == action && text(&a["country"]).eq_ignore_ascii_case(target)
+        });
+        return None;
+    }
+    Some(format!(
+        "{action} {target}: held since {} ({}); not sent until our faction, wars, the world tension or our other rows toward {target} change, or {}",
+        super::hour_ymd(hold.at),
+        hold.why.chars().take(120).collect::<String>(),
+        super::hour_ymd(until)
+    ))
+}
+
+/// The game's own check of `action` toward `target` asked without the view (hoi4_diplomacy
+/// `catalog`): Some(answer) when it lists the action and refuses it, None when it allows it,
+/// does not list it or does not answer.
+fn game_check_refuses(run: &Run<'_>, action: &str, target: &str) -> Option<String> {
+    let cat = run
+        .tools
+        .call(
+            "hoi4_diplomacy",
+            &json!({"catalog": true, "country": target, "lease_token": run.lease}),
+        )
+        .ok()?;
+    let row = cat["actions"]
+        .as_array()?
+        .iter()
+        .find(|r| text(&r["key"]) == action)?;
+    (row["can_do"] == json!(false)).then(|| {
+        let answer = text(&row["game_answer"]);
+        format!(
+            "action_disabled: the game's own check refuses {action} toward {target} ({})",
+            if answer.is_empty() {
+                "no reason given"
+            } else {
+                answer
+            }
+        )
+    })
+}
+
+/// Holds a failed row by its cause (see [`cause_held`]): the reading now, the reason, the hour.
+fn hold_by_cause(
+    state: &mut State,
+    run: &Run<'_>,
+    item: &Value,
+    key: &str,
+    action: &str,
+    target: &str,
+    why: &str,
+) {
+    let c = code(why).to_string();
+    let days = cause_days(item, &c);
+    let cause = cause_now(state, run, action, target).unwrap_or_default();
+    state.affairs.dip_held.insert(
+        key.to_string(),
+        CauseHold {
+            cause,
+            why: why.to_string(),
+            at: run.now,
+            days,
+        },
+    );
+    // looked at again a game day later at the earliest: never the same hour
+    hold_dip(state, run.now, key, DAY, why);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn relation(
     state: &mut State,
     run: &Run<'_>,
@@ -2776,33 +4407,49 @@ fn relation(
     action: &str,
     key: &str,
     target: &str,
+    waits: &mut Vec<String>,
 ) -> Result<Option<String>> {
+    if let Some(why) = still_held(state, run, key, action, target) {
+        hold_dip(state, run.now, key, DAY, &why);
+        waits.push(why);
+        return Ok(None);
+    }
+    if let Some(why) = game_check_refuses(run, action, target) {
+        hold_by_cause(state, run, item, key, action, target, &why);
+        return Ok(Some(format!("diplomacy {action} {target}: false {why}")));
+    }
     let mut args = json!({"action": action, "country": target});
     if item["try_anyway"] == json!(true) {
         args["try_anyway"] = json!(true);
     }
-    // engineer 132: a licence request names the licensor's designs (`equipment`) and a call to arms / joining the
+    // a licence request names the licensor's designs (`equipment`) and a call to arms / joining the
     // ally's war names the enemy (`enemy`): the module builds them by command (hoi4_diplomacy_act)
     let equipment = strings(item, "equipment");
     if !equipment.is_empty() {
         args = json!({"action": action, "country": target, "equipment": equipment});
     }
-    let enemy = text(&item["enemy"]).trim().to_string();
+    let mut enemy = text(&item["enemy"]).trim().to_string();
+    // a call to arms into our war: its enemy from the war read when the row names none
+    if enemy.is_empty() && action == "call_to_arms" {
+        if let Ok(d) = run.tools.call("hoi4_diplomacy_state", &json!({})) {
+            enemy = war_enemy(&d).unwrap_or_default();
+        }
+    }
     if !enemy.is_empty() {
         args = json!({"action": action, "country": target, "enemy": enemy});
     }
     let (ok, why) = state.act(run.tools, run.lease, "hoi4_diplomacy_act", args, "dp")?;
     if ok || code(&why) == "nothing_to_change" {
         state.done.insert(key.to_string(), run.now);
+        state.affairs.dip_held.remove(key);
+    } else if cause_held(code(&why)) {
+        hold_by_cause(state, run, item, key, action, target, &why);
     } else {
         let days = match code(&why) {
-            "ai_would_refuse" => 30,
-            "action_disabled" => 7,
-            "action_not_offered" => 14,
             "dialog_unsupported" => 90,
             _ => 3,
         };
-        state.skip(run.now, "dip", key, days * DAY);
+        hold_dip(state, run.now, key, days * DAY, &why);
     }
     Ok(Some(format!("diplomacy {action} {target}: {ok} {why}")))
 }
@@ -2892,6 +4539,25 @@ fn call_candidates(cfg: &Value, diplomacy: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The enemy of the war a call to arms calls into: the first of our wars in the read that names
+/// its enemy (`wars[].enemy.tag`), else the read's first enemy.
+fn war_enemy(diplomacy: &Value) -> Option<String> {
+    let wars = &diplomacy["wars"];
+    wars["wars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| text(&w["enemy"]["tag"]).trim().to_uppercase())
+        .chain(
+            wars["enemies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| text(e).trim().to_uppercase()),
+        )
+        .find(|t| !t.is_empty())
+}
+
 /// `faction.call_allies` ("all" | [TAG..] | "none"): while we are at war, a faction member not
 /// in the war is called to arms (hoi4_diplomacy_act call_to_arms; the ally decides), one call a
 /// tick, each member again after 30 game days while it stays out. Absent: no call is sent and
@@ -2925,7 +4591,12 @@ fn call_allies_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
         if state.skipped(now, "call", &tag) {
             continue;
         }
-        let args = json!({"action": "call_to_arms", "country": tag});
+        // the enemy of the war it calls into, from the read (never the plan): with it the module
+        // builds the call by command; without it the order takes the screen route
+        let mut args = json!({"action": "call_to_arms", "country": tag});
+        if let Some(enemy) = war_enemy(&diplomacy) {
+            args["enemy"] = json!(enemy);
+        }
         let (ok, why) = state.act(tools, run.lease, "hoi4_diplomacy_act", args, "ca")?;
         state.skip(now, "call", &tag, 30 * DAY);
         return Ok(Some(format!("call_to_arms {tag}: {ok} {why}")));
@@ -3112,7 +4783,7 @@ fn choice_answer(ok: bool, code: &str) -> ChoiceAnswer {
 /// first (once), then the first goal whose `when` holds and that is not set, one a tick. An answer
 /// changes the next decision: a refused goal waits a week while the next goal is tried, an unknown
 /// key is settled with a note, the module not serving stops the section for 30 days.
-/// `continuous_focus` (engineer 133): the continuous focus the plan names for now.
+/// `continuous_focus`: the continuous focus the plan names for now.
 fn continuous_focus_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
     let entries = list(plan, "continuous_focus");
@@ -3198,7 +4869,7 @@ fn faction_choices_step(state: &mut State, run: &Run<'_>) -> Result<Option<Strin
         .map(|g| text(&g["goal"]).trim().to_string())
         .filter(|k| !k.is_empty() && !state.done.contains_key(&format!("fgoal:{k}")))
         .collect();
-    // engineer 136: the faction's intelligence slots and joint research (the module's faction2 family)
+    // the faction's intelligence slots and joint research (the module's faction2 family)
     let seats = faction_seats(cfg, state);
     if (open.is_empty() && !spy && seats.is_empty()) || state.skipped(now, "mfgo", "x") {
         return Ok(None);
@@ -3705,7 +5376,7 @@ impl TraitRef {
 }
 
 /// The skip after a refused MIO order. `kind` keeps the design-team, policy and trait orders of one
-/// organisation apart: a refused policy no longer holds its traits (sk2, 10 Nov: 33 refused policies
+/// organisation apart: a refused policy no longer holds its traits (sk2: 33 refused policies
 /// and not one trait queued).
 fn mio_refused(state: &mut State, now: GameHour, kind: &str, org: &str, why: &str) {
     let days = match code(why) {
@@ -3864,7 +5535,7 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
             args["slot"] = json!(slot);
         }
         if team.is_some() {
-            // The politics view's organisation slots only browse the rosters (pp4, 17 Nov 2026:
+            // The politics view's organisation slots only browse the rosters (pp4:
             // the row click assigned nothing): the organisation reaches production through
             // `line` (mio_lines below), so the design-team flag is settled without input.
             state.done.insert(team_key, now);
@@ -3878,7 +5549,7 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
             } else if why.starts_with("Diverged") {
                 // the click went through but the window shows no readable mark of an attached
                 // policy (receipt "unverified"): sending it again only repeats the same clicks
-                // (g17m, 23 Nov 2026: Henschel's policy sent 14 times, each Diverged unverified)
+                // (g17m: Henschel's policy sent 14 times, each Diverged unverified)
                 state.done.insert(policy_key, now);
                 note(
                     state,
@@ -3912,11 +5583,73 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
             )));
         }
         if let Some(r) = next {
-            match &r {
-                TraitRef::Index(i) => args["trait_index"] = json!(i),
-                TraitRef::Key(k) => args["trait"] = json!(k),
+            // seat 299 (live1206, 1939.03): the row's next trait was sent although the
+            // organisation held it, the tool said Verified and no point moved (39 such picks).
+            // The module's tree decides: held or queued traits of the row are settled, the first
+            // row trait the game offers now (unlockable_now) is sent by its key, and the send
+            // counts only when the organisation's points fall (or, with none, it is queued).
+            let wanted: Vec<TraitRef> = list(entry, "traits")
+                .iter()
+                .filter_map(TraitRef::of)
+                .filter(|t| !state.done.contains_key(&t.done(&org)))
+                .filter(|t| !state.skipped(now, "miotr", &trait_wait_key(&org, t)))
+                .collect();
+            let tree_read = |tools: &dyn Tools| -> Option<Value> {
+                tools
+                    .call(
+                        "hoi4_mio_trait",
+                        &json!({"organization": org, "list": true,
+                            "request_id": format!("plan-mtr-{}-{}", org.len(), now),
+                            "lease_token": run.lease}),
+                    )
+                    .ok()
+                    .map(|l| l["observed"].clone())
+                    .filter(|o| o["entries"].is_array())
+            };
+            let tree = tree_read(tools);
+            let (r, sent_key) =
+                match &tree {
+                    Some(t) => {
+                        let (pick, held) = row_pick(list(t, "entries"), &wanted);
+                        for h in &held {
+                            state.done.insert(h.done(&org), now);
+                        }
+                        let Some((r, key)) = pick else {
+                            waits.push(format!(
+                            "{org}: no trait of the row is offered now (held: {}; the rest locked)",
+                            held.iter().map(TraitRef::label).collect::<Vec<_>>().join(", ")
+                        ));
+                            state.skip(now, "mio", &org, 7 * DAY);
+                            continue;
+                        };
+                        (r, Some(key))
+                    }
+                    None => (r, None),
+                };
+            match (&r, &sent_key) {
+                (_, Some(k)) => args["trait"] = json!(k),
+                (TraitRef::Index(i), None) => args["trait_index"] = json!(i),
+                (TraitRef::Key(k), None) => args["trait"] = json!(k),
             }
             let (ok, why) = state.act(tools, run.lease, "hoi4_mio_trait", args, "mi")?;
+            let (ok, why) = match (&tree, &sent_key) {
+                (Some(before), Some(k)) if ok => {
+                    let after = tree_read(tools).unwrap_or(Value::Null);
+                    if trait_spent(before, &after, k) {
+                        (ok, why)
+                    } else {
+                        (
+                            false,
+                            format!(
+                                "trait_not_spent: {k} sent ({why}) but the points did not fall \
+                                 ({} -> {}) and it is not held",
+                                before["trait_points"], after["trait_points"]
+                            ),
+                        )
+                    }
+                }
+                _ => (ok, why),
+            };
             if ok || code(&why) == "trait_already_queued" {
                 state.done.insert(r.done(&org), now);
             } else if trait_own_refusal(&why) {
@@ -3932,6 +5665,43 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         state.skip(now, "mmio", "x", DAY);
     }
     Ok(None)
+}
+
+/// The row's next trait from the module's tree (`entries`: index, trait, unlocked, queued,
+/// unlockable_now), in the row's order: (the first one the game offers now, with its key; the
+/// row's traits the organisation holds or has queued already, to settle). A locked one waits.
+fn row_pick(tree: &[Value], wanted: &[TraitRef]) -> (Option<(TraitRef, String)>, Vec<TraitRef>) {
+    let mut held = Vec::new();
+    let mut pick = None;
+    for r in wanted {
+        let entry = tree.iter().find(|e| match r {
+            TraitRef::Key(k) => text(&e["trait"]) == k,
+            TraitRef::Index(i) => e["index"].as_u64() == Some(*i),
+        });
+        let Some(e) = entry else { continue };
+        if e["unlocked"] == json!(true) || e["queued"] == json!(true) {
+            held.push(r.clone());
+        } else if pick.is_none() && e["unlockable_now"] == json!(true) {
+            pick = Some((r.clone(), text(&e["trait"]).to_string()));
+        }
+    }
+    (pick, held)
+}
+
+/// Whether a trait send spent: with points before, they fell or the trait reads unlocked; with
+/// none, the trait reads queued or unlocked (two module listings, before and after).
+fn trait_spent(before: &Value, after: &Value, key: &str) -> bool {
+    let entry = list(after, "entries")
+        .iter()
+        .find(|e| text(&e["trait"]) == key)
+        .cloned()
+        .unwrap_or(Value::Null);
+    let points = |v: &Value| v["trait_points"].as_i64().unwrap_or(0);
+    if points(before) > 0 {
+        points(after) < points(before) || entry["unlocked"] == json!(true)
+    } else {
+        entry["queued"] == json!(true) || entry["unlocked"] == json!(true)
+    }
 }
 
 /// The organisation the plan names for a line's equipment family (`mio[].line`).
@@ -4003,7 +5773,7 @@ fn mio_lines(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
             continue;
         }
         // another line of the same equipment was answered 'takes no organisation' (the game has
-        // none of this country for it): this one is not asked (p141b, 29 Nov 2026: nine convoy
+        // none of this country for it): this one is not asked (p141b: nine convoy
         // lines asked one by one, nine refusals)
         if state.skipped(now, "mionone", &equipment) {
             continue;
@@ -4140,9 +5910,41 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         .filter(|o| !listed.contains(*o))
         .map(String::from)
         .collect();
+    // A14: every organisation the game shows with an unspent trait point (hoi4_mios
+    // mio_system.unspent_trait_points, the in-process organisations read) keeps one trait queued
+    // too: film179's mio_traits stood 169 days while the rule listed only the plan's and the lines'
+    // organisations, each with nothing to queue. Read while the alert is open, every 3 game days;
+    // an organisation seen once stays in the round (done-memory `miopts:<org>`).
+    if state.manage.alert_since.contains_key("mio_traits") && !state.skipped(now, "miopts", "x") {
+        state.skip(now, "miopts", "x", 3 * DAY);
+        if let Ok(read) = tools.call("hoi4_mios", &json!({})) {
+            for o in list(&read["mio_system"], "unspent_trait_points") {
+                let org = text(&o["organization"]).trim().to_string();
+                if !org.is_empty() {
+                    state.done.entry(format!("miopts:{org}")).or_insert(now);
+                }
+            }
+        }
+    }
+    let mut pointed: Vec<String> = state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix("miopts:"))
+        .filter(|o| !listed.contains(*o) && !attached.iter().any(|a| a == o))
+        .map(String::from)
+        .collect();
+    pointed.sort();
     attached.sort();
     entries.extend(attached.into_iter().map(|o| json!({"organisation": o})));
+    entries.extend(pointed.into_iter().map(|o| json!({"organisation": o})));
+    // each tree listing is a GUI visit (about 0.15 s): at most MIO_LISTINGS a turn, the others on
+    // the next turns (their rest is set only when listed). A clean 1939 start listed 25 trees in
+    // one turn (3.7 s), and the lanes behind it (construction) were cut at the tick's budget.
+    let mut listings = 0;
     for entry in &entries {
+        if listings >= MIO_LISTINGS {
+            break;
+        }
         let org = entry["organisation"]
             .as_str()
             .or(entry["organization"].as_str())
@@ -4189,6 +5991,7 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                 "mio {org} traits (auto, one visit): {ok} {why}"
             )));
         }
+        listings += 1;
         let listing = tools.call(
             "hoi4_mio_trait",
             &json!({"organization": org, "list": true,
@@ -4200,7 +6003,7 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         };
         let mut entries = list(&listing["observed"], "listed").to_vec();
         // the game's mio_traits alert open two weeks with a trait queued: the queued one is not
-        // being unlocked (g17i, 18 Nov 2026: Mauser kept one queued trait under the alert for
+        // being unlocked (g17i: Mauser kept one queued trait under the alert for
         // 344 days), so another trait is queued beside it
         let stuck = state
             .manage
@@ -4262,10 +6065,13 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// Organisation trait trees listed in one turn of the MIO trait rule.
+const MIO_LISTINGS: usize = 4;
+
 /// The trait to queue from a listing (`index`, `enabled`, `queue`, `visible`): none while an
 /// enabled entry is queued, else the first enabled visible entry. A queued entry the game shows
 /// disabled (its prerequisite not met) is never unlocked when a point comes, so it holds the
-/// organisation's points idle (g17i, 18 Nov 2026: Mauser read "one queued already" for 344
+/// organisation's points idle (g17i: Mauser read "one queued already" for 344
 /// days under the game's mio_traits alert): another, enabled trait is queued behind it.
 fn auto_trait_pick(entries: &[Value], tried: &dyn Fn(u64) -> bool) -> Option<u64> {
     if entries.iter().any(|e| {
@@ -4276,7 +6082,7 @@ fn auto_trait_pick(entries: &[Value], tried: &dyn Fn(u64) -> bool) -> Option<u64
         return None;
     }
     // Only an enabled, visible trait the organisation does not hold and whose click did not
-    // already come back unqueued: a disabled or held one never queues (g17c, 17 Nov 2026: trait
+    // already come back unqueued: a disabled or held one never queues (g17c: trait
     // 0, held since the first month, was clicked every month).
     entries
         .iter()
@@ -4320,15 +6126,151 @@ fn cipher_target(entry: &Value) -> String {
     }
 }
 
-/// `intelligence.decrypt` and `intelligence.activate` (engineer 133): the agency's cipher work through
+/// `intelligence.decrypt` and `intelligence.activate`: the agency's cipher work through
 /// hoi4_agency_upgrade's `decryption` (the module's decrypt family; the game's own check decides).
 /// Activations come first (an operation's first day), then one decryption start while none runs.
+/// A14: the countries the plan goes to war with, in its own order: the tag of every
+/// `at_war_with:TAG` in each operation's `prepare_on` / `execute_on` / `when` (the operations list
+/// in order), then `war.enemies`; each once; pure.
+pub(super) fn plan_enemies(plan: &Value) -> Vec<(String, Option<String>)> {
+    fn tags(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => {
+                for part in s.split(|c: char| c.is_whitespace() || c == ',') {
+                    if let Some(tag) = part.strip_prefix("at_war_with:") {
+                        let tag = tag.trim().to_string();
+                        if tag.len() == 3 && tag.chars().all(|c| c.is_ascii_alphanumeric()) {
+                            out.push(tag);
+                        }
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| tags(x, out)),
+            Value::Object(m) => m.values().for_each(|x| tags(x, out)),
+            _ => {}
+        }
+    }
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    for op in list(plan, "operations") {
+        let mut found = Vec::new();
+        for k in ["prepare_on", "execute_on", "when"] {
+            tags(&op[k], &mut found);
+        }
+        let id = item_id(op);
+        for tag in found {
+            if !out.iter().any(|(t, _)| *t == tag) {
+                out.push((tag, id.clone()));
+            }
+        }
+    }
+    for tag in strings(&plan["war"], "enemies") {
+        if !out.iter().any(|(t, _)| *t == tag) {
+            out.push((tag, None));
+        }
+    }
+    out
+}
+
+/// A14: `decrypt` and `activate` as the step runs them: the plan's own lists, or, when
+/// the plan names no `decrypt` key at all, its enemies in its order (plan_enemies) and each
+/// enemy's cipher activated on the first day of the first operation against it. An explicit
+/// `decrypt: []` keeps the agency's decryption off (the plan's choice). film179: the crypto
+/// department and two decryption boosts bought in 1936, then nothing decrypted to 1940 because
+/// the plan named no target (no_crypto_is_being_decrypted open 841 days); pure.
+pub(super) fn cipher_lists(plan: &Value, cfg: &Value) -> (Vec<Value>, Vec<Value>, bool) {
+    if !cfg["decrypt"].is_null() {
+        return (
+            list(cfg, "decrypt").to_vec(),
+            list(cfg, "activate").to_vec(),
+            false,
+        );
+    }
+    // A KEY THE PLAN PARKS IS NEVER DERIVED (builder 284H, p10a: intelligence.decrypt and
+    // .activate stood in _waiting_family until their live session passes; the step derived POL
+    // from the plan's enemies, started it and asked to activate it three times)
+    if parked(plan, "intelligence.decrypt").is_some() {
+        return (Vec::new(), Vec::new(), false);
+    }
+    let enemies = plan_enemies(plan);
+    let decrypt: Vec<Value> = enemies.iter().map(|(t, _)| json!(t)).collect();
+    let activate: Vec<Value> = if parked(plan, "intelligence.activate").is_some() {
+        Vec::new()
+    } else if cfg["activate"].is_null() {
+        enemies
+            .iter()
+            .filter_map(|(t, op)| op.as_ref().map(|o| json!({"target": t, "operation": o})))
+            .collect()
+    } else {
+        list(cfg, "activate").to_vec()
+    };
+    (decrypt, activate, true)
+}
+
+/// The plan's parked row for `key` (`_waiting_family.rows[]` with that key): its resume
+/// condition, or its why; pure.
+pub(super) fn parked(plan: &Value, key: &str) -> Option<String> {
+    list(&plan["_waiting_family"], "rows")
+        .iter()
+        .find(|r| text(&r["key"]) == key)
+        .map(|r| match text(&r["resume_when"]) {
+            "" => text(&r["why"]).to_string(),
+            when => when.to_string(),
+        })
+}
+
 fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
-    let decrypt = list(cfg, "decrypt");
-    let activate = list(cfg, "activate");
-    if (decrypt.is_empty() && activate.is_empty()) || state.skipped(now, "mdecrypt", "x") {
+    let (decrypt, activate, derived) = cipher_lists(plan, cfg);
+    if cfg["decrypt"].is_null() {
+        if let Some(when) = parked(plan, "intelligence.decrypt") {
+            note(
+                state,
+                "no_crypto_is_being_decrypted",
+                format!("decryption parked by the plan (_waiting_family intelligence.decrypt; resumes when {when})"),
+            );
+            return Ok(None);
+        }
+    }
+    // the decryption owner: the plan names no decrypt key and no war enemy, so the agency's
+    // own cipher list is the offer (chosen after the read, below)
+    let owner = derived && decrypt.is_empty() && activate.is_empty();
+    if decrypt.is_empty() && activate.is_empty() && !owner {
+        // the no_crypto_is_being_decrypted alert's reason
+        note(
+            state,
+            "no_crypto_is_being_decrypted",
+            if cfg["decrypt"].is_null() {
+                "no cipher to decrypt: the plan names no war enemy (operations' at_war_with, war.enemies) and no intelligence.decrypt".to_string()
+            } else {
+                format!(
+                    "decryption {}: intelligence.decrypt is empty{}",
+                    super::plan_manage::LEFT_BY_PLAN,
+                    match text(&cfg["decrypt_why"]) {
+                        "" => String::new(),
+                        why => format!(" ({why})"),
+                    }
+                )
+            },
+        );
         return Ok(None);
+    }
+    let (mut decrypt, activate) = (decrypt, &activate[..]);
+    if state.skipped(now, "mdecrypt", "x") {
+        return Ok(None);
+    }
+    if derived && !owner {
+        note(
+            state,
+            "no_crypto_is_being_decrypted",
+            format!(
+                "targets from the plan's enemies in its order: {}",
+                decrypt
+                    .iter()
+                    .map(cipher_target)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
     }
     let Some(read) = intel_read(state, tools, now) else {
         state.skip(now, "mdecrypt", "x", DAY);
@@ -4348,6 +6290,27 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
         return Ok(None);
     }
     let ciphers = list(dec, "ciphers");
+    if owner {
+        decrypt = cipher_owner_order(state, tools, now, ciphers);
+        note(
+            state,
+            "no_crypto_is_being_decrypted",
+            if decrypt.is_empty() {
+                "the plan names no cipher and the agency offers none to start".to_string()
+            } else {
+                format!(
+                    "the plan names no cipher: the agency's offer by value (a country at war with \
+                     us first, then the cipher nearest done; no valuation beyond that): {}",
+                    decrypt
+                        .iter()
+                        .map(cipher_target)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+        );
+    }
+    let decrypt = &decrypt[..];
     let row = |t: &str| ciphers.iter().find(|c| text(&c["target"]) == t).cloned();
     for (i, entry) in activate.iter().enumerate() {
         let target = cipher_target(entry);
@@ -4370,6 +6333,20 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
             state.done.insert(key, now);
             continue;
         }
+        // a cipher's bonus is for a war: a target no longer at war with us is not activated
+        // (p10a 1939.10.05: POL asked again after Poland fell)
+        if when_holds(state, tools, &json!(format!("at_war_with:{target}")), now) != Truth::True {
+            continue;
+        }
+        // a refused activation is not sent again while the cipher's row reads the same (p10a:
+        // POL refused_by_game_check 09.09, 09.18 and 10.05 on an unchanged cipher)
+        let held = format!(
+            "decrypt:refused:{key}:{}",
+            row(&target).map_or_else(String::new, |c| c.to_string())
+        );
+        if state.done.contains_key(&held) {
+            continue;
+        }
         let args = json!({"decryption": {"target": target, "action": "activate"}});
         let (ok, why) = state.act(tools, run.lease, "hoi4_agency_upgrade", args, "da")?;
         match cipher_answer(ok, code(&why)) {
@@ -4384,7 +6361,12 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
                 note(state, "decryption", format!("activate {target}: {why}"));
                 state.skip(now, "mdecrypt", "x", 30 * DAY);
             }
-            CipherAnswer::Wait => state.skip(now, "dact", &key, DAY),
+            CipherAnswer::Wait => {
+                state.skip(now, "dact", &key, DAY);
+                if code(&why) == "refused_by_game_check" {
+                    state.done.insert(held, now);
+                }
+            }
         }
         state.affairs.intel = None;
         return Ok(Some(format!("decryption activate {target}: {ok} {why}")));
@@ -4422,6 +6404,27 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
         return Ok(Some(format!("decryption start {target}: {ok} {why}")));
     }
     Ok(None)
+}
+
+/// The decryption owner's order of the agency's ciphers (the plan names none): not decrypted
+/// yet (no active bonus), a country at war with us first, then the most progress, then the tag.
+fn cipher_owner_order(
+    state: &mut State,
+    tools: &dyn Tools,
+    now: GameHour,
+    ciphers: &[Value],
+) -> Vec<Value> {
+    let mut rows: Vec<(bool, i64, String)> = Vec::new();
+    for c in ciphers {
+        let t = text(&c["target"]).to_string();
+        if t.is_empty() || c["bonus_active"] == json!(true) {
+            continue;
+        }
+        let war = when_holds(state, tools, &json!(format!("at_war_with:{t}")), now) == Truth::True;
+        rows.push((!war, -c["progress_raw"].as_i64().unwrap_or(0), t));
+    }
+    rows.sort();
+    rows.into_iter().map(|(_, _, t)| json!(t)).collect()
 }
 
 fn intel_read(state: &mut State, tools: &dyn Tools, now: GameHour) -> Option<Value> {
@@ -4492,7 +6495,7 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
     // A free operative slot the game offers (its operative_recruitable alert) is filled: an
     // operative costs nothing to recruit and every network, operation and counter-intelligence
     // needs one. `intelligence.operatives: 0` (with its why) declines. The networks and operations
-    // name operatives by index, and those are recruited too (t1939n, 27 Nov 2026: the plan's
+    // name operatives by index, and those are recruited too (t1939n: the plan's
     // networks named operatives 0 and 1, the plan had no `operatives` key, nothing was recruited
     // and the alert stayed open 118 days with no reason).
     let offered = state
@@ -4502,7 +6505,14 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
         && cfg["operatives"] != json!(0);
     // the cipher work keeps its own timers: an operation's first day is not missed while the
     // agency's upgrade or recruit timers rest
-    if plan["intelligence"].is_object() {
+    // with no intelligence object the game's no_crypto_is_being_decrypted alert (a cipher
+    // department with nothing to decrypt) brings the decryption owner in
+    if plan["intelligence"].is_object()
+        || state
+            .manage
+            .alert_since
+            .contains_key("no_crypto_is_being_decrypted")
+    {
         if let Some(done) = decryption_step(state, run, cfg)? {
             return Ok(Some(done));
         }
@@ -4570,7 +6580,151 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
     } else if state.skipped(now, "intelwait", "x") {
         waits.push("the agency is being formed".into());
     } else {
-        // 2. upgrades in order: when none runs, the next not done (rule 34)
+        // 3. operatives: recruited in turn, then each listed mission assigned
+        if let Some(i) =
+            (0..operatives.len()).find(|i| !state.done.contains_key(&format!("intel:op:{i}")))
+        {
+            if state.skipped(now, "intelop", "x") {
+                waits.push("operatives: no free slot".into());
+            } else {
+                let (ok, why) =
+                    state.act(tools, run.lease, "hoi4_operative_recruit", json!({}), "ir")?;
+                if ok {
+                    state.done.insert(format!("intel:op:{i}"), now);
+                } else {
+                    let days = match code(&why) {
+                        "no_free_operative_slot" => 30,
+                        "agency_not_created" => 15,
+                        // the slot offers candidates after the game's own wait, which the refusal
+                        // names (g115a: refused twice a week apart, 7 days each)
+                        "operative_slot_locked" => days_named(&why).unwrap_or(7).max(1),
+                        _ => 7,
+                    };
+                    state.skip(now, "intelop", "x", days * DAY);
+                }
+                return Ok(Some(format!(
+                    "intelligence operative {i} recruit: {ok} {why}"
+                )));
+            }
+        }
+        // An operative back from an operation (idle, on none) gets its listed mission again.
+        if let Some(read) = intel_read(state, tools, now) {
+            for (i, live) in list(&read["operatives"], "list").iter().enumerate() {
+                let key = format!("intel:opm:{i}");
+                if live["idle"] == json!(true)
+                    && live["operation"].is_null()
+                    && state.done.get(&key).is_some_and(|at| now - *at > 3 * DAY)
+                {
+                    state.done.remove(&key);
+                }
+            }
+        }
+        // one operative, one decision: an operative a network entry names while that entry is
+        // open (its `when` holds, strength below `until`) is the network's, and the operatives
+        // list does not send it elsewhere (g115a: operatives[0] and networks[0] both
+        // sent operative 0, each undoing the other: NotApplied six times)
+        let held = network_held(state, tools, cfg, now);
+        let live_ops = intel_read(state, tools, now)
+            .map(|r| list(&r["operatives"], "list").to_vec())
+            .unwrap_or_default();
+        for (i, op) in operatives.iter().enumerate() {
+            let mission = text(&op["mission"]).trim();
+            let key = format!("intel:opm:{i}");
+            if mission.is_empty()
+                || !state.done.contains_key(&format!("intel:op:{i}"))
+                || state.done.contains_key(&key)
+                || state.skipped(now, "intel", &key)
+            {
+                continue;
+            }
+            if let Some(target) = held.get(&i) {
+                note(
+                    state,
+                    "intelligence",
+                    format!("operative {i}: held by the network entry for {target}; its listed mission waits"),
+                );
+                continue;
+            }
+            // already on the listed mission (the read names it): nothing to send
+            if live_ops
+                .get(i)
+                .is_some_and(|o| text(&o["mission"]) == mission)
+            {
+                state.done.insert(key, now);
+                continue;
+            }
+            let mut args = json!({"operative": i, "mission": mission});
+            if let Some(tag) = op["target"].as_str().or(op["country"].as_str()) {
+                args["country"] = json!(tag.trim().to_uppercase());
+            }
+            if let Some(id) = op["state_id"].as_u64() {
+                args["state_id"] = json!(id);
+            }
+            // A network starts only in a state beside land the player controls (the game:
+            // "Not a suitable state to start the mission", live): a state further in
+            // is replaced by the nearest one that is, and with none the mission waits.
+            if mission == "build_intel_network" {
+                if let Some(id) = op["state_id"].as_i64() {
+                    match network_state(tools, id) {
+                        Some(Some(s)) if s != id => {
+                            note(
+                                state,
+                                "intelligence",
+                                format!("operative {i}: state {id} is not beside own land; the network starts in {s}"),
+                            );
+                            args["state_id"] = json!(s);
+                        }
+                        Some(None) => {
+                            note(
+                                state,
+                                "intelligence",
+                                format!("operative {i}: no state of {id}'s country is beside own land yet; the network waits"),
+                            );
+                            state.skip(now, "intel", &key, 10 * DAY);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // the plan names this operative's mission: it may end the one running
+            args["replace"] = json!(true);
+            let (ok, why) = state.act(tools, run.lease, "hoi4_operative_assign", args, "io")?;
+            let c = code(&why);
+            if ok || c == "operative_busy" {
+                state.done.insert(key, now);
+            } else {
+                let days = match c {
+                    "operative_unknown" => 7,
+                    "mission_unavailable" => 30,
+                    "mission_not_built"
+                    | "operation_not_built"
+                    | "target_required"
+                    | "invalid_arguments" => {
+                        note(state, "intelligence", format!("operative {i}: {why}"));
+                        90
+                    }
+                    _ => 7,
+                };
+                state.skip(now, "intel", &key, days * DAY);
+            }
+            return Ok(Some(format!(
+                "intelligence operative {i} mission {mission}: {ok} {why}"
+            )));
+        }
+        // 4. networks, then operations
+        if let Some(done) = intel_networks(state, run, cfg, &mut waits)? {
+            return Ok(Some(done));
+        }
+        if let Some(done) = intel_operations(state, run, cfg, &mut waits)? {
+            return Ok(Some(done));
+        }
+        // 5. upgrades in order: when none runs, the next not done (rule 34). LAST, not first: an
+        // upgrade runs for weeks and the lane is woken by its timer, so with upgrades first every
+        // wake started the next upgrade and the operatives, networks and operations behind it were
+        // never reached until the list was spent (stream run b9f3fcdf: 13 upgrades 1936-02 to
+        // 1938-08, the first recruit 1938-11 although operative_recruitable stood from 1936-04;
+        // C36: first network 1939-07, no operation ever started)
         if !upgrades.is_empty() && state.skipped(now, "intelup", "x") {
             waits.push("upgrades: one is running".into());
         } else if !upgrades.is_empty() {
@@ -4630,145 +6784,6 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
                     "intelligence upgrade {branch}/{upgrade}: {ok} {why}"
                 )));
             }
-        }
-        // 3. operatives: recruited in turn, then each listed mission assigned
-        if let Some(i) =
-            (0..operatives.len()).find(|i| !state.done.contains_key(&format!("intel:op:{i}")))
-        {
-            if state.skipped(now, "intelop", "x") {
-                waits.push("operatives: no free slot".into());
-            } else {
-                let (ok, why) =
-                    state.act(tools, run.lease, "hoi4_operative_recruit", json!({}), "ir")?;
-                if ok {
-                    state.done.insert(format!("intel:op:{i}"), now);
-                } else {
-                    let days = match code(&why) {
-                        "no_free_operative_slot" => 30,
-                        "agency_not_created" => 15,
-                        // the slot offers candidates after the game's own wait, which the refusal
-                        // names (g115a, 28 Nov 2026: refused twice a week apart, 7 days each)
-                        "operative_slot_locked" => days_named(&why).unwrap_or(7).max(1),
-                        _ => 7,
-                    };
-                    state.skip(now, "intelop", "x", days * DAY);
-                }
-                return Ok(Some(format!(
-                    "intelligence operative {i} recruit: {ok} {why}"
-                )));
-            }
-        }
-        // An operative back from an operation (idle, on none) gets its listed mission again.
-        if let Some(read) = intel_read(state, tools, now) {
-            for (i, live) in list(&read["operatives"], "list").iter().enumerate() {
-                let key = format!("intel:opm:{i}");
-                if live["idle"] == json!(true)
-                    && live["operation"].is_null()
-                    && state.done.get(&key).is_some_and(|at| now - *at > 3 * DAY)
-                {
-                    state.done.remove(&key);
-                }
-            }
-        }
-        // one operative, one decision: an operative a network entry names while that entry is
-        // open (its `when` holds, strength below `until`) is the network's, and the operatives
-        // list does not send it elsewhere (g115a, 28 Nov 2026: operatives[0] and networks[0] both
-        // sent operative 0, each undoing the other: NotApplied six times)
-        let held = network_held(state, tools, cfg, now);
-        let live_ops = intel_read(state, tools, now)
-            .map(|r| list(&r["operatives"], "list").to_vec())
-            .unwrap_or_default();
-        for (i, op) in operatives.iter().enumerate() {
-            let mission = text(&op["mission"]).trim();
-            let key = format!("intel:opm:{i}");
-            if mission.is_empty()
-                || !state.done.contains_key(&format!("intel:op:{i}"))
-                || state.done.contains_key(&key)
-                || state.skipped(now, "intel", &key)
-            {
-                continue;
-            }
-            if let Some(target) = held.get(&i) {
-                note(
-                    state,
-                    "intelligence",
-                    format!("operative {i}: held by the network entry for {target}; its listed mission waits"),
-                );
-                continue;
-            }
-            // already on the listed mission (the read names it): nothing to send
-            if live_ops
-                .get(i)
-                .is_some_and(|o| text(&o["mission"]) == mission)
-            {
-                state.done.insert(key, now);
-                continue;
-            }
-            let mut args = json!({"operative": i, "mission": mission});
-            if let Some(tag) = op["target"].as_str().or(op["country"].as_str()) {
-                args["country"] = json!(tag.trim().to_uppercase());
-            }
-            if let Some(id) = op["state_id"].as_u64() {
-                args["state_id"] = json!(id);
-            }
-            // A network starts only in a state beside land the player controls (the game:
-            // "Not a suitable state to start the mission", live 16 Nov 2026): a state further in
-            // is replaced by the nearest one that is, and with none the mission waits.
-            if mission == "build_intel_network" {
-                if let Some(id) = op["state_id"].as_i64() {
-                    match network_state(tools, id) {
-                        Some(Some(s)) if s != id => {
-                            note(
-                                state,
-                                "intelligence",
-                                format!("operative {i}: state {id} is not beside own land; the network starts in {s}"),
-                            );
-                            args["state_id"] = json!(s);
-                        }
-                        Some(None) => {
-                            note(
-                                state,
-                                "intelligence",
-                                format!("operative {i}: no state of {id}'s country is beside own land yet; the network waits"),
-                            );
-                            state.skip(now, "intel", &key, 10 * DAY);
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            // the plan names this operative's mission: it may end the one running
-            args["replace"] = json!(true);
-            let (ok, why) = state.act(tools, run.lease, "hoi4_operative_assign", args, "io")?;
-            let c = code(&why);
-            if ok || c == "operative_busy" {
-                state.done.insert(key, now);
-            } else {
-                let days = match c {
-                    "operative_unknown" => 7,
-                    "mission_unavailable" => 30,
-                    "mission_not_built"
-                    | "operation_not_built"
-                    | "target_required"
-                    | "invalid_arguments" => {
-                        note(state, "intelligence", format!("operative {i}: {why}"));
-                        90
-                    }
-                    _ => 7,
-                };
-                state.skip(now, "intel", &key, days * DAY);
-            }
-            return Ok(Some(format!(
-                "intelligence operative {i} mission {mission}: {ok} {why}"
-            )));
-        }
-        // 4. networks, then operations
-        if let Some(done) = intel_networks(state, run, cfg, &mut waits)? {
-            return Ok(Some(done));
-        }
-        if let Some(done) = intel_operations(state, run, cfg, &mut waits)? {
-            return Ok(Some(done));
         }
     }
     if !waits.is_empty() {
@@ -4962,7 +6977,7 @@ fn intel_networks(
     }
     // one operative per row at a time: an operative named by several open entries belongs to the
     // first of them (plan order) until its network stands; the later ones wait with the reason
-    // (bu161g, 29 Nov 2026: the POL and HOL entries both named operative 1 and took it from each
+    // (bu161g: the POL and HOL entries both named operative 1 and took it from each
     // other 28 times, each order Verified, neither network built)
     let held = network_held(state, tools, cfg, now);
     let Some(read) = intel_read(state, tools, now) else {
@@ -5562,7 +7577,7 @@ mod tests {
         assert!(state.affairs.notes["designs"].contains("f1 refresh: a tech gate is unknown"));
     }
 
-    /// bu150b (29 Nov 2026): the medium tank's planned gun came with a 1939 technology, so no
+    /// bu150b: the medium tank's planned gun came with a 1939 technology, so no
     /// design was made all 1937 and the medium line was refused 'No producible design'.
     #[test]
     fn a_needed_design_is_made_with_the_best_module_now_and_its_line_is_asked_at_once() {
@@ -5651,7 +7666,7 @@ mod tests {
 
     #[test]
     fn a_design_the_game_priced_above_the_pool_waits_until_the_pool_grows() {
-        // bu150b/bu153b (29 Nov 2026): d_he115a priced 10 by the plan, refused at 10.9 air XP
+        // bu150b/bu153b: d_he115a priced 10 by the plan, refused at 10.9 air XP
         // and re-sent every week
         let tools = fake(vec![
             (
@@ -5716,7 +7731,7 @@ mod tests {
         assert!(state.strategy.unknown.contains_key("bop:ITA_x > 0.5"));
     }
 
-    /// t1939n (27 Nov 2026): the switch came back NotApplied four times, tried every 3 days for
+    /// t1939n: the switch came back NotApplied four times, tried every 3 days for
     /// 259 days while the line kept making the older model.
     #[test]
     fn a_line_switch_that_does_not_hold_rests_longer_then_starts_a_separate_line() {
@@ -6210,6 +8225,17 @@ mod tests {
         assert_eq!(actions(&tools)[0].0, "hoi4_design_set_production");
     }
 
+    /// J2h: DEN and NOR, both 'date >= 1940.4.9', go in one block; HOL on 5.10 does not.
+    #[test]
+    fn j2h_the_declarations_of_one_day_are_one_block() {
+        let when =
+            |d: &str| json!({"action": "declare", "when": {"all": [format!("date >= {d}")]}});
+        let den = planned_day(&when("1940.4.9"));
+        assert!(same_day(den, planned_day(&when("1940.4.9"))));
+        assert!(!same_day(den, planned_day(&when("1940.5.10"))));
+        assert!(!same_day(None, den));
+    }
+
     fn declare_rows(enabled: bool) -> Value {
         json!({"country": "ETH", "actions": [
             {"action": "Declare war", "key": "declare_war", "enabled": enabled},
@@ -6236,7 +8262,7 @@ mod tests {
 
     #[test]
     fn a_declaration_with_no_war_goal_and_no_justification_says_so_and_wakes() {
-        // w129a (28 Nov 2026): Denmark and Norway were never declared; the note said
+        // w129a: Denmark and Norway were never declared; the note said
         // "justification not complete" though the plan justified nothing on them
         let tools = fake(vec![
             (
@@ -6271,14 +8297,19 @@ mod tests {
         step(&mut state, &tools, &plan, "l", START + 6 * DAY).unwrap();
         assert_eq!(reads(&tools, "hoi4_diplomacy"), 1);
         assert!(state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"));
-        // a goal shows in memory: the view is read at once
+        // a completed goal shows in memory: it is the readiness, the view is not opened
         tools.reply(
             "hoi4_diplomacy_state",
             json!({"player": {"tag": "ITA"}, "world_tension": {"value": 0.1}, "own_war_goals": [
                 {"type": "take_state", "attacker": {"tag": "ITA"}, "target": {"tag": "ETH"}}]}),
         );
         step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
-        assert_eq!(reads(&tools, "hoi4_diplomacy"), 2);
+        assert_eq!(reads(&tools, "hoi4_diplomacy"), 1);
+        assert!(
+            !state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"),
+            "{:?}",
+            state.affairs.notes
+        );
     }
 
     #[test]
@@ -6408,6 +8439,1154 @@ mod tests {
         );
     }
 
+    fn declare_rows_of(dir: &std::path::Path) -> Vec<Value> {
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|r| r["kind"] == json!("declare_check"))
+            .collect()
+    }
+
+    fn unit_border(standing: u64, need: u64, op_ready: Option<bool>) -> Value {
+        let operation = op_ready.map_or(Value::Null, |r| {
+            json!({"ready": r, "ops": [{"op": "op_lowlands", "phase": "Prepare", "due": true, "odds_now": if r { 0.8 } else { 0.0 },
+                "planning": 0.0, "line": 0.65, "ready": r}]})
+        });
+        json!({"missing": need.saturating_sub(standing), "segments": [["51:HOL", "thin", standing, need]],
+            "standing_short": need.saturating_sub(standing), "operation": operation})
+    }
+
+    /// CAMPAIGN GAME 6: the planner moved the Low Countries declaration to today; it went out
+    /// through the past-date bypass with 0 own divisions on the Dutch border and its operation
+    /// released at odds 0.00 in the war's hour; two Dutch states fell to 1-4 divisions and the run
+    /// was lost five days later. A declaration due today with an empty border and an unprepared
+    /// operation does not fire: it waits, writes a declare_check row naming the border's need
+    /// against what stands there and the operation's state, and fires once both stand; only its
+    /// latest date forces it, with a fault row naming what was not ready.
+    #[test]
+    fn game6_a_declaration_due_today_into_an_empty_border_and_no_operation_waits_and_says_why() {
+        let today = crate::plan_predicate::date_hour("1940.02.28").unwrap();
+        let plan = json!({"diplomacy": [{"id": "dip_declare_hol", "action": "declare", "target": "HOL",
+            "expect": "1940.02.27", "latest": "1940.07.23", "when": {"all": ["date >= 1940.2.27"]}}]});
+        // the reads see nothing in the way: the unit layer's standing count is the gate
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "HOL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("declare-g6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("HOL".to_string(), unit_border(0, 7, Some(false)));
+        set_unit_borders(&mut state, borders);
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", today).unwrap(),
+            None
+        );
+        assert!(
+            actions(&tools).is_empty(),
+            "nothing is declared into an empty border"
+        );
+        let rows = declare_rows_of(&dir);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let r = &rows[0];
+        assert_eq!(r["chose"], json!("wait_borders_operation"), "{r}");
+        assert_eq!(r["borders"][0]["need"], json!(7));
+        assert_eq!(r["borders"][0]["standing"], json!(0));
+        assert_eq!(r["operation"]["ops"][0]["odds_now"], json!(0.0));
+        assert_eq!(r["late"], json!(true), "its planned day passed");
+        assert!(r["why"].as_str().unwrap().contains("HOL: 7 short"), "{r}");
+        assert!(wake_reasons(&mut state)
+            .contains(&"declaration_late_unready:dip:id:dip_declare_hol".to_string()));
+        // divisions still marching are not standing: the border holds, the operation not yet
+        let mut borders = BTreeMap::new();
+        borders.insert("HOL".to_string(), unit_border(7, 7, Some(false)));
+        set_unit_borders(&mut state, borders);
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", today + 2 * DAY).unwrap(),
+            None
+        );
+        assert_eq!(
+            declare_rows_of(&dir).last().unwrap()["chose"],
+            json!("wait_operation")
+        );
+        // both stand: it fires, and says so
+        let mut borders = BTreeMap::new();
+        borders.insert("HOL".to_string(), unit_border(7, 7, Some(true)));
+        set_unit_borders(&mut state, borders);
+        let out = declare_due_step(&mut state, &tools, &plan, "l", today + 4 * DAY).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war HOL: true Verified")
+        );
+        assert_eq!(
+            declare_rows_of(&dir).last().unwrap()["chose"],
+            json!("fire")
+        );
+        // its latest date forces it unready, with the fault named
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "HOL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("HOL".to_string(), unit_border(2, 7, None));
+        set_unit_borders(&mut state, borders);
+        let latest = crate::plan_predicate::date_hour("1940.07.23").unwrap();
+        let out = declare_due_step(&mut state, &tools, &plan, "l", latest).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war HOL: true Verified")
+        );
+        let last = declare_rows_of(&dir).last().cloned().unwrap();
+        assert_eq!(last["chose"], json!("forced_latest"));
+        assert_eq!(last["fault"], json!("declared_unready"));
+        assert!(
+            last["why"].as_str().unwrap().contains("HOL: 5 short"),
+            "{last}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R39H war bed on the merged check (v1203-declare-1): the Poland declaration waited 42 days
+    /// past its date for the WAR need of the attack on Poland (144 divisions) and on France (36),
+    /// which nothing would man, and no war began. With the bed's own reads at its planned date
+    /// (Poland's operation ready; France's border standing above what the allocation holds there;
+    /// the reads' floors unmet) it fires on its date.
+    /// War beds: the declaration block opens only on the war's day, so the next war's joiners were
+    /// read only in the check that fired it and the guarantor's border was never war-due before.
+    /// The daily diplomacy turn (no declaration due) reads them during the lead, once a game day.
+    #[test]
+    fn the_daily_diplomacy_turn_reads_the_next_wars_joiners_ahead() {
+        let at = crate::plan_predicate::date_hour("1939.09.01").unwrap();
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare", "target": "POL", "expect": "1939.09.01", "latest": "1939.10.13"}]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("declare-daily-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let run = Run {
+            tools: &tools,
+            plan: &plan,
+            lease: "l",
+            now: at - 20 * DAY,
+        };
+        let _ = diplomacy_step(&mut state, &run);
+        assert!(
+            actions(&tools).is_empty(),
+            "nothing is declared before the planned day"
+        );
+        assert!(
+            state.done.contains_key("intent:joins:FRA"),
+            "the daily turn reads the joiners 20 days ahead"
+        );
+        let n = reads(&tools, "hoi4_war_risk");
+        let _ = diplomacy_step(
+            &mut state,
+            &Run {
+                tools: &tools,
+                plan: &plan,
+                lease: "l",
+                now: at - 20 * DAY + 2,
+            },
+        );
+        assert_eq!(reads(&tools, "hoi4_war_risk"), n, "read once a game day");
+    }
+
+    #[test]
+    fn a_guarantors_border_is_war_due_from_the_lead_not_the_declaration_day() {
+        // R39H-own36 (decision_record :3170): the guarantor was listed in widen_borders on the
+        // declaration day at 0 of its war need of 10; the joiners were read only in the check that
+        // fired the war. Now the next dated declaration's joiners are read before the gate opens,
+        // once a game day, and go to the unit layer
+        let at = crate::plan_predicate::date_hour("1939.09.01").unwrap();
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare", "target": "POL",
+            "joiners_ok": ["ENG", "FRA"], "expect": "1939.09.01", "latest": "1939.10.13"}]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["ENG", "FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("declare-lead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let early = at - 20 * DAY;
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", early).unwrap(),
+            None
+        );
+        assert!(
+            actions(&tools).is_empty(),
+            "nothing is declared before the planned day"
+        );
+        assert!(
+            state.done.contains_key("intent:joins:FRA")
+                && state.done.contains_key("intent:joins:ENG"),
+            "the joiners are read 20 days ahead"
+        );
+        assert!(
+            !state.done.contains_key("intent:joins:POL"),
+            "the target is no joiner"
+        );
+        let row = declare_rows_of(&dir)
+            .into_iter()
+            .find(|r| r["chose"] == json!("joiners_read_ahead"))
+            .expect("a read-ahead row");
+        assert_eq!(
+            (row["risk"].clone(), row["next_dated"].clone()),
+            (json!("read"), json!(true)),
+            "{row}"
+        );
+        // once a game day: a second check the same day reads no war risk again
+        let n = reads(&tools, "hoi4_war_risk");
+        let _ = declare_due_step(&mut state, &tools, &plan, "l", early + 2);
+        assert_eq!(reads(&tools, "hoi4_war_risk"), n, "read once a game day");
+        // an unreadable read the next day keeps the last joiners (UNKNOWN never lowers a border)
+        tools.unreadable.borrow_mut().insert("hoi4_war_risk".into());
+        let _ = declare_due_step(&mut state, &tools, &plan, "l", early + DAY + 1);
+        assert!(
+            state.done.contains_key("intent:joins:FRA"),
+            "an unread risk keeps the last joiners"
+        );
+        assert!(declare_rows_of(&dir).iter().any(|r| r["chose"] == json!("joiners_read_ahead") && r["risk"] == json!("UNKNOWN")), "the row names UNKNOWN");
+        tools.unreadable.borrow_mut().clear();
+        // a later declaration not yet inside its lead is not read; inside it (the unit layer's
+        // lead), it is
+        let plan2 = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare", "target": "POL", "expect": "1939.09.01"},
+            {"id": "dip_declare_hol", "action": "declare", "target": "HOL", "expect": "1940.05.10"}]});
+        let hol = crate::plan_predicate::date_hour("1940.05.10").unwrap();
+        let mut s2 = State::default();
+        s2.issues.set_run_dir(&dir);
+        let t2 = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", json!({"would_join": ["BEL"]})),
+        ]);
+        let _ = declare_due_step(&mut s2, &t2, &plan2, "l", early);
+        assert!(
+            s2.done.contains_key("joinsof:POL:BEL") && !s2.done.contains_key("joinsof:HOL:BEL"),
+            "the later one is outside its lead"
+        );
+        s2.done.insert("units:lead:HOL".into(), hol - early);
+        let _ = declare_due_step(&mut s2, &t2, &plan2, "l", early + DAY);
+        assert!(
+            s2.done.contains_key("joinsof:HOL:BEL") && s2.done.contains_key("intent:joins:BEL"),
+            "inside the lead the unit layer computed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r39h_declare1_the_poland_declaration_fires_on_its_date_with_the_beds_reads() {
+        let at = crate::plan_predicate::date_hour("1939.09.01").unwrap();
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare", "target": "POL",
+            "joiners_ok": ["ENG", "FRA"], "expect": "1939.09.01", "latest": "1939.10.13"}]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["ENG", "FRA"],
+                "borders_not_held": ["POL: 80 divisions in 7 border states, 1 empty", "FRA: 8 divisions against 18 facing them (need 9)"]}),
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("declare-r39h-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("POL".to_string(), json!({"missing": 96, "prepared": false,
+            "segments": [["5:POL", "thin", 11, 41, 20], ["63:POL", "thin", 14, 27, 11], ["66:POL", "thin", 9, 21, 7], ["67:POL", "thin", 7, 32, 7],
+                ["68:POL", "thin", 4, 11, 8], ["74:POL", "thin", 1, 6, 6], ["763:POL", "thin", 2, 6, 0]],
+            "standing_short": 21, "operation": {"ready": true, "ops": [{"op": "op_poland", "phase": "Prepare", "due": true, "odds_now": 0.81, "line": 0.65, "ready": true}]}}));
+        borders.insert("FRA".to_string(), json!({"missing": 15, "prepared": false,
+            "segments": [["42:FRA", "thin", 14, 21, 6], ["978:FRA", "thin", 7, 15, 3]], "standing_short": 0, "operation": null}));
+        set_unit_borders(&mut state, borders.clone());
+        // the hold-need bed declared on 08.17, before its planned 09.01: never before its day
+        let mut early = State::default();
+        early.issues.set_run_dir(&dir);
+        set_unit_borders(&mut early, borders);
+        assert_eq!(
+            declare_due_step(&mut early, &tools, &plan, "l", at - 14 * DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty(), "nothing before its planned day");
+        assert_eq!(
+            declare_rows_of(&dir).last().unwrap()["chose"],
+            json!("wait_date")
+        );
+        let out = declare_due_step(&mut state, &tools, &plan, "l", at).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified")
+        );
+        let rows = declare_rows_of(&dir);
+        let r = rows.last().unwrap();
+        assert_eq!(r["chose"], json!("fire"), "{r}");
+        // the operation is ready but the border stands at 48 of its war need of 144: said per
+        // segment, never "held by its operation"; the war still goes on its date
+        assert_eq!(
+            r["borders"][0]["read"],
+            json!("operation prepared; border short of its war need"),
+            "{r}"
+        );
+        assert_eq!(
+            (
+                r["borders"][0]["war_need"].clone(),
+                r["borders"][0]["standing"].clone(),
+                r["borders"][0]["short"].clone()
+            ),
+            (json!(144), json!(48), json!(96)),
+            "{r}"
+        );
+        assert_eq!(r["fault"], json!("declared_target_border_short"), "{r}");
+        assert!(
+            r["target_short"][0]
+                .as_str()
+                .is_some_and(|l| l.contains("74:POL 1 of 6")),
+            "{r}"
+        );
+        // BED v1203-declare-3 (the whole sequence with its reads): France's border stood at 1 of
+        // the 9 the allocation held there for the whole bed, Poland's front prepared ahead; the
+        // check waited to the bed's end and no war began. Now: wait_date on 08.14, fire on 09.01
+        // with the joiner's shortfall in a fault row
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("POL".to_string(), json!({"prepared": true, "operation": {"ready": true, "ops": []},
+            "segments": [["5:POL", "empty", 0, 41, 0], ["63:POL", "thin", 15, 27, 15], ["66:POL", "held", 47, 21, 21]]}));
+        borders.insert(
+            "FRA".to_string(),
+            json!({"segments": [["42:FRA", "thin", 1, 22, 6], ["978:FRA", "empty", 0, 9, 3]],
+            "standing_short": 8, "operation": null}),
+        );
+        set_unit_borders(&mut state, borders);
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["ENG", "FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let start = crate::plan_predicate::date_hour("1939.08.14").unwrap();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", start).unwrap(),
+            None
+        );
+        assert_eq!(
+            declare_rows_of(&dir).last().unwrap()["chose"],
+            json!("wait_date")
+        );
+        let out = declare_due_step(&mut state, &tools, &plan, "l", at).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified"),
+            "fires on 1939.09.01"
+        );
+        let r = declare_rows_of(&dir).last().cloned().unwrap();
+        assert_eq!(
+            (r["chose"].clone(), r["fault"].clone()),
+            (json!("fire"), json!("declared_target_border_short")),
+            "{r}"
+        );
+        assert!(
+            r["joiner_short"].is_array() && r["target_short"].is_array(),
+            "both shortfalls are said: {r}"
+        );
+        // BED v1203-declare-4 (its reads on the first firing check, 09.05): the war-risk read
+        // says the tool's floor is not met (France 3 divisions in 2 border states, Poland's
+        // front 111 in 7 with 2 empty, held by the prepared operation); every post went out
+        // without accept_widening and the tool refused war_would_widen until the latest date.
+        // Now the fired check posts past the tool's floor
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("POL".to_string(), json!({"prepared": true, "operation": {"ready": true, "ops": []},
+            "segments": [["5:POL", "empty", 0, 58, 0], ["63:POL", "held", 29, 27, 27], ["66:POL", "held", 21, 21, 21], ["67:POL", "thin", 29, 32, 29],
+                ["68:POL", "held", 24, 11, 11], ["74:POL", "held", 8, 6, 6], ["763:POL", "empty", 0, 6, 0]]}));
+        borders.insert("FRA".to_string(), json!({"segments": [["42:FRA", "thin", 1, 22, 6], ["978:FRA", "thin", 2, 9, 0]], "operation": null}));
+        set_unit_borders(&mut state, borders.clone());
+        let floor = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["FRA: 3 divisions in 2 border states, 0 empty", "POL: 111 divisions in 7 border states, 2 empty"]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", floor.clone()),
+        ]);
+        let day5 = at + 4 * DAY + 8;
+        let out = declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified"),
+            "fires past the tool's floor"
+        );
+        let posted = actions(&tools);
+        assert_eq!(
+            posted.last().map(|(_, a)| a["accept_widening"].clone()),
+            Some(json!(true)),
+            "{posted:?}"
+        );
+        assert!(
+            state.done.contains_key("intent:joins:FRA")
+                && !state.done.contains_key("intent:joins:POL"),
+            "the joiner goes to the unit layer"
+        );
+        // a fired declaration whose post is refused writes a fault naming the refusal
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        set_unit_borders(&mut state, borders.clone());
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", floor.clone()),
+        ]);
+        tools.refuse("hoi4_diplomacy_act declare_war", "war_would_widen");
+        let out = declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap();
+        assert!(
+            out.as_deref().is_some_and(|o| o.contains("false")),
+            "{out:?}"
+        );
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap();
+        let refused = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .rfind(|r| r["fault"] == json!("declaration_refused"))
+            .expect("a declaration_refused fault");
+        assert_eq!(
+            (refused["target"].clone(), refused["refusal"].clone()),
+            (json!("POL"), json!("war_would_widen")),
+            "{refused}"
+        );
+        // a joiner's border with no division standing on it is never declared past
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        borders.insert("FRA".to_string(), json!({"segments": [["42:FRA", "empty", 0, 22, 6], ["978:FRA", "empty", 0, 9, 3]], "operation": null}));
+        set_unit_borders(&mut state, borders);
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", floor),
+        ]);
+        // (dated and past its day: it goes, with the fault row; before its border wait ends it waits)
+        let out = declare_due_step(&mut state, &tools, &plan, "l", day5).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified")
+        );
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap();
+        assert!(text.contains("declared_joiner_border_unmanned"));
+        // the TARGET's border short with no operation holding it: it waits, and past its date
+        // that wait is a fault row
+        let mut state = State::default();
+        state.issues.set_run_dir(&dir);
+        let mut borders = BTreeMap::new();
+        borders.insert("POL".to_string(), json!({"segments": [["63:POL", "thin", 2, 27, 6]], "standing_short": 4, "operation": null}));
+        set_unit_borders(&mut state, borders);
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", at + DAY).unwrap(),
+            None
+        );
+        let text = std::fs::read_to_string(dir.join("decision_record.jsonl")).unwrap();
+        let faults: Vec<Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|r| r["kind"] == json!("fault"))
+            .collect();
+        assert!(
+            faults
+                .iter()
+                .any(|f| f["fault"] == json!("declaration_held_past_date")),
+            "{faults:?}"
+        );
+        assert!(
+            faults
+                .iter()
+                .any(|f| f["fault"] == json!("declared_joiner_border_short")),
+            "{faults:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A war the plan only holds (`defensive`) needs its borders standing, not an operation; a
+    /// target with no land border with us has no land operation to wait for.
+    #[test]
+    fn a_defensive_war_waits_for_its_borders_only() {
+        let at = crate::plan_predicate::date_hour("1940.02.28").unwrap();
+        let plan = json!({"diplomacy": [{"id": "dip_declare_hol", "action": "declare", "target": "HOL",
+            "expect": "1940.02.27", "defensive": true}]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "HOL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        let mut state = State::default();
+        let mut borders = BTreeMap::new();
+        borders.insert("HOL".to_string(), unit_border(1, 7, None));
+        set_unit_borders(&mut state, borders);
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", at).unwrap(),
+            None
+        );
+        let mut borders = BTreeMap::new();
+        borders.insert("HOL".to_string(), unit_border(7, 7, None));
+        set_unit_borders(&mut state, borders);
+        let out = declare_due_step(&mut state, &tools, &plan, "l", at + 2 * DAY).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war HOL: true Verified")
+        );
+        // pure: no land border with the target (only another neighbour read): no operation needed
+        let mut unit = BTreeMap::new();
+        unit.insert("DEN".to_string(), unit_border(3, 3, None));
+        let item = json!({"target": "NOR", "expect": "1940.02.09"});
+        let c = fire_check(
+            &item,
+            "dip_declare_nor",
+            "NOR",
+            &[],
+            &unit,
+            None,
+            at,
+            0.0,
+            None,
+        );
+        assert_eq!((c.branch, c.fire), ("fire", true), "{}", c.row);
+    }
+
+    /// THE TARGET'S CUT-OFF STRETCH IS READ BY THE DECLARATION, AND THE PLAN'S DATE NEVER MOVES
+    /// (59 war beds: land cut off from the main border lost 5 to 23 provinces whenever fewer than
+    /// four divisions stood there at the war hour; later beds: the dated declaration waited a day,
+    /// then six weeks, on the exclave's cover "on the way", part of it without a land route). A
+    /// dated row fires on its day whatever the stretch stands at: a short stretch is the named
+    /// decision `stretch_decision` (hold with what stands there; nothing standing: uncovered until
+    /// relieved), each stretch with its need, standing and divisions without a land route, never a
+    /// fault and never a wait. Only an undated row waits for a marching cover, up to its arrival
+    /// and before its latest date; an unread need never holds either.
+    #[test]
+    fn a_short_cut_off_stretch_never_moves_a_dated_declaration() {
+        let at = crate::plan_predicate::date_hour("1939.09.01").unwrap();
+        let item = json!({"target": "QRS", "expect": "1939.09.01", "latest": "1939.09.10"});
+        let check = |stretch: Value, item: &Value, now: GameHour| {
+            let mut c = unit_border(9, 9, Some(true));
+            c["stretches"] = json!([stretch]);
+            let mut unit = BTreeMap::new();
+            unit.insert("QRS".to_string(), c);
+            fire_check(
+                item,
+                "dip_declare_qrs",
+                "QRS",
+                &[],
+                &unit,
+                None,
+                now,
+                0.0,
+                None,
+            )
+        };
+        let marching = |need: Value, standing: u64, arrives: GameHour| {
+            json!({"states": [1, 2], "holder": "Army 9", "need": need, "standing": standing, "arriving": 8,
+            "no_land_route": 7, "arrives_hour": arrives})
+        };
+        // dated, short, cover on the way before the latest date: fires on the date, the decision named
+        let c = check(marching(json!(12), 3, at + 3 * DAY), &item, at);
+        assert_eq!((c.branch, c.fire), ("fire", true), "{}", c.row);
+        assert!(
+            c.row["fault"].is_null() && !c.why.contains("on the way"),
+            "{}",
+            c.row
+        );
+        let d = &c.row["stretch_decision"];
+        assert_eq!(d["decision"], "declare_on_the_date", "{}", c.row);
+        assert_eq!(
+            d["stretches"][0]["decision"], "hold_with_what_stands",
+            "{}",
+            c.row
+        );
+        assert_eq!(
+            (
+                d["stretches"][0]["need"].as_u64(),
+                d["stretches"][0]["standing"].as_u64(),
+                d["stretches"][0]["no_land_route"].as_u64()
+            ),
+            (Some(12), Some(3), Some(7)),
+            "{}",
+            c.row
+        );
+        // nothing standing there: uncovered until relieved, still on the date
+        let c = check(marching(json!(12), 0, at + 3 * DAY), &item, at);
+        assert!(
+            c.fire
+                && c.row["stretch_decision"]["stretches"][0]["decision"]
+                    == "uncovered_until_relieved",
+            "{}",
+            c.row
+        );
+        // undated (a latest date only): waits while its cover marches, says why; past the arrival it fires
+        let undated = json!({"target": "QRS", "latest": "1939.09.10"});
+        let c = check(marching(json!(12), 3, at + 3 * DAY), &undated, at);
+        assert_eq!((c.branch, c.fire), ("wait_stretch", false), "{}", c.row);
+        assert!(
+            c.why.contains("cut-off stretch cover on the way"),
+            "{}",
+            c.why
+        );
+        let c = check(marching(json!(12), 3, at + 3 * DAY), &undated, at + 4 * DAY);
+        assert!(
+            c.fire && c.row["stretch_decision"]["decision"] == "declare_on_the_date",
+            "{}",
+            c.row
+        );
+        // held, or the need unread: fires with no fault and no decision
+        for s in [
+            marching(json!(12), 12, at + 3 * DAY),
+            marching(Value::Null, 0, at + 3 * DAY),
+        ] {
+            let c = check(s, &item, at);
+            assert!(
+                c.fire && c.row["fault"].is_null() && c.row["stretch_decision"].is_null(),
+                "{}",
+                c.row
+            );
+        }
+    }
+
+    /// THE FIRST PROMISE MISSED ENDS THE WAIT (the recorded war bed: every check said "22 short of
+    /// 24 (2 standing, holder Army 2, 24 on the way by 1939.9.6)", then by 9.8, 9.9 ... while nothing
+    /// moved; 14 provinces lost). For an undated row (a dated one never waits): the first wait holds
+    /// to its arrival (the caller keeps it); the next check whose arrival slips past it fires with
+    /// the stretch named; a cover with nobody read marching never waits; while the promise holds it waits.
+    #[test]
+    fn a_slipping_stretch_arrival_ends_the_wait_at_the_first_missed_promise() {
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let item = json!({"target": "QRS", "latest": "1939.10.13"});
+        let check = |arriving: u64, arrives: &str, now: GameHour, promise: Option<GameHour>| {
+            let mut c = unit_border(9, 9, Some(true));
+            c["stretches"] = json!([{"states": [5, 763], "holder": "Army 2", "need": 24, "standing": 2, "arriving": arriving,
+                "idle": 24 - arriving, "holder_grouped": arriving == 0, "arrives_hour": d(arrives)}]);
+            let mut unit = BTreeMap::new();
+            unit.insert("QRS".to_string(), c);
+            fire_check(
+                &item,
+                "dip_declare_qrs",
+                "QRS",
+                &[],
+                &unit,
+                None,
+                now,
+                0.0,
+                promise,
+            )
+        };
+        // the first check: 24 read marching, arrival 9.6: waits and promises 9.6
+        let c = check(24, "1939.09.06", d("1939.09.01"), None);
+        assert_eq!(
+            (c.branch, c.wait_until),
+            ("wait_stretch", Some(d("1939.09.06"))),
+            "{}",
+            c.row
+        );
+        let promise = c.wait_until;
+        // the next check: the arrival slipped to 9.8: the promise is missed, the war goes
+        let c = check(24, "1939.09.08", d("1939.09.02"), promise);
+        assert_eq!(
+            (
+                c.branch,
+                c.fire,
+                c.row["stretch_decision"]["decision"].as_str()
+            ),
+            ("fire", true, Some("declare_on_the_date")),
+            "{}",
+            c.row
+        );
+        assert_eq!(c.row["stretch_promise"]["missed"], true, "{}", c.row);
+        assert!(
+            c.row["stretch_short"][0]
+                .as_str()
+                .unwrap()
+                .contains("[5,763]"),
+            "the uncovered stretch is named: {}",
+            c.row
+        );
+        // the arrival kept (or earlier): still waits
+        let c = check(24, "1939.09.05", d("1939.09.02"), promise);
+        assert_eq!(c.branch, "wait_stretch", "{}", c.row);
+        // the recorded cover: nobody read marching (the holder in a group's front): no wait at all
+        let c = check(0, "1939.09.06", d("1939.09.01"), None);
+        assert_eq!((c.branch, c.fire), ("fire", true), "{}", c.row);
+        assert!(
+            c.row["stretch_short"][0]
+                .as_str()
+                .unwrap()
+                .contains("24 not moving there"),
+            "{}",
+            c.row
+        );
+    }
+
+    /// The owner's word: force numbers are goals, never gates; declarations go on their
+    /// historical dates with the force that exists. A row with an `expect` date waits for held
+    /// borders only until that date plus `war.border_wait_days` (default 2); then it is declared,
+    /// with a wake row naming the borders not held and the guard intents standing.
+    /// R39H (eight games of one 1939 save): the declaration on Poland planned 09.01 was verified
+    /// 09.01-09.07: its dated turn on 09.01 was spent on a refused faction invite of the same
+    /// lane, and the declaration then sat behind a two-day border timer. The dated turn now works
+    /// its own row only, a row waiting on its timer names the cause, and with no grace in the plan
+    /// the declaration goes on its date.
+    #[test]
+    fn r39h_a_dated_declarations_turn_is_never_spent_on_another_row_of_its_lane() {
+        let at = crate::plan_predicate::date_hour("1939.09.01").unwrap();
+        let rows = json!([
+            {"id": "dip_invite_hun", "action": "invite_to_faction", "target": "HUN", "expect": "1939.04.16"},
+            {"id": "dip_declare_pol", "action": "declare", "target": "POL", "joiners_ok": ["ENG", "FRA"],
+             "expect": "1939.09.01", "latest": "1939.10.13", "when": {"all": ["date >= 1939.9.1"]}}]);
+        let with_grace = json!({"diplomacy": rows, "war": {"border_wait_days": 2}});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", weak_rows()),
+        ]);
+        let mut state = State::default();
+        super::super::dated_turn(&mut state, &tools, &with_grace, "l", at).unwrap();
+        let sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["action"]).to_string())
+            .collect();
+        assert!(
+            sent.is_empty(),
+            "the declaration's turn sends nothing else: {sent:?}"
+        );
+        let why = row_waiting(&state, "diplomacy", &with_grace["diplomacy"][1], at + 1).unwrap();
+        assert!(
+            why.contains("borders not held") && why.contains("again 1939.9.2"),
+            "{why}"
+        );
+        // the invite has its own turn; with its borders held the declaration goes on its date
+        let held = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["ENG", "FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let tools = held;
+        let mut state2 = State::default();
+        let out =
+            super::super::dated_turn(&mut state2, &tools, &json!({"diplomacy": rows}), "l", at)
+                .unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified"),
+            "no grace: on its date"
+        );
+        let sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["action"]).to_string())
+            .collect();
+        assert_eq!(sent, ["declare_war"], "{sent:?}");
+    }
+
+    /// The France bed (one 1940 save): the Low Countries, dated by their condition to 05.10 (no
+    /// route date), went Luxembourg 05.11, Belgium 05.16, the Netherlands never (its borders
+    /// wait never met a date and its timer ran on). An opening dated by its condition is posted
+    /// together in one dated turn, on its date, once its borders hold.
+    #[test]
+    fn france_bed_the_low_countries_are_declared_together_in_one_turn_on_their_date() {
+        let at = crate::plan_predicate::date_hour("1940.05.10").unwrap();
+        let when = json!({"all": ["date >= 1940.5.10"]});
+        let plan = json!({"diplomacy": [
+            {"id": "dip_declare_hol", "action": "declare", "target": "HOL", "when": when},
+            {"id": "dip_declare_bel", "action": "declare", "target": "BEL", "when": when},
+            {"id": "dip_declare_lux", "action": "declare", "target": "LUX", "when": when}]});
+        let thin = json!({"country": "HOL", "would_join": [], "borders_not_held": []});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", thin),
+        ]);
+        let mut state = State::default();
+        // the day before: no turn, nothing sent
+        assert_eq!(
+            super::super::dated_turn(&mut state, &tools, &plan, "l", at - 2).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        let out = super::super::dated_turn(&mut state, &tools, &plan, "l", at)
+            .unwrap()
+            .unwrap_or_default();
+        let mut sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["country"]).to_string())
+            .collect();
+        sent.sort();
+        assert_eq!(
+            sent,
+            ["BEL", "HOL", "LUX"],
+            "one turn, the whole opening: {out}"
+        );
+    }
+
+    /// LW-DENNOR (a 1940 save): Norway declared 04.09, Denmark 04.28, one condition, two
+    /// operations; and the 1939 declaration on an annexed Poland refused by the game five times.
+    /// The opening is posted in one turn; a declaration on a country gone or capitulated is
+    /// closed with a named row and never sent.
+    #[test]
+    fn lw_dennor_one_conditions_declarations_go_together_and_a_gone_target_is_closed() {
+        let at = crate::plan_predicate::date_hour("1940.04.09").unwrap();
+        let when = json!({"all": ["date >= 1940.4.9"]});
+        let plan = json!({"diplomacy": [
+            {"id": "dip_declare_pol", "action": "declare", "target": "POL", "expect": "1939.09.01", "when": {"all": ["date >= 1939.9.1"]}},
+            {"id": "dip_declare_den", "action": "declare", "target": "DEN", "expect": "1940.04.26", "when": when},
+            {"id": "dip_declare_nor", "action": "declare", "target": "NOR", "expect": "1940.04.26", "when": when}]});
+        let owners = json!({"states": [{"owner": "GER"}, {"owner": "DEN"}, {"owner": "NOR"}]});
+        let alone = json!({"country": "NOR", "would_join": [], "borders_not_held": []});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", alone),
+            ("hoi4_states", owners),
+        ]);
+        let mut state = State::default();
+        let mut outs = Vec::new();
+        for _ in 0..3 {
+            outs.push(super::super::dated_turn(&mut state, &tools, &plan, "l", at).unwrap());
+            state.sched.tick_turned.clear();
+        }
+        let mut sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["country"]).to_string())
+            .collect();
+        sent.sort();
+        assert_eq!(
+            sent,
+            ["DEN", "NOR"],
+            "the opening went, Poland never: {outs:?} {:?}",
+            state.affairs.notes
+        );
+        assert!(
+            state.done.contains_key("dip:id:dip_declare_pol"),
+            "Poland's row is closed"
+        );
+    }
+
+    /// The campaign bed (CAMP39, the saturday plan): dip_declare_pol never came due and nothing
+    /// said so for 73 game days. Each game day the row names its unmet atoms with their readings
+    /// (the date atom that holds is not named); past its `latest` it is a declaration_overdue
+    /// fault once, with a planner wake.
+    #[test]
+    fn camp39_a_declaration_that_never_comes_due_names_its_unmet_atoms_daily_and_faults_when_late()
+    {
+        let at = crate::plan_predicate::date_hour("1939.09.05").unwrap();
+        let plan = json!({"diplomacy": [{"accept_widening": true, "action": "declare", "id": "dip_declare_pol",
+            "target": "POL", "latest": "1939.10.31", "when": {"all": [{"all": ["date >= 1939.9.1",
+            "focus_completed:GER_danzig_or_war", "wargoal_against:POL"]}]}}]});
+        let tools = fake(vec![]);
+        let mut state = State::default();
+        let rows = super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], at);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["kind"], "waits");
+        let atoms: Vec<&str> = rows[0]["unmet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["atom"].as_str().unwrap())
+            .collect();
+        assert!(
+            atoms.contains(&"focus_completed:GER_danzig_or_war"),
+            "{atoms:?}"
+        );
+        assert!(!atoms.iter().any(|a| a.starts_with("date")), "{atoms:?}");
+        // once a game day
+        assert!(
+            super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], at + 3).is_empty()
+        );
+        assert_eq!(
+            super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], at + DAY).len(),
+            1
+        );
+        // past its latest: the fault, once, and the planner is woken
+        let late = crate::plan_predicate::date_hour("1939.11.02").unwrap();
+        let rows = super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], late);
+        assert!(
+            rows.iter().any(|r| r["fault"] == "declaration_overdue"),
+            "{rows:?}"
+        );
+        assert!(state
+            .gave_up
+            .iter()
+            .any(|g| g["rule"] == "declaration_overdue"));
+        let again = super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], late + DAY);
+        assert!(again.iter().all(|r| r["kind"] != "fault"), "{again:?}");
+        // done: silent
+        state.done.insert("dip:id:dip_declare_pol".into(), late);
+        assert!(
+            super::super::row_watch(&mut state, &tools, &plan, &["diplomacy"], late + 2 * DAY)
+                .is_empty()
+        );
+    }
+
+    fn weak_rows() -> Value {
+        json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]})
+    }
+
+    #[test]
+    fn a_dated_declaration_waits_for_its_borders_until_its_latest_date() {
+        let weak = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", weak),
+        ]);
+        let (text, at) = (
+            "1939.08.14",
+            crate::plan_predicate::date_hour("1939.08.14").unwrap(),
+        );
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "joiners_ok": ["ENG", "FRA"], "expect": text, "latest": "1939.08.20"}],
+            "war": {"border_wait_days": 2}});
+        // after the date: the declaration waits for the borders, named, checked again a day on
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", at + DAY + 5).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        assert!(state.done.contains_key("intent:guard:FRA"));
+        let why = row_waiting(&state, "diplomacy", &plan["diplomacy"][0], at + DAY + 6).unwrap();
+        assert!(
+            why.contains("borders not held by the reads (FRA: 0 divisions")
+                && why.contains("again 1939.8.16"),
+            "{why}"
+        );
+        // past the grace it still waits (game 6: a past date is never a reason to go unready)
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", at + 3 * DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        // on its latest date: declared with the force that exists
+        let latest = crate::plan_predicate::date_hour("1939.08.20").unwrap();
+        let out = declare_due_step(&mut state, &tools, &plan, "l", latest).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified")
+        );
+        // a row dated by its condition waits the same
+        let on_date = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "joiners_ok": ["ENG", "FRA"], "when": {"all": [format!("date >= {text}")]}}]});
+        let tools3 = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", weak_rows()),
+        ]);
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools3, &on_date, "l", at).unwrap(),
+            None,
+            "a row dated by its condition waits too"
+        );
+        // a row with no date keeps waiting for held borders
+        let undated = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "joiners_ok": ["ENG", "FRA"]}]});
+        let tools2 = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["ENG", "FRA"],
+                "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]}),
+            ),
+        ]);
+        let mut fresh = State::default();
+        assert_eq!(
+            declare_due_step(&mut fresh, &tools2, &undated, "l", at + 30 * DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools2).is_empty());
+    }
+
+    /// R39W (q69 war bed): the target's diplomacy view (a panel) was refused input_busy or
+    /// events_open while other orders held the input ("whether war can be declared is unknown"),
+    /// and on its date the declaration went without accept_widening, so the tool's own border
+    /// floor refused it five times and it was given up. Now a completed war goal in the memory
+    /// read is the readiness (no panel), and on its date it carries accept_widening.
+    #[test]
+    fn r39w_the_war_goal_from_memory_declares_without_the_panel_and_on_its_date_past_the_floor() {
+        let goals = json!({"player": {"tag": "GER"}, "own_war_goals": [
+            {"attacker": {"tag": "GER"}, "target": {"tag": "POL"}, "justification_progress": null, "type": "take_state_focus"}]});
+        let thin = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["POL: 48 divisions in 7 border states, 1 empty"]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy_state", goals.clone()),
+            ("hoi4_war_risk", thin),
+        ]);
+        tools
+            .unreadable
+            .borrow_mut()
+            .insert("hoi4_diplomacy".into());
+        let (text, at) = (
+            "1939.08.14",
+            crate::plan_predicate::date_hour("1939.08.14").unwrap(),
+        );
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "joiners_ok": ["ENG", "FRA"], "expect": text, "latest": "1939.08.17"}]});
+        let mut state = State::default();
+        let out = declare_due_step(&mut state, &tools, &plan, "l", at + 3 * DAY).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified"),
+            "{:?}",
+            tools.calls.borrow()
+        );
+        assert!(
+            !tools
+                .calls
+                .borrow()
+                .iter()
+                .any(|(n, _)| n == "hoi4_diplomacy"),
+            "no panel read"
+        );
+        assert_eq!(actions(&tools)[0].1["accept_widening"], true);
+        // a goal still being justified is no readiness: the view decides (unreadable: waits)
+        let mut justifying = goals;
+        justifying["own_war_goals"][0]["justification_progress"] = json!(0.4);
+        let tools = fake(vec![("hoi4_diplomacy_state", justifying)]);
+        tools
+            .unreadable
+            .borrow_mut()
+            .insert("hoi4_diplomacy".into());
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", at + 3 * DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+    }
+
+    /// FT row 1 (c9q-S1936 plan.json dip_declare_pol: accept_widening true, joiners_ok ENG and
+    /// FRA; declared 1940.06.22 with 0 own divisions on the French border against 19 French; 56
+    /// own states lost): accept_widening never waives an unmanned border with a joiner. The
+    /// declaration waits and a guard intent names the border; once held, it goes.
+    #[test]
+    fn s1936_accept_widening_never_declares_with_an_unmanned_border_to_a_joiner() {
+        let weak = json!({"country": "POL", "would_join": ["ENG", "FRA"],
+            "borders_not_held": ["FRA: 0 divisions in 6 border states, 6 empty"]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            ("hoi4_war_risk", weak),
+        ]);
+        let plan = json!({"diplomacy": [{"id": "dip_declare_pol", "action": "declare",
+            "target": "POL", "accept_widening": true, "joiners_ok": ["ENG", "FRA"]}]});
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        assert!(state.done.contains_key("intent:guard:FRA"));
+        let held = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["ENG", "FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let out = declare_due_step(&mut state, &held, &plan, "l", START + 3 * DAY).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified")
+        );
+        assert!(!state.done.contains_key("intent:guard:FRA"));
+        assert_eq!(border_tags("FRA: a; ENG: b"), vec!["FRA", "ENG"]);
+        // the tool's floor met, but the joiner's divisions facing the border are known and ours
+        // stand at less than half of them: still no declaration
+        let thin = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["FRA"], "borders_not_held": []}),
+            ),
+            (
+                "hoi4_wars",
+                json!({"borders": [{"neighbour_tag": "FRA", "own_divisions_in_border_states": 4,
+                    "neighbour_divisions_in_border_states": 19}]}),
+            ),
+        ]);
+        let mut fresh = State::default();
+        assert_eq!(
+            declare_due_step(&mut fresh, &thin, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&thin).is_empty());
+        assert!(fresh.done.contains_key("intent:guard:FRA"));
+        // the front plan's hold front toward a joiner misses divisions: no declaration
+        let short = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": ["FRA"], "borders_not_held": []}),
+            ),
+            (
+                "hoi4_front_plan",
+                json!({"fronts": [
+                    {"front": "f1", "enemy": "POL", "role": "attack",
+                     "divisions": {"missing": 3}},
+                    {"front": "f2", "enemy": "FRA", "role": "hold",
+                     "divisions": {"missing": 12, "within_2_states": 2, "required_to_hold": 14}}]}),
+            ),
+        ]);
+        let mut third = State::default();
+        assert_eq!(
+            declare_due_step(&mut third, &short, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&short).is_empty());
+        assert!(third.done.contains_key("intent:guard:FRA"));
+        assert!(!third.done.contains_key("intent:guard:POL"));
+    }
+
+    // M3 (live1206b: dated declarations fired while their operation was not ready): a row bound to
+    // an operation waits until that operation runs, then goes out
+    #[test]
+    fn a_declaration_bound_to_its_operation_waits_until_the_operation_runs() {
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        // the bound operation's own readiness gate is tested elsewhere: here the binding alone
+        let plan = json!({"diplomacy": [
+            {"id": "dow", "action": "declare", "target": "POL", "operation": "op_pol"}]});
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        state.done.insert("op:op_pol:prep".into(), START);
+        let out = declare_due_step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified")
+        );
+        assert_eq!(actions(&tools)[0].1["action"], "declare_war");
+    }
+
     fn same_hour_plan() -> Value {
         let when = json!({"all": ["date >= 1940.5.10"]});
         json!({"operations": [
@@ -6423,7 +9602,7 @@ mod tests {
 
     #[test]
     fn declarations_of_one_condition_are_one_opening_across_operations() {
-        // w150a (29 Nov 2026): Holland and Belgium (op_lowlands) at 05.10 09h, Luxembourg
+        // w150a: Holland and Belgium (op_lowlands) at 05.10 09h, Luxembourg
         // (op_france, the same `when`) 11 days later
         let plan = same_hour_plan();
         let members = opening_members(&plan, "HOL");
@@ -6494,9 +9673,99 @@ mod tests {
         assert_eq!(sent, vec!["HOL", "BEL", "LUX"], "{out}");
     }
 
+    /// J2c (the France leg on -zz, plan-1211-cont): the declarations on
+    /// Luxembourg, Holland and Belgium (`when` date >= 1940.5.10) were held by op_west's prepare
+    /// from 05.12.03 for the executor's own ten days, though the plan bounds the opening's wait at
+    /// 3 days (planning_gate max_wait_days 3) and wants the wars by 1940.5.13 (cp_declared). The
+    /// wait keeps the plan's bound: still held on 05.12.03, all three go out in one pass on
+    /// 05.13, and the player is told once what they did not wait for.
+    #[test]
+    fn j2c_the_openings_wait_keeps_the_plans_bound_then_declares_with_what_stands() {
+        let row = |id: &str, t: &str| {
+            json!({"id": id, "operation": "op_west", "action": "declare", "target": t,
+                "when": "date >= 1940.5.10", "justify_days": 0, "accept_widening": true})
+        };
+        let plan = json!({
+            "operations": [{"id": "op_west", "enemies": ["LUX", "HOL", "BEL", "FRA"],
+                "planning_gate": {"share": 0.9, "cap": 0.3, "max_wait_days": 3}}],
+            "diplomacy": [row("dip_declare_lux", "LUX"), row("dip_declare_hol", "HOL"),
+                row("dip_declare_bel", "BEL")],
+            "checkpoints": [{"id": "cp_declared", "by": "1940.5.13",
+                "must": ["at_war_with:LUX", "at_war_with:HOL", "at_war_with:BEL"],
+                "else": "contingency:C_declaration_late"}]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "HOL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        let mut state = State::default();
+        state.done.insert("op:op_west:prep".into(), 1);
+        let held = date_hour("1940.5.12").unwrap() + 3;
+        // the tick's declaration block: closed inside the bound, open once it is over, though
+        // op_west never reads prepared (the J2c declaration step first ran on 05.12.03)
+        assert!(!declaration_overdue(&state, &plan, held));
+        assert!(!declaration_near(&mut state, &tools, &plan, held, 0));
+        let out = declare_due_step(&mut state, &tools, &plan, "l", held).unwrap();
+        assert!(actions(&tools).is_empty(), "{out:?}");
+        let due = date_hour("1940.5.13").unwrap();
+        assert!(declaration_overdue(&state, &plan, due));
+        declaration_near_forget(&mut state);
+        assert!(declaration_near(&mut state, &tools, &plan, due, 0));
+        declaration_near_forget(&mut state);
+        state.pcache = None;
+        state.bad.clear();
+        let out = declare_due_step(&mut state, &tools, &plan, "l", due).unwrap();
+        let mut sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["country"]).to_string())
+            .collect();
+        sent.sort();
+        assert_eq!(sent, vec!["BEL", "HOL", "LUX"], "{out:?}");
+        let told = state
+            .affairs
+            .alarms
+            .iter()
+            .filter(|a| text(&a["reason"]).starts_with("declaration_wait_over:"))
+            .count();
+        assert_eq!(told, 1, "{:?}", state.affairs.alarms);
+    }
+
+    /// S1936 (Stream 2): the take_state goal on Poland stood from 1940.06.13 (60
+    /// days by common/wargoals); the declaration waited for op_poland's prepare by the executor's
+    /// own ten days. The owner: the war goes as soon as the plans stand, because the goal
+    /// expires. The watch keeps the goal's lapse and the wait never runs past two days before it.
+    #[test]
+    fn s1936_the_declarations_wait_never_runs_past_its_war_goals_lapse() {
+        let item = json!({"id": "dip_declare_pol", "action": "declare", "target": "POL",
+            "when": "date >= 1940.6.13"});
+        let plan = json!({"operations": [{"id": "op_poland", "enemies": ["POL"]}],
+            "diplomacy": [item.clone()]});
+        let seen = date_hour("1940.6.13").unwrap();
+        let mut state = State::default();
+        state.done.insert("op:op_poland:prep".into(), 1);
+        // no lapse read: the executor's own bound
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "POL", seen);
+        assert_eq!(end, seen + OP_DECLARE_WAIT, "{by}");
+        // the watch reads the goal's life (a goal whose life ends inside the bound)
+        let tools = fake(vec![(
+            "hoi4_diplomacy_state",
+            json!({"own_war_goals": [{"type": "take_state", "target": {"tag": "POL"},
+                "expire_days": 6}]}),
+        )]);
+        let run = Run::new(&tools, &plan, "l", seen);
+        war_goal_watch(&mut state, &run, &item, "dip:id:dip_declare_pol", "POL").unwrap();
+        let lapse = seen + 6 * DAY;
+        assert_eq!(state.done.get("goalend:POL").copied(), Some(lapse));
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "POL", seen);
+        assert_eq!(end, lapse - GOAL_LAPSE_MARGIN, "{by}");
+        assert!(by.contains("lapses"), "{by}");
+    }
+
     #[test]
     fn an_openings_declarations_go_out_together_in_one_pass_behind_one_gate() {
-        // w96d (28 Nov 2026): Holland 05.10 06h, Belgium 18 h later, Luxembourg 79 h later
+        // w96d: Holland 05.10 06h, Belgium 18 h later, Luxembourg 79 h later
         let tools = fake(vec![
             ("hoi4_diplomacy", declare_rows(true)),
             (
@@ -6536,7 +9805,7 @@ mod tests {
             .collect();
         assert_eq!(sent, vec!["HOL", "BEL", "LUX"], "{out}");
         assert_eq!(out.matches("declare_war").count(), 3, "{out}");
-        // BACK TO BACK (w101c, 28 Nov 2026: Luxembourg's 1.6 s view read came between Belgium's
+        // BACK TO BACK (w101c: Luxembourg's 1.6 s view read came between Belgium's
         // post and its own, five game hours): every check and read first, then the three posts
         // with no call between them, then the war list read once
         let calls: Vec<String> = tools
@@ -6601,7 +9870,7 @@ mod tests {
 
     #[test]
     fn a_declaration_whose_view_offered_it_before_goes_out_when_the_view_does_not_read() {
-        // w96d (28 Nov 2026): the diplomacy view read failed twice; Luxembourg waited two days
+        // w96d: the diplomacy view read failed twice; Luxembourg waited two days
         let tools = fake(vec![(
             "hoi4_war_risk",
             json!({"country": "LUX", "would_join": [], "borders_not_held": []}),
@@ -6629,7 +9898,7 @@ mod tests {
 
     #[test]
     fn a_declaration_the_game_did_not_take_is_tried_again_within_the_day() {
-        // w47r1 (23 Nov 2026): Luxembourg's declaration came back NotApplied and waited 3 days
+        // w47r1: Luxembourg's declaration came back NotApplied and waited 3 days
         let tools = fake(vec![
             ("hoi4_diplomacy", declare_rows(true)),
             (
@@ -6656,6 +9925,55 @@ mod tests {
             .insert("hoi4_diplomacy_act".into(), "action_disabled");
         declare_due_step(&mut typed, &tools, &plan, "l", START).unwrap();
         assert!(typed.skipped(START + 2 * DAY, "dip", "dip:id:dow"));
+    }
+
+    /// R-q11: Norway's check read hoi4_war_risk after the tick's budget
+    /// had cut the tick; the cut answer was taken as 'who would join is unknown (hoi4_war_risk
+    /// unreadable)', the declaration skipped for a game day and the repeat wake suppressed, every
+    /// day; NOR was never declared. A cut answer is no evidence: no wake, no skip; the next tick
+    /// declares.
+    #[test]
+    fn r_q11_a_read_cut_by_the_tick_budget_never_skips_a_declaration() {
+        struct CutOnce<'a> {
+            inner: &'a Fake,
+            cut: std::cell::Cell<bool>,
+        }
+        impl Tools for CutOnce<'_> {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                if name == "hoi4_war_risk" && !self.cut.replace(true) {
+                    return Err(Error::new("tick_budget", "the tick's budget is spent"));
+                }
+                self.inner.call(name, args)
+            }
+        }
+        let fake = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "NOR", "would_join": ["ENG", "FRA"], "borders_not_held": []}),
+            ),
+        ]);
+        let tools = CutOnce {
+            inner: &fake,
+            cut: std::cell::Cell::new(false),
+        };
+        let plan = json!({"diplomacy": [{"id": "dip_declare_nor", "action": "declare",
+            "target": "NOR", "joiners_ok": ["ENG", "FRA", "DEN"]}]});
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(!state.skipped(START + DAY / 4, "dip", "dip:id:dip_declare_nor"));
+        assert!(wake_reasons(&mut state).is_empty());
+        // the next tick after the section's own quarter-day pause (a day's skip before)
+        let out = declare_due_step(&mut state, &tools, &plan, "l", START + DAY / 4).unwrap();
+        assert!(
+            out.as_deref()
+                .is_some_and(|o| o.contains("declare_war NOR: true")),
+            "{out:?} {:?}",
+            state.affairs.notes
+        );
     }
 
     #[test]
@@ -6719,7 +10037,8 @@ mod tests {
             wake_reasons(&mut state),
             vec!["declaration_widening_unknown:dip:id:dow4"]
         );
-        // borders not held wait unless accept_widening, which is passed on
+        // borders not held wait, accept_widening or not (FT row 1); accept_widening is passed on
+        // once they are held
         tools.unreadable.borrow_mut().clear();
         tools.reply("hoi4_war_risk", json!({"would_join": [], "borders_not_held": ["POL: 2 divisions in 3 border states, 1 empty"]}));
         let plan = json!({"diplomacy": [{"id": "dow5", "action": "declare", "target": "POL"}]});
@@ -6733,7 +10052,16 @@ mod tests {
         );
         let plan = json!({"diplomacy": [{"id": "dow6", "action": "declare", "target": "POL",
             "accept_widening": true}]});
-        let out = step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap(),
+            None
+        );
+        assert_eq!(actions(&tools).len(), 1);
+        tools.reply(
+            "hoi4_war_risk",
+            json!({"would_join": [], "borders_not_held": []}),
+        );
+        let out = step(&mut state, &tools, &plan, "l", START + 11 * DAY).unwrap();
         assert_eq!(
             out.as_deref(),
             Some("diplomacy declare_war POL: true Verified")
@@ -6819,6 +10147,105 @@ mod tests {
             .contains("skipped: the same order failed 3 time(s)"));
         assert_eq!(actions(&tools).len(), 1);
         assert!(!state.done.contains_key("dip:id:n"));
+    }
+
+    /// Replay of a 1939 war bed's invite row (R39H, v1203 q81): the invite toward HUN was found
+    /// disabled at hour 60791052 and the dated turn offered it again at 60791362, 60791686,
+    /// 60791925 and 60792022 (each a look or a 14-second view timeout on other beds). Held by its
+    /// cause, it is sent once while nothing it depends on reads changed, again when our faction
+    /// changes, and a view timeout holds it the same way.
+    #[test]
+    fn a_disabled_or_refused_invite_waits_for_its_cause_to_change() {
+        let ds = |members: Value| {
+            json!({"faction": {"in_faction": true, "faction": {"leader": {"tag": "GER"}, "members": members}},
+                "wars": {"enemies": ["POL"]}, "world_tension": {"value": 0.48}})
+        };
+        let tools = fake(vec![(
+            "hoi4_diplomacy_state",
+            ds(json!([{"tag": "GER"}, {"tag": "SLO"}])),
+        )]);
+        tools.refuse("hoi4_diplomacy_act invite_to_faction", "action_disabled");
+        let row = json!({"id": "dip_invite_hun", "action": "invite_to_faction",
+            "target": "HUN", "when": "date >= 1939.04.16", "expect": "1939.04.16"});
+        // the bed offered it again 40 days on: the row's retry_days covers the replay
+        let mut held_row = row.clone();
+        held_row["retry_days"] = json!(60);
+        let plan = json!({"diplomacy": [held_row]});
+        let mut state = State::default();
+        let first = 60791052;
+        let out = step(&mut state, &tools, &plan, "l", first).unwrap();
+        assert!(out
+            .unwrap()
+            .starts_with("diplomacy invite_to_faction HUN: false action_disabled"));
+        for hour in [first + 1, 60791362, 60791686, 60791925, 60792022] {
+            state.clock = hour;
+            assert_eq!(
+                step(&mut state, &tools, &plan, "l", hour).unwrap(),
+                None,
+                "hour {hour}"
+            );
+        }
+        assert_eq!(actions(&tools).len(), 1);
+        assert!(state.affairs.notes["diplomacy"].contains("invite_to_faction HUN: held since"));
+        // our faction changes: the cause can have changed, it is sent once more
+        tools.reply(
+            "hoi4_diplomacy_state",
+            ds(json!([{"tag": "GER"}, {"tag": "SLO"}, {"tag": "ITA"}])),
+        );
+        let at = 60792022 + DAY;
+        state.clock = at;
+        assert!(step(&mut state, &tools, &plan, "l", at).unwrap().is_some());
+        assert_eq!(actions(&tools).len(), 2);
+        // a view that never showed the country holds it too: not again the same hour nor the
+        // next days while nothing changes, again once its days (7) pass
+        let tools = fake(vec![("hoi4_diplomacy_state", ds(json!([{"tag": "GER"}])))]);
+        tools.refuse(
+            "hoi4_diplomacy_act invite_to_faction",
+            "input_readback_failed",
+        );
+        let plan = json!({"diplomacy": [row]});
+        let mut state = State::default();
+        assert!(step(&mut state, &tools, &plan, "l", first)
+            .unwrap()
+            .is_some());
+        for hour in [first + 1, first + DAY, first + 6 * DAY] {
+            state.clock = hour;
+            assert_eq!(
+                step(&mut state, &tools, &plan, "l", hour).unwrap(),
+                None,
+                "hour {hour}"
+            );
+        }
+        assert_eq!(actions(&tools).len(), 1);
+        let late = first + 7 * DAY;
+        state.clock = late;
+        assert!(step(&mut state, &tools, &plan, "l", late)
+            .unwrap()
+            .is_some());
+        assert_eq!(actions(&tools).len(), 2);
+        // the game's own check, asked without the view, refuses it: nothing is sent at all
+        let tools = fake(vec![
+            ("hoi4_diplomacy_state", ds(json!([{"tag": "GER"}]))),
+            (
+                "hoi4_diplomacy",
+                json!({"actions": [{"key": "invite_to_faction", "can_do": false,
+                "game_answer": "refused_by_game_check"}]}),
+            ),
+        ]);
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", first)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("the game's own check refuses invite_to_faction toward HUN"),
+            "{out}"
+        );
+        state.clock = first + 2 * DAY;
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", first + 2 * DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
     }
 
     #[test]
@@ -6939,6 +10366,20 @@ mod tests {
         let mut peace = d.clone();
         peace["wars"]["at_war"] = json!(false);
         assert!(call_candidates(&json!("all"), &peace).is_empty());
+    }
+
+    /// A call to arms names the enemy of the war it calls into, from the read: the war rows first,
+    /// the enemies list after; none at peace.
+    #[test]
+    fn a_call_to_arms_names_the_enemy_of_our_war_from_the_read() {
+        let d = json!({"wars": {"at_war": true, "enemies": ["BBB"], "wars": [{"enemy": {"tag": "aaa", "name": "A"}}]}});
+        assert_eq!(war_enemy(&d).as_deref(), Some("AAA"));
+        let d = json!({"wars": {"at_war": true, "enemies": ["BBB"], "wars": []}});
+        assert_eq!(war_enemy(&d).as_deref(), Some("BBB"));
+        assert_eq!(
+            war_enemy(&json!({"wars": {"at_war": false, "enemies": [], "wars": []}})),
+            None
+        );
     }
 
     #[test]
@@ -7192,7 +10633,7 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
             None
         );
-        // builder 206: a game-check refusal is held until the game moves under it
+        // a game-check refusal is held until the game moves under it
         state.inputs_changed();
         tools.accept("hoi4_diplomacy_act faction_program");
         assert_eq!(
@@ -7251,7 +10692,7 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
             None
         );
-        // builder 206: a game-check refusal is held until the game moves under it
+        // a game-check refusal is held until the game moves under it
         state.inputs_changed();
         tools.accept("hoi4_diplomacy_act faction_goal");
         let out = step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
@@ -7331,7 +10772,11 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
             None
         );
-        assert_eq!(state.affairs.notes["faction"], "when unknown");
+        // the wait names the condition and the read behind it (R-q12)
+        assert_eq!(
+            state.affairs.notes["faction"],
+            "when unknown (bop:x > 0.5: balances of power unreadable (no list))"
+        );
         assert!(actions(&tools).is_empty());
     }
 
@@ -7411,7 +10856,7 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 13 * DAY).unwrap(),
             None
         );
-        // builder 206: trait_unavailable (unlocked already) is held until the game moves
+        // trait_unavailable (unlocked already) is held until the game moves
         state.inputs_changed();
         tools.accept("hoi4_mio_trait");
         tools.refuse("hoi4_mio_trait", "trait_already_queued");
@@ -7435,7 +10880,11 @@ mod tests {
             None
         );
         assert!(again.affairs.notes["mio"].contains("best trait"));
-        let sent = actions(&tools);
+        // seat 299 (cut17): each send is preceded by a read of the module tree (`list`), a read
+        let sent: Vec<_> = actions(&tools)
+            .into_iter()
+            .filter(|(_, a)| a["list"] != json!(true))
+            .collect();
         assert_eq!(sent.len(), 5);
         assert_eq!(sent[0].1["trait_index"], 3);
         assert_eq!(sent[0].1["slot"], 1);
@@ -7462,7 +10911,7 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 13 * DAY).unwrap(),
             None
         );
-        // builder 206: an unresolved key is held until the game moves under it
+        // an unresolved key is held until the game moves under it
         state.inputs_changed();
         tools.accept("hoi4_mio_trait");
         let out = step(&mut state, &tools, &plan, "l", START + 15 * DAY).unwrap();
@@ -7675,7 +11124,7 @@ mod tests {
 
     #[test]
     fn a_refused_policy_does_not_hold_the_traits() {
-        // sk2 (10 Nov): the policy was refused 33 times (organization_not_offered) and, because
+        // sk2: the policy was refused 33 times (organization_not_offered) and, because
         // the policy always went first under one skip timer, not one trait was queued.
         let tools = fake(vec![]);
         tools.refuse("hoi4_mio_policy", "policy_not_offered");
@@ -7701,7 +11150,7 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
             None
         );
-        // builder 206: policy_not_offered (the organisation's size or equipment rule it out) is
+        // policy_not_offered (the organisation's size or equipment rule it out) is
         // held until the game moves under it, here a change seen
         state.inputs_changed();
         tools.accept("hoi4_mio_policy");
@@ -7713,7 +11162,7 @@ mod tests {
 
     #[test]
     fn a_trait_tree_judged_nothing_to_queue_is_not_listed_again_until_something_changes() {
-        // film169 (29 Nov 2026): "one queued already or none open" 128 times for the same
+        // film169: "one queued already or none open" 128 times for the same
         // three organisations while the mio_traits alert stood
         let tools = fake(vec![(
             "hoi4_mio_trait",
@@ -7738,6 +11187,36 @@ mod tests {
         state.inputs_changed();
         mio_auto_traits(&mut state, &Run::new(&tools, &plan, "l", START + 91 * DAY)).unwrap();
         assert_eq!(listed(&tools), 2);
+    }
+
+    #[test]
+    fn an_organisation_the_game_shows_with_a_free_trait_point_gets_a_trait_queued_too() {
+        // film179: mio_traits open 169 days, the rule's only organisation had nothing to queue
+        let tools = fake(vec![
+            (
+                "hoi4_mio_trait",
+                json!({"observed": {"listed": [{"index": 2, "enabled": true, "queue": "", "visible": true}]}}),
+            ),
+            (
+                "hoi4_mios",
+                json!({"mio_system": {"state_read": true, "unspent_trait_points": [
+                    {"organization": "GER_krupp_organization", "points": 1}]}}),
+            ),
+        ]);
+        let plan = json!({"mio": [{"organisation": "GER_mauser_organization", "traits": [3]}]});
+        let mut state = State::default();
+        state.manage.alert_since.insert("mio_traits".into(), START);
+        let out = mio_auto_traits(&mut state, &Run::new(&tools, &plan, "l", START))
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("GER_krupp_organization"), "{out}");
+        let sent: Vec<_> = actions(&tools)
+            .into_iter()
+            .filter(|(n, a)| n == "hoi4_mio_trait" && a.get("trait_index").is_some())
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["organization"], json!("GER_krupp_organization"));
+        assert_eq!(sent[0].1["trait_index"], json!(2));
     }
 
     #[test]
@@ -7779,7 +11258,12 @@ mod tests {
             step(&mut state, &tools, &plan, "l", at + DAY).unwrap(),
             None
         );
-        assert_eq!(actions(&tools).len(), 1);
+        // the module-tree read (`list`, seat 299) is a read, not an order
+        let orders = actions(&tools)
+            .into_iter()
+            .filter(|(_, a)| a["list"] != json!(true))
+            .count();
+        assert_eq!(orders, 1);
     }
 
     // ----- intelligence
@@ -7835,7 +11319,7 @@ mod tests {
         assert_eq!(actions(&tools).len(), sent);
     }
 
-    /// t1939n (27 Nov 2026): the networks named operatives 0 and 1, the plan had no
+    /// t1939n: the networks named operatives 0 and 1, the plan had no
     /// `operatives` key and the game's operative_recruitable alert stayed open 118 days.
     #[test]
     fn operatives_the_networks_name_or_the_game_offers_are_recruited() {
@@ -7945,7 +11429,11 @@ mod tests {
         assert!(step(&mut state, &tools, &later, "l", START + 2 * DAY)
             .unwrap()
             .is_none_or(|o| !o.starts_with("decryption")));
-        // the operation's first day: FRA's bonuses are activated once
+        // the operation's first day, at war with FRA: FRA's bonuses are activated once
+        tools.reply(
+            "hoi4_wars",
+            json!({"wars": {"enemies": ["FRA"], "wars": []}}),
+        );
         let now = json!({"intelligence": later["intelligence"].clone(),
             "operations": [{"id": "gelb"}]});
         let out = step(&mut state, &tools, &now, "l", START + 3 * DAY)
@@ -7962,6 +11450,152 @@ mod tests {
             .collect();
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert_eq!(sent[2]["action"], "activate");
+    }
+
+    /// p10a (cut10): the plan parked intelligence.decrypt and .activate in _waiting_family; the
+    /// step derived POL from the plan's enemies, started it, and asked to activate it on
+    /// 1939.09.09, 09.18 and 10.05 (refused_by_game_check each time, the last after Poland fell).
+    #[test]
+    fn p10a_replayed_a_parked_family_keeps_decryption_off_and_a_refused_activation_waits_for_a_change(
+    ) {
+        let idle = json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+            {"target": "POL", "decrypting": false, "bonus_active": false, "progress_raw": 40}]}});
+        let tools = fake(vec![
+            ("hoi4_intelligence", idle),
+            (
+                "hoi4_wars",
+                json!({"wars": {"enemies": ["POL"], "wars": []}}),
+            ),
+        ]);
+        let parked = json!({"intelligence": {"agency": true},
+            "operations": [{"id": "op_poland", "execute_on": "at_war_with:POL"}],
+            "_waiting_family": {"rows": [
+                {"key": "intelligence.decrypt", "family": "decrypt",
+                 "resume_when": "S33-DECRYPT T0-T8 passes"},
+                {"key": "intelligence.activate", "family": "decrypt",
+                 "resume_when": "S33-DECRYPT T0-T8 passes"}]}});
+        let mut state = State::default();
+        for day in 0..30 {
+            let _ = step(&mut state, &tools, &parked, "l", START + day * DAY).unwrap();
+        }
+        assert!(actions(&tools)
+            .iter()
+            .all(|(n, _)| n != "hoi4_agency_upgrade"));
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"].contains("parked by the plan"));
+        // a plan that asks for the activation: refused once, not again on the same cipher row,
+        // even when other inputs of the game move (the order ledger alone re-sends then)
+        let asked = json!({"intelligence": {"decrypt": [],
+            "activate": [{"target": "POL", "operation": "op_poland"}]},
+            "operations": [{"id": "op_poland", "execute_on": "at_war_with:POL"}]});
+        tools.refuse("hoi4_agency_upgrade", "refused_by_game_check");
+        let activations = |t: &Fake| {
+            actions(t)
+                .iter()
+                .filter(|(n, a)| {
+                    n == "hoi4_agency_upgrade" && a["decryption"]["action"] == "activate"
+                })
+                .count()
+        };
+        let mut state = State::default();
+        for day in 0..30 {
+            if day % 7 == 3 {
+                state.inputs_changed();
+            }
+            let _ = step(&mut state, &tools, &asked, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(activations(&tools), 1);
+        // the cipher's row moved: asked once more
+        tools.reply(
+            "hoi4_intelligence",
+            json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+                {"target": "POL", "decrypting": false, "bonus_active": false, "progress_raw": 100}]}}),
+        );
+        state.inputs_changed();
+        for day in 30..40 {
+            let _ = step(&mut state, &tools, &asked, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(activations(&tools), 2);
+        // Poland out of the war: never again
+        tools.reply("hoi4_wars", json!({"wars": {"enemies": [], "wars": []}}));
+        tools.reply(
+            "hoi4_intelligence",
+            json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+                {"target": "POL", "decrypting": false, "bonus_active": false, "progress_raw": 120}]}}),
+        );
+        state.inputs_changed();
+        for day in 40..60 {
+            let _ = step(&mut state, &tools, &asked, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(activations(&tools), 2);
+    }
+
+    #[test]
+    fn without_a_decrypt_key_the_plans_enemies_are_decrypted_in_its_order_and_an_empty_list_is_its_choice(
+    ) {
+        // film179: no intelligence.decrypt, no_crypto_is_being_decrypted open 841 days
+        let plan = json!({"intelligence": {"agency": true},
+            "operations": [{"id": "op_poland", "execute_on": "at_war_with:POL"},
+                           {"id": "op_west", "execute_on": {"any": ["at_war_with:HOL", "at_war_with:POL"]}}],
+            "war": {"enemies": ["POL", "FRA"]}});
+        assert_eq!(
+            plan_enemies(&plan),
+            vec![
+                ("POL".to_string(), Some("op_poland".to_string())),
+                ("HOL".to_string(), Some("op_west".to_string())),
+                ("FRA".to_string(), None)
+            ]
+        );
+        let (decrypt, activate, derived) = cipher_lists(&plan, &plan["intelligence"]);
+        assert!(derived);
+        assert_eq!(decrypt, vec![json!("POL"), json!("HOL"), json!("FRA")]);
+        assert_eq!(
+            activate[0],
+            json!({"target": "POL", "operation": "op_poland"})
+        );
+        let idle = json!({"decryption": {"state_read": true, "target": null, "ciphers": []}});
+        let tools = fake(vec![("hoi4_intelligence", idle)]);
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "decryption start POL: true Verified");
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"].contains("POL, HOL, FRA"));
+        // the plan's explicit empty list: nothing is sent, the alert is the plan's choice
+        let off = json!({"intelligence": {"decrypt": [], "decrypt_why": "no agency budget"},
+            "war": {"enemies": ["POL"]}});
+        let tools = fake(vec![]);
+        let mut state = State::default();
+        let _ = step(&mut state, &tools, &off, "l", START).unwrap();
+        assert!(actions(&tools)
+            .iter()
+            .all(|(n, _)| n != "hoi4_agency_upgrade"));
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"]
+            .contains("left by the plan: intelligence.decrypt is empty (no agency budget)"));
+    }
+
+    #[test]
+    fn with_no_plan_cipher_the_agencys_offer_is_decrypted_by_value_and_a_refusal_waits() {
+        // no intelligence object, no war enemy in the plan: the game's alert brings the owner in
+        let ciphers = json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+            {"target": "AAA", "decrypting": false, "bonus_active": false, "progress_raw": 10},
+            {"target": "BBB", "decrypting": false, "bonus_active": false, "progress_raw": 60},
+            {"target": "CCC", "decrypting": false, "bonus_active": true, "progress_raw": 100}]}});
+        let tools = fake(vec![("hoi4_intelligence", ciphers.clone())]);
+        let mut state = State::default();
+        state
+            .manage
+            .alert_since
+            .insert("no_crypto_is_being_decrypted".into(), START);
+        let out = step(&mut state, &tools, &json!({}), "l", START).unwrap();
+        assert_eq!(out.as_deref(), Some("decryption start BBB: true Verified"));
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"].contains("BBB, AAA"));
+        // nothing without the alert and without a plan object
+        let tools = fake(vec![("hoi4_intelligence", ciphers)]);
+        let mut state = State::default();
+        let _ = step(&mut state, &tools, &json!({}), "l", START).unwrap();
+        assert!(actions(&tools)
+            .iter()
+            .all(|(n, _)| n != "hoi4_agency_upgrade"));
     }
 
     #[test]
@@ -8007,39 +11641,39 @@ mod tests {
         );
         assert!(state.affairs.notes["intelligence"].contains("being formed"));
         let at = START + 30 * DAY;
+        // operatives are recruited before the upgrade list is spent (the upgrades come last)
         let out = step(&mut state, &tools, &plan, "l", at).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("intelligence upgrade branch_intelligence/upgrade_army_department: true Verified")
+            Some("intelligence operative 0 recruit: true Verified")
         );
-        // the next upgrade waits for this one; operatives are recruited meanwhile
         let out = step(&mut state, &tools, &plan, "l", at + DAY).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("intelligence operative 0 recruit: true Verified")
+            Some("intelligence upgrade branch_intelligence/upgrade_army_department: true Verified")
         );
         assert_eq!(
             step(&mut state, &tools, &plan, "l", at + 2 * DAY).unwrap(),
             None
         );
-        // 30 days on: the game still runs one (a slower upgrade): retry in 5 days
+        // 30 days after the upgrade (a day after the recruit): the game still runs one (a slower upgrade): retry in 5 days
         tools.refuse("hoi4_agency_upgrade", "upgrade_in_progress");
-        let out = step(&mut state, &tools, &plan, "l", at + 30 * DAY).unwrap();
+        let out = step(&mut state, &tools, &plan, "l", at + 31 * DAY).unwrap();
         assert!(out
             .unwrap()
             .contains("upgrade_decryption_tools: false upgrade_in_progress"));
         assert_eq!(
-            step(&mut state, &tools, &plan, "l", at + 34 * DAY).unwrap(),
+            step(&mut state, &tools, &plan, "l", at + 35 * DAY).unwrap(),
             None
         );
         // the decryption upgrade is unavailable: the second army level goes first
         tools.refuse("hoi4_agency_upgrade", "upgrade_unavailable");
-        let out = step(&mut state, &tools, &plan, "l", at + 35 * DAY).unwrap();
+        let out = step(&mut state, &tools, &plan, "l", at + 36 * DAY).unwrap();
         assert!(out
             .unwrap()
             .contains("upgrade_decryption_tools: false upgrade_unavailable"));
         tools.accept("hoi4_agency_upgrade");
-        let out = step(&mut state, &tools, &plan, "l", at + 36 * DAY).unwrap();
+        let out = step(&mut state, &tools, &plan, "l", at + 37 * DAY).unwrap();
         assert_eq!(
             out.as_deref(),
             Some("intelligence upgrade branch_intelligence/upgrade_army_department: true Verified")
@@ -8053,9 +11687,9 @@ mod tests {
             1
         );
         // persisted: the agency is not created again after a restart
-        let mut again = restarted(&state, at + 37 * DAY);
+        let mut again = restarted(&state, at + 38 * DAY);
         assert_eq!(
-            step(&mut again, &tools, &plan, "l", at + 37 * DAY).unwrap(),
+            step(&mut again, &tools, &plan, "l", at + 38 * DAY).unwrap(),
             None
         );
         assert_eq!(actions(&tools).len(), sent.len());
@@ -8095,7 +11729,7 @@ mod tests {
 
     #[test]
     fn an_operative_an_open_network_names_is_the_networks_and_a_mission_already_run_is_not_sent() {
-        // g115a (28 Nov 2026): operatives[0] (a network in state 91) and networks[0] (France,
+        // g115a: operatives[0] (a network in state 91) and networks[0] (France,
         // state 16) both sent operative 0; each undid the other, NotApplied six times
         let tools = fake(vec![(
             "hoi4_intelligence",
@@ -8139,7 +11773,7 @@ mod tests {
 
     #[test]
     fn one_operative_named_by_two_open_networks_serves_the_first_and_the_second_waits() {
-        // bu161g (29 Nov 2026): POL (until 60) and HOL (until 50) both named operative 1 and took
+        // bu161g: POL (until 60) and HOL (until 50) both named operative 1 and took
         // it from each other 28 times, every order Verified, neither network built
         let tools = fake(vec![(
             "hoi4_intelligence",
@@ -8197,6 +11831,51 @@ mod tests {
             json!({"idle": true, "operation": null, "mission": null}),
         ];
         assert_eq!(free_operative(&ops, &held), Some(3));
+    }
+
+    #[test]
+    fn a_row_trait_is_picked_among_those_offered_now_and_counts_only_when_points_fall() {
+        // live1206 (1939.03, Henschel Kassel, 2 points): the row's material_improvements was
+        // held already; it was sent, read 'Verified' and the points stayed 2 (39 such picks)
+        let entry = |i: u64, k: &str, unlocked: bool, now: bool| json!({"index": i, "trait": k, "unlocked": unlocked, "queued": false, "unlockable_now": now});
+        let before = json!({"trait_points": 2, "entries": [
+            entry(0, "generic_mio_trait_joint_stock_scheme", false, true),
+            entry(1, "generic_mio_trait_material_improvements", true, false),
+            entry(2, "generic_mio_trait_improved_axle_fitting", false, false)]});
+        let wanted = vec![
+            TraitRef::Key("generic_mio_trait_material_improvements".into()),
+            TraitRef::Index(2),
+            TraitRef::Key("generic_mio_trait_joint_stock_scheme".into()),
+        ];
+        let (pick, held) = row_pick(list(&before, "entries"), &wanted);
+        assert_eq!(held, vec![wanted[0].clone()]);
+        // the locked axle fitting waits; the one offered now goes, by its key
+        assert_eq!(
+            pick,
+            Some((
+                wanted[2].clone(),
+                "generic_mio_trait_joint_stock_scheme".to_string()
+            ))
+        );
+        // the live fault: 'Verified', points 2 -> 2 and the trait not held: not spent
+        let same = before.clone();
+        assert!(!trait_spent(
+            &before,
+            &same,
+            "generic_mio_trait_joint_stock_scheme"
+        ));
+        // R4's send by key: points 2 -> 1, the trait unlocked
+        let mut after = before.clone();
+        after["trait_points"] = json!(1);
+        after["entries"][0]["unlocked"] = json!(true);
+        assert!(trait_spent(
+            &before,
+            &after,
+            "generic_mio_trait_joint_stock_scheme"
+        ));
+        // nothing offered now: no pick
+        let (none, _) = row_pick(list(&before, "entries"), &[TraitRef::Index(2)]);
+        assert!(none.is_none());
     }
 
     #[test]
@@ -8330,5 +12009,152 @@ mod tests {
             without_focus_atoms(&json!("focus_completed:X")),
             Value::Null
         );
+    }
+    /// A route's declaration row dated only by `expect` and `latest` (the bed's row: declare on
+    /// the target, when a war goal is held and not at war, expect 1939.08.14, latest 1939.10.13):
+    /// it is dated by its expected date (the declaration block opens on it), its bounded wait
+    /// ends at its latest date at the latest, and past that date unsent it is a fault row once a
+    /// game day.
+    #[test]
+    fn a_row_dated_by_expect_opens_on_its_day_waits_no_later_than_its_latest_and_is_a_fault_past_it(
+    ) {
+        let item = json!({"id": "dip_declare_x", "action": "declare", "target": "ZZB",
+            "when": {"all": ["wargoal_against:ZZB", {"not": "at_war_with:ZZB"}]},
+            "expect": "1939.08.14", "latest": "1939.10.13"});
+        let plan = json!({"diplomacy": [item.clone()], "operations": [{"id": "op", "enemies": ["ZZB"], "max_wait_days": 365}]});
+        let expect = date_hour("1939.8.14").unwrap();
+        let latest = date_hour("1939.10.13").unwrap();
+        assert_eq!(planned_day(&item), Some(expect));
+        let mut state = State::default();
+        assert!(!dated_due(&state, &plan, expect - 1));
+        assert!(dated_due(&state, &plan, expect));
+        let (_, end, by) = declare_wait_window(&state, &plan, &item, "ZZB", expect);
+        assert_eq!(end, latest, "{by}");
+        assert!(by.contains("latest date"), "{by}");
+        let tools = fake(vec![]);
+        note_overdue_rows(&mut state, &tools, &plan, latest);
+        assert!(
+            !super::super::plan_manage::notes(&state).contains_key("plan_row_overdue"),
+            "not past it on the day"
+        );
+        note_overdue_rows(&mut state, &tools, &plan, latest + 20 * DAY);
+        let line = super::super::plan_manage::notes(&state)["plan_row_overdue"].clone();
+        assert!(
+            line.contains("20 game days past its latest date 1939.10.13"),
+            "{line}"
+        );
+        // sent: no fault
+        let mut sent = State::default();
+        sent.done
+            .insert(dip_key(&item, "declare_war", "ZZB"), expect);
+        note_overdue_rows(&mut sent, &tools, &plan, latest + 20 * DAY);
+        assert!(!super::super::plan_manage::notes(&sent).contains_key("plan_row_overdue"));
+    }
+
+    /// The route's other dated rows (the battery plan's shapes): a call to arms with only an
+    /// `expect` is a late row (not a fault) while its condition holds, and an operation with
+    /// `expect`/`latest` that has not executed by its latest date is a fault row; the diplomacy
+    /// lane works its due dated rows first, the one nearest its latest date first.
+    #[test]
+    fn calls_to_arms_and_operations_past_their_dates_are_told_and_dated_rows_go_first() {
+        let call = json!({"id": "dip_call_x", "action": "call_to_arms", "target": "ZZC",
+            "when": {"all": ["date >= 1939.8.14"]}, "expect": "1939.08.14"});
+        let invite = json!({"id": "dip_invite_x", "action": "invite_to_faction", "target": "ZZC",
+            "when": "date >= 1939.4.16", "expect": "1939.04.16"});
+        let declare = json!({"id": "dip_declare_x", "action": "declare", "target": "ZZB",
+            "when": {"all": ["wargoal_against:ZZB"]}, "expect": "1939.08.14", "latest": "1939.10.13"});
+        let op = json!({"id": "op_x", "execute_on": "at_war_with:ZZB", "expect": "1939.09.01", "latest": "1939.10.31"});
+        let plan = json!({"diplomacy": [invite.clone(), call.clone(), declare.clone()], "operations": [op]});
+        let tools = fake(vec![]);
+        let now = date_hour("1939.11.10").unwrap();
+        let mut state = State::default();
+        note_overdue_rows(&mut state, &tools, &plan, now);
+        let notes = super::super::plan_manage::notes(&state);
+        assert!(
+            notes["plan_row_late"].contains("call_to_arms ZZC")
+                || notes["plan_row_late"].contains("invite_to_faction ZZC"),
+            "{notes:?}"
+        );
+        assert!(
+            notes["plan_row_overdue"].contains(
+                "operation op_x is 10 game days past its latest date 1939.10.31 and not started"
+            ),
+            "{notes:?}"
+        );
+        // executed: no fault
+        let mut ran = State::default();
+        ran.done.insert("op:op_x:exec".into(), now - 30 * DAY);
+        for k in ["invite_to_faction", "call_to_arms", "declare_war"] {
+            let item = plan["diplomacy"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| dip_action(text(&i["action"])).as_deref() == Some(k))
+                .unwrap();
+            ran.done.insert(dip_key(item, k, &dip_target(item)), now);
+        }
+        note_overdue_rows(&mut ran, &tools, &plan, now);
+        assert!(
+            super::super::plan_manage::notes(&ran).is_empty(),
+            "{:?}",
+            super::super::plan_manage::notes(&ran)
+        );
+        // the lane's order: the declaration (latest 10.13) before the invite and the call (no
+        // latest, by their days), the plan's order last
+        let state = State::default();
+        let items = plan["diplomacy"].as_array().unwrap();
+        let order: Vec<&str> = dated_first(&state, items, date_hour("1939.8.20").unwrap())
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, vec!["dip_declare_x", "dip_invite_x", "dip_call_x"]);
+        let order: Vec<&str> = dated_first(&state, items, date_hour("1939.5.1").unwrap())
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, vec!["dip_invite_x", "dip_call_x", "dip_declare_x"]);
+    }
+
+    /// Stream run b9f3fcdf and C36: the agency's upgrades went first in the lane, every wake
+    /// started the next one, and the first operative was recruited only once the 13 upgrades
+    /// were spent (1938-11; the operative_recruitable alert stood from 1936-04). The standing
+    /// plan's intelligence section, run day by day: the operatives come before the second upgrade.
+    #[test]
+    fn operatives_are_recruited_before_the_upgrade_list_is_spent() {
+        let plan: Value =
+            serde_json::from_str(include_str!("testdata/intel_plan_standing.json")).unwrap();
+        let tools = fake(vec![(
+            "hoi4_intelligence",
+            json!({
+            "upgrades": {"branches": [
+                {"branch": "branch_operation", "upgrades": [{"key": "upgrade_suicide_pills"},{"key": "upgrade_invisible_ink"}]},
+                {"branch": "branch_crypto", "upgrades": [{"key": "upgrade_form_department"},{"key": "upgrade_decryption_boost"}]},
+                {"branch": "branch_defense", "upgrades": [{"key": "upgrade_passive_defense"}]},
+                {"branch": "branch_intelligence", "upgrades": [{"key": "upgrade_army_department"}]},
+                {"branch": "branch_operative", "upgrades": [{"key": "upgrade_interrogation_techniques"},{"key": "upgrade_training_centers"}]}]},
+            "defines": {"AGENCY_CREATION_DAYS": 30.0, "AGENCY_UPGRADE_DAYS": 30.0}}),
+        )]);
+        let mut state = State::default();
+        let mut now = date_hour("1936.1.1").unwrap();
+        let mut outs: Vec<String> = Vec::new();
+        for _ in 0..200 {
+            state.clock = now;
+            if let Some(o) =
+                intelligence_step(&mut state, &Run::new(&tools, &plan, "l", now)).unwrap()
+            {
+                outs.push(o);
+            }
+            now += DAY;
+        }
+        let first = |pat: &str| outs.iter().position(|o| o.contains(pat));
+        let recruit = first("operative 0 recruit: true").expect("operative 0 recruited");
+        let upgrades: Vec<usize> = outs
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.contains("intelligence upgrade"))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(upgrades.len() < 2 || recruit < upgrades[1], "{outs:#?}");
+        assert!(first("operative 1 recruit: true").is_some(), "{outs:#?}");
     }
 }

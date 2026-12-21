@@ -22,7 +22,17 @@
  * the channel closes) within about 2 s. */
 #include "../core/caps.h"
 #include "../core/ipc.h"
+#include "../core/policy.h"
 #include "../core/mio.h"
+#include "../core/focus.h"
+#include "../core/gcmds.h" /* ---- command rows */
+#include "../core/testload.h" /* test-bed save load */
+#include "../core/oready.h" /* order readiness */
+#include "../core/capture.h"
+#include "../core/clock.h"
+#include "../core/mainjob.h" /* the hourly reads in one main-thread job */
+#include <sys/mman.h>
+#include <semaphore.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -33,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -107,12 +118,15 @@ static int dyn_type(uint64_t obj, char *out, size_t cap) {
     return 1;
 }
 
-/* the external runtime's calendar (native/src/calendar.rs) */
+/* the external runtime's calendar (native/src/calendar.rs). Only the engine's own date range (4-digit years) is
+   checked here: the module serves testing sessions of mods with their own calendar (a start centuries before 1936, 5 Dec
+   2026) as well as campaigns, and the external runtime's date gate judges every date it reads by the session
+   (campaign: the verified 1936..2000; testing: the loaded game's calendar). */
 static int date_text(int32_t raw, char *out, size_t n) {
     static const int months[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     long long hours = (long long)raw - 43800000LL;
     long long year = hours >= 0 ? hours / 8760 : -((-hours + 8759) / 8760);
-    if (year < 1936 || year > 2000) return 0;
+    if (year < 0 || year > 9999) return 0;
     long long rem = hours - year * 8760, day = rem / 24, hour = rem % 24 + 1;
     int month = 1;
     for (int i = 0; i < 12 && day >= months[i]; i++) { day -= months[i]; month++; }
@@ -135,6 +149,20 @@ typedef struct {
     char date_s[24], tag_s[8];
 } reads_t;
 
+/* The idler's pause byte from the scanned pause toggle (core/clock.c); the build table's column only
+ * when the scan did not resolve (1.20.3's row had the 1.20.2 offset: the idler grew before it). */
+static uint64_t paused_off(void) { return g_t.clock[0].ok ? g_t.clock[0].extra : g_t.fields ? g_t.fields->paused : 0; }
+
+/* The game is inside an update that pumps frames from within itself ("frame smoothing" sets the
+ * byte the hour clock checks, core/clock.c). A main-thread job run from such a pumped frame would read or post into a
+ * half-updated hour: every core job waits for the next pump instead. 0 when the byte is not resolved or unreadable. */
+static int mid_update(void) {
+    if (!g_t.clock[1].ok || !g_gs_glob) return 0;
+    uint64_t gs; uint8_t b = 0;
+    if (!sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sread(gs + g_t.clock[1].value, &b, 1)) return 0;
+    return b != 0;
+}
+
 /* The stage-0 reads, plus the speed through the scanned Execute field when no per-build table exists. */
 static int do_reads(reads_t *r) {
     memset(r, 0, sizeof *r);
@@ -146,7 +174,7 @@ static int do_reads(reads_t *r) {
     uint64_t speed_off = g_t.speed.ok ? g_t.speed.speed_field : (f ? f->speed : 0);
     if (!speed_off || !sread(gs + speed_off, &r->speed, 4) || r->speed < 0 || r->speed > 4) return 0;
     if (f) {
-        if (!sread(gs + f->date, &r->date, 4) || !sread(idler + f->paused, &r->paused, 1) ||
+        if (!sread(gs + f->date, &r->date, 4) || !sread(idler + paused_off(), &r->paused, 1) ||
             !sread(gs + f->player_tag, &r->tag, 4) || !date_text(r->date, r->date_s, sizeof r->date_s) || r->paused > 1 ||
             r->tag <= 0 || r->tag >= 4096)
             return 0;
@@ -186,6 +214,8 @@ typedef struct {
     /* results */
     int ran, main_thread, forbid, requeues, posted, post_ret, refused, unexplained;
     int sender; int32_t speed_before;
+    int pause_target;          /* -1 a speed job; 0/1 the pause job's target */
+    int paused_before, paused_after, pause_called, mid_requeues;
     long long ran_us, post_us;
     char reason[200], queue_type[64], server_type[64];
     dispatch_semaphore_t done;
@@ -199,6 +229,53 @@ static void finish(job_t *j) { dispatch_semaphore_signal(j->done); job_release(j
 
 static int code_ptr(uint64_t a) { /* inside the game image's __text (slid) */
     return a >= g_im.text_addr + (uint64_t)g_slide && a < g_im.text_addr + g_im.text_size + (uint64_t)g_slide;
+}
+
+/* Why the toggle's own gate held (core/clock.h, scanned): the game state's "session started" byte (0: the game's start
+ * step has not run, e.g. after a load that skipped it), else the gate's member objects by class (the window that holds the
+ * pause key is one of them). Reads only. */
+static void gate_reason(uint64_t gs, uint64_t idler, int b, char *out, size_t n) {
+    uint8_t st = 2; uint64_t holder = 0;
+    if (!g_t.clock[2].ok) { snprintf(out, n, "the game's own pause gate kept it %s (gate not resolved on this build)", b ? "paused" : "running"); return; }
+    if (sread(gs + g_t.clock[2].value, &st, 1) && st == 0) {
+        snprintf(out, n, "the game's own pause gate kept it %s: the session is not started (game state +0x%llx = 0: the game's start step has not run)",
+                 b ? "paused" : "running", (unsigned long long)g_t.clock[2].value);
+        return;
+    }
+    size_t at = (size_t)snprintf(out, n, "the game's own pause gate kept it %s: session started %d; a window of the gate holds it:", b ? "paused" : "running", st);
+    char cls[64] = "";
+    if (sq(idler + g_t.clock[2].extra, &holder) && dyn_type(holder, cls, sizeof cls) && at < n) at += (size_t)snprintf(out + at, n - at, " %s", cls);
+    for (int i = 0; i < g_gate_nmembers && at < n; i++) {
+        uint64_t mo = 0; char mc[64] = "";
+        if (holder && sq(holder + g_gate_members[i], &mo) && mo && dyn_type(mo, mc, sizeof mc)) at += (size_t)snprintf(out + at, n - at, " +0x%x %s", g_gate_members[i], mc);
+    }
+}
+
+/* The session's type, read from the server class on the session both module stages post to: the single player
+ * dummy server, a hosting server (network or dedicated) or a client's proxy of the remote host. Written on the main
+ * thread (each stage's job, each armies read), read by the hello and the armies answer. A multiplayer session never
+ * posts (both stages refuse it); the type tells the runtime whether it owns the clock. */
+static char g_session_server[48]; /* the class name as read; "" until the first main-thread read */
+static const char *session_kind(const char *server) {
+    if (!server[0]) return "unknown";
+    if (!strcmp(server, "12CDummyServer")) return "single_player";
+    if (!strcmp(server, "14CNetworkServer") || !strcmp(server, "16CDedicatedServer")) return "host";
+    if (!strcmp(server, "12CProxyServer")) return "client";
+    return "unknown";
+}
+static void session_note(const char *server) {
+    if (strcmp(g_session_server, server)) snprintf(g_session_server, sizeof g_session_server, "%s", server);
+}
+/* main thread only: the same idler -> queue getter -> session -> server read the stages make before a post */
+static void session_refresh_main(void) {
+    uint64_t idler, vp, getter, q, server;
+    char type[48];
+    if (!g_idler_glob || !g_t.post.server_off || !sq(g_idler_glob + (uint64_t)g_slide, &idler) || !sq(idler, &vp) ||
+        vp != g_vt_idler || !sq(vp + g_t.cap[CAP_QUEUE_ROOT].extra, &getter) || !code_ptr(getter))
+        return;
+    q = (uint64_t)(uintptr_t)((getq_fn)(uintptr_t)getter)((void *)(uintptr_t)idler);
+    if (!dyn_type(q, type, sizeof type) || strcmp(type, "8CSession")) return;
+    if (sq(q + g_t.post.server_off, &server) && dyn_type(server, type, sizeof type)) session_note(type);
 }
 
 static void run_job(void *ctx) {
@@ -215,13 +292,15 @@ static void run_job(void *ctx) {
     int32_t fc = -1;
     if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4)) { snprintf(j->reason, sizeof j->reason, "thread-forbid count unreadable"); j->unexplained = 1; finish(j); return; }
     j->forbid = fc;
-    if (fc != 0) {
+    int mid = fc == 0 && mid_update();
+    if (fc != 0 || mid) {
         if (now + 3000 < j->deadline_us) { /* not now: try again at the next pump, until the deadline */
-            j->requeues++;
+            j->requeues++; j->mid_requeues += mid;
             dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_job);
             return;
         }
-        snprintf(j->reason, sizeof j->reason, "game-state access forbidden on the main thread until the deadline (count %d)", fc);
+        if (mid) snprintf(j->reason, sizeof j->reason, "the game stayed inside an update until the deadline");
+        else snprintf(j->reason, sizeof j->reason, "game-state access forbidden on the main thread until the deadline (count %d)", fc);
         finish(j); return;
     }
     /* the game is loaded and the roots are what the scan says */
@@ -242,8 +321,28 @@ static void run_job(void *ctx) {
     if (!sq(q + g_t.post.server_off, &server) || !dyn_type(server, j->server_type, sizeof j->server_type)) {
         snprintf(j->reason, sizeof j->reason, "no server on the session"); j->unexplained = 1; finish(j); return;
     }
+    session_note(j->server_type);
     if (strcmp(j->server_type, "12CDummyServer")) { /* stage 1: single player only */
         snprintf(j->reason, sizeof j->reason, "not single player (server %s): stage 1 never posts in multiplayer", j->server_type);
+        finish(j); return;
+    }
+    if (j->pause_target >= 0) { /* the pause: the idler's own toggle, as the pause key and the top bar's button call it */
+        uint8_t b = 2;
+        uint64_t off = paused_off(), fn = 0;
+        if (!g_t.clock[0].ok) { snprintf(j->reason, sizeof j->reason, "the pause toggle did not resolve on this build"); finish(j); return; }
+        if (!off || !sread(idler + off, &b, 1) || b > 1) { snprintf(j->reason, sizeof j->reason, "pause byte unreadable"); j->unexplained = 1; finish(j); return; }
+        j->paused_before = b;
+        if (b == j->pause_target) { snprintf(j->reason, sizeof j->reason, "already %s", b ? "paused" : "running"); finish(j); return; }
+        if (j->probe_only) { snprintf(j->reason, sizeof j->reason, "probe: every check passed, nothing called"); finish(j); return; }
+        if (!sq(vp + g_t.clock[0].value, &fn) || !code_ptr(fn)) { snprintf(j->reason, sizeof j->reason, "the toggle slot is not game code"); j->unexplained = 1; finish(j); return; }
+        long long t0 = mono_us();
+        ((void (*)(void *, int))(uintptr_t)fn)((void *)(uintptr_t)idler, 1); /* reason 1: the player's (the key's and button's) */
+        j->post_us = mono_us() - t0;
+        j->pause_called = 1;
+        b = 2;
+        sread(idler + off, &b, 1);
+        j->paused_after = b;
+        if (b != j->pause_target) gate_reason(gs, idler, b, j->reason, sizeof j->reason);
         finish(j); return;
     }
     int32_t snd = -1;
@@ -275,10 +374,11 @@ static void run_job(void *ctx) {
 }
 
 /* Queue a job on the main thread and wait for it (at most 1.5 s; the job's own deadline is 1 s). */
-static job_t *run_on_main(int probe_only, int32_t speed, long id) {
+static job_t *run_on_main_as(int probe_only, int32_t speed, int pause_target, long id) {
     job_t *j = (job_t *)calloc(1, sizeof *j);
     if (!j) return NULL;
-    j->refs = 2; j->probe_only = probe_only; j->speed = speed; j->id = id;
+    j->refs = 2; j->probe_only = probe_only; j->speed = speed; j->id = id; j->pause_target = pause_target;
+    j->paused_before = j->paused_after = -1;
     j->done = dispatch_semaphore_create(0);
     j->queued_us = mono_us(); j->deadline_us = j->queued_us + 1000000;
     dispatch_async_f(dispatch_get_main_queue(), j, run_job);
@@ -289,6 +389,7 @@ static job_t *run_on_main(int probe_only, int32_t speed, long id) {
     }
     return j;
 }
+static job_t *run_on_main(int probe_only, int32_t speed, long id) { return run_on_main_as(probe_only, speed, -1, id); }
 
 static int be_hello(char *out, size_t n) {
     size_t at = (size_t)snprintf(out, n, "\"module\":\"%s\",\"uuid\":\"%s\",\"capabilities\":{", MODULE_VERSION, g_im.uuid);
@@ -296,16 +397,83 @@ static int be_hello(char *out, size_t n) {
         at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.cap[i].name, g_t.cap[i].ok ? "true" : "false");
     if (at < n)
         snprintf(out + at, n - at, "},\"speed\":{\"type_id\":%u,\"payload_off\":%u,\"range_max\":%u,\"field_id\":%u,\"speed_field\":%u},"
-                 "\"game_loaded\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
-                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false");
+                 "\"game_loaded\":%s,\"armies_read\":%s,\"raids_read\":%s,\"bundle\":true", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
+                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false",
+                 g_t.st2.raids.ok ? "true" : "false");
+    /* the clock controls (core/clock.h): the pause the module can set, the byte every job waits out */
+    at = strlen(out);
+    if (at < n)
+        at += (size_t)snprintf(out + at, n - at, ",\"clock\":{\"pause\":%s,\"pause_slot\":%llu,\"pause_byte\":%llu,\"pause_source\":\"%s\","
+                               "\"update_guard\":%s,\"update_byte\":%llu}",
+                               g_t.clock[0].ok ? "true" : "false", (unsigned long long)g_t.clock[0].value, (unsigned long long)paused_off(),
+                               g_t.clock[0].ok ? "scan" : g_t.fields ? "table" : "none", g_t.clock[1].ok ? "true" : "false",
+                               (unsigned long long)g_t.clock[1].value);
+    /* ---- seat T */
+    /* seat T, 10 Dec: which typed read-backs this build proved (optional for the runtime: absent = none) */
+    at = strlen(out);
+    if (at < n) at += (size_t)snprintf(out + at, n - at, ",\"typed_reads\":{\"crews\":%s", g_t.st2.typed.crews.ok ? "true" : "false");
+    for (int i = 0; i < g_t.st2.typed.n && at < n; i++)
+        at += (size_t)snprintf(out + at, n - at, ",\"%s\":%s", g_t.st2.typed.rb[i].op, g_t.st2.typed.rb[i].ok ? "true" : "false");
+    if (at < n) at += (size_t)snprintf(out + at, n - at, "}");
+    /* ---- seat T3 */
+    /* seat T3, 10 Dec: which typed_land read-backs this build proved (optional for the runtime: absent = none) */
+    at = strlen(out);
+    if (at < n) /* advances at: the seat after reads it */
+        at += (size_t)snprintf(out + at, n - at, ",\"land_reads\":{\"typed_land.scorched\":%s,\"typed_land.tactic\":%s,\"typed_land.leader_tactic\":%s,\"typed_land.tactics\":%s,\"typed_land.abilities\":%s}",
+                 g_t.st2.land.scorched_ok ? "true" : "false", g_t.st2.land.tactic_ok ? "true" : "false",
+                 g_t.st2.land.leader_ok ? "true" : "false", g_t.st2.land.db_ok ? "true" : "false", g_t.st2.land.ab_ok ? "true" : "false");
+    /* ---- seat T2 */
+    /* seat T2, 10 Dec: which typed_navair read-backs this build proved (optional: absent = none) */
+    at = strlen(out); /* F92: the seat T3 block above does not advance at; without this land_reads was overwritten */
+    if (at < n) at += (size_t)snprintf(out + at, n - at, ",\"navair_reads\":{");
+    for (int i = 0; i < g_t.st2.navair.n && at < n; i++)
+        at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.st2.navair.rb[i].op, g_t.st2.navair.rb[i].ok ? "true" : "false");
+    if (at < n) snprintf(out + at, n - at, "}");
+    /* ---- end of the seat hello keys */
+    /* live round -zp (10 Dec): the runtime matches divisions by the reference handle and refuses without it; every
+       path of native/src/launch/macos/hello_fields.txt is emitted here or in ipc.c (tools/hello_fields.py). Absent when stage 2's
+       common facts did not resolve: the runtime then refuses (binding_unresolved), never guesses. */
+    at = strlen(out);
+    if (at < n && g_t.st2.common.ok)
+        snprintf(out + at, n - at, ",\"stage2\":{\"common\":{\"handle_off\":%u}}", g_t.st2.common.cref_handle_off);
+    /* the session's type as last read on the main thread (unknown before the first read; optional for the runtime) */
+    at = strlen(out);
+    if (at < n)
+        snprintf(out + at, n - at, ",\"session\":{\"type\":\"%s\",\"server\":\"%s\"}", session_kind(g_session_server), g_session_server);
     return 1;
+}
+
+/* Post sequence (the read-back judges an order only after the game executed it): every gameplay command the module
+ * posts gets the next number, on the main thread, with the game date it went out at. The game runs a posted command at
+ * its next command pump, which an hour's update always passes: every post made at a date before the current one has been
+ * executed. g_exec_floor = the last number posted before the date of the newest post; executed up to = all of them once
+ * the date moved past that newest post's date. Paused, the date stands still: the caller's own wall rule judges then. */
+static long long g_post_seq, g_exec_floor;
+static int32_t g_post_date = INT32_MIN;
+static int32_t post_date_now(void) {
+    reads_t r;
+    return do_reads(&r) && r.has_date ? r.date : INT32_MIN;
+}
+/* main thread, right after a Post took a command */
+static void seq_note_post(long long *seq, int32_t *date) {
+    int32_t d = post_date_now();
+    if (d != g_post_date) { __atomic_store_n(&g_exec_floor, __atomic_load_n(&g_post_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE); __atomic_store_n(&g_post_date, d, __ATOMIC_RELEASE); }
+    *seq = __atomic_add_fetch(&g_post_seq, 1, __ATOMIC_ACQ_REL); *date = d;
+}
+/* any thread: the highest number the game has executed for sure, given the current date `now` */
+static long long seq_executed(int32_t now) {
+    long long posted = __atomic_load_n(&g_post_seq, __ATOMIC_ACQUIRE);
+    int32_t d = __atomic_load_n(&g_post_date, __ATOMIC_ACQUIRE);
+    if (now != INT32_MIN && d != INT32_MIN && now > d) return posted;
+    return __atomic_load_n(&g_exec_floor, __ATOMIC_ACQUIRE);
 }
 
 static int be_read(char *out, size_t n) {
     reads_t r; long long t0 = mono_us();
     do_reads(&r);
     char b[400]; reads_json(&r, b, sizeof b);
-    snprintf(out, n, "%s,\"read_us\":%lld", b, mono_us() - t0);
+    snprintf(out, n, "%s,\"post_seq\":%lld,\"exec_seq\":%lld,\"read_us\":%lld", b, __atomic_load_n(&g_post_seq, __ATOMIC_ACQUIRE),
+             seq_executed(r.ok && r.has_date ? r.date : INT32_MIN), mono_us() - t0);
     return r.ok;
 }
 
@@ -323,6 +491,10 @@ static int be_probe(char *out, size_t n) {
 }
 
 static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexplained) {
+    if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
+        snprintf(out, n, "\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"");
+        return 0;
+    }
     long long t0 = mono_us();
     job_t *j = run_on_main(0, (int32_t)value, id);
     if (!j) return 0;
@@ -346,10 +518,13 @@ static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexp
     *unexplained = j->unexplained;
     const char *result = !j->ran ? "not_run" : j->posted ? (j->post_ret ? (ok ? "executed" : "posted_not_executed") : "dropped_by_post")
                                                          : "refused";
-    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"type_id\":%u,\"fields\":{\"speed\":%lld},\"result\":\"%s\",\"reason\":\"%s\","
+    /* bridge c9: the stage reached (core/ipc.h): Post took it = queued; the module read the new speed back = executed */
+    const char *stage = IPC_STAGE_NAMES[!j->ran || !j->posted ? IPC_STAGE_NONE : !j->post_ret ? IPC_STAGE_ACCEPTED :
+                                        ok ? IPC_STAGE_EXECUTED : IPC_STAGE_QUEUED];
+    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"type_id\":%u,\"fields\":{\"speed\":%lld},\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\","
              "\"speed_before\":%d,\"speed_after\":%d,\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,\"post_us\":%lld,"
              "\"readback_ms\":%.2f,\"total_ms\":%.2f,\"paused\":%s",
-             g_t.speed.type_id, (long long)value, result, j->reason, j->speed_before, after, j->ran_us / 1000.0, j->requeues,
+             g_t.speed.type_id, (long long)value, result, stage, j->reason, j->speed_before, after, j->ran_us / 1000.0, j->requeues,
              j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0, (mono_us() - t0) / 1000.0,
              r0.ok && r0.has_date ? (r0.paused ? "true" : "false") : "null");
     logj("\"event\":\"post\",\"id\":%ld,%s", id, out);
@@ -357,6 +532,32 @@ static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexp
     return ok;
 }
 
+/* The pause through the game's own toggle (core/clock.h), the clock family's other control. Pausing
+ * and running need no command in single player: the toggle flips the idler's byte and refreshes the top bar, and the
+ * module reads it back in the same job. A toggle the game's own gate keeps (a blocking window) answers why. */
+static int be_post_pause(int64_t paused, long id, char *out, size_t n, int *unexplained) {
+    if (!g_policy.build_verified) {
+        snprintf(out, n, "\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"");
+        return 0;
+    }
+    long long t0 = mono_us();
+    job_t *j = run_on_main_as(0, 0, (int)paused, id);
+    if (!j) return 0;
+    int already = j->ran && !j->pause_called && j->paused_before == (int)paused;
+    int ok = already || (j->pause_called && j->paused_after == (int)paused);
+    *unexplained = j->unexplained;
+    const char *result = !j->ran ? "not_run" : already ? "already" : !j->pause_called ? "refused" : ok ? "executed" : "refused_by_game";
+    const char *stage = IPC_STAGE_NAMES[ok ? IPC_STAGE_EXECUTED : IPC_STAGE_NONE];
+    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"fields\":{\"pause\":%lld},\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\","
+             "\"paused_before\":%d,\"paused_after\":%d,\"main_wait_ms\":%.2f,\"requeues\":%d,\"mid_update_requeues\":%d,"
+             "\"forbid\":%d,\"call_us\":%lld,\"total_ms\":%.2f,\"toggle_slot\":%llu,\"pause_byte\":%llu",
+             (long long)paused, result, stage, j->reason, j->paused_before, j->pause_called ? j->paused_after : j->paused_before,
+             j->ran_us / 1000.0, j->requeues, j->mid_requeues, j->forbid, j->post_us, (mono_us() - t0) / 1000.0,
+             (unsigned long long)g_t.clock[0].value, (unsigned long long)paused_off());
+    logj("\"event\":\"pause\",\"id\":%ld,%s", id, out);
+    job_release(j);
+    return ok;
+}
 
 /* ======================= STAGE 2: the families, posted the way the UI posts them =======================
  * One request = one family op over up to 32 own objects, run as ONE main-thread job (one command per object, as the
@@ -409,6 +610,8 @@ typedef void *(*alloc_fn)(void *, uint64_t, uint64_t);
 #define J2_VALS 64
 /* engineer 106: the order kind COrderSetParadropSourceCommand creates (1.20.0.0 exec 0x10094bba0: CreateOrder(group, 4)) */
 #define PARADROP_ORDER_KIND 4
+/* F93: the order kind COrderSetInvasionSourceCommand creates (1.20.1.0 exec 0x100948f10: CreateOrder(group, 3)) */
+#define INVASION_ORDER_KIND 3
 enum { R_NONE = 0, R_POSTED, R_INVALID, R_NOT_OWN, R_BAD_OBJ, R_BAD_OBJ2, R_DROPPED, R_UNEXPECTED, R_SKIPPED, R_CAN_DO };
 static const char *const R_NAMES[] = {"none", "posted", "refused_by_game_check", "not_own", "not_a_live_object",
                                       "second_object_invalid", "dropped_by_post", "unexpected_object", "skipped",
@@ -421,22 +624,32 @@ typedef struct {
     long long queued_us, deadline_us;
     int ran, main_thread, forbid, requeues, unexplained, posted, refused, checked; /* checked: engineer 122, check-only answers */
     int32_t player_tag, region_id;
+    long long seq; int32_t seq_date; /* the post sequence number of this job's last Post and the game date it went out at */
     int res[J2_MAX]; int32_t before[J2_MAX];
     /* orders (engineer 73): the province list, the order named by id (vals[0]), the divisions a new front gets, the
      * drawing group, and the before-state the read-back compares */
     int32_t provs[J2_PROVS]; int nprov;
     uint64_t order, drawer; int32_t order_id;
+    char nf_line[200]; /* NewFront: what the game's line builder will draw the new line from (orders_nf_source) */
     uint64_t divs[J2_DIVS]; int ndiv;
     int32_t before_children; uint8_t before_exec;
     /* orders2 (engineer 74): the divisions named by the request (CUnit pointers, checked) and their handles, the
      * front's raw handle (new_root), the before-state of the read-back, a spearhead's blitz byte */
     uint64_t divh[J2_DIVS]; int ndivh;
     uint64_t hx, theatre; int32_t before_top, before_fallback; int blitz;
+    /* review 1210 S1-1: the read-back judges only by a value that differed before the post: the top orders' ids (a
+     * new root is one not among them; -1 = the list was unreadable), an edited root's range */
+    int32_t before_top_ids[64]; int nbefore_top_ids; int64_t before_range[2];
+    /* review 1210 S2-2: set_path: the order's province count and an FNV-1a hash of its provinces before the post */
+    int32_t before_pn; uint32_t before_phash; int before_path_ok;
     /* units (engineer 75): each division's army before the post (the read-back compares), a new name (std::string
      * short form: at most 22 bytes), divisions not yet in an army are legal for a new army / a transfer */
     uint64_t grp_before[J2_DIVS]; char name[24]; int nname; int allow_free;
+    /* units.leader: the group's commander field before the post; army group ops: each army's parent before (grp_before) */
+    uint64_t lead_before; int lead_read, par_read;
     /* engineer 125: justify: the war goal type's key (the game's own key, e.g. take_state) */
     char wgkey[64];
+    int rb_batch; /* answered inside a batch: the shorter shared read-back budget */
     /* events (engineer 76): the window's pending id, event, its handle, the country, the option chosen (shown place ->
      * the event's own option index) */
     int32_t ev_id, ev_country, ev_option, ev_closed; uint64_t ev_event, ev_handle;
@@ -457,6 +670,10 @@ typedef struct {
      * flag 3: the acceptance the view shows (total, the parts' values and their texts) */
     int vol_places, vol_sent;
     int acc_done, acc_n; int32_t acc_total, acc_val[16]; char acc_txt[16][64];
+    /* bridge c9 slice 2: picks.focus: the start button's own answer and the reason the game gives (a JSON object for
+     * the receipt), the button's own refusal (1 this focus in progress, 2 another, 3 completed), the player's country
+     * and its focus progress */
+    char fwhy[640]; int fblock; uint64_t fcountry, fprogress;
     long long ran_us, post_us;
     char reason[200], queue_type[64], server_type[64];
     dispatch_semaphore_t done;
@@ -549,17 +766,24 @@ static int roundtrip(const cmd_type *ct, uint64_t obj, uint64_t *handle) {
  * command's "can do" check calls: a pure read over the group's three lists), on the main thread after the group passed
  * its resolver and owner checks. Returns NULL when ready, else the reason (nothing is posted). */
 typedef void *(*div_get_fn)(void *);
+/* NewFront's line source (core/orders.c orders_line_source): the parent's own group's lookup, the game's function */
+static uint64_t g_nf_group;
+static int nf_in_group(void *ctx, int32_t id) {
+    uint64_t lk = (uint64_t)(uintptr_t)ctx;
+    return code_ptr(lk) && ((order_lookup_fn)(uintptr_t)lk)((void *)(uintptr_t)g_nf_group, id) != NULL;
+}
+static int nf_rd(uint64_t a, void *b, size_t n) { return sread(a, b, n); }
 static const char *orders_prep(job2_t *j) {
     const orders_facts *of = &g_t.st2.orders;
     const char *op = j->ct->spec->op;
     uint64_t grp = j->obj[0], vt = of->vt_order + (uint64_t)g_slide, v = 0, own = 0;
-    static char why[160];
+    static char why[400];
     if (!strcmp(op, "orders.execute") && j->order_id == 0) return NULL; /* 0 = the whole plan (the plan bar's button) */
     int new_front = !strcmp(op, "orders.new_front") || !strcmp(op, "orders2.spearhead");
     /* orders2 ops without an order: nothing to find here (new_root, unassign, fallback; a paradrop source with order 0
      * creates its order) */
     if (!strcmp(op, "orders2.new_root") || !strcmp(op, "orders2.unassign") || !strcmp(op, "orders2.fallback")) return NULL;
-    if (!strcmp(op, "orders2.paradrop_source") && j->order_id == 0) return NULL;
+    if ((!strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.invasion_source")) && j->order_id == 0) return NULL;
     uint64_t lk = of->lookup_fn + (uint64_t)g_slide;
     if (!code_ptr(lk)) return "the order lookup is not game code";
     uint64_t o = (uint64_t)(uintptr_t)((order_lookup_fn)(uintptr_t)lk)((void *)(uintptr_t)grp, j->order_id);
@@ -591,6 +815,11 @@ static const char *orders_prep(job2_t *j) {
         }
         j->ndiv = k;
         if (!sread(o + of->child_cnt[0], &j->before_children, 4)) return "the parent's children are unreadable";
+        g_nf_group = grp; /* the main thread only: one job at a time */
+        int src = orders_line_source(of, nf_rd, o, nf_in_group, (void *)(uintptr_t)(of->lookup_fn + (uint64_t)g_slide), j->nf_line,
+                                     sizeof j->nf_line, why, sizeof why);
+        if (src < 0) return "the parent order's line source is unreadable";
+        if (src == 0) return why;
         j->drawer = grp;
         if (j->obj2) { /* the drawing group (the UI's selected army or army group): a live own COrdersGroup */
             const cmd_type *dt = stage2_find(&g_t.st2, "orders.delete");
@@ -796,7 +1025,8 @@ static int fill_list(char *obj, uint32_t off, const void *src, int n, int esize)
  * auth slot's cast to CEvent) and has a pending record of the window's id in the game state (the record holds that
  * event). The option: vals[0] = its place among the shown options, vals[1] = how many the window shows; the module
  * walks the event's options with the game's own option test (the window's own per-frame test) and refuses (GUI path)
- * when its count differs from the shown count. Returns NULL when ready; *unavailable = 1 when the game's test says no. */
+ * when its count differs from the shown count. Returns NULL when ready; *unavailable = 1 when the game's test says no,
+ * 2 when the window is another country's. */
 static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     const events_facts *e = &g_t.st2.events;
     uint64_t w = j->obj[0], ev = 0, h = 0, lk = j->ct->lookup_fn + (uint64_t)g_slide, arr = 0;
@@ -805,13 +1035,11 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     if (!sread(w + e->win_open_off, &open, 1) || !open) return "the event window does not accept a click now";
     if (!sread(w + e->win_id_off, &j->ev_id, 4) || !sq(w + e->win_event_off, &ev) || !plausible(ev) ||
         !sread(w + e->win_country_off, &j->ev_country, 4) || !sread(w + e->win_flag_off, &flag, 1)) return "the window is unreadable";
-    if (j->ev_country != j->player_tag) {
-        /* s6v (24 Nov): a news event (news.184) was refused here: the values go into the reason for the next look */
-        static char why[128];
-        snprintf(why, sizeof why, "the event is not the player's country's (window +0x%x: %d, player %d, id %d)",
-                 (unsigned)e->win_country_off, j->ev_country, j->player_tag, j->ev_id);
-        return why;
-    }
+    /* bridge c9 (the research notes, Q3): the window's country field is FROM (the firing country: another country for news
+     * and for events others fire), the recipient is the country of the window's scope. s6v (24 Nov) refused news.184
+     * here because the old rule compared FROM with the player. Now: recipient == player, FROM == the record's FROM */
+    int32_t recipient = 0, record_from = 0;
+    if (!sread(w + e->win_recipient_off, &recipient, 4)) return "the window's recipient is unreadable";
     if (!g_dyncast) g_dyncast = (dyncast_fn)dlsym(RTLD_DEFAULT, "__dynamic_cast");
     if (!g_dyncast || !code_ptr(lk) || !sq(ev + g_t.st2.common.cref_handle_off, &h) || !h || (uint64_t)(uintptr_t)((resolve_fn2)(uintptr_t)lk)(&h) != ev ||
         (uint64_t)(uintptr_t)g_dyncast((void *)(uintptr_t)ev, (void *)(uintptr_t)(e->ti_reference + (uint64_t)g_slide),
@@ -822,9 +1050,16 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     int found = 0;
     for (int32_t i = 0; i < cnt && !found; i++) {
         int32_t id = 0; uint64_t pe = 0, rec = arr + (uint64_t)i * e->pend_size;
-        if (sread(rec, &id, 4) && id == j->ev_id && sq(rec + e->pend_event_off, &pe) && pe == ev) found = 1;
+        if (sread(rec, &id, 4) && id == j->ev_id && sq(rec + e->pend_event_off, &pe) && pe == ev &&
+            sread(rec + e->pend_from_off, &record_from, 4)) found = 1;
     }
     if (!found) return "no pending record of this event (already answered?)";
+    if (policy_event_owner(recipient, j->ev_country, record_from, j->player_tag, j->reason, sizeof j->reason)) {
+        /* live F14 (9 Dec): another country's window is answered by nobody here: R_NOT_OWN, which the MCP never
+         * hands to the mouse (a count mismatch or a state-scoped event still may go there) */
+        if (recipient > 0 && j->player_tag > 0 && recipient != j->player_tag) *unavailable = 2;
+        return j->reason;
+    }
     if (!sread(ev + e->ev_nopts_off, &nopt, 4) || nopt < 1 || nopt > 64 || !sq(ev + e->ev_opts_off, &arr) || !plausible(arr))
         return "the event's options are unreadable";
     uint64_t tf = e->avail_fn + (uint64_t)g_slide;
@@ -1064,7 +1299,11 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
      * volunteer count rises only once the receiver has taken a group, so a send posts its FIRST group only; the rest are
      * skipped and the tool sends them after this group left the army, each checked against the new count. A recall
      * posts every group (no cap) */
-    int send_once = vol && !strcmp(ct->spec->op, "diplomacy.send_volunteers") && j->flag == 0;
+    /* builder 241: flag 4 = post with the dialog's "Send Air Volunteers" box ticked (the permission to rebase air wings to
+     * the receiver's bases asked with the land send; 1.20.1 interface/countrydiplomacyview.gui checkbox_ask_for_air) */
+    int air = vol && !strcmp(ct->spec->op, "diplomacy.send_volunteers") && j->flag == 4;
+    if (air && !ct->act_air_off) { j->res[0] = R_BAD_OBJ; return "the air volunteers box was not found on this build"; }
+    int send_once = vol && !strcmp(ct->spec->op, "diplomacy.send_volunteers") && (j->flag == 0 || air);
     for (int k = 0; k < nact; k++) {
     if (send_once && j->posted > 0) { j->res[k] = R_SKIPPED; continue; }
     char *act = (char *)nw(ct->act_size);
@@ -1099,6 +1338,11 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
             int first = k * per, m = j->ndivh - first < per ? j->ndivh - first : per;
             memcpy(act + ct->act_units_inline, &j->divh[first], (size_t)m * 8);
             *(int32_t *)(act + ct->act_units_off + 0xc) = m;
+        }
+        if (ok && air) { /* builder 241: the box as the constructor left it (0), then ticked */
+            uint8_t box = 9;
+            ok = ct->act_air_off < ct->act_size && sread(a0 + ct->act_air_off, &box, 1) && box == 0;
+            if (ok) act[ct->act_air_off] = 1;
         }
     }
     if (ok && ct->spec->ctor == CTOR_DIPLO_JUSTIFY) { /* the type as given, then the states (take-state goals) */
@@ -1157,13 +1401,30 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
      * game's own destructor, nothing is posted */
     if (j->flag == 2 || j->flag == 3) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_CAN_DO; j->checked++; continue; }
     long long t0 = mono_us();
+    /* review 1210 S3-1: the channel answers not_run 0.5 s after the deadline: past it nothing more is posted */
+    if (t0 > j->deadline_us) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_SKIPPED; return "the job's deadline passed before this post: not posted"; }
     unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0);
     j->post_us += mono_us() - t0;
     if (!r) { j->res[k] = R_DROPPED; j->unexplained = 1; return "Post dropped a command every check passed"; }
-    j->res[k] = R_POSTED; j->posted++;
+    j->res[k] = R_POSTED; j->posted++; seq_note_post(&j->seq, &j->seq_date);
     if (vol) { int first = k * per; j->vol_sent += j->ndivh - first < per ? j->ndivh - first : per; }
     }
     return NULL;
+}
+
+/* review 1210 S2-2: an order's province count and the FNV-1a hash of its provinces (bounded 4096); 0 on a read fault */
+static int path_hash(uint64_t order, int32_t *n, uint32_t *h) {
+    const orders_facts *of = &g_t.st2.orders;
+    uint64_t pd = 0; int32_t pn = -1;
+    if (!sq(order + of->provs_off, &pd) || !sread(order + of->provs_cnt, &pn, 4) || pn < 0 || pn > 4096) return 0;
+    uint32_t x = 0x811c9dc5u;
+    for (int32_t e = 0; e < pn; e++) {
+        int32_t p = 0;
+        if (!sread(pd + 4 * (uint64_t)e, &p, 4)) return 0;
+        for (int b = 0; b < 4; b++) x = (x ^ (uint8_t)(p >> (8 * b))) * 0x1000193u;
+    }
+    *n = pn; *h = x;
+    return 1;
 }
 
 /* engineer 79: the ids of the group's area-defence orders (the kind the state click's execution creates), from the
@@ -1179,7 +1440,9 @@ static int hold_area_ids(uint64_t grp, int32_t *ids, int max) {
             uint64_t o = 0, v = 0; int32_t k = 0, id = 0;
             if (!sq(d + 8 * (uint64_t)e, &o) || !sq(o, &v) || v != vt) return -1;
             if (!sread(o + of->kind_off, &k, 4) || !sread(o + of->id_off, &id, 4)) return -1;
-            if ((uint32_t)k == g_t.st2.holds.kind_area && n < max) ids[n++] = id;
+            if ((uint32_t)k != g_t.st2.holds.kind_area) continue;
+            if (n >= max) return -1; /* review 1210 S3-3: past the cap an old order would read as new: refuse, never cut */
+            ids[n++] = id;
         }
     }
     return n;
@@ -1329,6 +1592,122 @@ static const char *navy_task_forces(job2_t *j) {
     return NULL;
 }
 
+/* bridge c9 slice 2 (the research notes, focus_facts in core/cmd2.h): why the game says no to
+ * a national focus. Everything here only evaluates: the module reads, and calls the game's own predicates (the scope's
+ * constructor / setter / destructor on the module's own buffer, the prerequisite and exclusivity group tests, the
+ * allow-branch test and the available trigger's evaluation) with a cache the module owns and frees the way the
+ * command's own check does. None of them writes game state (read whole in the binary; the trigger evaluators are the
+ * ones the focus tree's UI calls every frame). */
+typedef void (*scope_ctor_fn)(void *);
+typedef void (*scope_set_fn)(void *, const void *, int32_t);
+typedef unsigned char (*focus_grp_fn)(void *, void *, void *, void *);
+typedef unsigned char (*focus_allowed_fn)(void *, void *, void *);
+typedef unsigned char (*focus_trig_fn)(void *, void *);
+typedef void (*del_arr_fn)(void *);
+
+static int focus_key(uint64_t focus, char *out, size_t n) { return focus_key_read(&g_t.st2.focus, sread, focus, out, n); }
+static int focus_done(uint64_t progress, uint64_t focus) { return focus_done_probe(&g_t.st2.focus, sread, progress, focus); }
+
+/* a group's focuses as keys, JSON array members (at most 6) */
+static void focus_group_keys(uint64_t grp, int only_done, uint64_t progress, char *out, size_t n) {
+    const focus_facts *ff = &g_t.st2.focus;
+    uint64_t arr = 0; int32_t cnt = 0; size_t at = 0; int shown = 0;
+    out[0] = 0;
+    if (!sq(grp + ff->grp_arr_off, &arr) || !sread(grp + ff->grp_cnt_off, &cnt, 4) || cnt < 0 || cnt > 64) return;
+    for (int32_t i = 0; i < cnt && shown < 6 && at + 2 < n; i++) {
+        uint64_t f = 0; char k[128];
+        if (!sq(arr + 8 * (uint64_t)i, &f) || !plausible(f)) continue;
+        if (only_done && focus_done(progress, f) != 1) continue;
+        if (!focus_key(f, k, sizeof k)) continue;
+        at += (size_t)snprintf(out + at, n - at, "%s\"%s\"", shown ? "," : "", k);
+        shown++;
+    }
+}
+
+/* the start button's own rules before "can start" (its tooltip routine's order): a focus in progress (this one or
+ * another), the focus completed. Sets j->fblock; NULL, or why the module could not read it (nothing is guessed). */
+static const char *focus_pre(job2_t *j, uint64_t focus) {
+    const focus_facts *ff = &g_t.st2.focus;
+    uint64_t cf = ff->country_of + (uint64_t)g_slide, cur = 0;
+    if (!ff->ok || !code_ptr(cf)) return "the focus facts are unresolved on this build";
+    void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->player_tag);
+    j->fcountry = (uint64_t)(uintptr_t)pcn;
+    if (!pcn || !sq(j->fcountry + ff->progress_off, &j->fprogress) || !plausible(j->fprogress) ||
+        !sq(j->fprogress + ff->cur_off, &cur)) return "the player's focus progress is unreadable";
+    char other[128] = "";
+    int done = focus_done(j->fprogress, focus);
+    if (done < 0) return "the completed focuses are unreadable";
+    if (cur == focus) j->fblock = 1;
+    else if (cur) { j->fblock = 2; if (!focus_key(cur, other, sizeof other)) snprintf(other, sizeof other, "?"); }
+    else if (done) j->fblock = 3;
+    if (j->fblock)
+        snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"%s\"%s%s%s}",
+                 j->fblock == 1 ? "FOCUS_IN_PROGRESS" : j->fblock == 2 ? "FOCUS_OTHER_IN_PROGRESS" : "FOCUS_ALREADY_COMPLETE",
+                 j->fblock == 2 ? ",\"other\":\"" : "", j->fblock == 2 ? other : "", j->fblock == 2 ? "\"" : "");
+    return NULL;
+}
+
+/* "can start" taken apart, in its own order, when the game's check said no (or a check-only request asks): the first
+ * part that fails is the reason. Fills j->fwhy (unless the button's own rule already did) */
+static int dec_take_gate(uint64_t d, int32_t tag, char *why, size_t n); /* decisions.inc */
+static void focus_parts(job2_t *j, uint64_t focus, int valid) {
+    const focus_facts *ff = &g_t.st2.focus;
+    const uint64_t sl = (uint64_t)g_slide;
+    if (j->fblock) { /* the button's own answer comes first; add the game's check */
+        size_t at = strlen(j->fwhy);
+        if (at > 1) snprintf(j->fwhy + at - 1, sizeof j->fwhy - at + 1, ",\"game_check\":%s}", valid ? "true" : "false");
+        return;
+    }
+    if (valid) { snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"FOCUS_CAN_START\",\"game_check\":true}"); return; }
+    uint64_t tree = 0, ctree = 0, capobj = 0; uint8_t capok = 1, capped = 0;
+    const char *part = NULL; char detail[400] = "";
+    if (sq(focus + ff->tree_off, &tree) && tree && sq(j->fcountry + ff->country_tree_off, &ctree) && ctree != tree) part = "not_in_tree";
+    sread(focus + ff->cap_ok_off, &capok, 1);
+    if (sq(j->fcountry + ff->cap_obj_off, &capobj) && plausible(capobj)) sread(capobj + ff->cap_flag_off, &capped, 1);
+    int capitulated = !capok && capped;
+    if (!part) {
+        /* the game's scope of the player's country and a cache of the module's own, as the command's check builds them */
+        uint64_t *scope = (uint64_t *)calloc(1, 0x400), *cache = (uint64_t *)calloc(1, 0x40), sentinel = 0;
+        uint32_t lf = ff->cache_lf;
+        if (!scope || !cache || !sq(ff->sentinel_got + sl, &sentinel)) { free(scope); free(cache); snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"FOCUS_CANNOT_START\",\"game_check\":false,\"part\":\"unread\"}"); return; }
+        cache[0] = sentinel; memcpy((char *)cache + 0x14, &lf, 4);
+        ((scope_ctor_fn)(uintptr_t)(ff->scope_ctor + sl))(scope);
+        ((scope_set_fn)(uintptr_t)(ff->scope_set + sl))(scope, (const void *)(uintptr_t)(j->fcountry + 8), 1);
+        uint64_t garr = 0; int32_t gcnt = 0;
+        if (!part && sq(focus + ff->prereq_arr_off, &garr) && sread(focus + ff->prereq_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
+            for (int32_t g = 0; g < gcnt && !part; g++) {
+                uint64_t grp = 0;
+                if (!sq(garr + 8 * (uint64_t)g, &grp) || !plausible(grp)) continue;
+                if (!((focus_grp_fn)(uintptr_t)(ff->prereq_fn + sl))((void *)(uintptr_t)grp, (void *)(uintptr_t)j->fprogress, scope, cache)) {
+                    char keys[300]; focus_group_keys(grp, 0, j->fprogress, keys, sizeof keys);
+                    part = "prerequisites"; snprintf(detail, sizeof detail, ",\"group\":%d,\"needs_one_of\":[%s]", g, keys);
+                }
+            }
+        if (!part && sq(focus + ff->mutex_arr_off, &garr) && sread(focus + ff->mutex_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
+            for (int32_t g = 0; g < gcnt && !part; g++) {
+                uint64_t grp = 0;
+                if (!sq(garr + 8 * (uint64_t)g, &grp) || !plausible(grp)) continue;
+                if (((focus_grp_fn)(uintptr_t)(ff->mutex_fn + sl))((void *)(uintptr_t)grp, (void *)(uintptr_t)j->fprogress, scope, cache)) {
+                    char keys[300]; focus_group_keys(grp, 1, j->fprogress, keys, sizeof keys);
+                    part = "mutually_exclusive"; snprintf(detail, sizeof detail, ",\"group\":%d,\"completed\":[%s]", g, keys);
+                }
+            }
+        if (!part && capitulated) part = "capitulated";
+        if (!part && !((focus_allowed_fn)(uintptr_t)(ff->allowed_fn + sl))((void *)(uintptr_t)focus, scope, cache)) part = "branch_not_allowed";
+        if (!part && !((focus_trig_fn)(uintptr_t)(ff->trigger_fn + sl))((void *)(uintptr_t)(focus + ff->trigger_off), scope)) part = "not_available";
+        if (!part) part = "unexplained_by_parts"; /* the check said no and every part said yes: reported, never guessed */
+        ((scope_ctor_fn)(uintptr_t)(ff->scope_dtor + sl))(scope);
+        if (cache[0] && cache[0] != sentinel) ((del_arr_fn)(uintptr_t)(ff->del_arr + sl))((void *)(uintptr_t)cache[0]);
+        free(scope); free(cache);
+    }
+    snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"%s\",\"game_check\":false,\"part\":\"%s\"%s}",
+             capitulated ? "FOCUS_CANNOT_START_CAPITULATED" : "FOCUS_CANNOT_START", part, detail);
+}
+
+/* the reason text of a refused focus: the key and the part, for the receipt's reason */
+static void focus_reason(job2_t *j) { focus_reason_text(j->fwhy, j->reason, sizeof j->reason); }
+
+#include "g_module.inc" /* command-row constructors: the GCTOR_* builders and their read-back */
 static void run_job2(void *ctx) {
     job2_t *j = (job2_t *)ctx;
     const stage2_common *c = &g_t.st2.common;
@@ -1355,12 +1734,15 @@ static void run_job2(void *ctx) {
     if (!dyn_type(q, j->queue_type, sizeof j->queue_type) || strcmp(j->queue_type, "8CSession")) { snprintf(j->reason, sizeof j->reason, "the queue is not a CSession"); j->unexplained = 1; finish2(j); return; }
     uint8_t gate = 0, executing = 1;
     if (!sread(q + c->gate_flag_off, &gate, 1) || !sread(q + c->exec_flag_off, &executing, 1)) { snprintf(j->reason, sizeof j->reason, "session flags unreadable"); finish2(j); return; }
-    if (fc != 0 || executing) { /* not a point where the UI could post: try again at the next pump, until the deadline */
+    int mid = !fc && !executing && mid_update();
+    if (fc != 0 || executing || mid) { /* not a point where the UI could post: try again at the next pump, until the deadline */
         if (now + 3000 < j->deadline_us) { j->requeues++; dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_job2); return; }
-        snprintf(j->reason, sizeof j->reason, "%s until the deadline", fc ? "game-state access forbidden" : "the session was executing commands");
+        snprintf(j->reason, sizeof j->reason, "%s until the deadline", fc ? "game-state access forbidden" : executing ? "the session was executing commands"
+                                                                         : "the game stayed inside an update");
         finish2(j); return;
     }
     if (!sq(q + g_t.post.server_off, &server) || !dyn_type(server, j->server_type, sizeof j->server_type)) { snprintf(j->reason, sizeof j->reason, "no server on the session"); j->unexplained = 1; finish2(j); return; }
+    session_note(j->server_type);
     if (strcmp(j->server_type, "12CDummyServer")) { snprintf(j->reason, sizeof j->reason, "not single player (server %s): stage 2 never posts in multiplayer", j->server_type); finish2(j); return; }
     if (!gate) { snprintf(j->reason, sizeof j->reason, "the session's command gate is closed (no country played): Post would drop"); finish2(j); return; }
     if (!sread(gs + c->player_tag_off, &j->player_tag, 4) || j->player_tag <= 0) { snprintf(j->reason, sizeof j->reason, "no player country"); finish2(j); return; }
@@ -1551,6 +1933,13 @@ static void run_job2(void *ctx) {
                 j->res[i] = R_INVALID; j->refused++; continue;
             }
         }
+        if (!strcmp(op, "picks.focus")) { /* bridge c9 slice 2: the start button's own rules first */
+            const char *why = focus_pre(j, j->obj[i]);
+            if (why) { j->res[i] = R_BAD_OBJ2; j->refused++; snprintf(j->reason, sizeof j->reason, "%s", why); continue; }
+            if (j->fblock && j->flag == 0) { /* the button never posts here: a focus in progress or completed */
+                j->res[i] = R_INVALID; j->refused++; focus_reason(j); continue;
+            }
+        }
         if (!strcmp(op, "units.transfer")) { /* the divisions (in an army or in none), then the order the UI would name */
             j->allow_free = 1;
             const char *why = orders2_divisions(j);
@@ -1563,7 +1952,7 @@ static void run_job2(void *ctx) {
             int unavailable = 0;
             const char *why = events_prep(j, gs, &unavailable);
             if (why) {
-                j->res[i] = unavailable ? R_INVALID : R_BAD_OBJ2; j->refused++;
+                j->res[i] = unavailable == 1 ? R_INVALID : unavailable == 2 ? R_NOT_OWN : R_BAD_OBJ2; j->refused++;
                 if (why != j->reason) snprintf(j->reason, sizeof j->reason, "%s", why);
                 continue;
             }
@@ -1590,6 +1979,10 @@ static void run_job2(void *ctx) {
             const orders_facts *of = &g_t.st2.orders;
             sread(j->obj[i] + of->list_cnt[0], &j->before_top, 4);
             sread(j->obj[i] + of->list_cnt[1], &j->before_fallback, 4);
+            j->nbefore_top_ids = orders_top_ids(of, sread, of->vt_order + (uint64_t)g_slide, j->obj[i], j->before_top_ids, 64);
+            j->before_range[0] = j->before_range[1] = -1;
+            if (j->order && !strcmp(op, "orders2.edit_root")) sread(j->order + g_t.st2.fronts.root_range_off, j->before_range, 16);
+            j->before_path_ok = j->order && !strcmp(op, "orders.set_path") && path_hash(j->order, &j->before_pn, &j->before_phash);
         }
         good++;
     }
@@ -1599,8 +1992,9 @@ static void run_job2(void *ctx) {
         snprintf(j->reason, sizeof j->reason, "a group command is posted whole or not at all");
         j->post_us = 0; finish2(j); return;
     }
-    if ((!strcmp(ct->spec->family, "navy") || !strcmp(ct->spec->family, "ability")) && ct->spec->one_cmd &&
-        ct->spec->build == BUILD_FIELDS) {
+    /* F92b (live J3): the field families' one-command rows too (typed_navair engagement, underway, auto_reinforce
+     * posted an empty task force list, which the game's own check refuses) */
+    if (cmd2_selection_array(ct->spec)) {
         /* engineer 85: the selection's handles (each passed its resolver and owner above) are the command's list
          * (engineer 144: the leaders of a commander ability the same way) */
         for (int i = 0; i < j->n; i++) j->divh[i] = hs[i];
@@ -1673,6 +2067,8 @@ static void run_job2(void *ctx) {
                 /* no list: every handle still empty */
                 for (int k = 0; k < ct->spec->nf && ok; k++)
                     if (ct->spec->f[k].kind == FK_REF) ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[k].off, &data) && data == nullref;
+            } else if (gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: what the factory leaves (g_module.inc g_fresh) */
+                ok = g_fresh(ct, cmd);
             } else
                 ok = sq((uint64_t)(uintptr_t)cmd + ct->spec->f[0].off, &data) && data == 0 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[0].count_off, &size, 4) && size == 0;
@@ -1741,8 +2137,18 @@ static void run_job2(void *ctx) {
                     pdx_array a = {(void **)(uintptr_t)j->obj, j->n, j->n}; /* the game's CPdxArray<T *> {data, capacity, size} */
                     ((ctor_array)(uintptr_t)ctor)(cmd, &a); break;
                 }
-                default: ok = 0;
+                default:
+                    if (!gcmd_is_ctor(ct->spec->ctor)) { ok = 0; break; }
+                    { /* command-row constructors: a refusal of the request is a refusal, not an unexplained one */
+                        int r = g_build(j, ct, cmd, obj, nullref);
+                        if (r < 0) {
+                            void **vt0 = *(void ***)cmd; ((delete_fn2)vt0[c->delete_slot / 8])(cmd);
+                            j->res[i] = R_INVALID; j->refused++; cmd = NULL;
+                        }
+                        ok = r > 0;
+                    }
                 }
+                if (!cmd) continue; /* command-row constructors: refused above, the object freed */
             } else ok = 0;
             if (ok && ct->spec->ctor == CTOR_ADDLINE) { /* tag = player, variant = this object's handle, no organisation, the flag */
                 int32_t tg = 0; uint64_t hv = 0, ho = 0; uint8_t top = 9;
@@ -1784,7 +2190,7 @@ static void run_job2(void *ctx) {
                 ok = sq((uint64_t)(uintptr_t)cmd, &cvp) && cvp == ct->vtable + (uint64_t)g_slide &&
                      sread((uint64_t)(uintptr_t)cmd + e->cmd_id_off, &a, 4) && a == j->ev_id &&
                      sq((uint64_t)(uintptr_t)cmd + e->ev_handle_off, &hv) && hv == j->ev_handle &&
-                     sread((uint64_t)(uintptr_t)cmd + e->cmd_country_off, &b, 4) && b == j->player_tag &&
+                     sread((uint64_t)(uintptr_t)cmd + e->cmd_country_off, &b, 4) && b == j->ev_country && /* FROM, as the click */
                      sread((uint64_t)(uintptr_t)cmd + e->cmd_option_off, &d, 4) && d == j->ev_option;
                 if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload"); break; }
             } else if (ok && (ct->spec->ctor == CTOR_IDEA_ADD || ct->spec->ctor == CTOR_IDEA_REPLACE)) { /* engineer 79 */
@@ -1838,6 +2244,7 @@ static void run_job2(void *ctx) {
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[4].off, b, 2) && b[0] == 0 && b[1] == 1 &&
                      sread((uint64_t)(uintptr_t)cmd + ct->spec->f[3].off, &st, 4) && st == j->hold_setting;
                 if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload"); break; }
+            } else if (ok && gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: g_build checked the payload itself */
             } else if (ok && ct->spec->ctor >= CTOR_DIVS_THEATRE) { /* engineer 75: army structure */
                 int filtered = 0;
                 const char *bad = sq((uint64_t)(uintptr_t)cmd, &cvp) && cvp == ct->vtable + (uint64_t)g_slide
@@ -1873,24 +2280,68 @@ static void run_job2(void *ctx) {
         if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the factory's defaults differ from the scan"); break; }
         void **vt = *(void ***)cmd;
         unsigned char valid = ((valid_fn2)vt[c->valid_slot / 8])(cmd, 0); /* the game's own "can do" check, as the UI */
+        if (valid && !strcmp(op, "decisions.take")) { /* the panel's filter the command's own check lacks (decisions.inc) */
+            char dwhy[160];
+            if (!dec_take_gate(j->obj[i], *(int32_t *)(cmd + ct->spec->f[0].off), dwhy, sizeof dwhy)) {
+                valid = 0; if (!j->reason[0]) snprintf(j->reason, sizeof j->reason, "%s", dwhy);
+            }
+        }
         int first = ct->spec->one_cmd ? 0 : i, last = ct->spec->one_cmd ? j->n - 1 : i;
-        if (!valid) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; } continue; }
+        if (!strcmp(op, "picks.focus")) { /* bridge c9 slice 2: the reason the game gives; a check posts nothing */
+            focus_parts(j, j->obj[i], valid);
+            if (!valid || j->fblock) focus_reason(j);
+            if (j->flag == 2) {
+                ((delete_fn2)vt[c->delete_slot / 8])(cmd);
+                if (valid && !j->fblock) { j->res[i] = R_CAN_DO; j->checked++; } else { j->res[i] = R_INVALID; j->refused++; }
+                continue;
+            }
+        }
+        if (!valid) {
+            ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; }
+            /* F92b: a refusal is named: whose check said no (the command class's own "can do", the UI's button test) */
+            if (!j->reason[0]) snprintf(j->reason, sizeof j->reason, "the game's own check refused: %s \"can do\" (vtable +0x%x) returned false", ct->spec->cls, (unsigned)c->valid_slot);
+            continue;
+        }
         /* engineer 144: faction.goal check only (flag 2, live 141 S32): the game's own answer for each goal is the list's
          * "available"; the command is freed by its own destructor, nothing is posted */
-        if (j->flag == 2 && !strcmp(op, "faction.goal")) {
+        if (j->flag == 2 && (!strcmp(op, "faction.goal") || !strcmp(op, "decisions.take"))) {
             ((delete_fn2)vt[c->delete_slot / 8])(cmd);
             for (int e = first; e <= last; e++) { j->res[e] = R_CAN_DO; j->checked++; }
             continue;
         }
         long long t0 = mono_us();
+        /* review 1210 S3-1: the channel answers not_run 0.5 s after the deadline: past it nothing more is posted */
+        if (t0 > j->deadline_us) {
+            ((delete_fn2)vt[c->delete_slot / 8])(cmd);
+            for (int e = first; e <= last; e++) j->res[e] = R_SKIPPED;
+            snprintf(j->reason, sizeof j->reason, "the job's deadline passed before a post: the rest was not posted");
+            break;
+        }
         unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0); /* Post owns cmd from here */
         tp += mono_us() - t0;
-        if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } }
+        if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } seq_note_post(&j->seq, &j->seq_date); }
         if (r && ct->spec->auth_kind == AUTH_EVENT) {
             /* engineer 142: the option click clears the window's gate byte right after its Post (the scan proved that
-             * store at the click site); the window's next update then closes it. Same main-thread moment as the click. */
-            *(volatile uint8_t *)(uintptr_t)(j->obj[i] + g_t.st2.events.win_open_off) = 0;
-            j->ev_closed = 1;
+             * store at the click site); the window's next update then closes it. Same main-thread moment as the click.
+             * bridge c9 (the research notes, Q2, route B): the game's own answering code makes this store in both places it
+             * answers a window (the click 1.20 0x101a91d60 and the timeout answer in the update 0x101a94bb0, each right
+             * after its Post); it fakes no result: executed is still read back from the pending record. Route A (call
+             * the click handler itself) waits for a live bed (BED-events.md). */
+            /* coordinator 9 (10 Dec, review 1210 S2-5): THE SINGLE EXCEPTION to "no store into game memory"
+             * (docs/dev/BRIDGE_WRITE_EXCEPTION.md). Route A was read and is not safe from the module: the click
+             * (1.20.1 0x101a91d60) takes (window, args) and reads args+8 as the clicked option BUTTON (its index +0x1c0,
+             * its text +0x158 through 0x101a95120); the module has no proven way to find that GUI object. So the store
+             * stays, bounded: (a) the window must still be the exact CEventWindow (its vtable) whose answer was just
+             * posted, its gate byte still set; (b) only that byte, the one the click itself clears after its Post (a UI
+             * flag, never game state); (c) tools/no_game_writes.py fails the build on any other store through a game
+             * pointer. Unresolved facts fail closed (no store; the window's own update answers nothing more). */
+            uint64_t wvt = 0; uint8_t gate = 0;
+            uint64_t w = j->obj[i];
+            if (g_t.st2.events.ok && g_t.st2.events.win_open_off && sq(w, &wvt) && wvt == g_t.st2.events.vt_window + (uint64_t)g_slide &&
+                sread(w + g_t.st2.events.win_open_off, &gate, 1) && gate == 1) {
+                *(volatile uint8_t *)(uintptr_t)(w + g_t.st2.events.win_open_off) = 0; /* GAME_UI_WRITE_EXCEPTION */
+                j->ev_closed = 1;
+            }
         }
         if (!r) { j->res[i] = R_DROPPED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "Post dropped a command every check passed"); break; }
     }
@@ -1933,12 +2384,34 @@ static int parse_list_i32(const char *s, int32_t *out, int max) {
     return *s ? -1 : n;
 }
 
-static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
-                    int64_t flag, long id, char *out, size_t n, int *unexplained) {
+/* bridge c9: the furthest stage one object of the request reached: the game's own check said no = constructed; yes
+ * without a post (a check-only request, or Post dropped it) = accepted; Post took it = queued; the module's own
+ * read-back saw the effect = executed. "verified" is the MCP side's own read-back (launch/macos/inproc.rs). */
+static const char *stage2_stage(const job2_t *j, int executed) {
+    int s = IPC_STAGE_NONE;
+    for (int i = 0; i < j->n && i < J2_MAX; i++) {
+        int r = j->res[i];
+        int v = r == R_POSTED ? IPC_STAGE_QUEUED : (r == R_CAN_DO || r == R_DROPPED) ? IPC_STAGE_ACCEPTED :
+                r == R_INVALID ? IPC_STAGE_CONSTRUCTED : IPC_STAGE_NONE;
+        if (v > s) s = v;
+    }
+    if (s == IPC_STAGE_QUEUED && executed > 0) s = IPC_STAGE_EXECUTED;
+    return IPC_STAGE_NAMES[s];
+}
+
+/* c10 seat H: a stage-2 request in three parts, so a batch (post_many) can prepare many, run them all in ONE main-thread
+ * job (one frame: the game executes them together at its next command pump) and answer each: post2_prepare validates and
+ * builds the job (NULL: `out` holds the refusal), run_job2 posts on the main thread, post2_finish reads back and answers. */
+static job2_t *post2_prepare(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
+                             int64_t flag, long id, char *out, size_t n) {
+    if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"", op);
+        return NULL;
+    }
     const cmd_type *ct = stage2_find(&g_t.st2, op);
-    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"stage\":\"none\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
     job2_t *j = (job2_t *)calloc(1, sizeof *j);
-    if (!j) return 0;
+    if (!j) return NULL;
     j->refs = 2; j->ct = ct; j->id = id; j->flag = flag;
     j->n = parse_list_u64(objs, j->obj, J2_MAX);
     int nv = vals && *vals ? parse_list_i64(vals, j->val, J2_VALS) : 0;
@@ -1969,7 +2442,11 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else if (!jus && !tgl && !ll && (nv != 1 || j->val[0] < 1 || j->val[0] > 100000)) why = "vals: the receiving country's tag id";
         else if (jus && (nv < 2 || nv - 1 >= (int)sizeof j->wgkey || j->val[0] < 1 || j->val[0] > 100000))
             why = "vals: the receiving country's tag id, then the war goal type's key as character codes (1..63)";
-        else if ((flag != 0 && flag != 2 && flag != 3) || (obj2 && *obj2) || (!jus && provs && *provs)) why = "diplomacy ops take flag 0 (post), 2 (check only) or 3 (check and the acceptance) and no obj2 or provs";
+        /* builder 271: flag 4 (post with the "Send Air Volunteers" box ticked, builder 241) is a send's flag too; refused
+         * here before, every air send of pr6a/pr6b stopped at this line and no legion left */
+        else if ((flag != 0 && flag != 2 && flag != 3 && !(flag == 4 && !strcmp(op, "diplomacy.send_volunteers"))) || (obj2 && *obj2) ||
+                 (!jus && provs && *provs))
+            why = "diplomacy ops take flag 0 (post), 2 (check only) or 3 (check and the acceptance), send_volunteers also 4 (post asking air volunteers), and no obj2 or provs";
         else if (flag == 3 && !g_t.st2.diplo.accept_ok) why = "the acceptance function was not found on this build";
         else if (!wants_divs && divs && *divs) why = "this diplomatic action takes no divs";
         else if (lic && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 16)) < 1)) why = "divs: 1 to 16 comma-separated design (CEquipmentVariant) addresses of the licensor";
@@ -1995,7 +2472,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why && tgl) nv = 1; /* the receiver stays in vals[0], the enemy in vals[1] */
         if (!why) { j->n = 1; j->obj[0] = 0; if (wants_divs && !lic) j->allow_free = 1; }
-        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
         nv = 0; /* consumed */
     } else if (j->n < 1) why = "objs: comma-separated hex addresses";
     else if (!strcmp(op, "production.add_factories")) {
@@ -2041,42 +2518,48 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     } else if (!strncmp(op, "orders2.", 8)) {
         /* engineer 74: the rest of the battle plan. ONE orders group. vals by op:
          *   new_root: section id, from, to (0..100000), split (0/1); obj2 = the CFront; divs = the divisions to assign
-         *   assign: order id; divs (1..)      unassign: no vals; divs (1..)
+         *   assign: order id; divs (1..)      unassign: 0, 1 (ungroup, parents: the plan bar's flags); divs (1..)
          *   fallback: no vals; provs (the line, drawing order); divs (0..)
          *   edit_root: order id, from, to     invasion_target / paradrop_target: order id, province id
          *   paradrop_source (engineer 106): order id (0 = a new paradrop order), the departure province id; divs (1.. with
          *   order 0: the paratroopers the new order takes)
+         *   invasion_source (F93): order id (0 = a new naval invasion order), the departure province id, use a port
+         *   (0/1); divs (1.. with order 0: the divisions the invasion takes, by id, no box selection)
          *   spearhead: parent order id; provs (as orders.new_front; the parent's free divisions are handed over) */
         int64_t lim_hi = 100000;
-        int want = !strcmp(op, "orders2.new_root") ? 4 : !strcmp(op, "orders2.edit_root") ? 3 :
+        int want = !strcmp(op, "orders2.new_root") ? 4 : (!strcmp(op, "orders2.edit_root") || !strcmp(op, "orders2.invasion_source")) ? 3 :
                    (!strcmp(op, "orders2.invasion_target") || !strcmp(op, "orders2.paradrop_target") ||
-                    !strcmp(op, "orders2.paradrop_source")) ? 2 :
+                    !strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.unassign")) ? 2 :
                    (!strcmp(op, "orders2.assign") || !strcmp(op, "orders2.spearhead")) ? 1 : 0;
         int wants_provs = !strcmp(op, "orders2.fallback") || !strcmp(op, "orders2.spearhead");
         int wants_divs = !strcmp(op, "orders2.assign") || !strcmp(op, "orders2.unassign");
-        int source = !strcmp(op, "orders2.paradrop_source");
+        int source = !strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.invasion_source");
+        int invasion = !strcmp(op, "orders2.invasion_source");
         int may_divs = wants_divs || !strcmp(op, "orders2.new_root") || !strcmp(op, "orders2.fallback") || source;
         if (j->n != 1) why = "orders2: exactly one orders group per request";
         else if (nv != want) why = "vals: the wrong number of values for this op";
         else if (flag) why = "orders2 ops take no flag";
-        else if (want >= 1 && strcmp(op, "orders2.new_root") && (j->val[0] < (source ? 0 : 1) || j->val[0] > 100000000))
-            why = source ? "vals[0]: an order id (0 = a new paradrop order)" : "vals[0]: an order id";
+        else if (!strcmp(op, "orders2.unassign") && (j->val[0] != 0 || j->val[1] != 1))
+            why = "unassign vals: 0,1 (the plan bar's flags: off the orders, still in the army; the army group's orders too)";
+        else if (want >= 1 && strcmp(op, "orders2.new_root") && strcmp(op, "orders2.unassign") && (j->val[0] < (source ? 0 : 1) || j->val[0] > 100000000))
+            why = source ? "vals[0]: an order id (0 = a new order)" : "vals[0]: an order id";
         else if (!strcmp(op, "orders2.new_root") && (j->val[0] < 0 || j->val[0] > 100000000 || j->val[1] < 0 || j->val[1] > lim_hi ||
                                                     j->val[2] < 0 || j->val[2] > lim_hi || j->val[1] >= j->val[2] || (j->val[3] != 0 && j->val[3] != 1)))
             why = "new_root vals: section id, from < to within 0..100000, split 0/1";
         else if (!strcmp(op, "orders2.edit_root") && (j->val[1] < 0 || j->val[1] > lim_hi || j->val[2] < 0 || j->val[2] > lim_hi || j->val[1] >= j->val[2]))
             why = "edit_root vals: order id, from < to within 0..100000";
-        else if (want == 2 && (j->val[1] < 1 || j->val[1] > 1000000)) why = "vals[1]: a province id";
+        else if ((want == 2 || invasion) && strcmp(op, "orders2.unassign") && (j->val[1] < 1 || j->val[1] > 1000000)) why = "vals[1]: a province id";
+        else if (invasion && j->val[2] != 0 && j->val[2] != 1) why = "vals[2]: use a port, 0 or 1";
         else if (wants_provs && (j->nprov = parse_list_i32(provs ? provs : "", j->provs, J2_PROVS)) < 1)
             why = "provs: 1 to 1024 comma-separated province ids in drawing order";
         else if (!wants_provs && provs && *provs) why = "this op takes no provs";
         else if (divs && *divs && !may_divs) why = "this op takes no divs";
         else if (may_divs && divs && *divs && (j->ndiv = parse_list_u64(divs, j->divs, J2_DIVS)) < 1) why = "divs: comma-separated hex division addresses";
         else if (wants_divs && j->ndiv < 1) why = "divs: at least one division";
-        else if (source && j->val[0] == 0 && j->ndiv < 1) why = "divs: a new paradrop order needs its paratroopers";
-        else if (source && j->val[0] != 0 && j->ndiv) why = "divs: only a new paradrop order (order 0) takes divisions";
+        else if (source && j->val[0] == 0 && j->ndiv < 1) why = "divs: a new order needs its divisions";
+        else if (source && j->val[0] != 0 && j->ndiv) why = "divs: only a new order (order 0) takes divisions";
         else {
-            j->order_id = want >= 1 && strcmp(op, "orders2.new_root") ? (int32_t)j->val[0] : 0;
+            j->order_id = want >= 1 && strcmp(op, "orders2.new_root") && strcmp(op, "orders2.unassign") ? (int32_t)j->val[0] : 0;
             j->blitz = !strcmp(op, "orders2.spearhead");
             for (int a = 0; !why && a < j->nprov; a++) for (int b = a + 1; b < j->nprov; b++) if (j->provs[a] == j->provs[b]) why = "a province is listed twice";
         }
@@ -2140,6 +2623,18 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             else if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0];
         }
         if (!why && !strcmp(op, "units.to_army_group") && !j->obj2) why = "obj2: the army group";
+        /* the before-state the module's own read-back compares (a leader: the group's commander field; an army group op:
+         * each army's parent group) */
+        if (!why && !strcmp(op, "units.leader") && g_t.st2.army.ok && g_t.st2.army.grp_leader_off)
+            j->lead_read = sq(j->obj[0] + g_t.st2.army.grp_leader_off, &j->lead_before);
+        if (!why && (!strcmp(op, "units.army_group_new") || !strcmp(op, "units.to_army_group") || !strcmp(op, "units.from_army_group")) &&
+            g_t.st2.common.ok && g_t.st2.common.group_parent_ptr_off) {
+            /* the army's army group is the field AssignToArmyGroup's own execution compares and the transfer rule walks
+             * (common group_parent_ptr_off, +0x1b0 on 1.20.2); the orders group constructor's parent argument (fronts
+             * group_parent_off, +0x40) is not it: every army-group post read "not changed" with it */
+            j->par_read = 1;
+            for (int k = 0; k < j->n && k < J2_DIVS; k++) if (!sq(j->obj[k] + g_t.st2.common.group_parent_ptr_off, &j->grp_before[k])) j->par_read = 0;
+        }
     } else if (!strncmp(op, "politics.", 9)) {
         /* engineer 79: objs = ONE idea (exact CIdea); replace: obj2 = the slot's current idea (same class) */
         int rep = !strcmp(op, "politics.replace");
@@ -2289,7 +2784,18 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         /* engineer 118: a prepared raid's Launch / Cancel: objs = the own raid instances (NRaids::CRaidInstance, its handle
          * resolves to it and the owner is the player; the game's own "can do" decides), one command each. No read gives a
          * raid instance's address yet: off until S23-RAID */
-        if (nv || flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "raids ops take no vals, flag, obj2, provs or divs";
+        /* seat T (10 Dec): risk / auto_launch / auto_complete take ONE value for every named instance: the risk level
+         * (0..2, the planning view's three steps), the auto-launch option (0..4, the game's own check refuses >= 5),
+         * auto-complete 0/1 */
+        int risk = !strcmp(op, "raids.risk"), al = !strcmp(op, "raids.auto_launch"), ac = !strcmp(op, "raids.auto_complete");
+        if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "raids ops take no flag, obj2, provs or divs";
+        else if (!risk && !al && !ac && nv) why = "raids.execute / raids.cancel take no vals";
+        else if ((risk || al || ac) && nv != 1) why = "vals: exactly one value for every named raid";
+        else if (risk && (j->val[0] < 0 || j->val[0] > 2)) why = "vals: the risk level 0..2";
+        else if (al && (j->val[0] < 0 || j->val[0] > 4)) why = "vals: the auto-launch option 0..4";
+        else if (ac && (j->val[0] < 0 || j->val[0] > 1)) why = "vals: auto-complete 0 or 1";
+        else if (strcmp(op, "raids.execute") && strcmp(op, "raids.cancel") && !risk && !al && !ac) why = "unknown raids op";
+        nv = 0;
     } else if (!strcmp(op, "promote.leader")) {
         /* engineer 131 / 149: a general promoted to field marshal (CPromoteUnitLeaderCommand; family `promote`, split
          * from `leader` on 29 Nov): objs = ONE own unit leader; nothing else; the game's own can-promote decides (a
@@ -2504,11 +3010,13 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (nv) why = "this op takes no vals";
         else if (j->n != 1) why = "picks.focus: exactly one focus";
         else if (obj2 && *obj2) why = "this op takes no obj2";
+        else if (flag != 0 && flag != 2) why = "picks.focus takes flag 0 (post) or 2 (check only: the game's answer and reason, nothing posted)";
     } else if (!strncmp(op, "decisions.", 10)) {
         /* engineer 76: objs = ONE CDecision (exact vtable; the game's own "can do" with the player's country decides) */
         if (nv) why = "this op takes no vals";
         else if (j->n != 1) why = "decisions.take: exactly one decision";
-        else if (flag || (obj2 && *obj2) || (provs && *provs)) why = "decisions.take takes no flag, obj2 or provs";
+        else if ((flag != 0 && flag != 2) || (obj2 && *obj2) || (provs && *provs))
+            why = "decisions.take takes flag 0 (post) or 2 (check only: the game's own \"can do\", nothing posted), no obj2 or provs";
     } else if (!strncmp(op, "move.", 5)) {
         /* engineer 105: a division's move order, as the right click on a province posts it (CMoveCommand, one per division).
          *   division: objs = own divisions (1..32, each a live CUnit); vals = ONE province id (1..100000) for all of them.
@@ -2525,6 +3033,15 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else if (nv != 2 || j->val[0] < 0 || j->val[0] > 7 || j->val[1] < 1 || j->val[1] > 8 || j->val[0] >= j->val[1])
             why = "vals: the option's shown place (0..7) and the shown option count (1..8)";
         else if (flag || (obj2 && *obj2) || (provs && *provs)) why = "events.answer takes no flag, obj2 or provs";
+    } else if (cmd2_fields_family(ct->spec)) {
+        /* F92 (live J1, 10 Dec): the field-built families of seats T, T3 and T2 (typed, typed_land, typed_navair) fell to
+         * the rule below and every act with a value was refused ("this op takes no vals"); their rule is the row's own
+         * value fields (core/cmd2.c cmd2_fields_args, the same function the offline gate test runs) */
+        why = cmd2_fields_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
+        if (!why) gcmd_str_copy(ct->spec, nv, j->val, j->wgkey, sizeof j->wgkey); /* command rows: a G_STR row's name */
+        if (!why && ct->spec->obj2 != OBJ2_NONE) { uint64_t o2[1]; if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0]; }
+    } else if (gcmd_is_ctor(ct->spec->ctor)) { /* command-row constructors: the GCTOR_* rows' own rule (core/gcmds.c gcmd_args) */
+        why = gcmd_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
     } else if (nv) why = "this op takes no vals";
     /* engineer 125 (live 126, S25 V1): the diplomatic division lists (send / recall volunteers, expeditionary force) are
      * checked in the diplomacy branch above (its own allow-list by constructor); this generic rule refused them */
@@ -2535,21 +3052,26 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (parse_list_u64(obj2 ? obj2 : "", o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0];
     }
     for (int a = 0; !why && strncmp(op, "holds.", 6) && strcmp(op, "construction.add") && strcmp(op, "training.add_lines") && a < j->n; a++) for (int b = a + 1; b < j->n; b++) if (j->obj[a] == j->obj[b]) why = "an object is listed twice (no duplicate orders)";
-    if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
-    long long t0 = mono_us();
-    j->done = dispatch_semaphore_create(0);
-    j->queued_us = t0; j->deadline_us = t0 + 1000000;
-    dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
-    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
-        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
-        logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
-        return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
-    }
+    if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return NULL; }
+    return j;
+}
+
+/* the read-back budget from the request's start: a request alone 300 ms, a batch 60 ms shared by all its orders (they
+ * ran in one frame); measured read-backs that succeed: 5-125 ms for most kinds (one transfer 597 ms) */
+#define RB_BUDGET_US 300000LL
+#define RB_BUDGET_BATCH_US 60000LL
+#define RB_LATER "the caller's read-back judges it on a later picture"
+static int post2_finish(job2_t *j, const char *op, long id, long long t0, char *out, size_t n, int *unexplained) {
+    const cmd_type *ct = j->ct;
     /* read-back the module can do itself: a line's factories (field proven by the game's own add-factories check) */
     int executed = 0, pending = 0; long long rb_us = -1;
+    /* the read-back looks for the effect for at most RB_BUDGET_US after the request (a batch shares one budget: its posts
+     * ran in one frame) and always once; an effect not seen by then is answered "posted" at once: the caller's own
+     * read-back judges it on a later picture (an order never holds its caller for seconds) */
+    const long long rb_until = t0 + (j->rb_batch ? RB_BUDGET_BATCH_US : RB_BUDGET_US);
     if (!strcmp(op, "production.add_factories") && j->posted) {
-        long long start = mono_us();
-        while (mono_us() - start < 3000000) {
+        int first = 1;
+        while ((first-- > 0 || mono_us() < rb_until)) {
             executed = 0; pending = 0;
             for (int i = 0; i < j->n; i++) {
                 if (j->res[i] != R_POSTED) continue;
@@ -2561,23 +3083,36 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (pending) {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) { j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "posted; %d of %d not executed after 3 s in a running game", pending, j->posted); }
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; %d of %d not seen executed yet: " RB_LATER, pending, j->posted);
             else snprintf(j->reason, sizeof j->reason, "posted; %d not executed yet (game paused)", pending);
         }
     }
     /* orders: the module reads back the order tree itself (the same facts as the reader), within 3 s, paused-aware */
     char rbx[2000] = "";
-    if (!strncmp(op, "orders.", 7) && j->posted) {
+    /* review 1210 S1-1: "orders." never matched "orders2.*" (index 6), so no orders2 read-back ever ran */
+    int no_read = 0; /* the module has no read that differs from before for this request: the MCP's read-back judges */
+    if ((!strncmp(op, "orders.", 7) || !strncmp(op, "orders2.", 8)) && j->posted) {
         const orders_facts *of = &g_t.st2.orders;
         uint64_t vt = of->vt_order + (uint64_t)g_slide;
-        long long start = mono_us();
+        int first = 1;
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && !no_read && (first-- > 0 || mono_us() < rb_until)) {
             if (!strcmp(op, "orders.delete")) pending = orders_find(of, sread, vt, j->obj[0], j->order_id) != 0;
             else if (!strcmp(op, "orders.execute")) {
                 uint8_t ex = 9;
-                pending = j->order && !(sread(j->order + of->exec_off, &ex, 1) && ex == (j->flag ? 1 : 0));
-                if (!j->order) pending = 0; /* the whole plan: the MCP's read-back judges every order */
+                if (!j->order) {
+                    /* the whole plan: every top order of the group carries the executing byte as asked (the game's
+                     * execute of a plan sets it on each root); an empty plan has nothing to read */
+                    int32_t cnt = -1, same = 0; uint64_t d = 0;
+                    if (!sread(j->obj[0] + of->list_cnt[0], &cnt, 4) || cnt <= 0 || cnt > 256 || !sq(j->obj[0] + of->list_off[0], &d)) no_read = 1;
+                    for (int32_t e = 0; !no_read && e < cnt; e++) {
+                        uint64_t o = 0, v = 0;
+                        if (sq(d + 8 * (uint64_t)e, &o) && sq(o, &v) && v == vt && sread(o + of->exec_off, &ex, 1) && ex == (j->flag ? 1 : 0)) same++;
+                    }
+                    pending = no_read || same != cnt;
+                    if (!no_read && !pending) snprintf(rbx, sizeof rbx, ",\"plan_orders\":%d,\"executing\":%s", cnt, j->flag ? "true" : "false");
+                } else if (j->before_exec == (j->flag ? 1 : 0)) no_read = 1; /* a byte already as asked: nothing differs */
+                else pending = !(sread(j->order + of->exec_off, &ex, 1) && ex == (j->flag ? 1 : 0));
             } else if (!strcmp(op, "orders.set_path")) {
                 uint64_t pd = 0; int32_t pn = -1, x = 0; int same = 1;
                 if (orders_find(of, sread, vt, j->obj[0], j->order_id) != j->order || !sq(j->order + of->provs_off, &pd) ||
@@ -2590,6 +3125,10 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                     while (k < j->nprov && j->provs[k] != x) k++;
                     if (k == j->nprov) same = 0; else k++;
                 }
+                /* review 1210 S2-2: the old path may already be a subsequence of the request: it must also differ */
+                int32_t hn = -1; uint32_t hh = 0;
+                if (!j->before_path_ok) no_read = 1;
+                else if (same && pn > 0 && path_hash(j->order, &hn, &hh) && hn == j->before_pn && hh == j->before_phash) same = 0;
                 pending = !(same && pn > 0);
                 if (!pending) snprintf(rbx, sizeof rbx, ",\"provinces_after\":%d", pn);
             } else if (!strncmp(op, "orders2.", 8) && strcmp(op, "orders2.spearhead")) {
@@ -2598,19 +3137,23 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                 uint64_t g = j->obj[0];
                 pending = 1;
                 if (!strcmp(op, "orders2.new_root")) {
-                    int32_t rid = orders_root_on(of, ff, sread, vt, g, j->hx, (int32_t)j->val[0]);
+                    if (j->nbefore_top_ids < 0) no_read = 1; /* the ids before were not read: nothing to compare with */
+                    int32_t rid = no_read ? 0 : orders_root_on(of, ff, sread, vt, g, j->hx, (int32_t)j->val[0], j->before_top_ids, j->nbefore_top_ids);
                     if (rid > 0) { pending = 0; snprintf(rbx, sizeof rbx, ",\"root_id\":%d", rid); }
                 } else if (!strcmp(op, "orders2.assign") || !strcmp(op, "orders2.unassign")) {
                     int held = 0, ok_all = 1;
                     uint64_t od = 0; int32_t on = 0;
                     int as = !strcmp(op, "orders2.assign");
+                    /* an order's list holds each division's membership base (division + div_sub_off, F55), never the
+                     * division itself: without the offset nothing is compared */
+                    if (!of->div_sub_off) { no_read = 1; ok_all = 0; }
                     if (as && (orders_find(of, sread, vt, g, j->order_id) != j->order || !sq(j->order + of->divs_off, &od) ||
                                !sread(j->order + of->divs_cnt, &on, 4))) ok_all = 0;
                     for (int d = 0; ok_all && d < j->ndiv; d++) {
                         if (as) { /* the named order's own list now holds the division */
-                            for (int32_t e = 0; e < on && e < 1024; e++) { uint64_t x = 0; if (sq(od + 8 * (uint64_t)e, &x) && x == j->divs[d]) { held++; break; } }
+                            for (int32_t e = 0; e < on && e < 1024; e++) { uint64_t x = 0; if (sq(od + 8 * (uint64_t)e, &x) && x == j->divs[d] + of->div_sub_off) { held++; break; } }
                         } else { /* no order of the group holds it any more */
-                            int32_t hid = orders_holder(of, sread, vt, g, j->divs[d]);
+                            int32_t hid = orders_holder(of, sread, vt, g, j->divs[d] + of->div_sub_off);
                             if (hid < 0) { ok_all = 0; break; }
                             if (hid == 0) held++;
                         }
@@ -2623,24 +3166,26 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                     if (!pending) snprintf(rbx, sizeof rbx, ",\"fallback_orders\":%d", cnt);
                 } else if (!strcmp(op, "orders2.edit_root")) {
                     int64_t rg[2] = {-1, -1};
+                    if (j->before_range[0] == j->val[1] && j->before_range[1] == j->val[2]) no_read = 1; /* already so */
                     pending = !(orders_find(of, sread, vt, g, j->order_id) == j->order && sread(j->order + ff->root_range_off, rg, 16) &&
                                 rg[0] == j->val[1] && rg[1] == j->val[2]);
                     if (!pending) snprintf(rbx, sizeof rbx, ",\"range\":[%lld,%lld]", (long long)rg[0], (long long)rg[1]);
-                } else if (!strcmp(op, "orders2.paradrop_source") && j->order_id == 0) {
+                } else if ((!strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.invasion_source")) && j->order_id == 0) {
                     /* engineer 106: a new paradrop order: the group's top orders grew and the newest is of the paradrop
                      * kind (4 on 1.20.0.0); its id is what paradrop_target and orders.execute name next */
                     int32_t cnt = -1, kind = -1, nid = 0; uint64_t d = 0, o = 0, v = 0;
                     if (sread(g + of->list_cnt[0], &cnt, 4) && cnt > j->before_top && sq(g + of->list_off[0], &d) &&
                         sq(d + 8 * (uint64_t)(cnt - 1), &o) && sq(o, &v) && v == vt && sread(o + of->kind_off, &kind, 4) &&
-                        sread(o + of->id_off, &nid, 4) && kind == PARADROP_ORDER_KIND) {
+                        sread(o + of->id_off, &nid, 4) &&
+                        kind == (!strcmp(op, "orders2.invasion_source") ? INVASION_ORDER_KIND : PARADROP_ORDER_KIND)) {
                         pending = 0;
                         snprintf(rbx, sizeof rbx, ",\"order_id\":%d,\"order_kind\":%d,\"source_read\":\"not mapped (order +0xb8 on 1.20.0.0)\"", nid, kind);
                     }
                 } else {
                     /* invasion/paradrop target and an existing paradrop source: the module has no read of the province
                      * field yet; the order must still be there and the MCP side reads the plan */
-                    pending = orders_find(of, sread, vt, g, j->order_id) != j->order;
-                    if (!pending) snprintf(rbx, sizeof rbx, ",\"target_read\":\"not mapped (the order is still there)\"");
+                    no_read = 1;
+                    snprintf(rbx, sizeof rbx, ",\"target_read\":\"not mapped\"");
                 }
             } else if (!strcmp(op, "orders.new_front") || !strcmp(op, "orders2.spearhead")) {
                 int32_t cn = -1;
@@ -2659,16 +3204,20 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                 if (!pending) {
                     uint64_t cd = 0; int32_t nid = 0;
                     if (sq(j->order + of->child_off[0], &cd) && sread(cd + 8 * (uint64_t)(cn - 1), &cd, 8) && sread(cd + of->id_off, &nid, 4))
-                        snprintf(rbx, sizeof rbx, ",\"new_children\":%d,\"last_child_id\":%d,\"divisions_handed\":%d", cn - j->before_children, nid, j->ndiv);
+                        snprintf(rbx, sizeof rbx, ",\"new_children\":%d,\"last_child_id\":%d,\"divisions_handed\":%d%s", cn - j->before_children, nid, j->ndiv, j->nf_line);
                 }
             }
             if (pending) usleep(2000);
         }
-        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; }
+        if (no_read) { executed = 0; pending = 0; snprintf(j->reason, sizeof j->reason, "posted; the module reads nothing that differs from before for this request: the MCP's read-back judges"); }
+        else if (!pending) { executed = j->posted; rb_us = mono_us() - t0; }
         else {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; not seen executed after 3 s in a running game");
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; not seen executed yet: " RB_LATER);
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
+            /* what the arrow was given, so a miss can be told apart (no free divisions to hand over, children unchanged) */
+            if (!strcmp(op, "orders.new_front") || !strcmp(op, "orders2.spearhead"))
+                snprintf(rbx, sizeof rbx, ",\"children_before\":%d,\"divisions_handed\":%d%s", j->before_children, j->ndiv, j->nf_line);
         }
     }
     /* units (engineer 75): the divisions' own army field (the one Assign's check reads): a new army = every division in
@@ -2676,10 +3225,10 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
      * paused-aware; the other units ops are judged by the MCP's read-back (the external roster) */
     if ((!strcmp(op, "units.new_army") || !strcmp(op, "units.transfer")) && j->posted) {
         uint32_t go = g_t.st2.common.unit_group_off;
-        long long start = mono_us();
+        int first = 1;
         uint64_t g0 = 0;
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
             int same = 1; g0 = 0;
             for (int d = 0; same && d < j->ndiv; d++) {
                 uint64_t g = 0;
@@ -2694,7 +3243,48 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"army\":\"0x%llx\",\"divisions\":%d", (unsigned long long)g0, j->ndiv); }
         else {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; not seen executed after 3 s in a running game");
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; not seen executed yet: " RB_LATER);
+            else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
+        }
+    }
+    /* units.leader: the group's own commander field holds the leader sent (NULL = unassigned); units.army_group_new /
+     * to_army_group / from_army_group: every army's parent group changed from before (new: to ONE common group that none
+     * of them had; to: to the named army group). 3 s, paused-aware. The armies list of army_group_new was moved into divs */
+    if ((!strcmp(op, "units.leader") && j->lead_read) && j->posted) {
+        uint64_t cur = 0;
+        int first = 1;
+        pending = 1;
+        if (j->lead_before == j->obj2) { pending = 0; snprintf(rbx, sizeof rbx, ",\"leader\":\"0x%llx\",\"already\":true", (unsigned long long)j->obj2); }
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
+            pending = !(sq(j->obj[0] + g_t.st2.army.grp_leader_off, &cur) && cur == j->obj2);
+            if (pending) usleep(2000);
+        }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; if (!rbx[0]) snprintf(rbx, sizeof rbx, ",\"leader\":\"0x%llx\",\"leader_before\":\"0x%llx\"", (unsigned long long)j->obj2, (unsigned long long)j->lead_before); }
+        else {
+            reads_t r; do_reads(&r);
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the group's commander is not the leader sent yet (it holds 0x%llx): " RB_LATER, (unsigned long long)cur);
+            else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
+        }
+    }
+    if ((!strcmp(op, "units.army_group_new") || !strcmp(op, "units.to_army_group") || !strcmp(op, "units.from_army_group")) && j->posted && j->par_read) {
+        const uint32_t po = g_t.st2.common.group_parent_ptr_off;
+        int na = !strcmp(op, "units.army_group_new") ? j->ndiv : j->n;
+        const uint64_t *arm = !strcmp(op, "units.army_group_new") ? j->divs : j->obj;
+        uint64_t p0 = 0;
+        int first = 1;
+        pending = 1;
+        int kind = !strcmp(op, "units.army_group_new") ? UNITS_RB_GROUP_NEW : !strcmp(op, "units.to_army_group") ? UNITS_RB_TO_GROUP : UNITS_RB_FROM_GROUP;
+        uint64_t after[J2_DIVS];
+        if (na > J2_DIVS) na = J2_DIVS;
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
+            for (int a = 0; a < na; a++) if (!sq(arm[a] + po, &after[a])) after[a] = 0;
+            pending = !units_parents_moved(kind, na, j->grp_before, after, j->obj2, &p0);
+            if (pending) usleep(2000);
+        }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"parent\":\"0x%llx\",\"armies\":%d", (unsigned long long)p0, na); }
+        else {
+            reads_t r; do_reads(&r);
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the armies' parent group did not change as asked yet: " RB_LATER);
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }
@@ -2703,9 +3293,9 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     if (!strncmp(op, "holds.", 6) && j->posted) {
         const orders_facts *of = &g_t.st2.orders;
         uint64_t vt = of->vt_order + (uint64_t)g_slide, g = j->obj[0];
-        long long start = mono_us();
+        int first = 1;
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
             if (j->order_id) {
                 int all = orders_find(of, sread, vt, g, j->order_id) == j->order;
                 for (int i = 0; all && i < j->n; i++) if (j->res[i] == R_POSTED && hold_has_state(j->order, j->provs[i]) != 1) all = 0;
@@ -2726,7 +3316,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             snprintf(rbx, sizeof rbx, ",\"area_order_id\":%d,\"states_added\":%d", j->order_id ? j->order_id : j->new_order_id, j->posted);
         } else {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the states are not in the area order after 3 s in a running game");
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the states are not in the area order yet: " RB_LATER);
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }
@@ -2734,9 +3324,9 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
      * event (the answer's own "can do" reads the same records). Within 3 s, paused-aware */
     if (!strcmp(op, "events.answer") && j->posted) {
         const events_facts *e = &g_t.st2.events;
-        long long start = mono_us();
+        int first = 1;
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
             uint64_t gs = 0, arr = 0; int32_t cnt = 0; int still = 0;
             if (sq(g_gs_glob + (uint64_t)g_slide, &gs) && sread(gs + e->pend_cnt_off, &cnt, 4) && cnt >= 0 && cnt <= 4096 &&
                 sq(gs + e->pend_arr_off, &arr)) {
@@ -2748,10 +3338,10 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             }
             if (pending) usleep(2000);
         }
-        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"window_gate_cleared\":%s", j->ev_id, j->ev_option, j->ev_closed ? "true" : "false"); }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"from\":%d,\"window_gate_cleared\":%s,\"gate_store\":\"the game's own answer step (click after Post; timeout answer after Post)\"", j->ev_id, j->ev_option, j->ev_country, j->ev_closed ? "true" : "false"); }
         else {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the event is still pending after 3 s in a running game");
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the event is still pending: " RB_LATER);
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }
@@ -2759,9 +3349,9 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
      * policy is the token sent, each line's organisation handle is the one sent. 3 s, paused-aware */
     if (!strncmp(op, "mio.", 4) && j->posted) {
         const mio_facts *f = &g_t.st2.mio;
-        long long start = mono_us();
+        int first = 1;
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
             if (!strcmp(op, "mio.queue_trait")) pending = mio_queued(f, mio_rd_cb, j->obj[0], j->mio_tok) != 1;
             else if (!strcmp(op, "mio.unlock_trait")) pending = mio_unlocked(f, mio_rd_cb, j->obj[0], j->mio_tok) != 1;
             else if (!strcmp(op, "mio.policy")) { int32_t cur = 0; pending = !(sread(j->obj[0] + f->policy_off, &cur, 4) && cur == j->mio_tok); }
@@ -2784,16 +3374,16 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             else snprintf(rbx, sizeof rbx, ",\"organisation\":\"0x%llx\"", (unsigned long long)j->obj2);
         } else {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the organisation does not show it after 3 s in a running game");
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the organisation does not show it yet: " RB_LATER);
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }
     /* faction goal (engineer 131): the faction's goal list holds the goal sent. 3 s, paused-aware */
     if (!strcmp(op, "faction.goal") && j->posted && j->faction) {
         const stage2_table *t = &g_t.st2;
-        long long start = mono_us();
+        int first = 1;
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
             int32_t cnt = 0; uint64_t data = 0;
             if (sread(j->faction + t->fg_goals_cnt_off, &cnt, 4) && cnt > 0 && cnt <= 64 && sq(j->faction + t->fg_goals_off, &data) && plausible(data))
                 for (int32_t i = 0; pending && i < cnt; i++) { uint64_t g = 0; if (sq(data + (uint64_t)i * t->fg_goal_stride, &g) && g == j->obj[0]) pending = 0; }
@@ -2802,7 +3392,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"goal\":\"%s\"", j->wgkey); }
         else {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the faction's goal list does not hold the goal after 3 s in a running game");
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the faction's goal list does not hold the goal yet: " RB_LATER);
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }
@@ -2814,9 +3404,9 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         int slot = !strcmp(op, "faction2.intel_slot");
         uint64_t want = 0;
         if (!slot) sq(j->obj[0] + t->f2_prog_handle_off, &want);
-        long long start = mono_us();
+        int first = 1;
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && (first-- > 0 || mono_us() < rb_until)) {
             if (slot) {
                 uint64_t recs = 0, adv = 0; int32_t tag = 0;
                 uint64_t rec = 0;
@@ -2838,11 +3428,22 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             else snprintf(rbx, sizeof rbx, ",\"joint_research\":true");
         } else {
             reads_t r; do_reads(&r);
-            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, slot ? "posted; the faction's slot does not hold our advisor after 3 s in a running game" : "posted; the faction's joint research does not list the facility after 3 s in a running game");
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, slot ? "posted; the faction's slot does not hold our advisor yet: " RB_LATER : "posted; the faction's joint research does not list the facility yet: " RB_LATER);
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }
+    /* every posted request ends in a named outcome: a request the module has no read-back for says so (the MCP tool's
+     * own read-back is then the judge; its verdict reaches the snapshot's orders section) instead of an empty reason */
+    if (j->ran && j->posted && !executed && rb_us < 0 && !j->reason[0] && j->flag != 2 && j->flag != 3) {
+        snprintf(j->reason, sizeof j->reason, "posted; the module has no read-back of this effect: the MCP tool's read-back judges");
+        size_t r0 = strlen(rbx);
+        if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, ",\"module_readback\":false");
+    }
     *unexplained = j->unexplained;
+    if (!strcmp(op, "picks.focus") && j->fwhy[0]) { /* bridge c9 slice 2: the game's own answer and reason */
+        size_t r0 = strlen(rbx);
+        if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, ",\"why\":%s", j->fwhy);
+    }
     if (ct->spec->auth_kind == AUTH_DIPLO) { /* engineer 134: a volunteer send's group, the acceptance parts */
         size_t r0 = strlen(rbx);
         if (j->vol_places && r0 < sizeof rbx)
@@ -2854,23 +3455,50 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, "]");
         }
     }
-    size_t at = (size_t)snprintf(out, n, "\"op\":\"%s\",\"type_id\":%u,\"objects\":%d,\"posted\":%d,\"refused\":%d,\"executed\":%d,"
-                                 "\"result\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
+    /* the reason goes into a JSON string as it is: a quote or a backslash in it (a check's "can do") is made a plain
+     * apostrophe, so the reply and the log line stay valid JSON */
+    for (char *q = j->reason; *q; q++) if (*q == '"' || *q == '\\' || (unsigned char)*q < 0x20) *q = '\'';
+    /* a checks-only request (flag 2 or 3) posts nothing: marked, so a log reader never counts its refusals as refused orders */
+    size_t at = (size_t)snprintf(out, n, "\"op\":\"%s\",\"check\":%s,\"type_id\":%u,\"objects\":%d,\"posted\":%d,\"refused\":%d,\"executed\":%d,"
+                                 "\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
                                  "\"post_us_total\":%lld,\"readback_ms\":%.2f,\"total_ms\":%.2f,\"player_tag_id\":%d,\"per_object\":[",
-                                 op, ct->type_id, j->n, j->posted, j->refused, executed,
+                                 op, (j->flag == 2 || j->flag == 3) ? "true" : "false", ct->type_id, j->n, j->posted, j->refused, executed,
                                  !j->ran ? "not_run" : j->unexplained ? "unexplained" : (j->checked && !j->refused) ? "can_do" :
                                  j->refused ? (j->posted ? "partly_refused" : "refused") : "posted",
-                                 j->reason, j->ran_us / 1000.0, j->requeues, j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0,
+                                 !j->ran ? IPC_STAGE_NAMES[IPC_STAGE_NONE] : stage2_stage(j, executed), j->reason, j->ran_us / 1000.0, j->requeues, j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0,
                                  (mono_us() - t0) / 1000.0, j->player_tag);
     for (int i = 0; i < j->n && at < n; i++)
         at += (size_t)snprintf(out + at, n - at, "%s{\"obj\":\"0x%llx\",\"result\":\"%s\"%s}", i ? "," : "", (unsigned long long)j->obj[i],
                                R_NAMES[j->res[i]], "");
     if (at < n) at += (size_t)snprintf(out + at, n - at, "]%s", rbx);
+    /* the post sequence: this request's last number, its date, and what the game has executed for sure now */
+    if (at < n && j->seq) at += (size_t)snprintf(out + at, n - at, ",\"seq\":%lld,\"seq_date\":%d,\"exec_seq\":%lld", j->seq, j->seq_date, seq_executed(post_date_now()));
     logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
-    int ok = j->ran && !j->unexplained && j->refused == 0 && j->posted == j->n && (pending == 0);
+    /* a posted request whose effect is not seen yet is still posted (the caller's read-back judges it later); only a refusal
+     * or an unexplained step is not ok */
+    int ok = j->ran && !j->unexplained && j->refused == 0 && j->posted == j->n;
+    (void)pending;
     if ((j->flag == 2 || j->flag == 3) && ct->spec->auth_kind == AUTH_DIPLO) ok = j->ran && !j->unexplained; /* a check's answer, either way */
+    if (j->flag == 2 && !strcmp(op, "picks.focus")) ok = j->ran && !j->unexplained && j->fwhy[0]; /* bridge c9 slice 2 */
     job2_release(j);
     return ok;
+}
+
+static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
+                    int64_t flag, long id, char *out, size_t n, int *unexplained) {
+    job2_t *j = post2_prepare(op, objs, vals, obj2, provs, divs, flag, id, out, n);
+    if (!j) return 0;
+    long long t0 = mono_us();
+    j->done = dispatch_semaphore_create(0);
+    j->queued_us = t0; j->deadline_us = t0 + 1000000;
+    dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
+        logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
+        return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
+    }
+    j->rb_batch = ipc_rb_once; /* the caller judges later: the short read-back */
+    return post2_finish(j, op, id, t0, out, n, unexplained);
 }
 
 /* engineer 73: the order-tree read. A main-thread job (between frames: a consistent snapshot, nothing changes while it
@@ -2980,6 +3608,715 @@ static int be_mios(char *out, size_t n) {
     return ok;
 }
 
+/* ---- seat T */
+/* seat T, 10 Dec: the player's own raid instances (core/raids.c). A main-thread job (one consistent moment between frames)
+ * over the player's OWN raid record only, found by the game's own per-country lookup on the raid manager; the raid type
+ * is named by the game's token names. Served whenever the raid facts resolved, no opt-in: it reads only the player's
+ * own country and posts nothing. */
+typedef void *(*raid_record_fn)(void *mgr, const int32_t *tag);
+static uint64_t raid_name_cb(int32_t tok) { return mio_name_cb(NULL, tok); }
+static void run_jobr(void *ctx) {
+    jobm_t *j = (jobm_t *)ctx;
+    const raid_facts *f = &g_t.st2.raids;
+    uint64_t gs = 0, vp = 0, mgr = 0, rec = 0, pcf = f->per_country + (uint64_t)g_slide; int32_t tag = 0;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!f->ok) snprintf(j->reason, sizeof j->reason, "raid facts unresolved on this build");
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else if (!sq(gs + f->mgr_off, &mgr) || !plausible(mgr) || !code_ptr(pcf) ||
+             !plausible(rec = (uint64_t)(uintptr_t)((raid_record_fn)(uintptr_t)pcf)((void *)(uintptr_t)mgr, &tag)))
+        snprintf(j->reason, sizeof j->reason, "the player's raid record is unreadable");
+    else {
+        j->n = raids_json(f, sread, raid_name_cb, f->vt_inst + (uint64_t)g_slide, rec, j->out, j->cap);
+        j->ok = j->n >= 0;
+        if (!j->ok) snprintf(j->reason, sizeof j->reason, "a raid is not what the facts say (nothing guessed)");
+    }
+    dispatch_semaphore_signal(j->done);
+    jobm_release(j);
+}
+static int be_raids(char *out, size_t n) {
+    jobm_t *j = (jobm_t *)calloc(1, sizeof *j);
+    if (!j || !(j->out = (char *)malloc(n))) { free(j); return 0; }
+    j->refs = 2; j->cap = n - 64; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobr);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobm_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) snprintf(out, n, "%s,\"read_ms\":%.2f", j->out, (mono_us() - t0) / 1000.0);
+    else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"raids_read\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobm_release(j);
+    return ok;
+}
+
+/* seat T, 10 Dec: the typed family's read-back (core/typed.c): the field each op's own execution stores, read from the
+ * player's own objects only (each checked as the post checks it: the game's typed resolver gives it back, the game's
+ * owner getter names the player). A pure read between frames; posts nothing. */
+#define TR_MAX 32
+typedef struct { int refs, ok, n; char reason[160]; const cmd_type *ct; const typed_rb *rb; uint64_t obj[TR_MAX];
+                 int64_t val[TR_MAX]; int got[TR_MAX]; dispatch_semaphore_t done; } jobt_t;
+static void jobt_release(jobt_t *j) {
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); }
+}
+static void run_jobt(void *ctx) {
+    jobt_t *j = (jobt_t *)ctx;
+    uint64_t gs = 0, vp = 0; int32_t tag = 0;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        uint64_t owner_f = j->ct->owner_fn + (uint64_t)g_slide;
+        for (int i = 0; i < j->n; i++) {
+            uint64_t h = 0;
+            if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(owner_f) ||
+                ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != tag)
+                continue; /* not one of the player's own objects of this class: no value */
+            uint32_t v4 = 0; uint8_t v1 = 0;
+            if (j->rb->width == 4 && sread(j->obj[i] + j->rb->disp, &v4, 4)) { j->val[i] = (int32_t)v4; j->got[i] = 1; }
+            else if (j->rb->width == 1 && sread(j->obj[i] + j->rb->disp, &v1, 1)) { j->val[i] = v1; j->got[i] = 1; }
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobt_release(j);
+}
+static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n) {
+    const cmd_type *ct = stage2_find(&g_t.st2, cmd);
+    const typed_rb *rb = typed_find(&g_t.st2.typed, cmd);
+    if (!rb) rb = gcmd_find(cmd); /* command rows: the G_READ rows (core/gcmds.c) */
+    if (ct && ct->ok && gcmd_is_ctor(ct->spec->ctor)) /* ---- command rows */
+        return ct->spec->ctor == GCTOR_FLEET ? g_fleet_read(cmd, objs, out, n) :
+               ct->spec->ctor == GCTOR_AIR_DEPLOY ? (snprintf(out, n, "\"reason\":\"no typed read for air.deploy: read the air bases (a new wing at the base)\""), 0) :
+               g_tmpl_read(cmd, objs, out, n);
+    if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no typed read-back on this build\"", cmd); return 0; }
+    if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
+    jobt_t *j = (jobt_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->n = parse_list_u64(objs, j->obj, TR_MAX);
+    if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"objs: 1..32 hex addresses\""); return 0; }
+    j->refs = 2; j->ct = ct; j->rb = rb; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobt);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobt_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (!ok) snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    else {
+        size_t at = (size_t)snprintf(out, n, "\"cmd\":\"%s\",\"field\":\"+0x%x\",\"values\":[", cmd, rb->disp);
+        for (int i = 0; i < j->n && at < n; i++)
+            at += j->got[i] ? (size_t)snprintf(out + at, n - at, "%s%lld", i ? "," : "", (long long)j->val[i])
+                            : (size_t)snprintf(out + at, n - at, "%snull", i ? "," : "");
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    }
+    logj("\"event\":\"typed_read\",\"cmd\":\"%s\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", cmd, ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobt_release(j);
+    return ok;
+}
+
+/* ---- seat T3 */
+/* seat T3, 10 Dec: the typed_land read-backs (core/landspec.c), read between frames from the player's own country and
+ * own generals only (a general is checked as the post checks it: its handle resolves back, its owner is the player);
+ * the tactic list is the game's own tactic database, by name. Nothing written, nothing posted. */
+#define LR_MAX 32
+#define LR_TACTICS 96
+#define LR_AB 8
+typedef struct { int refs, ok, n, kind; char reason[160]; const cmd_type *ct; uint64_t obj[LR_MAX]; int got[LR_MAX];
+                 int nab[LR_MAX]; uint64_t ab[LR_MAX][LR_AB]; int nall; uint64_t all[LR_TACTICS][2]; int tnull;
+                 int64_t val[LR_MAX]; uint64_t ptr[LR_MAX]; char name[LR_MAX][64]; int nt; uint64_t tp[LR_TACTICS];
+                 char tn[LR_TACTICS][64]; dispatch_semaphore_t done; } jobl_t;
+static void jobl_release(jobl_t *j) {
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); }
+}
+static void land_name(uint64_t tactic, char *out, size_t cap) {
+    out[0] = 0;
+    if (!tactic || !read_string(tactic + g_t.st2.land.name_off, out, cap)) { out[0] = 0; return; }
+    for (char *c = out; *c; c++) if (!(isalnum((unsigned char)*c) || *c == '_' || *c == '-' || *c == '.')) *c = '?';
+}
+static void run_jobl(void *ctx) {
+    jobl_t *j = (jobl_t *)ctx;
+    const land_facts *f = &g_t.st2.land;
+    uint64_t gs = 0, vp = 0, t2c = f->tag2country + (uint64_t)g_slide; int32_t tag = 0;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !code_ptr(t2c))
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        typedef void *(*t2c_fn)(const int32_t *);
+        uint64_t country = (uint64_t)(uintptr_t)((t2c_fn)(uintptr_t)t2c)(&tag);
+        if (!plausible(country)) snprintf(j->reason, sizeof j->reason, "the player's country did not resolve");
+        else if (j->kind == 0) { /* scorched: is each state in the player's scorched list */
+            uint64_t data = 0; int32_t cnt = 0;
+            if (!sq(country + f->sc_data_off, &data) || !sread(country + f->sc_cnt_off, &cnt, 4) || cnt < 0 || cnt > 4096)
+                snprintf(j->reason, sizeof j->reason, "the scorched list did not read");
+            else {
+                for (int i = 0; i < j->n; i++) {
+                    uint64_t vt = 0;
+                    if (!plausible(j->obj[i]) || !sq(j->obj[i], &vt) || vt != j->ct->vt_obj + (uint64_t)g_slide) continue;
+                    int has = 0;
+                    for (int k = 0; k < cnt && !has; k++) { uint64_t e = 0; if (sq(data + 8ULL * (uint64_t)k, &e) && e == j->obj[i]) has = 1; }
+                    j->val[i] = has; j->got[i] = 1;
+                }
+                j->ok = 1;
+            }
+        } else if (j->kind == 1) { /* the country's preferred tactic */
+            uint64_t tp = 0;
+            if (sq(country + f->tactic_off, &tp)) { j->ptr[0] = tp; land_name(tp, j->name[0], 64); j->got[0] = 1; j->n = 1; j->ok = 1; }
+            else snprintf(j->reason, sizeof j->reason, "the country's tactic did not read");
+        } else if (j->kind == 2) { /* generals' preferred tactics, own generals only */
+            uint64_t owner_f = j->ct->owner_fn + (uint64_t)g_slide, lk = j->ct->lookup_fn + (uint64_t)g_slide;
+            for (int i = 0; i < j->n; i++) {
+                uint64_t h = 0, tp = 0;
+                if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(owner_f) || !code_ptr(lk) ||
+                    ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != tag)
+                    continue;
+                uint64_t ref = (uint64_t)(uintptr_t)((resolve_fn2)(uintptr_t)lk)(&h); /* the object the execution stores into */
+                if (!plausible(ref) || !sq(ref + f->leader_tactic_off, &tp)) continue;
+                j->ptr[i] = tp; land_name(tp, j->name[i], 64); j->got[i] = 1;
+            }
+            j->ok = 1;
+        } else if (j->kind == 4) { /* the abilities each own leader runs: the country's list, entries naming the leader */
+            uint64_t owner_f = j->ct->owner_fn + (uint64_t)g_slide, data = 0; int32_t cnt = 0;
+            if (!sq(country + f->ab_data_off, &data) || !sread(country + f->ab_cnt_off, &cnt, 4) || cnt < 0 || cnt > 4096 ||
+                (cnt && !plausible(data)))
+                snprintf(j->reason, sizeof j->reason, "the running abilities did not read");
+            else {
+                /* every running entry of the country (ability, the object its scope named): the runtime diffs it around
+                 * its own post, so the read-back stands even where the entry names the leader by another object */
+                for (int k = 0; k < cnt && j->nall < LR_TACTICS; k++) {
+                    uint64_t e = data + 0x58ULL * (uint64_t)k, abp = 0, ld = 0;
+                    if (sq(e, &abp) && plausible(abp) && sq(e + 0x10, &ld)) { j->all[j->nall][0] = abp; j->all[j->nall][1] = ld; j->nall++; }
+                }
+                for (int i = 0; i < j->n; i++) {
+                    uint64_t h = 0;
+                    if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(owner_f) ||
+                        ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != tag)
+                        continue;
+                    for (int k = 0; k < cnt; k++) {
+                        uint64_t e = data + 0x58ULL * (uint64_t)k, abp = 0, ld = 0;
+                        if (!sq(e + 0x10, &ld) || ld != j->obj[i] || !sq(e, &abp) || !plausible(abp)) continue;
+                        if (j->nab[i] < LR_AB) j->ab[i][j->nab[i]++] = abp;
+                    }
+                    j->got[i] = 1;
+                }
+                j->ok = 1;
+            }
+        } else { /* the tactic database */
+            uint64_t db = 0, data = 0; int32_t cnt = 0;
+            uint64_t vt = j->ct->vt_obj + (uint64_t)g_slide;
+            if (!sq(f->db_glob + (uint64_t)g_slide, &db) || !plausible(db) || !sq(db + f->db_data_off, &data) ||
+                !sread(db + f->db_cnt_off, &cnt, 4) || cnt < 0 || cnt > 4096)
+                snprintf(j->reason, sizeof j->reason, "the tactic database did not read");
+            else {
+                for (int k = 0; k < cnt && j->nt < LR_TACTICS; k++) {
+                    uint64_t e = 0, v = 0;
+                    if (!sq(data + 8ULL * (uint64_t)k, &e) || !plausible(e) || !sq(e, &v) || v != vt) continue;
+                    j->tp[j->nt] = e; land_name(e, j->tn[j->nt], 64); j->nt++;
+                }
+                /* the null tactic (no preferred tactic: what clears the country's), named by its own name field */
+                uint64_t nul = 0;
+                if (f->null_glob && j->nt < LR_TACTICS && sq(f->null_glob + (uint64_t)g_slide, &nul) && plausible(nul)) {
+                    j->tp[j->nt] = nul; land_name(nul, j->tn[j->nt], 64); if (j->tn[j->nt][0]) j->tnull = ++j->nt;
+                }
+                j->ok = 1;
+            }
+        }
+    }
+    dispatch_semaphore_signal(j->done);
+    jobl_release(j);
+}
+static int be_land_read(const char *cmd, const char *objs, char *out, size_t n) {
+    const land_facts *f = &g_t.st2.land;
+    int kind = !strcmp(cmd, "typed_land.scorched") ? 0 : !strcmp(cmd, "typed_land.tactic") ? 1 :
+               !strcmp(cmd, "typed_land.leader_tactic") ? 2 : !strcmp(cmd, "typed_land.tactics") ? 3 :
+               !strcmp(cmd, "typed_land.abilities") ? 4 : -1;
+    const cmd_type *ct = stage2_find(&g_t.st2, kind == 4 ? "ability.trigger" : kind == 2 ? "typed_land.leader_tactic" :
+                                               kind == 0 ? "typed_land.scorched" : "typed_land.tactic");
+    int proven = kind == 0 ? f->scorched_ok : kind == 1 ? f->tactic_ok : kind == 2 ? f->leader_ok : kind == 3 ? f->db_ok :
+                 kind == 4 ? f->ab_ok : 0;
+    if (kind < 0) { snprintf(out, n, "\"reason\":\"cmd: typed_land.scorched, typed_land.tactic, typed_land.leader_tactic, typed_land.tactics or typed_land.abilities\""); return 0; }
+    if (!ct || !ct->ok || !proven) { snprintf(out, n, "\"reason\":\"%s: its read-back was not proven on this build\"", cmd); return 0; }
+    jobl_t *j = (jobl_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->kind = kind; j->ct = ct;
+    if (kind == 0 || kind == 2 || kind == 4) {
+        j->n = parse_list_u64(objs, j->obj, LR_MAX);
+        if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"objs: 1..32 hex addresses\""); return 0; }
+    }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobl);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobl_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (!ok) snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    else {
+        size_t at = (size_t)snprintf(out, n, "\"cmd\":\"%s\",\"values\":[", cmd);
+        if (kind == 3)
+            for (int i = 0; i < j->nt && at < n; i++)
+                at += (size_t)snprintf(out + at, n - at, "%s{\"name\":\"%s\",\"addr\":\"0x%llx\"%s}", i ? "," : "", j->tn[i], (unsigned long long)j->tp[i],
+                                       i + 1 == j->tnull ? ",\"none\":true" : "");
+        else
+            for (int i = 0; i < j->n && at < n; i++) {
+                if (!j->got[i]) at += (size_t)snprintf(out + at, n - at, "%snull", i ? "," : "");
+                else if (kind == 0) at += (size_t)snprintf(out + at, n - at, "%s%lld", i ? "," : "", (long long)j->val[i]);
+                else if (kind == 4) {
+                    at += (size_t)snprintf(out + at, n - at, "%s[", i ? "," : "");
+                    for (int k = 0; k < j->nab[i] && at < n; k++)
+                        at += (size_t)snprintf(out + at, n - at, "%s\"0x%llx\"", k ? "," : "", (unsigned long long)j->ab[i][k]);
+                    if (at < n) at += (size_t)snprintf(out + at, n - at, "]");
+                }
+                else at += (size_t)snprintf(out + at, n - at, "%s{\"name\":%s%s%s,\"addr\":\"0x%llx\"}", i ? "," : "",
+                                            j->ptr[i] ? "\"" : "", j->ptr[i] ? j->name[i] : "null", j->ptr[i] ? "\"" : "", (unsigned long long)j->ptr[i]);
+            }
+        if (at < n && kind == 4) {
+            at += (size_t)snprintf(out + at, n - at, "],\"running\":[");
+            for (int k = 0; k < j->nall && at < n; k++)
+                at += (size_t)snprintf(out + at, n - at, "%s[\"0x%llx\",\"0x%llx\"]", k ? "," : "", (unsigned long long)j->all[k][0], (unsigned long long)j->all[k][1]);
+        }
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    }
+    logj("\"event\":\"land_read\",\"cmd\":\"%s\",\"ok\":%s,\"ms\":%.2f", cmd, ok ? "true" : "false", (mono_us() - t0) / 1000.0);
+    jobl_release(j);
+    return ok;
+}
+
+/* ---- seat T2 */
+/* seat T2, 10 Dec: the typed_navair family's read-back (core/navair.c): the field each op's own execution stores, read from
+ * the player's own task forces and air wings only, each checked as the post checks it (run_jobt). Posts nothing. */
+static int be_navair_read(const char *cmd, const char *objs, char *out, size_t n) {
+    const cmd_type *ct = stage2_find(&g_t.st2, cmd);
+    const typed_rb *rb = navair_find(&g_t.st2.navair, cmd);
+    if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no navair read-back on this build\"", cmd); return 0; }
+    if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
+    jobt_t *j = (jobt_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->n = parse_list_u64(objs, j->obj, TR_MAX);
+    if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"objs: 1..32 hex addresses\""); return 0; }
+    j->refs = 2; j->ct = ct; j->rb = rb; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobt);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobt_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (!ok) snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    else {
+        size_t at = (size_t)snprintf(out, n, "\"cmd\":\"%s\",\"field\":\"+0x%x\",\"values\":[", cmd, rb->disp);
+        for (int i = 0; i < j->n && at < n; i++)
+            at += j->got[i] ? (size_t)snprintf(out + at, n - at, "%s%lld", i ? "," : "", (long long)j->val[i])
+                            : (size_t)snprintf(out + at, n - at, "%snull", i ? "," : "");
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    }
+    logj("\"event\":\"navair_read\",\"cmd\":\"%s\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", cmd, ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobt_release(j);
+    return ok;
+}
+
+/* seat T, 10 Dec: the ground-crew read-back: for each strategic region id, whether the PLAYER keeps More Ground Crews
+ * there, by the game's own lookup that the command's "can do" calls (core/typed.c). Only the player's country is asked. */
+typedef struct { int refs, ok, n; char reason[120]; int32_t st[TR_MAX]; int got[TR_MAX], has[TR_MAX]; dispatch_semaphore_t done; } jobc_t;
+static void jobc_release(jobc_t *j) {
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); }
+}
+static void run_jobc(void *ctx) {
+    jobc_t *j = (jobc_t *)ctx;
+    const crews_facts *g = &g_t.st2.typed.crews;
+    uint64_t gs = 0, vp = 0, arr = 0; int32_t tag = 0, cnt = 0;
+    uint64_t cf = g->country_of + (uint64_t)g_slide, hf = g->has_crews + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_gs_glob || g->gs_glob != g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !code_ptr(cf) || !code_ptr(hf) ||
+             !sread(gs + g->states_cnt_off, &cnt, 4) || !sq(gs + g->states_off, &arr) || cnt <= 0 || cnt > 100000)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country and regions");
+    else {
+        typedef void *(*cof_fn)(const int32_t *);
+        typedef unsigned char (*has_fn)(void *, void *);
+        void *pc = ((cof_fn)(uintptr_t)cf)(&tag);
+        if (!pc) snprintf(j->reason, sizeof j->reason, "the player's country did not resolve");
+        else {
+            for (int i = 0; i < j->n; i++) {
+                uint64_t sp = 0;
+                if (j->st[i] <= 0 || j->st[i] >= cnt || !sq(arr + (uint64_t)j->st[i] * 8, &sp) || !sp) continue;
+                j->has[i] = ((has_fn)(uintptr_t)hf)(pc, (void *)(uintptr_t)sp) & 1; j->got[i] = 1;
+            }
+            j->ok = 1;
+        }
+    }
+    dispatch_semaphore_signal(j->done);
+    jobc_release(j);
+}
+static int be_typed_crews(const char *regions, char *out, size_t n) {
+    if (!g_t.st2.typed.crews.ok) { snprintf(out, n, "\"reason\":\"the ground-crew lookup was not proven on this build\""); return 0; }
+    jobc_t *j = (jobc_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->n = parse_list_i32(regions, j->st, TR_MAX);
+    if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"regions: 1..32 strategic region ids\""); return 0; }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobc);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobc_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (!ok) snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    else {
+        size_t at = (size_t)snprintf(out, n, "\"crews\":[");
+        for (int i = 0; i < j->n && at < n; i++)
+            at += (size_t)snprintf(out + at, n - at, "%s{\"region\":%d,\"ground_crews\":%s}", i ? "," : "", j->st[i],
+                                   !j->got[i] ? "null" : j->has[i] ? "true" : "false");
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    }
+    jobc_release(j);
+    return ok;
+}
+
+/* ---- end of the seat jobs */
+/* bridge c9 slice 4: the player's own armies as one structure (core/armies.c). The reads run as one main-thread job
+ * (between frames: one consistent moment, nothing changes while it reads); the change tracker and the JSON run on the
+ * channel's thread afterwards, so the main thread only reads. Served whenever the army facts resolved: it reads only
+ * the player's own divisions and groups and posts nothing. */
+typedef struct { int refs, ok, n; int32_t tag; char reason[160]; army_read *r; long long main_us; dispatch_semaphore_t done; } joba_t;
+static void joba_release(joba_t *j) {
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j->r); free(j); }
+}
+static void run_joba(void *ctx) {
+    joba_t *j = (joba_t *)ctx;
+    long long t0 = mono_us();
+    uint64_t gs = 0, vp = 0;
+    const army_facts *af = &g_t.st2.army;
+    uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!af->ok) snprintf(j->reason, sizeof j->reason, "army facts unresolved on this build: %.100s", af->evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else if (!g_t.st2.diplo.country_of || !code_ptr(cf)) snprintf(j->reason, sizeof j->reason, "the country lookup is unresolved");
+    else {
+        void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->tag);
+        army_vts vt = {af->vt_army + (uint64_t)g_slide, af->vt_group + (uint64_t)g_slide, g_t.st2.orders.vt_order + (uint64_t)g_slide,
+                       af->vt_army_group ? af->vt_army_group + (uint64_t)g_slide : 0};
+        j->n = pcn ? armies_read(af, &g_t.st2.orders, sread, vt, (uint64_t)(uintptr_t)pcn, j->tag, j->r) : -1;
+        j->ok = j->n >= 0;
+        if (!j->ok) snprintf(j->reason, sizeof j->reason, "the player's division list is unreadable");
+    }
+    session_refresh_main();
+    j->main_us = mono_us() - t0;
+    dispatch_semaphore_signal(j->done);
+    joba_release(j);
+}
+static armies_track g_armies_track;
+static int g_armies_track_on;
+static int be_armies(const char *epoch, int64_t since, char *out, size_t n) {
+    joba_t *j = (joba_t *)calloc(1, sizeof *j);
+    if (!j || !(j->r = (army_read *)calloc(1, sizeof *j->r))) { if (j) free(j); return 0; }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    mj_async(j, run_joba);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        joba_release(j); return 0;
+    }
+    int ok = j->ok, w = -1;
+    if (ok) {
+        if (!g_armies_track_on || g_armies_track.tag != j->tag) {
+            armies_track_reset(&g_armies_track, ((uint64_t)mono_us() << 16) ^ (uint64_t)getpid(), j->tag);
+            g_armies_track_on = 1;
+        }
+        armies_track_update(&g_armies_track, j->r);
+        uint64_t ep = epoch && *epoch ? strtoull(epoch, NULL, 16) : 0;
+        char facts[1200]; army_facts_json(&g_t.st2.army, facts, sizeof facts);
+        int head = snprintf(out, n, "\"facts\":%s,\"player_tag_id\":%d,\"main_ms\":%.2f,\"session\":\"%s\",", facts, j->tag, j->main_us / 1000.0,
+                            session_kind(g_session_server));
+        if (head > 0 && (size_t)head < n) w = armies_json(&g_t.st2.army, &g_armies_track, j->r, ep, since, out + head, n - (size_t)head - 32);
+        if (w < 0) { ok = 0; snprintf(out, n, "\"reason\":\"the answer does not fit the channel (%d divisions): ask with since\"", j->r->nd); }
+        else snprintf(out + head + w, n - (size_t)(head + w), ",\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"armies_read\",\"ok\":%s,\"n\":%d,\"gen\":%u,\"since\":%lld,\"main_ms\":%.2f,\"ms\":%.2f", ok ? "true" : "false", j->n,
+         g_armies_track.gen, (long long)since, j->main_us / 1000.0, (mono_us() - t0) / 1000.0);
+    joba_release(j);
+    return ok;
+}
+
+/* bridge c9 F73 (10 Dec): the intelligence ledger's own view of one country for the player, through the game's own
+ * functions on the main thread (they assert the game-state thread): the army line's getter (1.20.1 0x10023a400:
+ * observer tag, target tag, 0, &has_intel -> the printed range lo | hi << 32; has_intel 0 prints NO_INTEL) and the intel
+ * level the ledger rests on (0x100238820: &{tag, index} twice, kind 0 civilian, 1 army, 2 navy, 3 air -> 0..100000, or
+ * 0xffffffff when undefined). Both are pure computations over the game state (the ledger calls them every frame; the
+ * noise is a hash of the date and the value, no random state is drawn). The observer is always the player. */
+typedef uint64_t (*intel_army_fn)(const int32_t *obs, const int32_t *tgt, int32_t zero, uint8_t *has);
+typedef uint64_t (*intel_level_fn)(const int32_t *obs, const int32_t *tgt, int32_t kind);
+typedef int32_t (*intel_index_fn)(const int32_t *tag);
+typedef struct { int refs, ok; int32_t tag, target; uint8_t has; int32_t lo, hi; int64_t level[4]; char reason[160];
+                 dispatch_semaphore_t done; } jobi_t;
+static void jobi_release(jobi_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobi(void *ctx) {
+    jobi_t *j = (jobi_t *)ctx;
+    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide,
+             x = g_t.intel[2].value + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !code_ptr(x))
+        snprintf(j->reason, sizeof j->reason, "the intelligence ledger's functions are unresolved on this build: %.100s", g_t.intel[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        int32_t obs[2] = {j->tag, 0}, tgt[2] = {j->target, 0};
+        uint64_t r = ((intel_army_fn)(uintptr_t)a)(obs, tgt, 0, &j->has);
+        j->lo = (int32_t)(uint32_t)r; j->hi = (int32_t)(uint32_t)(r >> 32);
+        obs[1] = ((intel_index_fn)(uintptr_t)x)(obs);
+        tgt[1] = ((intel_index_fn)(uintptr_t)x)(tgt);
+        for (int k = 0; k < 4; k++) {
+            uint64_t v = ((intel_level_fn)(uintptr_t)l)(obs, tgt, k);
+            j->level[k] = v == 0xffffffffull ? -1 : (int64_t)v;
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobi_release(j);
+}
+static int be_intel(int64_t target, char *out, size_t n) {
+    jobi_t *j = (jobi_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->refs = 2; j->target = (int32_t)target; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobi);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobi_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok)
+        snprintf(out, n, "\"player_tag_id\":%d,\"target\":%d,\"army_estimate\":{\"has_intel\":%s,\"lo\":%d,\"hi\":%d},"
+                 "\"intel_level\":[%lld,%lld,%lld,%lld],\"read_ms\":%.2f", j->tag, j->target, j->has ? "true" : "false", j->lo, j->hi,
+                 (long long)j->level[0], (long long)j->level[1], (long long)j->level[2], (long long)j->level[3], (mono_us() - t0) / 1000.0);
+    else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"intel_read\",\"ok\":%s,\"target\":%d,\"ms\":%.2f", ok ? "true" : "false", j->target, (mono_us() - t0) / 1000.0);
+    jobi_release(j);
+    return ok;
+}
+
+/* The same ledger read for many countries in ONE main-thread job (the picture's border rows asked one job each: 13 to
+ * 27 ms a country, one frame apiece). Every target runs exactly the one-target computation above. */
+#define INTEL_MAX 64
+typedef struct { int refs, ok, n; int32_t tag, target[INTEL_MAX]; uint8_t has[INTEL_MAX]; int32_t lo[INTEL_MAX], hi[INTEL_MAX];
+                 int64_t level[INTEL_MAX][4]; char reason[160]; dispatch_semaphore_t done; } jobim_t;
+static void jobim_release(jobim_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobim(void *ctx) {
+    jobim_t *j = (jobim_t *)ctx;
+    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide,
+             x = g_t.intel[2].value + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !code_ptr(x))
+        snprintf(j->reason, sizeof j->reason, "the intelligence ledger's functions are unresolved on this build: %.100s", g_t.intel[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        for (int i = 0; i < j->n; i++) {
+            int32_t obs[2] = {j->tag, 0}, tgt[2] = {j->target[i], 0};
+            uint64_t r = ((intel_army_fn)(uintptr_t)a)(obs, tgt, 0, &j->has[i]);
+            j->lo[i] = (int32_t)(uint32_t)r; j->hi[i] = (int32_t)(uint32_t)(r >> 32);
+            obs[1] = ((intel_index_fn)(uintptr_t)x)(obs);
+            tgt[1] = ((intel_index_fn)(uintptr_t)x)(tgt);
+            for (int k = 0; k < 4; k++) {
+                uint64_t v = ((intel_level_fn)(uintptr_t)l)(obs, tgt, k);
+                j->level[i][k] = v == 0xffffffffull ? -1 : (int64_t)v;
+            }
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobim_release(j);
+}
+static int be_intel_many(const char *targets, char *out, size_t n) {
+    jobim_t *j = (jobim_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    for (const char *s = targets; *s;) {
+        char *e; long v = strtol(s, &e, 10);
+        if (e == s || v <= 0 || v > 100000 || (*e && *e != ',') || j->n >= INTEL_MAX) {
+            free(j); snprintf(out, n, "\"reason\":\"targets: 1..64 comma-separated tag ids\""); return 0;
+        }
+        j->target[j->n++] = (int32_t)v; s = *e == ',' ? e + 1 : e;
+    }
+    if (!j->n) { free(j); snprintf(out, n, "\"reason\":\"targets: 1..64 comma-separated tag ids\""); return 0; }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    mj_async(j, run_jobim);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobim_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) {
+        size_t at = (size_t)snprintf(out, n, "\"player_tag_id\":%d,\"rows\":[", j->tag);
+        for (int i = 0; i < j->n && at < n; i++)
+            at += (size_t)snprintf(out + at, n - at, "%s{\"target\":%d,\"army_estimate\":{\"has_intel\":%s,\"lo\":%d,\"hi\":%d},"
+                                   "\"intel_level\":[%lld,%lld,%lld,%lld]}", i ? "," : "", j->target[i], j->has[i] ? "true" : "false",
+                                   j->lo[i], j->hi[i], (long long)j->level[i][0], (long long)j->level[i][1],
+                                   (long long)j->level[i][2], (long long)j->level[i][3]);
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"intel_read\",\"ok\":%s,\"targets\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobim_release(j);
+    return ok;
+}
+
+/* surrender progress and limit as the war view shows them (coordinator 13:29): on the main thread, per tag id, the
+ * country by the diplomacy family's own tag lookup (1.20.1 0x10127b0c0; its vtable must be the player's country's), then
+ * the game's progress P(country) (0x10123f8a0, used by SWarBlob::GetProgress: 0..100000 of the limit) and limit
+ * L(country) (0x1012639e0). Pure computations; nothing posted, nothing written. */
+typedef int64_t (*sur_fn)(uint64_t country);
+#define SUR_MAX 64
+typedef struct { int refs, ok, n; int32_t tag, tags[SUR_MAX]; int live[SUR_MAX]; int64_t prog[SUR_MAX], lim[SUR_MAX], pprog, plim; char reason[160];
+                 dispatch_semaphore_t done; } jobs_t;
+static void jobs_release(jobs_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobs(void *ctx) {
+    jobs_t *j = (jobs_t *)ctx;
+    uint64_t sl = (uint64_t)g_slide, gs = 0, vp = 0, fp = g_t.surrender[0].value + sl, fl = g_t.surrender[1].value + sl,
+             fc = g_t.st2.diplo.country_of + sl, pvt = 0;
+    void *pc = NULL;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.surrender[0].ok || !code_ptr(fp) || !code_ptr(fl) || !g_t.st2.diplo.country_of || !code_ptr(fc))
+        snprintf(j->reason, sizeof j->reason, "the surrender functions are unresolved on this build: %.100s", g_t.surrender[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + sl, &gs) || !sq(gs, &vp) || vp != g_vt_gs || !g_t.st2.common.ok ||
+             !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0 ||
+             !(pc = ((country_of_fn)(uintptr_t)fc)(&j->tag)) || !sq((uint64_t)(uintptr_t)pc, &pvt))
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        j->pprog = ((sur_fn)(uintptr_t)fp)((uint64_t)(uintptr_t)pc);
+        j->plim = ((sur_fn)(uintptr_t)fl)((uint64_t)(uintptr_t)pc);
+        for (int i = 0; i < j->n; i++) {
+            void *c = ((country_of_fn)(uintptr_t)fc)(&j->tags[i]);
+            uint64_t v = 0;
+            if (!c || !sq((uint64_t)(uintptr_t)c, &v) || v != pvt) continue;
+            j->live[i] = 1;
+            j->prog[i] = ((sur_fn)(uintptr_t)fp)((uint64_t)(uintptr_t)c);
+            j->lim[i] = ((sur_fn)(uintptr_t)fl)((uint64_t)(uintptr_t)c);
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobs_release(j);
+}
+static int be_surrender(const char *tags, char *out, size_t n) {
+    jobs_t *j = (jobs_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    for (const char *s = tags; *s && j->n < SUR_MAX;) {
+        char *e; long v = strtol(s, &e, 10);
+        if (e == s || v <= 0 || v > 100000 || (*e && *e != ',')) { free(j); snprintf(out, n, "\"reason\":\"tags: comma-separated tag ids\""); return 0; }
+        j->tags[j->n++] = (int32_t)v; s = *e == ',' ? e + 1 : e;
+    }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    mj_async(j, run_jobs);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobs_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) {
+        size_t w = (size_t)snprintf(out, n, "\"player_tag_id\":%d,\"player\":{\"progress\":%lld,\"limit\":%lld},\"countries\":[",
+                                    j->tag, (long long)j->pprog, (long long)j->plim);
+        for (int i = 0; i < j->n && w < n; i++)
+            w += (size_t)snprintf(out + w, n - w, "%s{\"tag_id\":%d,\"live\":%s,\"progress\":%lld,\"limit\":%lld}", i ? "," : "",
+                                  j->tags[i], j->live[i] ? "true" : "false", (long long)j->prog[i], (long long)j->lim[i]);
+        if (w < n) snprintf(out + w, n - w, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"surrender_read\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobs_release(j);
+    return ok;
+}
+
+/* naval dominance per strategic region (coordinator 12:36, Sealion's launch gate): the region tooltip's own functions on
+ * the main thread, for the player: dom = *(region + 0xe0) (its back link dom + 8 must name the region, else the region is
+ * skipped as not naval), own side 0x1025f1ac0(dom, &tag, 0), enemy side 0x1025f1bd0(dom, &tag) (value; flag in dl), the
+ * player's record 0x1025f1380(dom + 0x28, &tag) (+0x18 current, +0x28 target). Values are the game's fixed point (1e5). */
+typedef int64_t (*dom_own_fn)(uint64_t dom, const int32_t *tag, int32_t zero);
+typedef int64_t (*dom_enemy_fn)(uint64_t dom, const int32_t *tag);
+typedef uint64_t (*dom_lookup_fn)(uint64_t map, const int32_t *tag);
+#define DOM_MAX 64
+typedef struct { int refs, ok, n; int32_t tag; uint64_t obj[DOM_MAX]; int st[DOM_MAX]; int64_t own[DOM_MAX], en[DOM_MAX], cur[DOM_MAX], tgt[DOM_MAX];
+                 int rec[DOM_MAX]; char reason[160]; dispatch_semaphore_t done; } jobd_t;
+static void jobd_release(jobd_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobd(void *ctx) {
+    jobd_t *j = (jobd_t *)ctx;
+    uint64_t gs = 0, vp = 0, fo = g_t.dominance[0].value + (uint64_t)g_slide, fe = g_t.dominance[1].value + (uint64_t)g_slide,
+             fl = g_t.dominance[2].value + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.dominance[0].ok || !code_ptr(fo) || !code_ptr(fe) || !code_ptr(fl))
+        snprintf(j->reason, sizeof j->reason, "the dominance tooltip's functions are unresolved on this build: %.100s", g_t.dominance[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        for (int i = 0; i < j->n; i++) {
+            /* the region's dominance object: +0xe0 on 1.19.4.1-1.20.1, +0xe8 on 1.20.2 and later (CStrategicRegion grew by
+               8 before it, JV1f 11 Dec); the slot whose object links back to the region is the one, on any build */
+            static const uint64_t dom_offs[] = {0xe0, 0xe8};
+            uint64_t dom = 0, back = 0; int any = 0, found = 0;
+            for (size_t k = 0; k < sizeof dom_offs / sizeof dom_offs[0] && !found; k++) {
+                uint64_t d = 0, b = 0;
+                if (!sq(j->obj[i] + dom_offs[k], &d) || !d) continue;
+                any = 1;
+                if (sq(d + 8, &b) && b == j->obj[i]) { dom = d; back = b; found = 1; }
+            }
+            (void)back;
+            if (!any) { j->st[i] = 1; continue; }                                             /* no dominance object: not naval */
+            if (!found) { j->st[i] = 2; continue; }                                           /* no slot links back */
+            j->own[i] = ((dom_own_fn)(uintptr_t)fo)(dom, &j->tag, 0);
+            j->en[i] = ((dom_enemy_fn)(uintptr_t)fe)(dom, &j->tag);
+            uint64_t rec = ((dom_lookup_fn)(uintptr_t)fl)(dom + 0x28, &j->tag);
+            int64_t c = 0, g = 0;
+            j->rec[i] = rec && sread(rec + 0x18, &c, 8) && sread(rec + 0x28, &g, 8);
+            j->cur[i] = c; j->tgt[i] = g;
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobd_release(j);
+}
+static int be_dominance(const char *objs, char *out, size_t n) {
+    jobd_t *j = (jobd_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    for (const char *s = objs; *s && j->n < DOM_MAX;) {
+        char *e; unsigned long long v = strtoull(s, &e, 16);
+        if (e == s || !v) { free(j); snprintf(out, n, "\"reason\":\"objs: comma-separated hex addresses\""); return 0; }
+        j->obj[j->n++] = v; s = *e == ',' ? e + 1 : e;
+        if (*e && *e != ',') { free(j); snprintf(out, n, "\"reason\":\"objs: comma-separated hex addresses\""); return 0; }
+    }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobd);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobd_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) {
+        size_t w = (size_t)snprintf(out, n, "\"player_tag_id\":%d,\"regions\":[", j->tag);
+        for (int i = 0; i < j->n && w < n; i++)
+            w += (size_t)snprintf(out + w, n - w, "%s{\"obj\":\"0x%llx\",\"naval\":%s%s,\"own\":%lld,\"enemy\":%lld,\"record\":%s,\"current\":%lld,\"target\":%lld}",
+                                  i ? "," : "", (unsigned long long)j->obj[i], j->st[i] ? "false" : "true",
+                                  j->st[i] == 2 ? ",\"back_link\":false" : "", (long long)j->own[i], (long long)j->en[i],
+                                  j->rec[i] ? "true" : "false", (long long)j->cur[i], (long long)j->tgt[i]);
+        if (w < n) snprintf(out + w, n - w, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"dominance_read\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobd_release(j);
+    return ok;
+}
+
 static int be_orders(const char *group, char *out, size_t n) { return be_tree(group, out, n, 0); }
 /* engineer 122: the diplomacy catalog (scan facts only; no game state is read, so no main-thread job) */
 static int be_diplomacy_actions(char *out, size_t n) {
@@ -2990,11 +4327,427 @@ static int be_diplomacy_actions(char *out, size_t n) {
 static int be_fronts(const char *group, char *out, size_t n) { return be_tree(group, out, n, 1); }
 static void be_log(const char *members) { logj("%s", members); }
 
+/* ---- c10 seat H: post_many. Every order prepared as one stage-2 post (post2_prepare: the same rules), then ONE
+ * main-thread job runs them all back to back (run_job2 each: the game's own check, then CSession::Post), so they enter
+ * the game's command queue in the same frame and execute at its next command pump; then each is read back and answered
+ * (post2_finish). A job the main thread did not reach in time posts nothing (its deadline) and is answered not_run. */
+typedef struct {
+    int refs; dispatch_semaphore_t done;
+    long long queued_us, deadline_us;
+    int n, requeues; job2_t **jobs;
+    char reason[160];
+} jobmany_t;
+static void jobmany_release(jobmany_t *m) { if (__atomic_sub_fetch(&m->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(m->done); free(m->jobs); free(m); } }
+
+static void run_jobmany(void *ctx) {
+    jobmany_t *m = (jobmany_t *)ctx;
+    long long now = mono_us();
+    int32_t fc = -1;
+    uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+    int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+    if (pc && sread((uint64_t)(uintptr_t)pc, &fc, 4) && (fc != 0 || mid_update()) && now + 3000 < m->deadline_us) {
+        m->requeues++; /* not a point where the UI could post: the next pump */
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), m, run_jobmany);
+        return;
+    }
+    /* each job checks everything again itself (and answers why it did not post) */
+    for (int k = 0; k < m->n; k++) if (m->jobs[k]) run_job2(m->jobs[k]);
+    dispatch_semaphore_signal(m->done);
+    jobmany_release(m);
+}
+
+static int be_post_many(int n, const ipc_order *orders, char *frags, size_t fragcap, int *oks, int *unexplained, long id,
+                        char *out, size_t outn) {
+    jobmany_t *m = (jobmany_t *)calloc(1, sizeof *m);
+    if (!m) return 0;
+    m->jobs = (job2_t **)calloc((size_t)n, sizeof *m->jobs);
+    if (!m->jobs) { free(m); return 0; }
+    long long t0 = mono_us();
+    int prepared = 0;
+    for (int k = 0; k < n; k++) {
+        const ipc_order *o = &orders[k];
+        job2_t *j = post2_prepare(o->op, o->objs, o->vals, o->obj2, o->provs, o->divs, o->flag, id, frags + (size_t)k * fragcap, fragcap);
+        if (!j) { oks[k] = 0; continue; }
+        j->done = dispatch_semaphore_create(0);
+        j->queued_us = t0; j->deadline_us = t0 + 1000000;
+        m->jobs[k] = j; prepared++;
+    }
+    m->n = n; m->refs = 2; m->done = dispatch_semaphore_create(0);
+    m->queued_us = t0; m->deadline_us = t0 + 1000000;
+    if (prepared) dispatch_async_f(dispatch_get_main_queue(), m, run_jobmany);
+    else { dispatch_semaphore_signal(m->done); m->refs = 1; }
+    int ran = !dispatch_semaphore_wait(m->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+    long long main_us = mono_us() - t0;
+    int posted_whole = 0;
+    for (int k = 0; k < n; k++) {
+        job2_t *j = m->jobs[k];
+        if (!j) continue;
+        char *f = frags + (size_t)k * fragcap;
+        /* a job run_job2 put back to the next pump (the session was executing) may still finish: wait for it until 1.5 s
+         * after the start; its own deadline (1 s) is past by then, so a job answered not_run can never post later */
+        long long left_us = t0 + 1500000 - mono_us();
+        if (!ran || dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, (left_us > 0 ? left_us : 0) * NSEC_PER_USEC))) {
+            /* not run: the job keeps its references; its deadline stops it from posting later */
+            snprintf(f, fragcap, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the batch within 1.5 s\"", orders[k].op);
+            oks[k] = 0;
+            continue;
+        }
+        j->rb_batch = 1;
+        oks[k] = post2_finish(j, orders[k].op, id, t0, f, fragcap, &unexplained[k]);
+        posted_whole += oks[k];
+    }
+    snprintf(out, outn, "\"main_ms\":%.2f,\"requeues\":%d,\"prepared\":%d,\"posted_whole\":%d,\"total_ms\":%.2f",
+             main_us / 1000.0, m->requeues, prepared, posted_whole, (mono_us() - t0) / 1000.0);
+    int checks = 0;
+    for (int k = 0; k < n; k++) if (m->jobs[k] && (m->jobs[k]->flag == 2 || m->jobs[k]->flag == 3)) checks++;
+    /* the order kinds the batch carried, each once with its count, in first-seen order (log only) */
+    char kinds[512];
+    size_t kl = 0;
+    kinds[0] = 0;
+    for (int k = 0; k < n; k++) {
+        const char *op = orders[k].op;
+        int seen = 0, count = 0;
+        for (int q = 0; q < k && !seen; q++) seen = strcmp(orders[q].op, op) == 0;
+        if (seen) continue;
+        for (int q = k; q < n; q++) count += strcmp(orders[q].op, op) == 0;
+        int safe = op[0] != 0;
+        for (const char *c = op; *c && safe; c++) safe = (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '_';
+        if (!safe) continue;
+        int w = snprintf(kinds + kl, sizeof kinds - kl, "%s%s:%d", kl ? "," : "", op, count);
+        if (w < 0 || (size_t)w >= sizeof kinds - kl) break;
+        kl += (size_t)w;
+    }
+    logj("\"event\":\"post_many\",\"id\":%ld,\"orders\":%d,\"checks\":%d,\"prepared\":%d,\"posted_whole\":%d,\"main_ms\":%.2f,\"ran\":%s,\"kinds\":\"%s\"", id, n, checks,
+         prepared, posted_whole, main_us / 1000.0, ran ? "true" : "false", kinds);
+    jobmany_release(m);
+    return ran;
+}
+
+/* ---- c10 seat H: the coherent image capture (core/capture.h). The runtime creates a POSIX shared-memory segment
+ * (owner-only, named /hoi4c-<pid>-<hex>), writes the chunk list (chunk 0 = the game date, the hour stamp) and asks
+ * "capture" with the segment's name. ONE main-thread job, run only while the engine's forbid counter is 0 (the
+ * simulation is not running), copies every chunk into the segment and marks the ones that changed. Reads only; the
+ * only bytes written are in the runtime's own segment. Fast copy: a chunk inside a readable region of the process
+ * (checked once per region per capture with vm_region) is copied with memcpy, but only with HOI4_CAPTURE_MEMCPY=1:
+ * another game thread could unmap a region between the check and the copy, and a fault would end the game; the
+ * default reads every chunk with sread (vm_read_overwrite: a vanished page is an error, never a crash). */
+static struct { char name[40]; uint8_t *base; size_t size; } g_cap;
+static struct { uint64_t lo, hi; } g_cap_region;
+static int g_cap_memcpy = -1;
+
+static int cap_region_readable(uint64_t a, size_t n) {
+    if (a >= g_cap_region.lo && a + n <= g_cap_region.hi) return 1;
+    vm_address_t addr = (vm_address_t)a; vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = 0;
+    if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS)
+        return 0;
+    if (addr > a || !(info.protection & VM_PROT_READ)) return 0;
+    g_cap_region.lo = addr; g_cap_region.hi = addr + size;
+    return a + n <= g_cap_region.hi;
+}
+
+static int cap_read(uint64_t a, void *buf, size_t n) {
+    if (!plausible(a) || !plausible(a + n)) return 0;
+    if (g_cap_memcpy && cap_region_readable(a, n)) { memcpy(buf, (const void *)(uintptr_t)a, n); return 1; }
+    return sread(a, buf, n);
+}
+
+/* One capture into a mapped segment, on the main thread at a safe point (the caller checked the forbid count). */
+static const char *cap_do(uint8_t *base, size_t size, uint32_t *us) {
+    cap_header *h = (cap_header *)base;
+    const char *bad = cap_check(h, size);
+    if (bad) return bad;
+    const cap_chunk *c = (const cap_chunk *)(base + cap_chunks_off());
+    int32_t hb = 0, ha = 0;
+    if (h->nchunks == 0 || c[0].len < 4 || !cap_read(c[0].addr, &hb, 4)) return "chunk 0 (the hour stamp) unreadable";
+    static uint8_t scratch[1 << 20];
+    if (g_cap_memcpy < 0) { const char *e = getenv("HOI4_CAPTURE_MEMCPY"); g_cap_memcpy = e && !strcmp(e, "1"); }
+    g_cap_region.lo = g_cap_region.hi = 0; /* regions checked again every capture */
+    long long t0 = mono_us();
+    if (cap_copy(base, size, cap_read, scratch, sizeof scratch)) return "the copy refused the segment";
+    cap_read(c[0].addr, &ha, 4);
+    *us = (uint32_t)(mono_us() - t0);
+    h->hour_before = hb; h->hour_after = ha; h->capture_us = *us;
+    return NULL;
+}
+
+typedef struct {
+    int refs; dispatch_semaphore_t done;
+    long long queued_us, deadline_us;
+    int ok, requeues; int32_t forbid;
+    char reason[200];
+    uint32_t capture_us;
+} jobcap_t;
+static void jobcap_release(jobcap_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+
+static void run_jobc_capture(void *ctx) {
+    jobcap_t *j = (jobcap_t *)ctx;
+    long long now = mono_us();
+    if (killed()) { snprintf(j->reason, sizeof j->reason, "kill switch"); goto out; }
+    if (now > j->deadline_us) { snprintf(j->reason, sizeof j->reason, "expired before the main thread ran it"); goto out; }
+    {
+        uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+        int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+        int32_t fc = -1;
+        if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4)) { snprintf(j->reason, sizeof j->reason, "thread-forbid count unreadable"); goto out; }
+        j->forbid = fc;
+        int mid = fc == 0 && mid_update();
+        if (fc != 0 || mid) {
+            if (now + 3000 < j->deadline_us) {
+                j->requeues++;
+                dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_MSEC), dispatch_get_main_queue(), j, run_jobc_capture);
+                return;
+            }
+            snprintf(j->reason, sizeof j->reason, mid ? "the game stayed inside an update until the deadline"
+                                                      : "game-state access forbidden on the main thread until the deadline");
+            goto out;
+        }
+    }
+    {
+        const char *bad = cap_do(g_cap.base, g_cap.size, &j->capture_us);
+        if (bad) { snprintf(j->reason, sizeof j->reason, "%s", bad); goto out; }
+        j->ok = 1;
+    }
+out:
+    dispatch_semaphore_signal(j->done);
+    jobcap_release(j);
+}
+
+/* ---- c10 seat H: the producer and the event ring (CONTRACT v2 items 1 and 3). A main-queue timer (no hook: the main
+ * queue runs between frames) reads the date every `every_ms`; at a safe point (forbid count 0) a new game hour appends
+ * EV_HOUR (and EV_DAY at a new day) to the runtime's event ring, captures the runtime's segment when one is given
+ * (EV_CAPTURE: the image of this hour is ready) and posts the runtime's named semaphore, so the runtime sleeps until
+ * the game moved. Pause and speed changes are events too. Reads only; writes only the runtime's two segments. */
+typedef struct {
+    int on;
+    dispatch_source_t timer;
+    uint8_t *ring; size_t ring_size;
+    uint8_t *cap; size_t cap_size;
+    sem_t *wake;
+    int32_t last_hour; int last_paused, last_speed, primed;
+    uint64_t ticks, unsafe_ticks, mid_update_ticks, captures, events; uint32_t cap_us_max; uint64_t cap_us_sum;
+    char why[120];
+} producer_t;
+static producer_t g_prod;
+
+static void prod_event(uint32_t kind, int32_t hour, uint64_t a, uint64_t b) {
+    if (g_prod.ring && ring_push(g_prod.ring, g_prod.ring_size, kind, hour, a, b)) g_prod.events++;
+}
+
+/* A new game hour reached (main thread, safe point): the hour and day events, the capture of the runtime's segment and
+ * the wake. The producer's timer calls it; so must any op that advances hours itself (seat A's lockstep clock calls it
+ * once per request, after its last hour, with the request's sequence in `lockstep`, so the reply to "advance K
+ * hours" is this one capture and its events). */
+static void prod_hour(int32_t hour) {
+    if (!g_prod.on) return;
+    int32_t was = g_prod.last_hour;
+    g_prod.last_hour = hour;
+    prod_event(EV_HOUR, hour, (uint64_t)(int64_t)was, 0);
+    if (hour / 24 != was / 24) prod_event(EV_DAY, hour, (uint64_t)(hour / 24), 0);
+    if (g_prod.cap) {
+        uint32_t us = 0;
+        const char *bad = cap_do(g_prod.cap, g_prod.cap_size, &us);
+        if (!bad) {
+            const cap_header *h = (const cap_header *)g_prod.cap;
+            g_prod.captures++; g_prod.cap_us_sum += us; if (us > g_prod.cap_us_max) g_prod.cap_us_max = us;
+            prod_event(EV_CAPTURE, hour, h->generation, h->ndirty);
+        } else snprintf(g_prod.why, sizeof g_prod.why, "capture: %s", bad);
+    }
+    if (g_prod.wake) sem_post(g_prod.wake);
+    ipc_bundle_hour(hour); /* starts the hour's bundle off this handler when a core asks bundles; never waits */
+}
+
+static void prod_tick(void *ctx) {
+    (void)ctx;
+    if (!g_prod.on) return;
+    if (killed()) { g_prod.on = 0; snprintf(g_prod.why, sizeof g_prod.why, "kill switch"); return; }
+    g_prod.ticks++;
+    uint64_t acc = g_t.forbid.accessor + (uint64_t)g_slide;
+    int *pc = code_ptr(acc) ? ((tlv_fn)(uintptr_t)acc)() : NULL;
+    int32_t fc = -1;
+    if (!pc || !sread((uint64_t)(uintptr_t)pc, &fc, 4) || fc != 0) { g_prod.unsafe_ticks++; return; }
+    if (mid_update()) { g_prod.mid_update_ticks++; return; } /* a pumped frame inside an update: the next tick */
+    reads_t r;
+    if (!do_reads(&r) || !r.has_date) return;
+    int woke = 0;
+    if (!g_prod.primed) { g_prod.primed = 1; g_prod.last_hour = r.date; g_prod.last_paused = r.paused; g_prod.last_speed = r.speed; return; }
+    if (r.paused != g_prod.last_paused) { prod_event(r.paused ? EV_PAUSED : EV_RESUMED, r.date, 0, 0); g_prod.last_paused = r.paused; woke = 1; }
+    if (r.speed != g_prod.last_speed) { prod_event(EV_SPEED, r.date, (uint64_t)r.speed, 0); g_prod.last_speed = r.speed; woke = 1; }
+    if (r.date != g_prod.last_hour) { prod_hour(r.date); woke = 0; }
+    if (woke && g_prod.wake) sem_post(g_prod.wake);
+}
+
+static void prod_cancelled(void *ctx) { dispatch_semaphore_signal((dispatch_semaphore_t)ctx); }
+
+static void prod_stop(void) {
+    g_prod.on = 0; /* a tick already queued returns at once */
+    if (g_prod.timer) {
+        dispatch_source_t t = g_prod.timer;
+        g_prod.timer = NULL;
+        dispatch_semaphore_t gone = dispatch_semaphore_create(0);
+        dispatch_set_context(t, gone);
+        dispatch_source_set_cancel_handler_f(t, prod_cancelled);
+        dispatch_source_cancel(t);
+        /* the handler runs on the main queue: wait for it, so no tick uses a mapping we unmap below */
+        if (dispatch_semaphore_wait(gone, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC))) {
+            /* the main thread did not get to it (a long frame, a load): keep the mappings (a small leak) rather
+             * than unmap what a late tick might still touch; the next produce maps new ones */
+            g_prod.ring = NULL; g_prod.cap = NULL; g_prod.wake = NULL;
+            logj("\"event\":\"produce_stop_late\"");
+            return;
+        }
+        dispatch_release(t);
+        dispatch_release(gone);
+    }
+    g_prod.on = 0;
+    if (g_prod.ring) { munmap(g_prod.ring, g_prod.ring_size); g_prod.ring = NULL; }
+    if (g_prod.cap) { munmap(g_prod.cap, g_prod.cap_size); g_prod.cap = NULL; }
+    if (g_prod.wake) { sem_close(g_prod.wake); g_prod.wake = NULL; }
+}
+
+/* map one of the runtime's owner-only segments named /<prefix>... */
+static uint8_t *map_own_segment(const char *name, const char *prefix, size_t *size) {
+    size_t len = strlen(name), pl = strlen(prefix);
+    int good = len > pl && len < 40 && !strncmp(name, prefix, pl);
+    for (size_t i = 1; good && i < len; i++) good = isalnum((unsigned char)name[i]) || name[i] == '-';
+    if (!good) return NULL;
+    int fd = shm_open(name, O_RDWR, 0);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || st.st_uid != getuid() || (st.st_mode & 077) || st.st_size < 32 || st.st_size > (off_t)256 << 20) {
+        if (fd >= 0) close(fd);
+        return NULL;
+    }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return NULL;
+    *size = (size_t)st.st_size;
+    return (uint8_t *)m;
+}
+
+static int be_produce(int on, const char *ring, const char *wake, const char *segment, int64_t every_ms, char *out, size_t n) {
+    prod_stop();
+    if (!on) { snprintf(out, n, "\"producing\":false"); return 1; }
+    memset(&g_prod, 0, sizeof g_prod);
+    g_prod.ring = map_own_segment(ring, "/hoi4e-", &g_prod.ring_size);
+    if (!g_prod.ring || ring_check((const ring_header *)g_prod.ring, g_prod.ring_size)) {
+        prod_stop(); snprintf(out, n, "\"reason\":\"ring: not the user's own owner-only /hoi4e- segment, or not a ring\""); return 0;
+    }
+    if (segment && *segment) {
+        g_prod.cap = map_own_segment(segment, "/hoi4c-", &g_prod.cap_size);
+        if (!g_prod.cap || cap_check((const cap_header *)g_prod.cap, g_prod.cap_size)) {
+            prod_stop(); snprintf(out, n, "\"reason\":\"segment: not the user's own owner-only /hoi4c- capture segment\""); return 0;
+        }
+    }
+    if (wake && *wake) {
+        if (strncmp(wake, "/hoi4w-", 7) || strlen(wake) > 30) { prod_stop(); snprintf(out, n, "\"reason\":\"wake: a semaphore named /hoi4w-...\""); return 0; }
+        g_prod.wake = sem_open(wake, 0);
+        if (g_prod.wake == SEM_FAILED) { g_prod.wake = NULL; prod_stop(); snprintf(out, n, "\"reason\":\"wake: the semaphore does not exist\""); return 0; }
+    }
+    if (every_ms < 2 || every_ms > 1000) every_ms = 5;
+    g_prod.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (!g_prod.timer) { prod_stop(); snprintf(out, n, "\"reason\":\"no timer\""); return 0; }
+    dispatch_source_set_event_handler_f(g_prod.timer, prod_tick);
+    dispatch_source_set_timer(g_prod.timer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)every_ms * NSEC_PER_MSEC, NSEC_PER_MSEC);
+    g_prod.on = 1;
+    dispatch_resume(g_prod.timer);
+    snprintf(out, n, "\"producing\":true,\"every_ms\":%lld,\"capture\":%s,\"wake\":%s", (long long)every_ms,
+             g_prod.cap ? "true" : "false", g_prod.wake ? "true" : "false");
+    logj("\"event\":\"produce\",\"on\":true,\"every_ms\":%lld,\"capture\":%s", (long long)every_ms, g_prod.cap ? "true" : "false");
+    return 1;
+}
+
+/* the producer's counters (hello-free diagnostics for the bed) */
+static int be_produce_stats(char *out, size_t n) {
+    snprintf(out, n, "\"producing\":%s,\"ticks\":%llu,\"unsafe_ticks\":%llu,\"captures\":%llu,\"events\":%llu,\"capture_us_max\":%u,"
+             "\"capture_us_mean\":%.1f,\"why\":\"%s\",\"mid_update_ticks\":%llu", g_prod.on ? "true" : "false", (unsigned long long)g_prod.ticks,
+             (unsigned long long)g_prod.unsafe_ticks, (unsigned long long)g_prod.captures, (unsigned long long)g_prod.events,
+             g_prod.cap_us_max, g_prod.captures ? (double)g_prod.cap_us_sum / (double)g_prod.captures : 0.0, g_prod.why,
+             (unsigned long long)g_prod.mid_update_ticks);
+    return 1;
+}
+
+static int be_capture(const char *name, char *out, size_t n) {
+    size_t len = strlen(name);
+    int good = len > 7 && len < sizeof g_cap.name && !strncmp(name, "/hoi4c-", 7);
+    for (size_t i = 1; good && i < len; i++) good = isalnum((unsigned char)name[i]) || name[i] == '-';
+    if (!good) { snprintf(out, n, "\"reason\":\"segment: a name /hoi4c-<letters, digits, dashes>\""); return 0; }
+    if (strcmp(g_cap.name, name)) {
+        if (g_cap.base) { munmap(g_cap.base, g_cap.size); g_cap.base = NULL; g_cap.name[0] = 0; }
+        int fd = shm_open(name, O_RDWR, 0);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) || st.st_uid != getuid() || (st.st_mode & 077) || st.st_size < (off_t)sizeof(cap_header)) {
+            if (fd >= 0) close(fd);
+            snprintf(out, n, "\"reason\":\"segment: not found, not the user's own, not owner-only or too small\""); return 0;
+        }
+        void *m = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) { snprintf(out, n, "\"reason\":\"segment: mmap failed\""); return 0; }
+        g_cap.base = (uint8_t *)m; g_cap.size = (size_t)st.st_size; snprintf(g_cap.name, sizeof g_cap.name, "%s", name);
+    }
+    jobcap_t *j = (jobcap_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    j->queued_us = mono_us(); j->deadline_us = j->queued_us + 1000000;
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobc_capture);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the capture within 1.5 s\"");
+        jobcap_release(j); return 0;
+    }
+    cap_header *h = (cap_header *)g_cap.base;
+    int ok = j->ok;
+    if (ok)
+        snprintf(out, n, "\"generation\":%llu,\"nread\":%u,\"ndirty\":%u,\"nfailed\":%u,\"capture_us\":%u,\"hour_before\":%d,\"hour_after\":%d,\"bytes\":%llu,\"wait_us\":%lld,\"requeues\":%d,\"memcpy\":%s",
+                 (unsigned long long)h->generation, h->nread, h->ndirty, h->nfailed, h->capture_us, h->hour_before, h->hour_after,
+                 (unsigned long long)h->data_bytes, mono_us() - j->queued_us - j->capture_us, j->requeues, g_cap_memcpy ? "true" : "false");
+    else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"capture\",\"ok\":%s,\"us\":%u,\"requeues\":%d", ok ? "true" : "false", j->capture_us, j->requeues);
+    jobcap_release(j);
+    return ok;
+}
+
+#include "testload.inc" /* test-bed save load */
+#include "orderready.inc" /* order readiness */
+#include "witness.inc" /* the start probe's witness */
+#include "decisions.inc" /* the decisions read without the view */
+
+/* the main thread of the game: every main-thread read queues through mj_async (core/mainjob.h) */
+static void mj_main(void *ctx, mj_fn fn) { dispatch_async_f(dispatch_get_main_queue(), ctx, fn); }
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_surrender,
+        /* ---- seat T */
+        be_raids, be_typed_read, be_typed_crews,
+        /* ---- seat T3 */
+        be_land_read,
+        /* ---- seat T2 */
+        be_navair_read,
+        /* ---- c10 seat H */
+        be_capture, be_post_many, be_produce, be_produce_stats,
+        /* ---- test-bed save load */
+        be_load_save,
+        /* ---- order readiness */
+        be_order_ready,
+        /* ---- the clock's pause */
+        be_post_pause, be_intel_many,
+        /* ---- the decisions read */
+        be_decisions,
+        /* ---- the start probe's witness */
+        be_witness};
+    mj_set_dispatch(mj_main);
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
+}
+
+/* The main executable's dyld image index: the image whose header is MH_EXECUTE, never index 0 by assumption. dyld4
+ * lists an inserted library ahead of a main executable built for macOS 13 or later (1.20.3.0, minos 13.0: image 0 is
+ * this module, image 1 the game); a minos 10.14 game (1.20.2.0 and earlier) is still image 0. -1: none found. */
+static int main_image(void) {
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const struct mach_header *h = _dyld_get_image_header(i);
+        if (h && h->filetype == MH_EXECUTE) return (int)i;
+    }
+    return -1;
 }
 
 static void *worker(void *arg) {
@@ -3007,12 +4760,21 @@ static void *worker(void *arg) {
 
     caps_table *t = &g_t;
     long long t0 = now_ms();
-    g_slide = _dyld_get_image_vmaddr_slide(0);
-    if (!scan_image_open_process(&g_im, _dyld_get_image_header(0), g_slide)) {
+    int mi = main_image();
+    if (mi < 0) { logj("\"event\":\"inert\",\"reason\":\"no main executable image\""); return NULL; }
+    g_slide = _dyld_get_image_vmaddr_slide((uint32_t)mi);
+    if (!scan_image_open_process(&g_im, _dyld_get_image_header((uint32_t)mi), g_slide)) {
         logj("\"event\":\"inert\",\"reason\":\"main image is not an x86_64 Mach-O the scanner can read\"");
         return NULL;
     }
     int resolved = caps_resolve(&g_im, t);
+    /* ---- test-bed save load */
+    testload_scan(&g_im, &g_load);
+    /* ---- order readiness */
+    oready_scan(&g_im, &g_oready);
+    logj("\"event\":\"order_ready_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.ok ? "true" : "false", g_oready.evidence);
+    logj("\"event\":\"order_caps_scan\",\"ok\":%s,\"evidence\":\"%s\"", g_oready.caps_ok ? "true" : "false", g_oready.cap_evidence);
+    logj("\"event\":\"load_save_scan\",\"ok\":%s,\"lock\":%s,\"evidence\":\"%s\"", g_load.ok ? "true" : "false", g_testbed_lock ? "true" : "false", g_load.evidence);
     long long t1 = now_ms();
     static char js[65536];
     logj("\"event\":\"capabilities\",\"resolved\":%d,\"of\":%d,\"scan_ms\":%lld,\"slide\":\"0x%llx\",\"table\":%s",
@@ -3044,30 +4806,13 @@ static void *worker(void *arg) {
     }
     /* STAGE 1 policy: posting needs the launcher's explicit opt-in AND every stage-1 capability on this build */
     const char *sock = g_sock_env[0] ? g_sock_env : NULL, *optin = g_post_env[0] ? g_post_env : NULL;
-    g_policy.speed_max = t->speed.range_max; g_policy.min_interval_ms = 200; g_policy.max_per_minute = 60;
-    if (!ipc_optin_valid(optin, g_policy.post_off_reason, sizeof g_policy.post_off_reason)) g_policy.post_enabled = 0;
-    else if (!(t->cap[CAP_POST].ok && t->cap[CAP_QUEUE_ROOT].ok && t->cap[CAP_POST_LAYOUT].ok && t->cap[CAP_SPEED_CMD].ok &&
-               t->cap[CAP_FORBID_TLV].ok && t->cap[CAP_GAMESTATE_VTABLE].ok && t->cap[CAP_IDLER_VTABLE].ok)) {
-        g_policy.post_enabled = 0;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "a stage-1 capability did not resolve on this build");
-    } else if (t->cap[CAP_QUEUE_ROOT].extra % 8 || t->cap[CAP_QUEUE_ROOT].extra > 0x800) {
-        g_policy.post_enabled = 0;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "queue getter slot implausible");
-    } else {
-        g_policy.post_enabled = 1;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "on: %s", optin);
-    }
-    /* stage 1 (speed) and the stage-2 families: each needs its name in the launcher's opt-in and its scans */
-    g_policy.fam_on[0] = g_policy.post_enabled && ipc_optin_has(optin, "set_game_speed");
-    g_policy.stage2_jobs_per_minute = 600; g_policy.stage2_cmds_per_minute = 2400;
-    for (int i = 1; i < IPC_ALLOWED_COUNT && i < IPC_MAX_FAMILIES; i++) {
-        int named = ipc_optin_has(optin, IPC_ALLOWED[i]), resolved = stage2_family_on(&t->st2, IPC_ALLOWED[i]);
-        g_policy.fam_on[i] = g_policy.post_enabled && named && resolved && t->cap[CAP_STAGE2_COMMON].ok;
-        snprintf(g_policy.fam_reason[i], sizeof g_policy.fam_reason[i], "%s", g_policy.fam_on[i] ? "on" : !g_policy.post_enabled ? "posting off" :
-                 !named ? "not named in the launcher's opt-in" : "a command type of the family did not resolve on this build");
-    }
-    logj("\"event\":\"post_policy\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
-         g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
+    /* bridge c9: the build gate, the opt-in and the stage-1 capabilities decide posting, in that order (core/policy.c) */
+    policy_init(&g_policy, t, g_im.uuid, optin);
+    { const char *fast = getenv("HOI4_INPROC_FAST"); if (fast && !strcmp(fast, "1")) policy_fast(&g_policy); }
+    { const char *rb = getenv("HOI4_INPROC_READS_BESIDE_POSTS"); g_policy.reads_beside_posts = !(rb && !strcmp(rb, "0"));
+      logj("\"event\":\"locks\",\"reads_beside_posts\":%s", g_policy.reads_beside_posts ? "true" : "false"); }
+    logj("\"event\":\"post_policy\",\"build_verified\":%s,\"build\":\"%s\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
+         g_policy.build_verified ? "true" : "false", g_policy.build, g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
          g_policy.fam_reason[1], g_policy.fam_reason[2], g_policy.min_interval_ms, g_policy.max_per_minute);
 
     uint64_t *cand; unsigned *refs;
@@ -3131,7 +4876,8 @@ static void *worker(void *arg) {
 }
 
 __attribute__((constructor)) static void inproc_load(void) {
-    const char *exe = _dyld_get_image_name(0);
+    int mi = main_image(); /* not image 0: see main_image() */
+    const char *exe = mi < 0 ? NULL : _dyld_get_image_name((uint32_t)mi);
     size_t n = exe ? strlen(exe) : 0;
     const char *tail = "/Contents/MacOS/hoi4";
     if (n < strlen(tail) || strcmp(exe + n - strlen(tail), tail)) return; /* not the game: inert */
@@ -3146,6 +4892,8 @@ __attribute__((constructor)) static void inproc_load(void) {
     if (sp && strlen(sp) < sizeof g_sock_env) snprintf(g_sock_env, sizeof g_sock_env, "%s", sp);
     if (pp && strlen(pp) < sizeof g_post_env) snprintf(g_post_env, sizeof g_post_env, "%s", pp);
     unsetenv("HOI4_INPROC_SOCK"); unsetenv("HOI4_INPROC_POST");
+    /* ---- test-bed save load: the launcher's test-bed lock (the accelerated clock's variable; one read for both) */
+    { const char *tl = getenv("HOI4_INPROC_ACCEL"); g_testbed_lock = tl && !strcmp(tl, "1"); unsetenv("HOI4_INPROC_ACCEL"); }
     logj("\"event\":\"loaded\",\"module\":\"%s\",\"pid\":%d,\"exe\":\"%s\",\"post_opt_in\":%s,\"channel\":%s", MODULE_VERSION,
          (int)getpid(), exe, g_post_env[0] ? "true" : "false", g_sock_env[0] ? "true" : "false");
     if (killed()) { logj("\"event\":\"inert\",\"reason\":\"kill switch\""); return; }

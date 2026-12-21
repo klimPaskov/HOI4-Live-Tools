@@ -178,9 +178,19 @@ pub(super) fn observe(
     own(r, gui, base + 0x36a5810, &mut edges)?;
     own(r, base + 0x372afc0, idler, &mut edges)?;
     own(r, base + 0x37ed910, 0, &mut edges)?;
-    own(r, idler + 0x4c0, gui, &mut edges)?;
+    own(
+        r,
+        idler + crate::xlayout::mac_idler(0x4c0)?,
+        gui,
+        &mut edges,
+    )?;
     own(r, base + 0x37eda08, gui, &mut edges)?;
-    own(r, idler + 0x670, manager, &mut edges)?;
+    own(
+        r,
+        idler + crate::xlayout::mac_idler(0x670)?,
+        manager,
+        &mut edges,
+    )?;
     own(r, manager + 0x180, idler, &mut edges)?;
     own(r, manager + 0x190, find, &mut edges)?;
     if r.i32(manager + 0x3c0)? != 0 {
@@ -189,27 +199,41 @@ pub(super) fn observe(
         ));
     }
     if r.u64(base + 0x35089d8 + 0x20)? != base + 0x7bb2c0
-        || r.byte(idler + 0x7e1)? != 1
+        || r.byte(idler + crate::xlayout::mac_idler(0x7e1)?)? != 1
         || r.byte(base + 0x372b2b8)? != 0
     {
         return Err(changed("Ordinary owned main-frame receiver required"));
     }
-    own(r, gui + 0x138, 0, &mut edges)?;
-    own(r, gui + 0x210, 0, &mut edges)?;
+    own(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x138)?,
+        0,
+        &mut edges,
+    )?;
+    own(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x210)?,
+        0,
+        &mut edges,
+    )?;
     let popup_windows = hidden_lifetimes(r, base, gui, &mut edges)?;
-    let gfx = edge(r, gui + 0x98, &mut edges)?;
+    let gfx = edge(
+        r,
+        gui + crate::xlayout::mac_field(&crate::xlayout::MAC_GUI, 0x98)?,
+        &mut edges,
+    )?;
     own(r, gfx, base + 0x35e5b58, &mut edges)?;
-    let app = edge(r, idler + 0x4f8, &mut edges)?;
+    let app = edge(r, idler + crate::xlayout::mac_idler(0x4f8)?, &mut edges)?;
     pointer(app)?;
     own(r, app + 0x300, gfx, &mut edges)?;
     own(r, app + 0x308, gui, &mut edges)?;
     own(r, app + 0x38, idler, &mut edges)?;
     let receiver = mouse_receiver(r, base, app, &mut edges)?;
     // Callback21459d0's precise blocked-manager path20ed8d0.
-    if r.byte(gs + 0x9b9)? != 1 || r.byte(idler + 0x8c8)? != 0 {
+    if r.byte(gs + 0x9b9)? != 1 || r.byte(idler + crate::xlayout::mac_idler(0x8c8)?)? != 0 {
         return Err(changed("Find callback is currently blocked"));
     }
-    let settings = edge(r, idler + 0x778, &mut edges)?;
+    let settings = edge(r, idler + crate::xlayout::mac_idler(0x778)?, &mut edges)?;
     if settings != 0 {
         own(r, settings, base + 0x3669110, &mut edges)?;
         own(r, settings + 0x28, idler, &mut edges)?;

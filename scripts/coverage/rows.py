@@ -876,7 +876,7 @@ GEN.update({
 })
 
 
-# ---------------------------------------------------------------- command classes, by name (engineer 110, 28 Nov)
+# ---------------------------------------------------------------- command classes, by name
 # The executable's command classes that no tool, row or n/a family names. "tool:" = a tool issues it (mouse or module);
 # "n/a:" = never a player decision worth a tool (cosmetic, a UI sub-step, multiplayer, an undo); "gap:" = a decision
 # with no tool yet (stays in the check's failing list with its reason). Classified by the class name and the GUI it

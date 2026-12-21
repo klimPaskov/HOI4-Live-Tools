@@ -561,7 +561,7 @@ fn adopt(process: &dyn Process, keys: &dyn GameInput, t: &Target, display: &str)
         })?;
         if !unlock_enabled {
             // Say why: the row's own cost text (the game's price with every cost modifier) and
-            // the experience held now (n1, 16 Nov 2026: refused three times with no reason).
+            // the experience held now (n1: refused three times with no reason).
             let cost_text = read(process, |r, i| {
                 let root = selection_root(r, i)?.ok_or_else(|| {
                     Error::new("window_not_open", "Doctrine selection list closed")
@@ -716,7 +716,7 @@ pub(super) fn call(
     };
     let id = super::string(args, "request_id")?;
     let token = super::string(args, "lease_token")?;
-    // engineer 85: in process (family `doctrine`): the view's own command for the template of the game's database,
+    // in process (family `doctrine`): the view's own command for the template of the game's database,
     // after the same typed refusals; a module refusal of its own runs the mouse path in the same call
     // `replace` (a filled slot picked again) goes by command only: the officer corps view's swap is
     // not driven by the mouse; without the family the filled slot is refused before anything is sent
@@ -1082,7 +1082,7 @@ fn pick_window(
 
 /// hoi4_officer_corps: list:true opens the officer corps view (Shift+E), returns its spirit slots
 /// and, with `slot`, the spirits that slot offers; with `slot` and `spirit` it picks that spirit
-/// (live-verified fk1, 18 Nov 2026: army:0, army:1, army:2 and air:0); then closes the view.
+/// (live-verified fk1: army:0, army:1, army:2 and air:0); then closes the view.
 pub(super) fn officer_call(
     args: &serde_json::Map<String, Value>,
     process: &(dyn Process + Send + Sync),
@@ -1139,6 +1139,44 @@ pub(super) fn officer_call(
     }
     let id = super::string(args, "request_id")?;
     let token = super::string(args, "lease_token")?;
+    // a spirit by the module (family politics, under the spirit gate): the game's own AddIdea of the spirit's idea,
+    // read back from the country's active ideas; a key or name the catalog does not place goes by the mouse
+    if let (Some(want), Some((view, _))) = (&spirit, &slot) {
+        let trial = std::env::var("HOI4_INPROC_TRIAL").unwrap_or_default();
+        if !actions.receipt_exists(id) && super::inproc_politics::spirit_route_on(&trial) {
+            if let Some(ch) = super::inproc::route("politics") {
+                if let Some(key) = spirit_key(process, want, view) {
+                    if let Some(missing) = missing_doctrines(process, &key, "") {
+                        return Err(Error::new(
+                            "spirit_not_available",
+                            format!(
+                                "{key} needs the doctrine(s) {}, which the country does not hold; nothing sent",
+                                missing.join(", ")
+                            ),
+                        ));
+                    }
+                    let law = read(process, |r, i| super::inproc_politics::law(r, i, &key));
+                    match law {
+                        Ok(Some(law)) => {
+                            if let Some((_, held)) = &law.current {
+                                return Err(Error::new(
+                                    "slot_taken",
+                                    format!("The officer corps slot of {key} already holds {held}"),
+                                ));
+                            }
+                            return spirit_in_process(
+                                ch, law, &key, view, id, token, process, guard, authority, actions,
+                            );
+                        }
+                        Err(e) if e.code == "invalid_target" => {
+                            return Err(Error::new("slot_taken", e.message));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
     let pick = spirit.clone();
     let job = Job {
         kind: "officer_corps",
@@ -1223,13 +1261,20 @@ pub(super) fn officer_call(
                         "title": spirits.0, "spirits": spirits.1, "verification": "gui_only"}),
                     );
                 };
-                let entry = spirits
-                    .1
-                    .iter()
-                    .find(|e| {
-                        e["name"]
-                            .as_str()
-                            .is_some_and(|n| n.trim().eq_ignore_ascii_case(want))
+                // the spirit by its shown name, else by its script key (hoi4_officer_corps_state lists
+                // keys): the key's display name from the install's localisation
+                let by_name = |name: &str| {
+                    spirits.1.iter().find(|e| {
+                        e["name"].as_str().is_some_and(|n| {
+                            n.trim().eq_ignore_ascii_case(name.trim()) || loc::same(n, name)
+                        })
+                    })
+                };
+                let entry = by_name(want)
+                    .or_else(|| {
+                        let dir = mgmt::game_dir(process).ok()?;
+                        let shown = loc::lookup(&dir, &[want.as_str()]).remove(want.as_str())?;
+                        by_name(&shown)
                     })
                     .cloned()
                     .ok_or_else(|| {
@@ -1266,9 +1311,17 @@ pub(super) fn officer_call(
                     .find(|s| s["view"] == json!(view) && s["index"] == json!(k))
                     .map(|s| s["taken"] == json!(true))
                     .unwrap_or(false);
+                // C12 (live c9: 64 picks of air:0, each Diverged with the slot taken before and after): a slot that
+                // already shows a spirit is refused before the click; the executor reads the slot instead
+                if before_taken {
+                    return Err(refuse(
+                        "slot_taken",
+                        format!("The officer corps slot {view}:{k} already holds a spirit"),
+                    ));
+                }
                 // the branch's experience against the price the window shows (every cost
                 // modifier applied): a pick the pool cannot pay is refused before the click with
-                // both numbers (g92b, 27 Nov 2026: Political Loyalty clicked three times, each
+                // both numbers (g92b: Political Loyalty clicked three times, each
                 // read back not taken, no reason given)
                 let held = read(process, doctrines::snapshot)
                     .ok()
@@ -1283,6 +1336,21 @@ pub(super) fn officer_call(
                             ),
                         ));
                     }
+                }
+                // a spirit whose script asks for a doctrine the country does not hold is drawn but takes no click (a
+                // recorded war bed: grand_battleplan_army_spirit asks has_doctrine grand_battleplan; three picks each
+                // clicked, read back not taken for 3 s and answered action_diverged, 6.9 s each on the controller):
+                // refused before the click with the doctrines missing
+                if let Some(missing) =
+                    missing_doctrines(process, want, entry["name"].as_str().unwrap_or(""))
+                {
+                    return Err(refuse(
+                        "spirit_not_available",
+                        format!(
+                            "{want} needs the doctrine(s) {}, which the country does not hold; nothing clicked",
+                            missing.join(", ")
+                        ),
+                    ));
                 }
                 pk::click(process, keys, "officer corps spirit", |_, _| Ok(target))?;
                 // the slot is read again until it shows the spirit (the view refreshes on the
@@ -1309,27 +1377,138 @@ pub(super) fn officer_call(
             leave(process, keys);
             result
         }),
-        settle: Box::new(|_, seen| {
-            Ok(match seen {
-                // A pick holds when the slot shows a spirit it did not show before.
-                Some(v) if v.get("taken_after").is_some() => {
-                    if v["taken_after"] == json!(true) && v["taken_before"] != json!(true) {
-                        Outcome::Reached(json!({"tool": "officer_corps", "seen": v}))
-                    } else {
-                        Outcome::Diverged(json!({"tool": "officer_corps", "seen": v}))
-                    }
-                }
-                // Listing changes nothing: whatever it saw is its result.
-                Some(v) => Outcome::Reached(json!({"tool": "officer_corps", "seen": v})),
-                None => Outcome::Unobservable,
-            })
-        }),
+        // C12: the verdict is super::readback::officer_corps (replay-tested with the recorded readbacks)
+        settle: Box::new(|_, seen| Ok(super::readback::officer_corps(seen.cloned()))),
     };
     ui_action::run(job, id, token, process, keys, guard, authority, actions)
 }
 
+/// The spirit key `want` names in `view`'s spirit slots (its key, or the name its window shows), from the install.
+fn spirit_key(process: &dyn Process, want: &str, view: &str) -> Option<String> {
+    let dir = mgmt::game_dir(process).ok()?;
+    let cats = super::officer_state::spirits(&dir);
+    let names = super::officer_state::spirit_names(&dir, &cats);
+    spirit_key_in(&cats, &names, want, view)
+}
+
+/// Pure part of [`spirit_key`].
+fn spirit_key_in(
+    cats: &[super::officer_state::Category],
+    names: &std::collections::HashMap<String, String>,
+    want: &str,
+    view: &str,
+) -> Option<String> {
+    let want = want.trim();
+    let spirits = || {
+        cats.iter()
+            .filter(|c| c.branch == view)
+            .flat_map(|c| c.spirits.iter())
+    };
+    spirits()
+        .find(|s| s.key == want)
+        .or_else(|| {
+            spirits().find(|s| {
+                names
+                    .get(&s.key)
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(want) || loc::same(n, want))
+            })
+        })
+        .map(|s| s.key.clone())
+}
+
+/// The spirit by the module's post, read back from the country's active ideas after the settle window.
+#[allow(clippy::too_many_arguments)]
+fn spirit_in_process(
+    ch: super::inproc::Channel,
+    law: super::inproc_politics::Law,
+    key: &str,
+    view: &str,
+    id: &str,
+    token: &str,
+    process: &(dyn Process + Send + Sync),
+    guard: &mut Guard,
+    authority: &InputAuthority,
+    actions: &mut super::journal::GameJournal,
+) -> Result<Value> {
+    use super::inproc::{self, Routed};
+    guard.observe_context(process)?;
+    let epoch = guard.epoch.clone();
+    authority.authorize(token, &epoch)?;
+    let action = json!({"kind":"officer_corps","list":false,"slot":view,"spirit":key});
+    let ch = RefCell::new(ch);
+    let reply: RefCell<Option<Value>> = RefCell::new(None);
+    let posted_at: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+    let mut settle = || -> Result<Outcome> {
+        let active = read(process, super::inproc_politics::active)?;
+        let taken = active.iter().any(|(_, k)| k == key);
+        let detail = json!({"tool": "officer_corps", "spirit": key, "taken_after": taken, "backend": "inprocess"});
+        let early = posted_at
+            .get()
+            .is_some_and(|p| p.elapsed() < inproc::IPC_SETTLE);
+        Ok(spirit_verdict(taken, early, detail))
+    };
+    let mut dispatch = || -> Result<()> {
+        authority.authorize(token, &epoch)?;
+        match super::inproc_politics::take_spirit(&mut ch.borrow_mut(), &law) {
+            Routed::Done(v) => {
+                *reply.borrow_mut() = Some(v);
+                posted_at.set(Some(std::time::Instant::now()));
+                Ok(())
+            }
+            Routed::Refused(w) => Err(inproc::refused_error(&w)),
+            Routed::Gui => Err(Error::new(
+                "in_process_unavailable",
+                "The module did not take the spirit's post; nothing was sent",
+            )),
+        }
+    };
+    let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+    Ok(
+        json!({"receipt":receipt,"tool":"officer_corps","verification":"memory","in_process":reply.into_inner()}),
+    )
+}
+
+/// The module's spirit post read back: the spirit among the active ideas = Reached; not yet inside the settle window
+/// = Unknown; not after it = Diverged. Pure.
+fn spirit_verdict(taken: bool, early: bool, detail: Value) -> Outcome {
+    match (taken, early) {
+        (true, _) => Outcome::Reached(detail),
+        (false, true) => Outcome::Unknown,
+        (false, false) => Outcome::Diverged(detail),
+    }
+}
+
 pub(super) fn officer_tool() -> Value {
-    json!({"name":"hoi4_officer_corps","description":"Live-verified read and pick (army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered). Results carry verification gui_only.","inputSchema":{"type":"object","properties":{"list":{"type":"boolean"},"slot":{"type":"string","maxLength":16},"spirit":{"type":"string","maxLength":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
+    json!({"name":"hoi4_officer_corps","description":"Live-verified read (pp18, pp23, 17 Nov 2026) and pick (fk1, 18 Nov 2026: army:0, army:1, army:2, air:0): the officer corps spirits with ordinary input. list:true opens the officer corps view (Shift+E), returns its spirit slots (view army/navy/air, index, entry kind such as academy, army or division_command, the slot button's rect, selected, taken: a spirit shown in the slot) and closes it, changing nothing. With slot \"VIEW:INDEX\" (e.g. \"army:0\") it also opens that slot's spirit window and returns its title and the spirits offered (index, name, cost in the branch's experience, entry rect); the window closes with the view. With slot and spirit (a name the window shows) it picks that spirit: clicks its entry and verifies the slot shows a spirit it did not show before (taken_before/taken_after; Diverged otherwise, e.g. too little experience). Refusals while driving: slot_missing, spirit_unknown (lists the spirits offered), slot_taken (the slot already holds a spirit; before the click). Results carry verification gui_only.","inputSchema":{"type":"object","properties":{"list":{"type":"boolean"},"slot":{"type":"string","maxLength":16},"spirit":{"type":"string","maxLength":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
+}
+
+/// The doctrines a spirit's script asks for that the country does not hold (None: none missing, or the spirit's
+/// trigger is not one this check reads, or a read failed: the click decides as before).
+fn missing_doctrines(process: &dyn Process, want: &str, shown: &str) -> Option<Vec<String>> {
+    let dir = mgmt::game_dir(process).ok()?;
+    let cats = super::officer_state::spirits(&dir);
+    let names = super::officer_state::spirit_names(&dir, &cats);
+    let spirit = cats.iter().flat_map(|c| c.spirits.iter()).find(|s| {
+        s.key == want
+            || names
+                .get(&s.key)
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(shown.trim()) || loc::same(n, shown))
+    })?;
+    if spirit.needs_doctrines.is_empty() {
+        return None;
+    }
+    let catalog = doctrines::catalog(&dir);
+    let held = read(process, |r, i| {
+        Ok(doctrines::held_ids(&doctrines::snapshot(r, i)?, &catalog))
+    })
+    .ok()?;
+    let missing: Vec<String> = spirit
+        .needs_doctrines
+        .iter()
+        .filter(|d| !held.contains(d))
+        .cloned()
+        .collect();
+    (!missing.is_empty()).then_some(missing)
 }
 
 #[cfg(test)]
@@ -1337,6 +1516,60 @@ mod tests {
     use super::super::doctrines::{RawFolder, RawReduction, RawTemplate, RawTrack};
     use super::super::script;
     use super::*;
+
+    #[test]
+    fn a_module_spirit_is_found_by_key_or_shown_name_in_its_branch_and_read_back_from_active_ideas()
+    {
+        use super::super::officer_state::{Category, Spirit};
+        let spirit = |key: &str| Spirit {
+            key: key.into(),
+            cost: Some(35.0),
+            modifiers: Default::default(),
+            conditional: false,
+            needs_doctrines: vec![],
+        };
+        let cats = vec![
+            Category {
+                key: "army_spirit".into(),
+                branch: "army",
+                cost: Some(35.0),
+                spirits: vec![spirit("army_a")],
+            },
+            Category {
+                key: "navy_spirit".into(),
+                branch: "navy",
+                cost: Some(35.0),
+                spirits: vec![spirit("navy_a")],
+            },
+        ];
+        let names = std::collections::HashMap::from([(
+            "army_a".to_string(),
+            "Political Loyalty".to_string(),
+        )]);
+        assert_eq!(
+            spirit_key_in(&cats, &names, "army_a", "army").as_deref(),
+            Some("army_a")
+        );
+        assert_eq!(
+            spirit_key_in(&cats, &names, " political loyalty ", "army").as_deref(),
+            Some("army_a")
+        );
+        // another branch's spirit, or an unknown name: the mouse path decides
+        assert_eq!(spirit_key_in(&cats, &names, "navy_a", "army"), None);
+        assert_eq!(spirit_key_in(&cats, &names, "nothing", "army"), None);
+        assert!(matches!(
+            spirit_verdict(true, true, json!({})),
+            Outcome::Reached(_)
+        ));
+        assert!(matches!(
+            spirit_verdict(false, true, json!({})),
+            Outcome::Unknown
+        ));
+        assert!(matches!(
+            spirit_verdict(false, false, json!({})),
+            Outcome::Diverged(_)
+        ));
+    }
 
     #[test]
     fn officer_corps_slots_read_as_the_view_draws_them() {

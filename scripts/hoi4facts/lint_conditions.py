@@ -33,8 +33,13 @@ training lines can field by each day.
   diplomacy.borders_unheld   (error) a declaration whose own border states with the target (and, without
                              accept_widening, with the joiners it accepts), on its date under the plan,
                              include states no army, task or guard list covers: the executor's war-risk read
-                             reports them as borders_not_held and the declaration waits forever, or with
-                             accept_widening the war opens on an empty border.
+                             reports them as borders_not_held and an undated declaration waits for them; a
+                             dated one (`expect`) waits only until its date plus war.border_wait_days
+                             (default 2) and is then declared with them empty, as accept_widening declares at
+                             once: the war opens on an empty border either way.
+  checkpoint.unmeasurable    (warning) a checkpoint atom the rolling planner cannot measure (hoi4_live/planner/
+                             warfacts.measurable: e.g. divisions:<template>): its miss is reported as
+                             checkpoint_unmeasurable and moves no declaration, so the checkpoint guards nothing.
   plan.stop_date             (error) stop_on_date before the run's horizon while stop_on_date_pause is not false:
                              the run pauses itself there. The detail horizon belongs in _validator.stop_date.
 """
@@ -113,6 +118,7 @@ def check(lint):
     politics(lint, tl)
     borders(lint, tl)
     stop_date(lint)
+    unmeasurable(lint)
     rows = tl.forecast()["rows"]
     lint.facts["army_forecast"] = {
         "start_divisions": tl.forecast()["start"],
@@ -414,8 +420,8 @@ def politics(lint, tl):
 
 
 # ---------------------------------------------------------------------------------------------- borders
-def _state_neighbours(lint):
-    adj = lint.adjacency(straits=False)
+def _state_neighbours(lint, straits=False):
+    adj = lint.adjacency(straits=straits)
     ps = {}
     for sid, row in lint.states().items():
         for p in row.get("provinces") or []:
@@ -448,6 +454,13 @@ def _covered_states(lint):
     return out
 
 
+def _border_wait(lint):
+    """war.border_wait_days as the executor reads it (plan_affairs.rs declare_check: default 0, at least 0)."""
+    war = lint.plan.get("war") if isinstance(lint.plan.get("war"), dict) else {}
+    v = war.get("border_wait_days")
+    return max(0.0, float(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
 def borders(lint, tl):
     items = [(i, e) for i, e in enumerate(lint.list_of("diplomacy"))
              if e.get("action") in ("declare", "declare_war") and isinstance(e.get("target"), str)]
@@ -463,8 +476,12 @@ def borders(lint, tl):
         # accept_widening lets the executor declare with weak borders against the joiners it accepts; the
         # target's own border is still the front the war opens on, so it stays checked
         widen = e.get("accept_widening") is True
+        # the executor's declare_check: a declaration waits for its borders standing at their need (and its
+        # operation ready) past its planned day; only the row's latest date sends it with them empty
+        dated = isinstance(e.get("expect"), str) and derive.as_tuple(e["expect"]) is not None
         ds = predicate_days(lint, e.get("when"))
-        day = max(ds) if ds else tl.start
+        # a row whose `when` carries no date of its own (a focus, a capitulation) is judged on its expect date
+        day = max(ds) if ds else (derive.day(e["expect"]) if dated else tl.start)
         mine = tl.owned(day)
         theirs_tags = {e["target"]} | (set() if widen else {t for t in e.get("joiners_ok") or [] if isinstance(t, str)})
 
@@ -483,14 +500,34 @@ def borders(lint, tl):
                      f"states with {', '.join(sorted(theirs_tags))} that no army, task or guard list covers: "
                      f"{', '.join(map(str, empty))}"
                      + (f" (gained under the plan by then: {', '.join(map(str, gained))})" if gained else "")
-                     + (". accept_widening declares anyway, so the target walks into them on the first day; add "
-                        "them to war.guard_states or an army's covers" if widen else
+                     + (". accept_widening accepts the joiners, not an empty border: the declaration waits for "
+                        "them; add them to war.guard_states or an army's covers" if widen else
+                        f". The row is dated ({e['expect']}): past it plus war.border_wait_days "
+                        f"({_border_wait(lint):g}) the wait for them is reported late, and on its latest date "
+                        f"({e.get('latest') or 'none set: it waits until they stand'}) it is declared with them "
+                        "empty, so the target walks into them on the first day; add them to war.guard_states or "
+                        "an army's covers"
+                        if dated else
                         ". The executor's war-risk read counts them as borders_not_held (at least 2 divisions per "
                         "border state, none empty) and the declaration waits; add them to war.guard_states or an "
                         "army's covers, or set accept_widening with a reason (the target's border stays checked)"))
 
 
 # ---------------------------------------------------------------------------------------------- stop date
+def unmeasurable(lint):
+    """checkpoint.unmeasurable: a checkpoint atom the planner (warfacts.measure) has no reader for."""
+    try:
+        from hoi4_live.planner.warfacts import measurable
+    except ImportError:
+        return
+    for c in lint.list_of("checkpoints"):
+        bad = sorted({a.strip() for a in cond._atoms(c.get("must")) if not measurable(a.strip())})
+        if bad:
+            lint.add("warning", "checkpoint.unmeasurable", "checkpoints[%s]" % c.get("id"),
+                     "the planner cannot measure %s: its miss is reported unmeasurable and moves no declaration"
+                     % ", ".join(bad[:4]))
+
+
 def stop_date(lint):
     stop = lint.plan.get("stop_on_date")
     if not stop or lint.plan.get("stop_on_date_pause") is False:

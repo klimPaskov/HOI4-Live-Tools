@@ -571,7 +571,7 @@ fn row_rect(r: &Reader<'_>, i: u64, display: &str, button: &str) -> Result<gui_t
     pk::rect_of(r, i, frame, button, 2)
 }
 /// The organisation row named `display` drawn in the open roster. The list draws about five rows
-/// at a time (pr3, 17 Nov 2026: the materiel roster showed its first five, and Mauser and
+/// at a time (pr3: the materiel roster showed its first five, and Mauser and
 /// Rheinmetall further down were refused as not offered): when the name is not drawn the list is
 /// wheeled down by the rows drawn less one (one wheel event is about one row) and read again,
 /// until the name shows or a page brings nothing new. The list is left where the row shows.
@@ -591,7 +591,7 @@ fn require_row(
             return Ok(None);
         }
         if seen.is_empty() && all.is_empty() {
-            // The roster opened but no row is readable (pr3b, 17 Nov 2026: the plane and materiel
+            // The roster opened but no row is readable (pr3b: the plane and materiel
             // rosters showed "no rows" after the tank and ship rosters had been read): wait a
             // moment for the rows, then find the row through the detail windows instead.
             empty_reads += 1;
@@ -689,8 +689,8 @@ fn row_by_details(
 ) -> std::result::Result<usize, Fail> {
     let list = read(process, list_rect)?;
     // The list shows about five rows; a roster holds up to a dozen or more (the materiel roster
-    // of Germany lists Carl Walther sixth, live 17 Nov 2026). One wheel event moves the list by
-    // about one row (scroll_wheel_factor 98, rows 100 high: pp1, 17 Nov 2026). Each page is read
+    // of Germany lists Carl Walther sixth, live). One wheel event moves the list by
+    // about one row (scroll_wheel_factor 98, rows 100 high: pp1). Each page is read
     // row by row through the detail window; the list is then wheeled down by the rows read less
     // one, and a page whose first row is still the old one had its wheel events lost (the detail
     // window was closing) and is wheeled again once. The returned index is the row's place ON
@@ -701,7 +701,7 @@ fn row_by_details(
     );
     // The game keeps each roster's scroll, and one wheel event moves 98 px for 100 px rows, so
     // the list can sit part of a row off and the clicks below (row top + 62) land between rows
-    // (pp3, 17 Nov 2026: the materiel roster drawn half a row down, "no rows" read). Wheel to
+    // (pp3: the materiel roster drawn half a row down, "no rows" read). Wheel to
     // the top first so the rows line up with the list's top edge.
     close_detail(process, keys);
     keys.scroll_burst(pk::GAME, centre, ROW_HEIGHT, 40)?;
@@ -782,7 +782,7 @@ fn policy_root(r: &Reader<'_>, i: u64) -> Result<u64> {
         return Ok(root);
     }
     // the window drawn as a member of the design-company views: neither its class lookup nor a
-    // depth-6 walk of the detail window reached it live (v65i, 23 Nov 2026): its shown root by name
+    // depth-6 walk of the detail window reached it live (v65i): its shown root by name
     if let Some(root) = pk::shown_root_search(r, i, pk::MIO_POLICY.root_name)? {
         return Ok(root);
     }
@@ -836,7 +836,7 @@ fn open_org(
 ) -> std::result::Result<usize, Fail> {
     open_system(process, keys, slot)?;
     // The slot count is read once the politics view has settled; a read taken while it was still
-    // drawing gave one slot, so only the tank roster was searched (pp5, 17 Nov 2026: Rheinmetall
+    // drawing gave one slot, so only the tank roster was searched (pp5: Rheinmetall
     // "not offered" from the tank roster right after a listing had found it in another slot).
     let count = slot_count(process, slot, display);
     let mut first: Option<Fail> = None;
@@ -914,7 +914,7 @@ fn political_power(process: &dyn Process) -> Option<f64> {
 fn design_team(process: &dyn Process, keys: &dyn GameInput, display: &str, slot: usize) -> Driven {
     let result: Driven = (|| {
         // Each slot of the politics view is the roster of one kind (tanks, ships, planes,
-        // materiel: pp1, 17 Nov 2026, the first slot's tooltip "for Tanks"); an organisation
+        // materiel: pp1, the first slot's tooltip "for Tanks"); an organisation
         // can only join the slot of its kind, so the asked slot comes first and every other
         // slot is tried after it (pr2 asked every organisation in slot 0).
         open_system(process, keys, slot)?;
@@ -1000,7 +1000,7 @@ fn close_lists(process: &dyn Process, keys: &dyn GameInput) {
 }
 
 /// The roster a production line's organisation button opens. The production view keeps its own
-/// COrganisationListWindow (macOS 1.19.4.1, pp13 17 Nov 2026: embedded at view +0x2030; its root
+/// COrganisationListWindow (macOS 1.19.4.1, pp13: embedded at view +0x2030; its root
 /// container at +0xf0 is made the first time the roster opens). Its `organisation_list` is a
 /// smooth listbox whose rows are not GUI children: the listbox object (the widget itself) keeps
 /// a linked list of its COrganisationListItem objects, head node at +0xa0 and the count at
@@ -1188,7 +1188,7 @@ fn logo_square(rect: gui_tree::Rect) -> gui_tree::Rect {
 }
 
 /// Attach an organisation to an own production line. The politics view's organisation slots
-/// only browse the rosters (live pp4, 17 Nov 2026: a row click there changed nothing): the game
+/// only browse the rosters (live pp4: a row click there changed nothing): the game
 /// assigns an organisation from a task, and for production that is the line's
 /// `attach_manufacturer` button, which opens the roster of the organisations able to make that
 /// equipment. A production line costs no political power (ASSIGN_INDUSTRIAL_MANUFACTURER_PP_COST_
@@ -1226,7 +1226,7 @@ fn line_assign(
             return Ok(json!({"assigned": true, "already_attached": true}));
         }
         if !before.attached && before.button_state == Some(BUTTON_DISABLED) {
-            // pp15, 17 Nov 2026: Germany's convoy line shows the button, the click opens
+            // pp15: Germany's convoy line shows the button, the click opens
             // nothing, and the game's tooltip says the country has no organisation for this
             // equipment type.
             return Err(refuse(
@@ -1242,7 +1242,7 @@ fn line_assign(
             "attach_manufacturer"
         };
         // The last line cannot be wheeled higher than the screen's bottom edge (a new line is
-        // always last), and its drawn button is then cut by the edge (pp14, 17 Nov 2026: drawn at
+        // always last), and its drawn button is then cut by the edge (pp14: drawn at
         // 203,1076 6x6, the click opened nothing). Such a line is moved to the top for the
         // roster and back to the bottom afterwards, so the line order is as before.
         let drawn_on_screen = |r: &Reader<'_>, i: u64| {
@@ -1277,7 +1277,7 @@ fn line_assign(
 
         // The button is drawn at scale 0.45 (countryproductionlineview.gui) while its rect keeps
         // the sprite's full size, and the drawing shrinks toward the rect's bottom-left corner
-        // (pp8, 17 Nov 2026: rect 203,338 63x63, logo drawn about 216,386; the rect's centre
+        // (pp8: rect 203,338 63x63, logo drawn about 216,386; the rect's centre
         // missed it). Only the drawn square is clicked: it opens the roster and changes nothing.
         let rect = pk::click(process, keys, "line organisation button", |r, i| {
             let rect = super::production::shown_button(r, i, handle, button)?.ok_or_else(|| {
@@ -1485,7 +1485,7 @@ pub(super) struct TraitEntry {
     pub queue: String,
     pub rect: Option<gui_tree::Rect>,
     /// The icon button's raw state (0 normal, 2 toggled on, 3 disabled); 2 is read as a trait
-    /// the organisation already holds (g17c, 17 Nov 2026: trait 0 of Mauser and Rheinmetall,
+    /// the organisation already holds (g17c: trait 0 of Mauser and Rheinmetall,
     /// queued on the first day, read enabled for months and every click left it unqueued).
     pub state: i32,
 }
@@ -1509,7 +1509,7 @@ fn trait_entries(r: &Reader<'_>, i: u64) -> Result<Vec<TraitEntry>> {
             None => false,
         };
         // The queue number keeps its .gui placeholder ("99") while hidden: only a shown
-        // number is a queue position (every trait read "99" unqueued, live 6 Nov 2026).
+        // number is a queue position (every trait read "99" unqueued, live).
         let shown = pk::find(r, i, entry, "queue_number", 4)?
             .map(|w| gui_tree::shown(r, w))
             .transpose()?
@@ -1583,7 +1583,7 @@ fn mio_trait(
 ) -> Driven {
     let result: Driven = (|| {
         // The slot whose list offered the organisation: the re-open below must use it, not the
-        // asked slot (g17a/g17b, 17 Nov 2026: a trait of Rheinmetall, found in another slot's
+        // asked slot (g17a/g17b: a trait of Rheinmetall, found in another slot's
         // list, was queued, and the re-open through the asked tank slot then answered
         // organization_not_offered, so a queued trait read as a refusal every year).
         let found = open_org(process, keys, slot, display)?;
@@ -1609,7 +1609,7 @@ fn mio_trait(
         let confirmed = accept_command(process, keys)?;
         pause(300);
         // The queue number is drawn a moment after the click (a queued trait read unqueued at
-        // 600 ms, live 6 Nov 2026): poll up to 2 s.
+        // 600 ms, live): poll up to 2 s.
         let deadline = std::time::Instant::now() + Duration::from_millis(2000);
         let mut after = read(process, trait_entries).unwrap_or_default();
         while !after.get(index).is_some_and(|e| !e.queue.is_empty())
@@ -1620,7 +1620,7 @@ fn mio_trait(
         }
         if after.is_empty() {
             // Queueing a trait detaches the detail window from the list window (window_not_found
-            // right after a click that did queue, live 6 Nov 2026): reopen it and read again.
+            // right after a click that did queue, live): reopen it and read again.
             leave(process, keys);
             open_system(process, keys, found)?;
             open_roster(process, keys, found)?;
@@ -1795,7 +1795,7 @@ fn key_arg<'a>(args: &'a serde_json::Map<String, Value>, name: &str) -> Result<&
     Ok(v)
 }
 
-/// engineer 84: one organisation change in process (family `mio`). The posts run in the journal's dispatch, one module
+/// one organisation change in process (family `mio`). The posts run in the journal's dispatch, one module
 /// request each (the module checks the own organisation, the tree, the policy window's gate and the type's own "can
 /// do" before each post); `held` judges the module's fresh organisations read (and the replies) after the settle
 /// window. A game refusal of the first post is the typed error (the mouse would send the same refused click); a
@@ -2010,7 +2010,7 @@ pub(super) fn call(
             let policy_key = key_arg(args, "policy")?;
             let slot = slot_arg(args)?;
             let action = json!({"kind":"mio_policy","organization":organization,"policy":policy_key,"slot":slot});
-            // engineer 84: in process, the policy window's item by its token (the attached one: nothing to post)
+            // in process, the policy window's item by its token (the attached one: nothing to post)
             if !actions.receipt_exists(id) {
                 if let Some((ch, m)) = mio_route(organization) {
                     if let (Some(org), Some(tok)) = (m.org(organization), m.policy(policy_key)) {
@@ -2145,7 +2145,7 @@ pub(super) fn call(
                         "trait_indices/auto queue several traits; leave out trait_index and list",
                     ));
                 }
-                // engineer 84: in process, each trait by the tree's click (unlock with a free point, else queue)
+                // in process, each trait by the tree's click (unlock with a free point, else queue)
                 if !actions.receipt_exists(id) {
                     if let Some((ch, m)) = mio_route(organization) {
                         let org = m
@@ -2255,7 +2255,7 @@ pub(super) fn call(
                     "Pass exactly one of trait_index (queue that trait) or list:true (return the trait tree)",
                 ));
             }
-            // engineer 84: in process, the tree in the game's order (list) or the trait's click
+            // in process, the tree in the game's order (list) or the trait's click
             if !actions.receipt_exists(id) {
                 if let Some((ch, m)) = mio_route(organization) {
                     let org = m
@@ -2270,16 +2270,17 @@ pub(super) fn call(
                     };
                     let st = super::inproc_mio::step(org, i, org.points)
                         .map_err(|(c, msg)| Error::new(c, msg))?;
-                    let t = match st {
-                        super::inproc_mio::Step::Unlock(t) | super::inproc_mio::Step::Queue(t) => t,
-                    };
                     let posts = vec![(
                         super::inproc_mio::trait_request(org, st)?,
                         format!("trait {i} now"),
                     )];
                     let action = json!({"kind":"mio_trait","organization":organization,"trait_index":index,"slot":slot});
+                    // seat 299 (live1206, 1939.03): an unlock is reached only when the trait reads
+                    // unlocked AND the organisation's points fell (39 picks read 'Verified' with no
+                    // point spent); a queue when it reads queued
+                    let before = org.points;
                     let held = |m: &super::inproc_mio::Mios, _: &[Value]| {
-                        super::inproc_mio::trait_held(m, organization, t)
+                        super::inproc_mio::step_done(m, organization, st, before)
                     };
                     let gui = |p: &dyn Process, k: &dyn GameInput| -> Driven {
                         let n = names(p, organization, None)?;
@@ -2368,7 +2369,7 @@ pub(super) fn call(
                         "No own line with this index and equipment",
                     )
                 })?;
-            // engineer 84: in process, the roster row of a named own organisation (its key from the module's read); the
+            // in process, the roster row of a named own organisation (its key from the module's read); the
             // module reads the line's organisation back itself. The first offered organisation, a localised name, a
             // naval line and list:true stay on the mouse path (the roster decides what is offered)
             if let (false, false, Some(org_key)) =

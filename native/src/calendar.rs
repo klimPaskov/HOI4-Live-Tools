@@ -322,10 +322,10 @@ mod tests {
         );
     }
 
-    fn game_1612() -> Window {
+    fn game_1748() -> Window {
         content_window_of(
-            &["NDefines.NGame.START_DATE = \"1612.1.1.12\"\nNDefines.NGame.END_DATE = \"1800.1.1.1\"\n".into()],
-            &["bookmarks = {\n bookmark = {\n  name = \"E1\"\n  date = 1612.1.1.12\n }\n}\n".into()],
+            &["NDefines.NGame.START_DATE = \"1748.1.1.12\"\nNDefines.NGame.END_DATE = \"1800.1.1.1\"\n".into()],
+            &["bookmarks = {\n bookmark = {\n  name = \"E244\"\n  date = 1748.1.1.12\n }\n}\n".into()],
         )
         .unwrap()
     }
@@ -356,18 +356,18 @@ mod tests {
         );
         w(
             "common/defines/zz_e244_calendar.lua",
-            "NDefines.NGame.START_DATE = \"1612.1.1.12\"\n",
+            "NDefines.NGame.START_DATE = \"1748.1.1.12\"\n",
         );
         w("common/defines/notes.txt", "START_DATE = \"1000.1.1.1\"\n");
         w(
             "common/bookmarks/the_gathering_storm.txt",
-            "bookmarks = {\n\tbookmark = {\n\t\tdate = 1612.1.1.12\n\t}\n}\n",
+            "bookmarks = {\n\tbookmark = {\n\t\tdate = 1748.1.1.12\n\t}\n}\n",
         );
         let got = content_window(&dir).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             (got.first_year, got.last_year, got.from_game),
-            (1612, 2000, true)
+            (1748, 2000, true)
         );
         assert_eq!(content_window(&dir), None);
     }
@@ -375,26 +375,26 @@ mod tests {
     fn a_later_defines_file_overrides_the_start_date() {
         let base =
             "NGame = {\n START_DATE = \"1936.1.1.12\",\n END_DATE = \"1949.1.1.1\",\n".to_string();
-        let modded = "NDefines.NGame.START_DATE = \"1612.1.1.12\" -- the mod\n".to_string();
+        let modded = "NDefines.NGame.START_DATE = \"1748.1.1.12\" -- the mod\n".to_string();
         let w = content_window_of(&[base, modded], &[]).unwrap();
-        assert_eq!(w.first_year, 1612);
+        assert_eq!(w.first_year, 1748);
         assert!(w.from_game);
         assert_eq!(content_window_of(&[], &[]), None);
     }
     #[test]
-    fn a_1612_date_passes_in_a_testing_session_of_a_1612_game() {
-        let raw = encode_in(1612, 1, 1, game_1612()).unwrap() + 11;
-        // the base-game window refuses it (a total conversion's start, 4 Dec)
+    fn a_1748_date_passes_in_a_testing_session_of_a_1748_game() {
+        let raw = encode_in(1748, 1, 1, game_1748()).unwrap() + 11;
+        // the base-game window refuses it (a total conversion's start)
         assert!(decode(raw)
             .unwrap_err()
             .to_string()
             .contains("Outside verified campaign calendar"));
         set_testing(true);
-        set_game_window(Some(game_1612()));
-        assert_eq!(decode(raw).unwrap().text, "1612.01.01.12");
+        set_game_window(Some(game_1748()));
+        assert_eq!(decode(raw).unwrap().text, "1748.01.01.12");
         assert_eq!(
-            encode(1612, 3, 1).unwrap(),
-            encode_in(1612, 3, 1, game_1612()).unwrap()
+            encode(1748, 3, 1).unwrap(),
+            encode_in(1748, 3, 1, game_1748()).unwrap()
         );
         set_game_window(None);
         assert!(decode(raw).is_err());
@@ -402,8 +402,8 @@ mod tests {
     #[test]
     fn torn_or_impossible_reads_still_fail_in_a_testing_session() {
         set_testing(true);
-        set_game_window(Some(game_1612()));
-        let start = encode(1612, 1, 1).unwrap();
+        set_game_window(Some(game_1748()));
+        let start = encode(1748, 1, 1).unwrap();
         // garbage words, a pointer's low half, a date before the game can start, far future
         for raw in [
             0,
@@ -417,7 +417,7 @@ mod tests {
             let e = decode(raw).unwrap_err();
             assert_eq!(e.code, "invalid_date", "{raw}");
             assert!(
-                e.to_string().contains("loaded game's calendar 1612.."),
+                e.to_string().contains("loaded game's calendar 1748.."),
                 "{e}"
             );
         }
@@ -432,10 +432,10 @@ mod tests {
     #[test]
     fn a_campaign_keeps_the_verified_window_whatever_the_game_declares() {
         // a campaign session never takes the game's window
-        assert_eq!(session_window(false, Some(game_1612())), None);
+        assert_eq!(session_window(false, Some(game_1748())), None);
         set_testing(false);
-        set_game_window(Some(game_1612()));
-        assert!(decode(encode_in(1612, 1, 1, game_1612()).unwrap()).is_err());
+        set_game_window(Some(game_1748()));
+        assert!(decode(encode_in(1748, 1, 1, game_1748()).unwrap()).is_err());
         // a base-game campaign read outside its bookmark still fails
         assert!(decode(encode_in(1935, 12, 31, ANY).unwrap()).is_err());
         assert!(decode(encode_in(2001, 1, 1, ANY).unwrap()).is_err());

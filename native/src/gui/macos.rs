@@ -11,6 +11,10 @@ pub(crate) mod source_point;
 #[allow(dead_code)]
 pub(crate) mod hit_envelope;
 
+// The start probe: every read of the start and input path, recorded (diagnostics, read-only).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod start_probe;
+
 // Internal read-only foundation; no default observer or input adapter enabled.
 #[allow(dead_code)]
 pub(crate) mod direct_route;
@@ -19,8 +23,44 @@ use crate::{
     error::{Error, Result},
     memory::{Reader, StringAbi},
     platform::Process,
+    xlayout::{
+        mac_field, MAC_GRAPHICS as GRAPHICS, MAC_GUI as GUI, MAC_SDL_COCOA as COCOA,
+        MAC_SDL_VIDEO as VIDEO, MAC_SDL_WINDOW as WINDOW,
+    },
 };
 use serde_json::{json, Value};
+
+/// SDL 2.0.20 window flags (the game links its own copy): OPENGL 0x2, SHOWN 0x4, INPUT_FOCUS 0x200, MOUSE_FOCUS 0x400,
+/// VULKAN 0x10000000, METAL 0x20000000.
+const SDL_OPENGL: u32 = 0x2;
+const SDL_SHOWN: u32 = 0x4;
+const SDL_INPUT_FOCUS: u32 = 0x200;
+const SDL_MOUSE_FOCUS: u32 = 0x400;
+const SDL_VULKAN: u32 = 0x1000_0000;
+const SDL_METAL: u32 = 0x2000_0000;
+
+/// The window modes qualified for input (pure): shown and input-focused, windowed, with exactly one graphics API, the
+/// one each build creates its window with. 1.19.4 to 1.20.2 pass OPENGL (an OpenGL context). The 1.20.3 open beta
+/// renders through bgfx/Metal: its window creation (A7252CC4 0x102807710, the call into SDL_CreateWindow at
+/// 0x102807a9f) passes METAL << 29 when the renderer is Metal, SHOWN (or HIDDEN) and FULLSCREEN_DESKTOP only in
+/// fullscreen, so its windowed game is METAL | SHOWN | INPUT_FOCUS. A window with both bits (SDL's own default when no
+/// API is asked) or Vulkan is not a mode either build creates and is refused; mouse focus may come and go.
+pub(crate) fn window_mode_accepted(flags: u32) -> bool {
+    let api = flags & (SDL_OPENGL | SDL_METAL | SDL_VULKAN);
+    let need = SDL_SHOWN | SDL_INPUT_FOCUS;
+    (api == SDL_OPENGL || api == SDL_METAL)
+        && flags & need == need
+        && flags & !(api | need | SDL_MOUSE_FOCUS) == 0
+}
+
+/// The passive shown/windowed check (pure): the same qualified graphics API and SHOWN; keyboard and mouse focus may
+/// be either way (they grant nothing).
+pub(crate) fn window_shown_mode(flags: u32) -> bool {
+    let api = flags & (SDL_OPENGL | SDL_METAL | SDL_VULKAN);
+    (api == SDL_OPENGL || api == SDL_METAL)
+        && flags & SDL_SHOWN == SDL_SHOWN
+        && flags & !(api | SDL_SHOWN | SDL_INPUT_FOCUS | SDL_MOUSE_FOCUS) == 0
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Geometry {
@@ -59,11 +99,11 @@ impl Geometry {
                 "Mac input requires matching native and logical 1920x1080 at GUI scale 1",
             ));
         }
-        // Accept only the observed OpenGL, shown, input-focused window mode.
+        // Accept only the observed shown, input-focused window modes.
         // Cocoa handlers prove SHOWN=4, HIDDEN=8, MINIMIZED=0x40 and
         // INPUT_FOCUS=0x200. Mouse focus (0x400) may change with cursor motion.
         // Other window modes require separate qualification.
-        if self.flags & 0x206 != 0x206 || self.flags & !0x606 != 0 {
+        if !window_mode_accepted(self.flags) {
             return Err(Error::new(
                 "input_target_not_frontmost",
                 "Mac input requires the shown focused windowed SDL game",
@@ -118,12 +158,13 @@ pub(crate) fn canvas_from_reader(r: &Reader<'_>, base: u64, gui: u64) -> Result<
         "Exact Mac game GUI required",
     )?;
     // CGui ctor 0x27c4739 stores its graphics argument here.
-    let graphics = pointer(r.u64(gui + 0x98)?)?;
+    let graphics = pointer(r.u64(gui + mac_field(&GUI, 0x98)?)?)?;
     require(
         r.u64(graphics)? == base + 0x35e5b58,
         "Exact Mac game graphics required",
     )?;
-    let dimensions = r.read(graphics + 0x170, 16)?;
+    // Physical then logical size, four i32 (+0x178 on 1.20.3.0).
+    let dimensions = r.read(graphics + mac_field(&GRAPHICS, 0x170)?, 16)?;
     let dims: Vec<i32> = dimensions
         .chunks_exact(4)
         .map(|v| i32::from_le_bytes(v.try_into().unwrap()))
@@ -133,7 +174,11 @@ pub(crate) fn canvas_from_reader(r: &Reader<'_>, base: u64, gui: u64) -> Result<
         "Bounded graphics dimensions required",
     )?;
     // Constructor 0x293db21, consumed by the scale transform at 0x293dbe3.
-    let scale = f32::from_le_bytes(r.read(graphics + 0x2c5b0, 4)?.try_into().unwrap());
+    let scale = f32::from_le_bytes(
+        r.read(graphics + mac_field(&GRAPHICS, 0x2c5b0)?, 4)?
+            .try_into()
+            .unwrap(),
+    );
     require(
         scale.is_finite() && (0.25..=8.0).contains(&scale),
         "Bounded finite GUI scale required",
@@ -156,19 +201,20 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
         r.u64(idler)? == base + 0x35089d8,
         "In-game Mac idler required",
     )?;
-    let gui = pointer(r.u64(idler + 0x4c0)?)?;
+    let gui = pointer(r.u64(idler + crate::xlayout::mac_idler(0x4c0)?)?)?;
     let canvas = canvas_from_reader(r, base, gui)?;
     let graphics = canvas.object;
     let video = pointer(r.u64(base + 0x384b480)?)?;
     // Cocoa_CreateDevice constructor callback stores, not borrowed Linux offsets.
     for (offset, function) in [(0x8, 0x27b8910), (0x48, 0x27bc4c0), (0x128, 0x27bcdc0)] {
         require(
-            r.u64(video + offset)? == base + function,
+            r.u64(video + mac_field(&VIDEO, offset)?)? == base + function,
             "Reviewed Cocoa video backend required",
         )?;
     }
-    let backend = pointer(r.u64(video + 0x5a8)?)?;
-    let mut window = r.u64(video + 0x2c8)?;
+    let backend = pointer(r.u64(video + mac_field(&VIDEO, 0x5a8)?)?)?;
+    let mut window = r.u64(video + mac_field(&VIDEO, 0x2c8)?)?;
+    let magic = video + mac_field(&VIDEO, 0x2d8)?;
     let mut seen = Vec::new();
     let mut selected = None;
     while window != 0 {
@@ -179,10 +225,10 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
         )?;
         seen.push(window);
         require(
-            r.u64(window)? == video + 0x2d8,
+            r.u64(window)? == magic,
             "SDL window belongs to another device",
         )?;
-        let bytes = r.read(window + 0x20, 16)?;
+        let bytes = r.read(window + mac_field(&WINDOW, 0x20)?, 16)?;
         let rect: Vec<i32> = bytes
             .chunks_exact(4)
             .map(|v| i32::from_le_bytes(v.try_into().unwrap()))
@@ -193,12 +239,12 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
                 rect[..2].iter().all(|v| v.unsigned_abs() <= 1_000_000),
                 "Bounded native content origin required",
             )?;
-            let data = pointer(r.u64(window + 0xd8)?)?;
-            let nswindow = pointer(r.u64(data + 8)?)?;
-            let view = pointer(r.u64(data + 0x10)?)?;
-            let listener = pointer(r.u64(data + 0x30)?)?;
+            let data = pointer(r.u64(window + mac_field(&WINDOW, 0xd8)?)?)?;
+            let nswindow = pointer(r.u64(data + mac_field(&COCOA, 8)?)?)?;
+            let view = pointer(r.u64(data + mac_field(&COCOA, 0x10)?)?)?;
+            let listener = pointer(r.u64(data + mac_field(&COCOA, 0x30)?)?)?;
             require(
-                r.u64(data)? == window && r.u64(data + 0x38)? == backend,
+                r.u64(data)? == window && r.u64(data + mac_field(&COCOA, 0x38)?)? == backend,
                 "Reciprocal Cocoa driver association required",
             )?;
             let view_offset = ivar(r, base, 0x36dcdf8)?;
@@ -215,10 +261,10 @@ pub(crate) fn from_reader(r: &Reader<'_>, base: u64) -> Result<Geometry> {
                 logical: canvas.logical,
                 scale: canvas.scale,
                 client: rect.try_into().unwrap(),
-                flags: r.i32(window + 0x40)? as u32,
+                flags: r.i32(window + mac_field(&WINDOW, 0x40)?)? as u32,
             });
         }
-        window = r.u64(window + 0xe8)?;
+        window = r.u64(window + mac_field(&WINDOW, 0xe8)?)?;
     }
     selected.ok_or_else(|| {
         Error::new(
@@ -538,6 +584,26 @@ mod tests {
         let mut other = g.clone();
         other.flags = 0x206;
         other.require_profile().unwrap();
+        // the 1.20.3 open beta's Metal window: shown, focused, with or without mouse focus
+        for flags in [0x2000_0204, 0x2000_0604] {
+            let mut metal = g.clone();
+            metal.flags = flags;
+            metal.require_profile().unwrap();
+        }
+        // both API bits (SDL's default when none is asked), Vulkan, or a hidden / minimised / fullscreen Metal window
+        for flags in [
+            0x2000_0206,
+            0x1000_0204,
+            0x2000_0004,
+            0x2000_020c,
+            0x2000_0244,
+            0x2000_1204,
+            0x0000_0204,
+        ] {
+            let mut other = g.clone();
+            other.flags = flags;
+            assert!(other.require_profile().is_err(), "{flags:#x}");
+        }
         assert!(g.same_binding(&other));
         other.scale = 1.25;
         assert!(other.require_profile().is_err());
@@ -556,5 +622,118 @@ mod tests {
             f.put(R + 0x2c5b0, &scale.to_le_bytes());
             assert!(observe(&f).is_err());
         }
+    }
+
+    fn probe_of(f: &Fixture) -> start_probe::Probe {
+        start_probe::run(&Reader::new(f), B)
+    }
+    fn step<'a>(p: &'a start_probe::Probe, name: &str) -> Vec<&'a Value> {
+        p.steps.iter().filter(|s| s["step"] == name).collect()
+    }
+    #[test]
+    fn start_probe_checks_every_read_of_the_input_path() {
+        let mut f = Fixture::new();
+        f.word(I + 0x670, I + 0x30000); // the panel manager
+        let p = probe_of(&f);
+        let summary = start_probe::summary(&p);
+        // the fixture holds no game state: only the game state global and the clock context fail
+        let failed: Vec<&str> = summary["failed_steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(failed, ["game state global", "clock context"], "{summary}");
+        assert_eq!(p.found.idler, Some(I));
+        assert_eq!(p.found.gui, Some(G));
+        assert_eq!(p.found.graphics, Some(R));
+        assert_eq!(p.found.physical, Some([1920, 1080]));
+        assert_eq!(p.found.scale, Some(1.0));
+        assert_eq!(p.found.client, Some([0, 81, 1920, 1080]));
+        assert_eq!(p.found.manager, Some(I + 0x30000));
+        let gui = step(&p, "idler GUI pointer");
+        assert_eq!(gui[0]["field"]["class"], "CInGameIdler");
+        assert_eq!(gui[0]["field"]["standing"], "key_build");
+        assert_eq!(gui[0]["address"], format!("0x{:x}", I + 0x4c0));
+        assert!(summary["checks"].as_u64().unwrap() >= 25, "{summary}");
+    }
+    #[test]
+    fn start_probe_names_the_moved_offset_and_goes_on() {
+        let mut f = Fixture::new();
+        // the GUI pointer moved 0x18 further and the old place holds something else
+        f.word(I + 0x4c0, I + 0x7000);
+        f.word(I + 0x7000, B + 0x1234);
+        f.word(I + 0x4d8, G);
+        // an SDL callback that is not the reviewed one: recorded, the walk goes on
+        f.word(V + 0x48, B + 0x1);
+        let p = probe_of(&f);
+        let gui = step(&p, "idler GUI pointer");
+        assert_eq!(gui[0]["ok"], false);
+        assert_eq!(gui[1]["candidates"], json!(["0x4d8"]));
+        assert_eq!(gui[1]["continues_with"], format!("0x{G:x}"));
+        assert_eq!(
+            p.found.graphics,
+            Some(R),
+            "the probe continued with the candidate"
+        );
+        assert_eq!(p.found.physical, Some([1920, 1080]));
+        let callbacks = step(&p, "SDL Cocoa callback");
+        assert_eq!(callbacks.iter().filter(|s| s["ok"] == false).count(), 1);
+        assert_eq!(callbacks.iter().filter(|s| s["ok"] == true).count(), 2);
+        assert!(p.found.client.is_some(), "the window list was still walked");
+        let failed = start_probe::summary(&p)["failed_steps"].clone();
+        assert!(failed
+            .as_array()
+            .unwrap()
+            .contains(&json!("idler GUI pointer")));
+    }
+    #[test]
+    fn start_probe_without_the_idler_still_walks_sdl() {
+        let mut f = Fixture::new();
+        f.word(I, B + 0x99); // the menu: the global holds another object
+        let p = probe_of(&f);
+        assert_eq!(step(&p, "idler vtable")[0]["ok"], false);
+        assert!(step(&p, "GUI, graphics, canvas")[0]["skipped"].is_string());
+        assert_eq!(step(&p, "SDL video device")[0]["ok"], true);
+    }
+    #[test]
+    fn start_probe_compares_with_the_module_witness() {
+        let f = Fixture::new();
+        let mut p = probe_of(&f);
+        let l = &crate::game::MACOS;
+        let w = json!({
+            "idler": {"global": format!("0x{:x}", B + 0x372afc0), "object": format!("0x{I:x}"), "vtable": format!("0x{:x}", B + 0x35089d8)},
+            "gamestate": {"global": format!("0x{:x}", B + l.gs_global), "vtable": format!("0x{:x}", B + l.gs_vtable)},
+            "idler_members": [{"o": "0x4c0", "t": "4CGui", "p": format!("0x{G:x}")}],
+            "objects": [{"object": format!("0x{G:x}"), "type": "4CGui", "members": [{"o": "0x98", "t": "9CGraphics", "p": format!("0x{R:x}")}]}],
+            "clock": {"pause_byte": l.paused, "pause_source": "scan", "speed_field": l.speed, "speed_source": "scan"},
+            "window": {"ok": true, "content_points": [1920.0, 1080.0], "backing_scale": 1.0}
+        });
+        start_probe::compare(&mut p, B, &w);
+        let module: Vec<&Value> = p
+            .steps
+            .iter()
+            .filter(|s| s["step"].as_str().unwrap().starts_with("module: "))
+            .collect();
+        assert!(module.len() >= 10);
+        for s in &module {
+            if s["ok"].is_boolean() {
+                assert_eq!(s["ok"], true, "{s}");
+            }
+        }
+        let summary = start_probe::summary(&p);
+        assert_eq!(summary["module_checks"], summary["module_agreed"]);
+        // a module that finds the GUI elsewhere disagrees, by name
+        let mut q = probe_of(&f);
+        let mut w2 = w.clone();
+        w2["idler_members"] = json!([{"o": "0x4d8", "t": "4CGui", "p": format!("0x{G:x}")}]);
+        start_probe::compare(&mut q, B, &w2);
+        let gui = q
+            .steps
+            .iter()
+            .find(|s| s["step"] == "module: idler GUI pointer")
+            .unwrap();
+        assert_eq!(gui["ok"], false);
+        assert_eq!(gui["holders"], json!(["0x4d8"]));
     }
 }

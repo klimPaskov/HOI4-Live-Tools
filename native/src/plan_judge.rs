@@ -1,4 +1,4 @@
-//! THE OPERATIONAL JUDGE (L2, builder 215, 4 Dec 2026). A judge, not a commander: it changes no
+//! THE OPERATIONAL JUDGE. A judge, not a commander: it changes no
 //! order. For every executing operation it compares PROGRESS with NEED on the cadence of the
 //! operation's own progress count (`CHECK_HOURS`: the readings it uses change only when that count
 //! runs; the judge adds one `hoi4_war_stats` read per check and is otherwise arithmetic on the
@@ -16,7 +16,7 @@
 //! piecewise linear through (S, 0), each milestone (its enemy's share), and (D, 1).
 //!
 //! PROGRESS: each primary enemy's share (the game's own size of it: its states at the first check)
-//! times min(1, surrender progress / its surrender limit), 1 once capitulated. A primary enemy is
+//! times its surrender progress (the game's share of its own limit, 0..1), 1 once capitulated. A primary enemy is
 //! one this operation lists before any other running operation does (op_lowlands lists Belgium
 //! first, so Belgium is op_lowlands' and not op_france's). A GAIN is progress up, an enemy state
 //! fewer under enemy control, or a capitulation.
@@ -302,8 +302,11 @@ pub(crate) fn judge(
         if e.capitulated {
             return 1.0;
         }
-        let lim = if e.limit > 0.0 { e.limit } else { 1.0 };
-        (e.surrender.unwrap_or(0.0) / lim).clamp(0.0, 1.0)
+        // hoi4_wars' enemy_surrender_progress is already the share of the enemy's own limit (1
+        // is the capitulation: surrender.rs). Divided by the limit again it read 1.0 for France
+        // at 0.50 in pr193c (limit 0.3): 'on_track, progress 1.0 of 0.72' through the stall week
+        // from 06.09, while the last week took +0.007 for 40,700 own casualties.
+        e.surrender.unwrap_or(0.0).clamp(0.0, 1.0)
     };
     let progress: f64 = enemies
         .iter()
@@ -997,6 +1000,37 @@ pub(crate) fn note(id: &str, j: &Judgement) -> String {
 
 /// The judge's turn inside the operation step: every executing operation whose check is due.
 /// Changes no order; notes rows to the feed and the operation's verdict to `op_notes`.
+/// D5 (c9 round 5): how many judge checks running an operation must read failing past its point
+/// of no return before the executor aborts it by rule (the check that says so first, and one
+/// more: the decision's "stays failing for one more check").
+pub(crate) const ABORT_CHECKS: i64 = 2;
+
+/// D5: this check reads the operation failing PAST ITS POINT OF NO RETURN: the deadline is lost
+/// at the plan's own pace (the lag is larger than the time left), or the point of no return the
+/// judge computed lies behind it. A failing verdict on a milestone or the exchange alone, with
+/// the point of no return still ahead, is a warning the operation can recover from (the judge's
+/// own regression set has such an operation that recovered). Pure.
+pub(crate) fn past_no_return(j: &Judgement) -> bool {
+    if j.verdict != Verdict::Failing {
+        return false;
+    }
+    let lost = j.evidence["reasons"]
+        .as_array()
+        .is_some_and(|r| r.iter().any(|x| x.as_str() == Some(REASONS[0])));
+    let day = j.evidence["day"].as_f64();
+    let pnr = j.evidence["expected_rule"]["point_of_no_return_day"].as_f64();
+    lost || matches!((day, pnr), (Some(d), Some(p)) if d >= p)
+}
+
+/// D5: the count of checks running that read [`past_no_return`], after this one.
+pub(crate) fn no_return_run(before: i64, j: &Judgement) -> i64 {
+    if past_no_return(j) {
+        before + 1
+    } else {
+        0
+    }
+}
+
 pub(super) fn check(
     state: &mut State,
     tools: &dyn Tools,
@@ -1054,6 +1088,9 @@ pub(super) fn check(
         let armies = armies_of(state, op, roster);
         let j = judge(&spec, &enemies, &armies, now, &mut mem);
         save(state, id, &mem);
+        // D5: the checks running past the point of no return (the abort rule reads it)
+        let before = state.done.get(&k(id, "pnr")).copied().unwrap_or(0);
+        state.done.insert(k(id, "pnr"), no_return_run(before, &j));
         state.op_notes.insert(format!("judge:{id}"), note(id, &j));
         for (kind, urgent, row) in j.rows {
             eprintln!("[judge] {row}");

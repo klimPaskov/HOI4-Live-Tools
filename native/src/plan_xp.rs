@@ -3,20 +3,20 @@
 //! spirits, doctrines). The steps that spend experience live in different domains (templates and
 //! officer corps in management, designs in affairs, doctrines in the extras), and each used to
 //! spend whatever it found: the doctrines took the army experience the line-artillery template
-//! and the officer corps were planned on (Bed 1, 18 Nov 2026: no template edit ever reached the
+//! and the officer corps were planned on (Bed 1: no template edit ever reached the
 //! game). Now every spender asks [`ahead`] first: the experience the entries listed before it
 //! still need is held back for them, as long as such an entry is DUE (its `when` holds once its
 //! own experience clause is left out), not yet done, and not resting after a refusal (a spend
 //! the game refuses never blocks the rest). A spend the budget does not list comes after every
 //! listed one. A listed spend the pool could already pay that its own lane has not made within
 //! [`HOLD_GRACE`] holds nothing back any more: the reserve then serves a spend nobody makes
-//! (cmps1/cmph1, 27 Nov 2026: a 15-experience garrison template held the doctrine back for the
+//! (cmps1/cmph1: a 15-experience garrison template held the doctrine back for the
 //! last three weeks of the run with 96-119 army experience banked and a subdoctrine affordable).
 use super::{item_id, list, text, GameHour, State, Tools, Truth, DAY};
 use serde_json::{json, Value};
 
 /// How long an earlier spend the pool can already pay may hold the later spends back: a few game
-/// days cover its own lane's turn (owner, 27 Nov 2026: nothing assignable idle for more than a
+/// days cover its own lane's turn (nothing assignable idle for more than a
 /// few game days).
 pub(super) const HOLD_GRACE: GameHour = 7 * DAY;
 
@@ -170,7 +170,61 @@ pub(super) fn ahead(
     who: &Spender<'_>,
     now: GameHour,
 ) -> (f64, Vec<String>) {
-    let entries = list(&plan["xp_budget"], pool);
+    ahead_of(state, tools, plan, pool, who, now, &|_| true)
+}
+
+/// Whether an xp_budget entry spends on an officer corps spirit.
+pub(super) fn is_spirit_spend(entry: &Value) -> bool {
+    text(&entry["purpose"]) == "officer_corps_spirit" || text(&entry["ref"]).starts_with("spirit:")
+}
+
+/// Whether an xp_budget entry spends on a doctrine.
+pub(super) fn is_doctrine_spend(entry: &Value) -> bool {
+    text(&entry["purpose"]) == "doctrine" || text(&entry["ref"]).starts_with("doctrine:")
+}
+
+/// The experience of `pool` the executor core's experience lane keeps back, with what it is kept
+/// for: the plan's `manage.xp_reserve` and every due xp_budget spend the tick still makes
+/// (templates, designs, and what the core does not own), each by its id.
+/// The spends the core's experience lane makes itself (officer corps spirits and doctrines, when
+/// the core owns the officer corps) hold nothing back from it: that lane weighs them against each
+/// other by value and plan rank, and a reserve for them only kept it from ever paying them (the
+/// tick marks a doctrine done only from its own doctrine lane, which does not run then: record
+/// c10b-e646c24c, 1936-1940, 300-500 army and air experience kept back for the very doctrines
+/// that waited behind it, and no doctrine or spirit bought by value with 150-280 banked).
+pub(crate) fn core_reserve_for(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    pool: &str,
+    now: GameHour,
+) -> (f64, Vec<String>) {
+    let own = plan["manage"]["xp_reserve"][pool].as_f64().unwrap_or(0.0);
+    let core = crate::exec_owner_lanes::owned_by_core(plan, "officer_corps");
+    let (held, mut names) = ahead_of(state, tools, plan, pool, &Spender::Unlisted, now, &|e| {
+        !(core && (is_spirit_spend(e) || is_doctrine_spend(e)))
+    });
+    if own > 0.0 {
+        names.insert(0, format!("manage.xp_reserve {own:.0}"));
+    }
+    (own + held, names)
+}
+
+fn ahead_of(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    pool: &str,
+    who: &Spender<'_>,
+    now: GameHour,
+    keep: &dyn Fn(&Value) -> bool,
+) -> (f64, Vec<String>) {
+    let entries: Vec<Value> = list(&plan["xp_budget"], pool)
+        .iter()
+        .filter(|e| keep(e))
+        .cloned()
+        .collect();
+    let entries = &entries;
     let position = entries
         .iter()
         .position(|e| match who {
@@ -195,7 +249,7 @@ pub(super) fn ahead(
             continue;
         }
         // the spender itself must be due too: a template, design or doctrine row whose own
-        // `when` does not hold yet cannot spend, so it holds nothing back (t1939k, 24 Nov 2026:
+        // `when` does not hold yet cannot spend, so it holds nothing back (t1939k:
         // the budget held 30 army experience from August for a template row dated 15 October,
         // and the officer corps and every doctrine waited behind it through the Polish war)
         let own = spender_when(plan, entry);

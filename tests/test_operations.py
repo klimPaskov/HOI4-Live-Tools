@@ -110,6 +110,10 @@ class Poland(unittest.TestCase):
         out = plan if "findings" in plan else lint_plan.lint(plan, self.game)
         return [f["message"] for f in out["findings"] if f["rule"] == rule and f["severity"] == "error"]
 
+    def warnings(self, plan, rule):
+        out = plan if "findings" in plan else lint_plan.lint(plan, self.game)
+        return [f["message"] for f in out["findings"] if f["rule"] == rule and f["severity"] == "warning"]
+
     def changed(self, edit):
         plan = poland()
         edit(plan["operations"][0])
@@ -188,8 +192,12 @@ class Poland(unittest.TestCase):
             w["attack_ratio"] = 5
         if not wars:
             wars.append({"id": plan["operations"][0]["war"], "enemies": ["POL"], "attack_ratio": 5})
-        found = self.errors(plan, "war.attack_force")
-        self.assertTrue(any("attacks with 58 divisions" in m and "ratio 5 wanted" in m for m in found), found)
+        # a count against the enemy is a goal the plan pulls toward, never a gate: a warning
+        out = lint_plan.lint(plan, self.game)
+        found = self.warnings(out, "war.attack_force")
+        self.assertTrue(any("attacks with 58 divisions" in m and "ratio 5 wanted" in m and "goal, not a gate" in m
+                            for m in found), found)
+        self.assertFalse([m for m in self.errors(out, "war.attack_force") if "ratio 5 wanted" in m])
 
     def test_plans_are_drawn_a_month_before_and_executed_on_the_war_day(self):
         found = self.errors(self.changed(lambda op: op.update(prepare_from="date >= 1939.8.20")),
@@ -252,9 +260,13 @@ class Poland(unittest.TestCase):
         war["placement"] = [{"army": "Armee Ost", "role": "attack", "divisions": {INF: 10}},
                             {"army": "Armee Panzer", "role": "hold", "divisions": {PZ: 3}},
                             {"army": "Armee Niemand", "role": "hold", "divisions": {INF: 60}}]
-        found = self.errors(plan, "war.attack_force")
-        self.assertTrue(any("attack rows carry 10 divisions" in m and "outside the attack (Armee Panzer)" in m
-                            and "Armee Niemand" in m for m in found), found)
+        out = lint_plan.lint(plan, self.game)
+        found = self.errors(out, "war.attack_force")
+        self.assertTrue(any("outside the attack (Armee Panzer)" in m and "Armee Niemand" in m for m in found), found)
+        # the count against the enemy is a goal: a warning that says how far, never an error
+        goals = self.warnings(out, "war.attack_force")
+        self.assertTrue(any("attack rows carry 10 divisions" in m and "goal, not a gate" in m for m in goals), goals)
+        self.assertFalse([m for m in found if "attack rows carry" in m])
         war["placement"] = [{"army": "Armee Ost", "role": "attack", "divisions": {INF: 72, PZ: 3, MOT: 1}},
                             {"army": "Armee West", "role": "hold", "divisions": {INF: 29}}]
         self.assertFalse(self.errors(plan, "war.attack_force"))

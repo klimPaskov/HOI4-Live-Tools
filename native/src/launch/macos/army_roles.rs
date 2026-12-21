@@ -3,7 +3,7 @@
 //! argument that names no own army or army group is rewritten before the tool runs: to the one
 //! army whose name matches it loosely (case, spaces, underscores and dashes aside), else to the
 //! army the executor bound to that role (`layout` in plan_state.json next to plan.json). The
-//! reply names every rewrite (`army_resolved`). Seen live 9 Nov 2026 (Italy run s1): the player
+//! reply names every rewrite (`army_resolved`). Seen live (Italy run s1): the player
 //! sent hoi4_army_front {"army":"North_strike"} and got army_unknown.
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

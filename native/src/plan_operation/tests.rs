@@ -43,6 +43,9 @@ struct Game {
     calls: RefCell<Vec<(String, Value)>>,
     /// the roster does not show a stop (a read taken before the stop landed)
     stale_stop: RefCell<bool>,
+    /// hoi4_supply does not show a detach yet (a read taken before the move landed: the live
+    /// in-process division list lagged the verified detach, c9r-l0b F6)
+    stale_detach: RefCell<bool>,
     /// every front drawn as a segment (`from_state`) refused
     refuse_segment: RefCell<bool>,
     /// the own states on the Polish border, as hoi4_wars lists them (none when empty)
@@ -96,6 +99,7 @@ impl Game {
             graph: RefCell::new(None),
             calls: RefCell::new(vec![]),
             stale_stop: RefCell::new(false),
+            stale_detach: RefCell::new(false),
             refuse_segment: RefCell::new(false),
             own_border: RefCell::new(vec![]),
             battles: RefCell::new(None),
@@ -332,7 +336,8 @@ impl Tools for Game {
                     }
                 };
                 let ids = strings(args, "divisions");
-                for d in self.divs.borrow_mut().iter_mut() {
+                let stale = *self.stale_detach.borrow();
+                for d in self.divs.borrow_mut().iter_mut().filter(|_| !stale) {
                     if ids.contains(&d.0) {
                         d.1 = into.clone();
                     }
@@ -526,7 +531,7 @@ fn the_declaration_executes_the_attackers_never_the_hold() {
 
 #[test]
 fn every_attacker_a_wing_too_executes_before_the_declaration_and_the_declaration_waits_for_it() {
-    // p101a (28 Nov 2026): the pre-declaration burst executed Army Group 1 and both Panzergruppen;
+    // p101a: the pre-declaration burst executed Army Group 1 and both Panzergruppen;
     // the East Prussian wing (23 divisions, one way in over a large river) held "never alone"
     // for the guard's day-long read and executed at the first war turn, W+3
     let game = Game::new();
@@ -600,7 +605,7 @@ fn every_attacker_a_wing_too_executes_before_the_declaration_and_the_declaration
 
 #[test]
 fn the_pre_declaration_pass_executes_before_any_railway_of_the_prepare() {
-    // p101b (28 Nov 2026): the pass's first order was a railway to a starving start province; the
+    // p101b: the pass's first order was a railway to a starving start province; the
     // mouse wait took the pass's seconds, no attacker executed before the declaration and three
     // executed after it, behind the events it opened
     let starving = |game: &Game| {
@@ -862,6 +867,49 @@ fn other_steps_cannot_order_an_owned_army() {
     assert_eq!(left, ["Other"]);
 }
 
+// M3 (live1206b, 1939.10-1940.06: op rows kept their armies while the war went elsewhere; the
+// owner asked for an abort that frees them at once): abort runs the finish path mid-war, ends the
+// operation without starting its next one and frees its armies
+#[test]
+fn an_aborted_operation_clears_its_orders_and_frees_its_armies_without_a_next() {
+    let game = Game::new();
+    let mut plan = plan();
+    let mut state = State::default();
+    prepared(&mut state, &game, &plan);
+    *game.enemies.borrow_mut() = vec!["POL"];
+    burst(&mut state, &game, &plan, START + DAY);
+    game.calls.borrow_mut().clear();
+    plan["operations"][0]["abort"] = json!(true);
+    let lines = burst(&mut state, &game, &plan, START + 2 * DAY);
+    let cleared: Vec<String> = game
+        .orders()
+        .iter()
+        .filter(|(_, a)| a["clear_orders"] == json!(true))
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    assert!(!cleared.is_empty(), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("aborted")), "{lines:?}");
+    assert!(state.done.contains_key("op:op_pol:end"));
+    assert!(!state.done.contains_key("op:op_west:prep"));
+    refresh(&mut state, &game, &plan, START + 2 * DAY + 1);
+    assert!(
+        !state.op_owned.contains_key("Mitte"),
+        "the aborted operation's armies are free"
+    );
+}
+
+#[test]
+fn an_operation_aborted_before_it_starts_never_prepares() {
+    let game = Game::new();
+    let mut plan = plan();
+    plan["operations"][0]["abort"] = json!(true);
+    let mut state = State::default();
+    refresh(&mut state, &game, &plan, START);
+    assert!(state.done.contains_key("op:op_pol:aborted"));
+    assert!(!state.done.contains_key("op:op_pol:prep"));
+    assert!(!state.op_owned.contains_key("Mitte"));
+}
+
 #[test]
 fn the_capitulation_clears_the_orders_and_starts_the_next_operation() {
     let game = Game::new();
@@ -981,6 +1029,181 @@ fn a_mobile_formation_gathers_its_templates_from_the_other_armies_but_not_from_a
     assert_eq!(resolve(&state, "Schnell"), "Army 9");
 }
 
+/// F6 (c9r-l0b): each of op_poland's three assembly detaches went out twice under
+/// consecutive request ids, both Verified: the division list read after the first did not show
+/// it yet, and the next step chose the same order again. An order the game took is not sent
+/// again unchanged in the same game hour; its effect is read first.
+#[test]
+fn f6_a_taken_detach_is_not_sent_again_while_the_reads_lag_it() {
+    let game = Game::new();
+    let d = |id: &str, army: &str, t: &str| (id.to_string(), army.to_string(), t.to_string());
+    *game.divs.borrow_mut() = vec![
+        d("d1", "Mitte", "Pz"),
+        d("d2", "Mitte", "Inf"),
+        d("d3", "WestA", "Pz"),
+        d("d4", "WestA", "Pz"),
+        d("d5", "WestA", "Inf"),
+    ];
+    *game.stale_detach.borrow_mut() = true;
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Schnell", "role": "mobile",
+        "divisions": {"Pz": 4}, "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    let detaches: Vec<Value> = game
+        .orders()
+        .into_iter()
+        .filter(|(n, _)| n == "hoi4_army_detach")
+        .map(|(_, a)| a)
+        .collect();
+    let mut once = detaches.clone();
+    once.dedup();
+    assert!(!detaches.is_empty());
+    assert_eq!(
+        detaches, once,
+        "the same detach was sent twice: {detaches:?}"
+    );
+}
+
+#[test]
+fn pr193c_armour_trained_after_the_assembly_joins_it_before_the_war() {
+    // pr193c: Panzergruppe Ost assembled on 1 April with what stood then; three
+    // Panzer divisions of Army 6 were never gathered and fought as another army's echelon
+    let game = Game::new();
+    let d = |id: &str, army: &str, t: &str| (id.to_string(), army.to_string(), t.to_string());
+    *game.divs.borrow_mut() = vec![
+        d("d1", "Mitte", "Pz"),
+        d("d2", "Mitte", "Inf"),
+        d("d3", "WestA", "Pz"),
+        d("d5", "WestA", "Inf"),
+    ];
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Schnell", "role": "mobile",
+        "divisions": {"Pz": 4}, "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    let mut t = START;
+    let asm = |s: &State| {
+        s.done
+            .contains_key(&key("op_pol", &format!("asm:{}", resolve(s, "Schnell"))))
+    };
+    while !asm(&state) && t < START + DAY {
+        burst(&mut state, &game, &plan, t);
+        t += DAY / 4 + 1;
+    }
+    assert!(asm(&state), "{:?}", state.done);
+    let formed = resolve(&state, "Schnell");
+    // a Panzer division appears in another army after the assembly
+    game.divs.borrow_mut().push(d("d7", "WestA", "Pz"));
+    // within the refine interval the assembly stays done
+    game.calls.borrow_mut().clear();
+    burst(&mut state, &game, &plan, START + 2 * DAY);
+    assert!(!game
+        .orders()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_detach" && a["divisions"] == json!(["d7"])));
+    // once the interval has passed (and the operation still prepares) it reads again
+    game.calls.borrow_mut().clear();
+    burst(&mut state, &game, &plan, START + 6 * DAY);
+    let sent = game.orders();
+    assert!(
+        sent.iter().any(|(n, a)| n == "hoi4_army_detach"
+            && a["army"] == json!("WestA")
+            && a["divisions"] == json!(["d7"])
+            && a["into"] == json!(formed)),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn s2aw_a_source_army_not_on_the_map_gives_way_to_the_nearest_free_divisions() {
+    // s2aw: op_weser_den's Armee Dänemark was to be assembled `from` 'Armee
+    // Garnison Ost', which did not exist in that save line; the assembly read done with nothing
+    // moved and the army was 'not on the map' on every [ops] line to the leg's end
+    let game = Game::new();
+    let d = |id: &str, army: &str| (id.to_string(), army.to_string(), "Inf".to_string());
+    *game.divs.borrow_mut() = vec![
+        d("d1", "Mitte"),
+        d("d2", "Mitte"),
+        d("d3", "Mitte"),
+        d("d4", "Near"),
+        d("d5", "Near"),
+        d("d6", "Near"),
+        d("d7", "Other"),
+        d("d8", "Other"),
+    ];
+    for (div, st) in [
+        ("d1", 90),
+        ("d2", 90),
+        ("d3", 90),
+        ("d4", 66),
+        ("d5", 66),
+        ("d6", 66),
+        ("d7", 67),
+        ("d8", 67),
+    ] {
+        game.div_states.borrow_mut().insert(div.to_string(), st);
+    }
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Daenemark", "role": "mobile",
+        "from": "Garnison Ost", "divisions": {"Inf": 2},
+        "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    for (st, at) in [(67, (0.0, 0.0)), (66, (1.0, 0.0)), (90, (50.0, 0.0))] {
+        state.centers.insert(st, at);
+    }
+    // op_west (owning 'Other', the nearest) has started its own prepare
+    state.done.insert(key("op_west", "prep"), START);
+    burst(&mut state, &game, &plan, START);
+    let moves: Vec<Value> = game
+        .orders()
+        .into_iter()
+        .filter(|(n, _)| n == "hoi4_army_detach")
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(
+        moves.first(),
+        Some(&json!({"army": "Near", "divisions": ["d4", "d5"]})),
+        "{moves:?}"
+    );
+    assert!(
+        !moves.iter().any(|a| a["army"] == json!("Other")),
+        "{moves:?}"
+    );
+    let note = state.op_notes["op_pol:Daenemark:source"].clone();
+    assert!(
+        note.contains("its source Garnison Ost is not on the map"),
+        "{note}"
+    );
+}
+
+#[test]
+fn s2aw_an_assembly_with_nothing_on_the_map_is_never_read_done() {
+    let game = Game::new();
+    *game.divs.borrow_mut() = vec![("d1".into(), "Mitte".into(), "Pz".into())];
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Daenemark", "role": "mobile",
+        "from": "Garnison Ost", "divisions": {"Inf": 2},
+        "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    assert!(!state.done.contains_key("op:op_pol:asm:Daenemark"));
+    let note = state.op_notes["op_pol:Daenemark:assembly"].clone();
+    assert!(note.contains("not assembled, not on the map"), "{note}");
+    assert!(
+        note.contains("its source Garnison Ost is not on the map"),
+        "{note}"
+    );
+    // at the declaration it no longer holds the war, and says why
+    mark_due(&mut state, "op_pol", START + 1);
+    wake(&mut state);
+    burst(&mut state, &game, &plan, START + 2 * DAY);
+    assert!(state.done.contains_key("op:op_pol:asm:Daenemark"));
+}
+
 #[test]
 fn a_declaration_waits_for_an_operation_still_preparing() {
     let plan = json!({"operations": [{"id": "op_poland", "enemies": ["POL"]}]});
@@ -1032,7 +1255,7 @@ fn a_failed_assembly_holds_the_war_only_until_its_declaration_is_due() {
 
 #[test]
 fn an_operation_already_at_war_prepares_by_the_war_rules_and_executes() {
-    // it15 (18 Nov 2026): Italy starts at war with Ethiopia; the prepare cleared every offensive
+    // it15: Italy starts at war with Ethiopia; the prepare cleared every offensive
     // that read back over part of the line until its draws ran out, and nothing executed
     let game = Game::new();
     let plan = plan();
@@ -1085,7 +1308,7 @@ fn at_war_an_attacker_whose_offensive_never_draws_executes_its_front() {
 
 #[test]
 fn a_stopped_attacker_with_no_arrow_on_its_line_executes_its_front() {
-    // it26b (18 Nov 2026): the group was stopped to execute a new arrow that never read back
+    // it26b: the group was stopped to execute a new arrow that never read back
     let game = Game::new();
     let plan = plan();
     let mut state = State::default();
@@ -1205,7 +1428,7 @@ fn an_enemy_in_exile_is_out_of_the_war() {
 #[test]
 fn a_line_army_without_an_executing_order_fights_on_its_own_front_after_two_days() {
     let game = Game::new();
-    // the old behaviour, kept behind the plan switch (off by default since 19 Nov 2026)
+    // the old behaviour, kept behind the plan switch (off by default since)
     let mut plan = plan();
     plan["operations"][0]["solo_armies"] = json!(true);
     let plan = plan;
@@ -1289,7 +1512,7 @@ fn an_operation_never_takes_the_armies_of_a_running_one() {
 
 #[test]
 fn an_operation_whose_trigger_held_prepares_with_its_free_formations_only() {
-    // w150a (29 Nov 2026): op_france named Panzergruppe Nord (op_lowlands') as its second wave
+    // w150a: op_france named Panzergruppe Nord (op_lowlands') as its second wave
     // and waited for op_lowlands to finish: no prepare before the declaration hour
     let game = Game::new();
     let mut plan = plan();
@@ -1322,7 +1545,7 @@ fn an_operation_whose_trigger_held_prepares_with_its_free_formations_only() {
 
 #[test]
 fn the_prepare_names_supply_work_the_game_did_not_queue_and_does_not_ask_again() {
-    // p141b (29 Nov 2026): railway toward 9470/3283 refused railway_not_queued 5 times
+    // p141b: railway toward 9470/3283 refused railway_not_queued 5 times
     let mut state = State {
         last_ok: Some(false),
         ..Default::default()
@@ -1383,7 +1606,7 @@ fn the_prepare_names_supply_work_the_game_did_not_queue_and_does_not_ask_again()
 
 #[test]
 fn a_front_with_divisions_that_does_not_execute_beside_an_executing_one_is_idle() {
-    // p141b (29 Nov 2026): Panzergruppe Nord's second front (3 divisions) unexecuted W+1.4-W+8.5
+    // p141b: Panzergruppe Nord's second front (3 divisions) unexecuted W+1.4-W+8.5
     let roster = |second: Value| {
         json!({"armies": [{"army": "Pz", "plan": [
             {"kind": "front", "executing": true, "divisions": 8,
@@ -1405,7 +1628,7 @@ fn a_front_with_divisions_that_does_not_execute_beside_an_executing_one_is_idle(
 
 #[test]
 fn a_lone_line_army_in_no_group_carries_the_operations_front() {
-    // w150a (29 Nov 2026): op_france's only line army on the map stood in no group, so no unit
+    // w150a: op_france's only line army on the map stood in no group, so no unit
     // faced Luxembourg (the opening read "0 divisions facing it ... ()")
     let op = json!({"id": "op_fra", "enemies": ["FRA", "LUX"],
         "front": {"enemy": "LUX", "enemies": ["BEL"], "own_states": [42], "click_state": 8},
@@ -1525,7 +1748,7 @@ fn a_strike_formation_marches_to_its_start_state_before_the_war() {
 #[test]
 fn a_line_army_standing_a_week_on_the_groups_front_is_driven_one_at_a_time() {
     let game = Game::new();
-    // the old behaviour, kept behind the plan switch (off by default since 19 Nov 2026)
+    // the old behaviour, kept behind the plan switch (off by default since)
     let mut plan = plan();
     plan["operations"][0]["solo_armies"] = json!(true);
     let plan = plan;
@@ -1596,7 +1819,7 @@ fn by_default_an_idle_line_army_gets_no_front_of_its_own_and_is_not_driven() {
 #[test]
 fn the_groups_front_and_offensive_are_drawn_before_any_assembly_or_march() {
     // the planning bonus grows only while the line stands: the group's line first (rs5/rs6,
-    // 19 Nov 2026: drawn after the assembly and the marches, six game days later)
+    // drawn after the assembly and the marches, six game days later)
     let game = Game::new();
     let d = |id: &str, army: &str, t: &str| (id.to_string(), army.to_string(), t.to_string());
     *game.divs.borrow_mut() = vec![d("d1", "Mitte", "Pz"), d("d2", "Mitte", "Inf")];
@@ -1638,7 +1861,7 @@ fn a_ready_operation_awaits_its_war_until_it_executes() {
 
 #[test]
 fn an_armour_formation_on_the_spearhead_switch_fights_on_its_own_spearhead() {
-    // the owner's war model (19 Nov 2026): with `armour: "spearhead"` the armour advances on the
+    // the owner's war model: with `armour: "spearhead"` the armour advances on the
     // game's spearhead order painted to its axis's deepest state; the direct moves are the default
     let game = Game::new();
     let mut plan = plan();
@@ -1665,7 +1888,7 @@ fn an_armour_formation_on_the_spearhead_switch_fights_on_its_own_spearhead() {
     assert_eq!(panzer[1].1["state_id"], json!(10));
     assert!(panzer[1].1.get("states").is_none());
     // the direct-move engine (`armour: "strike"`): no front of its own; without the key the
-    // spearhead is the default (s7n, 24 Nov 2026)
+    // spearhead is the default (s7n)
     let game = Game::new();
     plan["operations"][0]["armour"] = json!("strike");
     let mut state = State::default();
@@ -1720,7 +1943,7 @@ fn a_spearhead_that_misses_gives_way_to_the_armours_offensive_line() {
 
 #[test]
 fn a_spearhead_stuck_on_a_state_leaves_it_to_the_infantry_and_goes_on() {
-    // qt1 (19 Nov 2026): Panzergruppe Ost stood 35 days in Lodz on its Warsaw spearhead
+    // qt1: Panzergruppe Ost stood 35 days in Lodz on its Warsaw spearhead
     let game = Game::new();
     *game.held.borrow_mut() = vec![87];
     let mut u = unit(
@@ -1978,18 +2201,42 @@ fn a_line_army_outside_the_group_before_the_war_forms_the_group_again_with_it() 
         Some(&json!({"armies": ["Mitte", "Sued"]})),
         "{groups:?}"
     );
-    // at war it is never regrouped
+    // at war, once the operation executes, it is never regrouped
     let game = Game::new();
     game.unit("Sued", |r| r["army_group"] = json!(null));
     let mut state = State {
         war_active: true,
         ..State::default()
     };
+    state.done.insert(key("op_pol", "exec"), START);
     burst(&mut state, &game, &plan, START);
     assert!(game
         .orders()
         .iter()
         .all(|(n, _)| n != "hoi4_army_group_create"));
+}
+
+#[test]
+fn p10a_a_line_army_formed_after_the_group_joins_it_at_war_before_the_operation_executes() {
+    // p10a: op_france formed Army Group 1 on 1939.09.27 of the two armies present;
+    // Armee Weißrussland (09.28) and Armee Rhein (09.29) formed later, Germany stayed at war
+    // with France and Britain, and both stood outside the group to the end (10.24)
+    let mut plan = plan();
+    plan["operations"][1]["execute_on"] = json!("at_war_with:SOV");
+    let game = Game::new();
+    game.unit("Sued", |r| r["army_group"] = json!(null));
+    *game.enemies.borrow_mut() = vec!["ENG"];
+    let mut state = State {
+        war_active: true,
+        ..State::default()
+    };
+    burst(&mut state, &game, &plan, START);
+    assert_eq!(
+        group_creates(&game).first(),
+        Some(&json!({"armies": ["Mitte", "Sued"]})),
+        "{:?}",
+        game.orders()
+    );
 }
 
 #[test]
@@ -2360,6 +2607,25 @@ fn with_regroup_at_war_an_army_outside_the_group_joins_it_while_the_country_figh
 }
 
 #[test]
+fn s1936_before_its_war_an_operations_line_army_in_another_group_joins_the_operations_group() {
+    // S1936 (read of 1940.05.07): the structure step had grouped op_poland's Mitte
+    // Brandenburg into Army Group 2 with four other armies; Armee Sued stood in Army Group 1.
+    // Only an army in NO group counted as outside, so no regroup was ever ordered and the
+    // operation went to war on 06.22 under two marshals and two fronts.
+    let plan = plan();
+    let game = Game::new();
+    game.unit("Sued", |r| r["army_group"] = json!("Army Group 2"));
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    assert_eq!(
+        group_creates(&game).first(),
+        Some(&json!({"armies": ["Mitte", "Sued"]})),
+        "{:?}",
+        game.orders()
+    );
+}
+
+#[test]
 fn a_regroup_at_war_never_takes_an_army_in_contact_with_an_enemy() {
     let mut plan = plan();
     plan["operations"][0]["regroup_at_war"] = json!(true);
@@ -2638,7 +2904,7 @@ fn a_group_without_a_field_marshal_gets_the_first_free_name_of_marshals() {
 
 #[test]
 fn a_new_group_takes_a_free_field_marshal_before_a_named_general_is_promoted() {
-    // owner, 23 Nov 2026: Germany has enough field marshals; promotion only when none is free
+    // Germany has enough field marshals; promotion only when none is free
     let game = split_game();
     let mut plan = split_plan();
     plan["operations"][0]["marshals"] = json!(["Bock", "Hoepner"]);
@@ -2679,7 +2945,7 @@ fn a_plan_click_off_the_border_gives_way_to_a_border_state() {
 
 #[test]
 fn a_strike_formation_marches_while_only_a_holds_enemy_is_at_war() {
-    // g17n and w42s (23 Nov 2026): the Westwall hold faces France, at war since September 1939;
+    // g17n and w42s: the Westwall hold faces France, at war since September 1939;
     // counted as the operation's war, no march went out and the armour stood in the East
     let game = Game::new();
     *game.enemies.borrow_mut() = vec!["FRA"];
@@ -2792,7 +3058,7 @@ fn a_sides_front_off_its_own_piece_is_cleared_and_drawn_again() {
 
 #[test]
 fn an_enemy_left_with_a_remnant_hands_its_units_on_and_the_operation_waits_for_the_next_war() {
-    // w42g2 (23 Nov 2026): the Netherlands kept Suriname and Curacao (2 of 91 points), stayed at
+    // w42g2: the Netherlands kept Suriname and Curacao (2 of 91 points), stayed at
     // war, and the group and the armour kept attacking Dutch Brabant, already ours, for 15 days
     // after Belgium was declared
     let game = Game::new();
@@ -2832,7 +3098,7 @@ fn an_enemy_left_with_a_remnant_hands_its_units_on_and_the_operation_waits_for_t
 
 #[test]
 fn at_war_a_mobile_army_fronts_from_the_border_state_it_stands_in() {
-    // w43r1 (23 Nov 2026): each Panzergruppe's plain-click front took the whole Belgian border
+    // w43r1: each Panzergruppe's plain-click front took the whole Belgian border
     let roster = json!({"armies": [{"army": "Panzer", "states": {"35": 12, "7": 3, "51": 0}}]});
     let wars = json!({"borders": [
         {"neighbour_tag": "BEL", "neighbour_states": [6, 977], "own_border_states": [35, 51, 42]},
@@ -2877,7 +3143,7 @@ fn a_reserve_standing_on_a_holds_border_joins_that_holds_front() {
 
 #[test]
 fn in_peace_a_stroke_that_will_not_draw_is_drawn_one_state_at_a_time_from_the_click() {
-    // w43a1 (23 Nov 2026): a front with no arrow gains no planning; the armour's strokes were
+    // w43a1: a front with no arrow gains no planning; the armour's strokes were
     // refused four times in peace and the Panzergruppen attacked with planning 0
     let game = Game::new();
     *game.refuse_multi.borrow_mut() = true;
@@ -2964,7 +3230,7 @@ fn a_reserve_left_on_its_groups_front_is_cleared_and_marches_back_from_the_borde
 
 #[test]
 fn a_reserve_inside_the_operations_group_is_left_out_when_the_group_is_formed_again() {
-    // w43n1 (23 Nov 2026): the reserve's own orders cleared and its march read back, its
+    // w43n1: the reserve's own orders cleared and its march read back, its
     // divisions stayed on the group's front: only a group of the line armies frees it
     let mut plan = plan();
     plan["operations"][0]["regroup_at_war"] = json!(true);
@@ -3237,7 +3503,7 @@ fn stacking_off_sends_nothing() {
 
 #[test]
 fn a_reserve_left_on_its_old_groups_front_has_that_front_cleared_once() {
-    // w43o1 (23 Nov 2026): the group formed again from Mitte and Nord as Army Group 3; Armee Süd
+    // w43o1: the group formed again from Mitte and Nord as Army Group 3; Armee Süd
     // stayed in Army Group 1, whose old front kept 11 of its divisions in Friesland 36
     let game = Game::new();
     let op = json!({"id": "op_low", "reserve_orders": true,
@@ -3445,7 +3711,7 @@ fn a_guarded_wing_never_attacks_alone_and_never_waits_forever() {
 
 #[test]
 fn a_wing_attacks_at_once_in_one_blow_with_the_armour_into_the_same_state() {
-    // w47r1 (23 Nov 2026): Armee West Süd held ten days behind Panzergruppe Ost's attack on
+    // w47r1: Armee West Süd held ten days behind Panzergruppe Ost's attack on
     // Luxembourg; the owner: Luxembourg is taken in the opening, never by a weak wing alone
     let game = Game::new();
     *game.graph.borrow_mut() = Some(lux_graph());
@@ -3671,7 +3937,7 @@ fn the_armour_of_an_enemy_out_joins_the_groups_enemy_the_wing_goes_to_the_next()
 
 #[test]
 fn an_owned_army_over_its_limit_may_give_its_excess_away_and_nothing_else() {
-    // s55a (23 Nov 2026): Armee West Nord held 35 divisions the whole war, every split refused
+    // s55a: Armee West Nord held 35 divisions the whole war, every split refused
     let owned: HashMap<String, String> =
         [("Armee West Nord".to_string(), "op_lowlands".to_string())].into();
     let mut over = json!({"army": "Armee West Nord", "count": 11, "over_limit": true});
@@ -3738,7 +4004,7 @@ fn spear_at_war() -> (Game, Value, State) {
 
 #[test]
 fn at_war_a_spearhead_whose_line_moved_loses_only_its_arrow_never_its_front() {
-    // t1939j (24 Nov 2026): each new line cleared Panzergruppe Ost's orders; the front would not
+    // t1939j: each new line cleared Panzergruppe Ost's orders; the front would not
     // draw again where the army stood and it fought without an order for weeks
     let (game, plan, mut state) = spear_at_war();
     *game.held.borrow_mut() = vec![87, 10];
@@ -3813,7 +4079,7 @@ fn a_front_the_game_keeps_removing_is_drawn_again_every_time() {
     }
 }
 
-/// t1939k (24 Nov 2026): the handover draws the fronts of the next operation's orderless
+/// t1939k: the handover draws the fronts of the next operation's orderless
 /// holds, mobile and wing armies first (holds ahead), never one that has an order or is not on
 /// the map, and never a group or line army (the group's front carries those).
 #[test]
@@ -3841,7 +4107,7 @@ fn handover_draws_orderless_own_front_armies_first() {
     assert_eq!(names, vec!["WestA", "Panzer"]);
 }
 
-// THE WEST (engineer 88): width, axis, commands, planning, pockets, opening
+// THE WEST: width, axis, commands, planning, pockets, opening
 
 /// One graph row as hoi4_province_graph gives it.
 fn graph_row(p: i64, state: i64, terrain: &str, borders: &[(i64, f64)]) -> Value {
@@ -4055,22 +4321,28 @@ fn planning_gate_holds_the_ready_until_the_bonus_is_built_or_the_date_forces_it(
     assert!(planning_held(&mut state, "o", &op, &units, &roster(0.14), START + DAY).is_some());
     // built to 0.9 of the cap: ready
     assert!(planning_held(&mut state, "o", &op, &units, &roster(0.28), START + 2 * DAY).is_none());
-    // a plateau two days long below the cap counts as the cap (doctrines, no HQ)
+    // a plateau a game day long below the cap counts as the cap (doctrines, no HQ), and the note
+    // says the value it went with (J2o: op_france 0.296 from 04.01, held to the leg's end)
     let mut state = State::default();
     assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START).is_some());
-    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START + DAY).is_some());
-    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START + 2 * DAY).is_none());
-    // a dated declaration waits at most max_wait_days past its date
+    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.2), START + DAY).is_none());
+    assert!(state.op_notes["o:planning_went"].contains("goes with planning 0.20 (not risen since"));
+    // a dated declaration waits at most max_wait_days past its date, and only for a value it can
+    // reach at 0.02 a day within them
     let mut state = State::default();
     mark_due(&mut state, "o", START);
     let op = json!({"planning_gate": {"max_wait_days": 3}});
-    let mut p = 0.01;
+    let mut p = 0.20;
     for d in 0..3 {
         p += 0.02;
         let note = planning_held(&mut state, "o", &op, &units, &roster(p), START + d * DAY);
         assert!(note.is_some_and(|n| n.contains("days past its date")));
     }
-    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.09), START + 3 * DAY).is_none());
+    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.26), START + 3 * DAY).is_none());
+    let mut state = State::default();
+    mark_due(&mut state, "o", START);
+    assert!(planning_held(&mut state, "o", &op, &units, &roster(0.03), START).is_none());
+    assert!(state.op_notes["o:planning_went"].contains("cannot reach the wanted value"));
 }
 
 #[test]
@@ -4143,7 +4415,7 @@ fn two_spearheads_are_painted_to_a_pockets_neck_and_hold_the_closed_ring() {
 
 #[test]
 fn a_pocket_arm_goes_to_the_neck_its_spearhead_had_given_up_and_keeps_it_past_the_strike_days() {
-    // w92c (28 Nov 2026, Holland): Army 7 left state 35 to the infantry (10 days on its
+    // w92c (Holland): Army 7 left state 35 to the infantry (10 days on its
     // spearhead) 51 hours before the pocket "Army 9 and Army 7 meet in state 35 to cut off [36]"
     // (Friesland); Army 7's line [35] was filtered out by that skip, it went on elsewhere, and the
     // neck was given up after 6 days with one arm
@@ -4355,7 +4627,7 @@ fn stack_read(read: &Value, line: &HashSet<String>, pick: &HashSet<String>, max:
     stack_read_caps(read, line, pick, max, &HashMap::new(), false)
 }
 
-// ---- engineer 91 (t1939n, the West): commitment, arrows that execute, the echelon's general ----
+// ---- (t1939n, the West): commitment, arrows that execute, the echelon's general ----
 
 #[test]
 fn the_groups_other_armies_are_owned_and_fight_on_its_front() {
@@ -4650,7 +4922,7 @@ fn a_second_echelon_without_a_general_gets_a_free_one_before_its_order() {
 
 #[test]
 fn an_advance_that_outruns_its_supply_waits_for_it_and_goes_on_when_it_is_back() {
-    // t1939n (27 Nov 2026): 45 divisions in Dutch Brabant on local supply 1-2 of a demand of 8-9
+    // t1939n: 45 divisions in Dutch Brabant on local supply 1-2 of a demand of 8-9
     // pressed on and took nothing for ten days
     let game = Game::new();
     game.unit("Mitte", |r| {
@@ -4789,7 +5061,7 @@ fn west() -> (Value, Reads) {
 
 #[test]
 fn france_at_war_starts_with_the_force_holland_frees_not_on_belgiums_capitulation() {
-    // t1939n (27 Nov 2026): op_france waited on capitulated:BEL while the Belgian war stalled;
+    // t1939n: op_france waited on capitulated:BEL while the Belgian war stalled;
     // France had been at war since 1939 and its border stood open at 42 and 978
     let (plan, reads) = west();
     let ops = list(&plan, "operations").to_vec();
@@ -4838,11 +5110,11 @@ fn france_at_war_starts_with_the_force_holland_frees_not_on_belgiums_capitulatio
     assert_eq!(free_start(&state, &reads, &ops, &keep, "op_fra"), None);
 }
 
-// THE WEST (engineer 95): deep lines, executing orders stay, refinements rest
+// THE WEST: deep lines, executing orders stay, refinements rest
 
 #[test]
 fn by_command_a_plain_offensive_aims_at_the_far_edge_of_its_line_not_a_province_into_it() {
-    // w92c (28 Nov 2026): every plain offensive was a stroke between two state centres that read
+    // w92c: every plain offensive was a stroke between two state centres that read
     // back 1-4 provinces in the first enemy state; 21-31 divisions piled on one province
     let game = Game::new();
     let mut plan = plan();
@@ -5011,7 +5283,7 @@ fn by_default_a_wing_attacks_with_the_joint_attack_and_never_alone() {
 
 #[test]
 fn in_the_declaration_s_burst_a_wing_executes_with_the_war_s_other_attackers() {
-    // p101a (28 Nov 2026): Armee Nord (23) held 'never alone' through the burst that executed
+    // p101a: Armee Nord (23) held 'never alone' through the burst that executed
     // the group and both Panzergruppen, and waited 70 game hours for the next war turn
     let game = Game::new();
     *game.graph.borrow_mut() = Some(lux_graph());
@@ -5049,7 +5321,7 @@ fn in_the_declaration_s_burst_a_wing_executes_with_the_war_s_other_attackers() {
     ));
 }
 
-// THE ORDER STRUCTURE (engineer 95, after ctl92a): one root per enemy border, divisions spread
+// THE ORDER STRUCTURE (after ctl92a): one root per enemy border, divisions spread
 
 #[test]
 fn by_command_a_group_front_takes_every_border_it_names_in_one_call() {
@@ -5080,7 +5352,7 @@ fn two_fronts(game: &Game, holland: i64, belgium: i64) {
 
 #[test]
 fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_deep_attack() {
-    // ctl92a (28 Nov 2026): Holland's front 0 divisions, Belgium's 68
+    // ctl92a: Holland's front 0 divisions, Belgium's 68
     let game = Game::new();
     two_fronts(&game, 0, 68);
     let wars = json!({"wars": {"enemies": []}, "borders": [
@@ -5140,6 +5412,30 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
         graph_row(60, 6, "forest", &[(420, 0.0), (61, 0.0)]),
         graph_row(61, 6, "plains", &[(60, 0.0), (900, 0.0)])]}));
     let roster = game.roster.borrow().clone();
+    // c11w: no offensive against BEL before the war with it (the module refused it
+    // six times from 04.10 and the order was given up on the first war day)
+    let none = border_fronts(
+        &mut state,
+        &game,
+        "op",
+        &json!({}),
+        &units,
+        &roster,
+        &wars,
+        "l",
+        START + DAY,
+    )
+    .unwrap();
+    assert!(none.is_none(), "{none:?}");
+    assert!(!game
+        .orders()
+        .iter()
+        .any(|(n, _)| n == "hoi4_army_offensive"));
+    assert!(state.op_notes["op:bfront:Army Group 1:110"]
+        .contains("no offensive before the war with BEL"));
+    let wars = json!({"wars": {"enemies": ["HOL", "BEL"]}, "borders": [
+        {"neighbour_tag": "HOL", "neighbour_states": [7], "own_border_states": [57, 56]},
+        {"neighbour_tag": "BEL", "neighbour_states": [6], "own_border_states": [42]}]});
     let line = border_fronts(
         &mut state,
         &game,
@@ -5174,12 +5470,14 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
         // the group's two fronts were spread already (above): this block starts at the attack
         st.done.insert(key("op", "spread:Army Group 1:2"), START);
         *game.refuse_all.borrow_mut() = true;
+        // at war with Belgium (its front's enemy) only
+        let bel = json!({"wars": {"enemies": ["BEL"]}, "borders": wars["borders"].clone()});
         let tries = |st: &mut State, at: GameHour| -> usize {
             st.clock = at;
             // border fronts run inside the operation (`one` sets it), on the war's scale
             st.op_acting = true;
             game.calls.borrow_mut().clear();
-            let _ = border_fronts(st, &game, "op", &json!({}), &units, &roster, &wars, "l", at);
+            let _ = border_fronts(st, &game, "op", &json!({}), &units, &roster, &bel, "l", at);
             game.orders()
                 .iter()
                 .filter(|(n, _)| n == "hoi4_army_offensive")
@@ -5195,7 +5493,17 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
             "the second rests 4 days"
         );
         *game.refuse_all.borrow_mut() = false;
-        assert_eq!(tries(&mut st, t0 + 6 * DAY + 2), 1);
+        // F77 (live zra: an offensive refused army_has_no_front 18 times): a third identical
+        // send waits for a changed fact (the held try rests the front again); once one has
+        // come, it goes after that rest
+        assert_eq!(
+            tries(&mut st, t0 + 6 * DAY + 2),
+            0,
+            "no third unchanged send"
+        );
+        st.inputs_changed();
+        let again = (7..=20).find(|d| tries(&mut st, t0 + d * DAY + 3) == 1);
+        assert!(again.is_some(), "sent again once a fact changed");
         assert!(!st.done.contains_key(&key("op", "opbfail:Army Group 1:110")));
     }
     // the group's own line offensive never counts the border front's arrow
@@ -5233,7 +5541,7 @@ fn war_stats(rows: &[(&str, f64, f64)]) -> Value {
 
 #[test]
 fn at_war_the_mode_follows_the_battles_and_the_losses_of_the_attack() {
-    // o96a (28 Nov 2026, the Low Countries by hand): balanced from W to W+21 took 7 of 91 Dutch
+    // o96a (the Low Countries by hand): balanced from W to W+21 took 7 of 91 Dutch
     // points at 0.92 enemy losses to 1 own over W+10..W+18; rush took Holland in 6 days
     let game = Game::new();
     game.unit("Nord", |r| r["plan_executing"] = json!(true));
@@ -5300,6 +5608,40 @@ fn at_war_the_mode_follows_the_battles_and_the_losses_of_the_attack() {
 }
 
 #[test]
+fn w10f_no_rush_while_the_decisive_objective_leaves_forts_alone() {
+    // w10f: Army Group 3 went rush on 1940.06.29 with a front on the Maginot
+    let game = Game::new();
+    game.unit("Nord", |r| r["plan_executing"] = json!(true));
+    *game.supply.borrow_mut() = Some(json!({"divisions": [
+        {"id": "n1", "army": "Nord"}, {"id": "n2", "army": "Nord"}]}));
+    *game.battles.borrow_mut() = Some(json!({"list": [
+        battle_row(3488, 786.0, 139.0, &["n1"], &["FRA"]),
+        battle_row(11562, 2120.0, 90.0, &["n2"], &["FRA"]),
+        battle_row(6583, 549.0, 1113.0, &["n2"], &["FRA"])]}));
+    let mut u = unit("Nord".into(), Role::Wing, &Value::Null, &Value::Null);
+    u.enemy = "FRA".into();
+    let units = vec![u];
+    let at_war = vec!["FRA".to_string()];
+    let op = json!({"id": "op_fra", "enemies": ["FRA"]});
+    let roster = game.roster.borrow().clone();
+    let mut state = State::default();
+    state.done.insert(key("op_fra", "decisiveoff:28"), START);
+    assert!(
+        war_modes(&mut state, &game, "op_fra", &op, &units, &roster, &at_war, "l", START)
+            .unwrap()
+            .is_some()
+    );
+    let sent: Vec<String> = game
+        .orders()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_plan")
+        .map(|(_, a)| text(&a["mode"]).to_string())
+        .collect();
+    assert_eq!(sent, vec!["balanced"]);
+    assert!(state.op_notes["op_fra:mode:Nord"].contains("leaves forts alone"));
+}
+
+#[test]
 fn a_starving_attack_that_wins_on_its_losses_is_not_stopped_for_its_supply() {
     let game = Game::new();
     game.unit("Nord", |r| r["plan_executing"] = json!(true));
@@ -5341,7 +5683,7 @@ fn a_starving_attack_that_wins_on_its_losses_is_not_stopped_for_its_supply() {
     assert_eq!(stops(&game), 1);
 }
 
-// CAPACITY (engineer 99, after o96a): fronts weighted by what their stretch can fight with and
+// CAPACITY (after o96a): fronts weighted by what their stretch can fight with and
 // feed; the reserve of a full battle moves sideways to a front with room
 
 fn capacity_theatre(game: &Game, holland: i64, belgium: i64) {
@@ -5441,7 +5783,7 @@ fn fronts_are_weighted_by_what_their_stretch_fights_with_and_feeds_and_a_full_ba
 
 #[test]
 fn the_armour_leaves_a_rough_ground_battle_s_reserve_and_goes_where_its_ground_is_cheapest() {
-    // o96a (28 Nov 2026): the Panzer divisions waited in the reserve of the Ardennes forest
+    // o96a: the Panzer divisions waited in the reserve of the Ardennes forest
     // battle 3488 (state 980) while the Brabant plains battle had none
     let game = Game::new();
     let mut u = unit(
@@ -5517,7 +5859,7 @@ fn the_armour_leaves_a_rough_ground_battle_s_reserve_and_goes_where_its_ground_i
 
 #[test]
 fn the_armour_goes_for_the_state_worth_most_per_ground_cost_not_the_cheapest_corner() {
-    // p101c (28 Nov 2026): from German Silesia the cheapest contact state was Trans-Olza (72,
+    // p101c: from German Silesia the cheapest contact state was Trans-Olza (72,
     // worth 2); Guderian's 8 mobile divisions went there and fought no battle in 8 days while
     // Lodz (87, 10 victory points) lay three plains steps away
     let game = Game::new();
@@ -5582,7 +5924,7 @@ fn the_armour_goes_for_the_state_worth_most_per_ground_cost_not_the_cheapest_cor
     assert_eq!(state.done.get(&key("op", "armourpick:Panzer")), Some(&72));
 }
 
-// SUPPLY BEFORE THE ATTACK (engineer 99, after o96a)
+// SUPPLY BEFORE THE ATTACK (after o96a)
 
 #[test]
 fn before_the_attack_the_unrailed_node_feeding_the_most_starved_start_province_gets_a_railway() {
@@ -5672,7 +6014,7 @@ fn before_the_attack_the_unrailed_node_feeding_the_most_starved_start_province_g
 
 #[test]
 fn with_no_feeding_node_read_the_worst_fed_start_province_gets_its_nearest_railway_end() {
-    // w96d (28 Nov 2026): every start province 'fed by no node' and no railway in the prepare
+    // w96d: every start province 'fed by no node' and no railway in the prepare
     let game = Game::new();
     let divisions: Vec<Value> = (0..20)
         .map(|i| json!({"id": format!("a{i}"), "army": "Mitte"}))
@@ -5714,7 +6056,7 @@ fn with_no_feeding_node_read_the_worst_fed_start_province_gets_its_nearest_railw
     .is_none());
 }
 
-// THE STUCK POINT (engineer 99, after o96a)
+// THE STUCK POINT (after o96a)
 
 #[test]
 fn a_battle_stuck_for_days_is_attacked_by_the_idle_divisions_on_its_unused_side() {
@@ -5806,7 +6148,7 @@ fn a_battle_stuck_for_days_is_attacked_by_the_idle_divisions_on_its_unused_side(
 
 #[test]
 fn the_opening_s_need_against_a_small_enemy_is_room_for_a_loan_whatever_the_width_reads() {
-    // w101a W+5 (28 Nov 2026): op_lowlands' battles took 51 divisions and 75 stood there (room
+    // w101a W+5: op_lowlands' battles took 51 divisions and 75 stood there (room
     // -24), Luxembourg had 8 facing it against 13 French; Army 1 (24) and Army 10 (4) stood at home
     let roster = json!({"armies": [
         {"army": "Army 7", "division_count": 8, "states": {"42": 8}},
@@ -5859,7 +6201,7 @@ fn the_opening_s_need_against_a_small_enemy_is_room_for_a_loan_whatever_the_widt
 
 #[test]
 fn at_war_an_army_no_running_operation_owns_is_lent_to_the_one_with_room_until_its_own_starts() {
-    // w96d (28 Nov 2026): Army 1 (no formation) and Army 6 (op_weser's, waiting) stood on area
+    // w96d: Army 1 (no formation) and Army 6 (op_weser's, waiting) stood on area
     // defences while op_france's battles took more than stood there
     let roster = json!({"armies": [
         {"army": "Armee A", "division_count": 20, "states": {"10": 20}},
@@ -5938,7 +6280,7 @@ fn at_war_an_army_no_running_operation_owns_is_lent_to_the_one_with_room_until_i
     assert!(calm.layout.is_empty());
 }
 
-// LUXEMBOURG: A SMALL ENEMY INSIDE THE OPENING (engineer 103, after w101a)
+// LUXEMBOURG: A SMALL ENEMY INSIDE THE OPENING (after w101a)
 
 /// The Rhineland (42) borders Luxembourg (8), the Belgian Ardennes (980) and Alsace (28):
 /// Panzergruppe Ost's root 59 lies along the French border, root 60 faces Belgium and Luxembourg.
@@ -6064,7 +6406,7 @@ fn a_wing_on_a_state_bordering_another_enemy_of_the_opening_takes_its_piece_at_w
     assert!(only[0].enemies.is_empty());
 }
 
-// SHED TO THE UNATTACKED (engineer 103, after w101a)
+// SHED TO THE UNATTACKED (after w101a)
 
 #[test]
 fn a_pile_on_a_full_battle_sheds_to_the_unattacked_enemy_province_beside_it() {
@@ -6105,7 +6447,7 @@ fn a_pile_on_a_full_battle_sheds_to_the_unattacked_enemy_province_beside_it() {
         {"neighbour_tag": "LUX", "own_border_states": [42], "neighbour_states": [8]}]});
     let units = vec![unit("West".into(), Role::Wing, &Value::Null, &Value::Null)];
     let roster = game.roster.borrow().clone();
-    // OFF BY DEFAULT (w101c, 28 Nov 2026): without `push.shed: true` nothing is shed
+    // OFF BY DEFAULT (w101c): without `push.shed: true` nothing is shed
     let plain = json!({"id": "op", "enemies": ["BEL", "LUX"], "refine_days": 2});
     let mut state = State::default();
     assert!(
@@ -6171,7 +6513,7 @@ fn a_pile_on_a_full_battle_sheds_to_the_unattacked_enemy_province_beside_it() {
     );
 }
 
-// FAST TEMPLATES STAY WITH THE ARMOUR (engineer 103, after w101a)
+// FAST TEMPLATES STAY WITH THE ARMOUR (after w101a)
 
 fn template_row(
     name: &str,
@@ -6354,7 +6696,8 @@ fn an_enemy_met_on_land_that_keeps_only_land_overseas_is_out_of_the_operation() 
     let fought = json!({"wars": {"enemies": ["HOL", "BEL"], "no_land_front": []},
         "borders": [{"neighbour_tag": "HOL", "own_border_states": [56], "neighbour_states": [36]}]});
     assert!(!left_the_land(&mut state, "op", &fought, "HOL"));
-    let gone = json!({"wars": {"enemies": ["HOL", "BEL"], "no_land_front": ["HOL"]},
+    let gone = json!({"wars": {"enemies": ["HOL", "BEL"], "no_land_front": ["HOL"],
+            "wars": [{"enemy": {"tag": "HOL"}, "enemy_capitulated": true}]},
         "borders": [{"neighbour_tag": "BEL", "own_border_states": [35], "neighbour_states": [6]}]});
     assert!(left_the_land(&mut state, "op", &gone, "HOL"));
     // an enemy never met on land (a landing's target) is not out
@@ -6386,7 +6729,7 @@ fn an_enemy_that_un_capitulated_and_holds_our_border_comes_back() {
 
 #[test]
 fn the_refinements_wait_while_the_opening_s_own_orders_do_not_stand() {
-    // w101c (28 Nov 2026): three sheds went out in the declaration's burst before Army 7 executed
+    // w101c: three sheds went out in the declaration's burst before Army 7 executed
     // and before the rush modes; the next war turn came at W+3
     let mut roster = json!({"armies": [
         {"army": "Group", "army_group": null, "plan": [
@@ -7091,8 +7434,113 @@ impl Tools for Opening {
 }
 
 #[test]
+fn w10f_an_idle_army_on_a_hold_front_facing_forts_attacks_only_carefully() {
+    // w10f: Armee Süd, Nord and Mitte joined the hold's front at 28 after the Low
+    // Countries and single divisions attacked the Maginot four times
+    let game = Game::new();
+    let plan = json!({"war": {"land_orders": false}});
+    let op = json!({"id": "op_france", "holds": [{"id": "maginot", "facing": ["FRA"],
+        "click_state": 28, "armies": []}]});
+    let active = vec![("op_france".to_string(), op)];
+    let wars = json!({"wars": {"enemies": ["FRA"]}, "borders": [
+        {"neighbour_tag": "FRA", "neighbour_states": [28], "own_border_states": [978]}]});
+    let idle = |orders: i64| {
+        json!({"armies": [{"army": "Other", "division_count": 10, "commander": "x",
+            "battle_plan_orders": orders, "plan": [], "states": {"978": 3}}]})
+    };
+    let mut state = State::default();
+    let now = START;
+    let line = idle_holds(&mut state, &game, &plan, &active, &idle(0), &wars, "l", now)
+        .unwrap()
+        .unwrap();
+    assert!(line.contains("joins its front at 28"), "{line}");
+    // with its front standing it goes careful, once
+    let line = idle_holds(
+        &mut state,
+        &game,
+        &plan,
+        &active,
+        &idle(1),
+        &wars,
+        "l",
+        now + 1,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(line.contains("careful, it never attacks them"), "{line}");
+    assert!(game
+        .orders()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_plan" && a["mode"] == json!("careful")));
+    assert_eq!(
+        idle_holds(
+            &mut state,
+            &game,
+            &plan,
+            &active,
+            &idle(1),
+            &wars,
+            "l",
+            now + 2 * DAY
+        )
+        .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn w10f_the_fronts_other_enemy_is_faced_by_the_same_armies() {
+    // w10f: op_lowlands' one front faced HOL with BEL as its other enemy; the
+    // opening read 'BEL before the war: 0 divisions facing it' and sized nothing for Belgium
+    let roster = json!({"armies": [
+        {"army": "Army 2", "army_group": "Army Group 1", "division_count": 10,
+         "division_limit": 24, "states": {"51": 10}}],
+        "army_groups": [{"army_group": "Army Group 1"}]});
+    let wars = json!({"wars": {"at_war": true, "enemies": ["FRA"]}, "borders": []});
+    let op = json!({"id": "op_lowlands", "enemies": ["BEL", "HOL"],
+        "opening": {"deadline_days": {"BEL": 16}, "ratio": 2},
+        "formations": [{"army": "Army 2", "role": "line"}]});
+    let group = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "HOL", "enemies": ["BEL"]}),
+        &Value::Null,
+    );
+    let mut line = unit("Army 2".into(), Role::Line, &Value::Null, &Value::Null);
+    line.enemy = "HOL".into();
+    let units = vec![group, line];
+    let now = 1000 * DAY;
+    let mut state = State::default();
+    state
+        .done
+        .insert(key("op_lowlands", "prep"), now - 30 * DAY);
+    let game = Opening {
+        calls: RefCell::new(vec![]),
+    };
+    let at_war = vec!["FRA".to_string()];
+    opening_prewar(
+        &mut state,
+        &game,
+        "op_lowlands",
+        &op,
+        &units,
+        &roster,
+        &wars,
+        &at_war,
+        "l",
+        now,
+    )
+    .unwrap();
+    let note = state.op_notes["op_lowlands:opening:BEL"].clone();
+    assert!(
+        note.contains("BEL before the war: 10 divisions facing it") && note.contains("(Army 2)"),
+        "{note}"
+    );
+}
+
+#[test]
 fn before_the_war_a_small_enemy_s_army_is_filled_by_what_its_allies_can_bring_in() {
-    // w101b (28 Nov 2026): Luxembourg showed 1 division at W+0 and the opening sent nothing (8
+    // w101b: Luxembourg showed 1 division at W+0 and the opening sent nothing (8
     // against 1); the French walked in from Lorraine, 7 by W+1.5 and 15 by W+6; Army 1's 16
     // joined Army 7 only at W+2.6. Before the war the French 35 in Lorraine 28 border Luxembourg
     let roster = json!({"armies": [
@@ -7249,7 +7697,7 @@ fn before_the_war_a_small_enemy_s_army_is_filled_by_what_its_allies_can_bring_in
 
 #[test]
 fn a_spent_enemy_s_line_counts_as_taken_and_its_units_turn_on_the_next_enemy() {
-    // w101b W+5.7 (28 Nov 2026): Holland had capitulated (W+3.1) and kept a corner of Brabant 35
+    // w101b W+5.7: Holland had capitulated (W+3.1) and kept a corner of Brabant 35
     // behind the Belgian line (owns 5 states, controls 3); 5 divisions seen in its border states,
     // 56 facing it; the group's line stayed on Holland's 35 and 7 until it stalled at W+21
     assert!(spent_reading(true, 56, 5.0, 2.0));
@@ -7342,7 +7790,7 @@ fn a_spent_enemy_s_line_counts_as_taken_and_its_units_turn_on_the_next_enemy() {
 
 #[test]
 fn the_armour_goes_round_its_own_thrust_when_the_small_enemy_s_allies_hold_its_forest() {
-    // w101c (28 Nov 2026): Luxembourg's forest 6583 held by French divisions from W+1, attacked
+    // w101c: Luxembourg's forest 6583 held by French divisions from W+1, attacked
     // from one side by Panzergruppe Ost's armour, 2 engaged and 3 in reserve, to the end
     let game = Game::new();
     let mut u = unit(
@@ -7416,7 +7864,7 @@ fn the_armour_goes_round_its_own_thrust_when_the_small_enemy_s_allies_hold_its_f
 
 #[test]
 fn an_army_meeting_the_enemy_where_the_borrower_already_holds_is_lent_to_it() {
-    // w101b W+21..W+35 (28 Nov 2026): Armee West Süd (18), named by no later operation, stood on
+    // w101b W+21..W+35: Armee West Süd (18), named by no later operation, stood on
     // the French border beside the Westwall hold (Armee West Nord) and Army Group 2's front,
     // "meets an enemy, holds where it stands", while op_france's battles had room for 56-60
     let roster = json!({"armies": [
@@ -7512,7 +7960,7 @@ fn the_capitulation_path_takes_the_points_a_surrender_limit_asks_and_the_far_lin
 
 #[test]
 fn province_worth_counts_every_province_and_ten_per_victory_point() {
-    // Poland, t1939n 1939.09.25 (28 Nov 2026): 110 of 134 points held (0.82) and no
+    // Poland, t1939n 1939.09.25: 110 of 134 points held (0.82) and no
     // capitulation at the base 0.8: the empty eastern provinces still count 1 each
     let rows = [
         Far {
@@ -7572,7 +8020,7 @@ impl Tools for Choke {
 
 #[test]
 fn a_group_s_arrow_through_a_choke_counts_its_own_divisions_and_detaches_from_the_member_on_it() {
-    // w126a (28 Nov 2026): "Army Group 2's arrow 51 runs through the rough-ground choke 3488
+    // w126a: "Army Group 2's arrow 51 runs through the rough-ground choke 3488
     // (forest) ...: it carries 11 of 0" (a group has no army row) and the cap never acted
     let roster = json!({"armies": [
         {"army": "Army 2", "army_group": "Army Group 2", "division_count": 12},
@@ -8279,7 +8727,7 @@ fn mitte_battles(n: usize, lost: usize) -> Value {
 
 #[test]
 fn a_worn_front_losing_its_battles_rests_while_another_carries_the_attack_and_goes_on_rested() {
-    // w129a (28 Nov 2026): France attacked in rush at organisation 26-36 against 60-69 in
+    // w129a: France attacked in rush at organisation 26-36 against 60-69 in
     // Belgium, planning 0.10-0.15 against 0.25-0.38, 4-7 of 6-11 attacks marked lost
     let game = Game::new();
     for a in ["Mitte", "Nord"] {
@@ -8856,7 +9304,7 @@ fn the_force_handed_on_turns_on_the_capitulation_path_not_the_nearest_states_of_
     assert_eq!(units[0].line, vec![29, 785]);
 }
 
-// ---- builder 183 (w169a/w169b): the new border after a capitulation, waits that gain nothing ----
+// ---- (w169a/w169b): the new border after a capitulation, waits that gain nothing ----
 
 #[test]
 fn a_wait_for_organisation_that_stands_still_a_day_gains_nothing() {
@@ -9086,7 +9534,7 @@ fn after_a_capitulation_the_group_front_takes_the_whole_new_border_once() {
     );
 }
 
-// ---- builder 203 (w189a): the capitulation redraw for every next enemy, by roots ----
+// ---- (w189a): the capitulation redraw for every next enemy, by roots ----
 
 /// w189a's own readings around Belgium's capitulation (snapshot 1940.05.26.03, W+15.6): the
 /// borders (FRA: own [6, 34, 42, 978], theirs [18, 28, 29, 785]; LUX: own [42], theirs [8]),
@@ -9309,7 +9757,7 @@ fn w189a_the_handed_on_force_goes_round_the_maginot_not_through_it() {
     assert_eq!(by_ground, vec![16, 18], "round the forts: {costs:?}");
 }
 
-// THE START LINE'S SUPPLY (builder 189, after w169a/w169b)
+// THE START LINE'S SUPPLY (after w169a/w169b)
 
 #[test]
 fn in_peace_the_armour_s_provinces_are_held_to_their_supply_and_a_hold_leaves_the_start_line_first()
@@ -9410,7 +9858,7 @@ fn a_start_province_on_the_railway_short_by_its_stack_gets_no_railway_but_a_spre
 
 #[test]
 fn the_armour_s_objective_holds_until_it_is_taken_or_out_of_reach() {
-    // w163b (29 Nov 2026): Panzergruppe Ost's objective went 16 -> 977 -> LUX in six days under
+    // w163b: Panzergruppe Ost's objective went 16 -> 977 -> LUX in six days under
     // a daily re-pick
     let game = Game::new();
     let mut u = unit(
@@ -9471,7 +9919,7 @@ fn the_armour_s_objective_holds_until_it_is_taken_or_out_of_reach() {
 
 #[test]
 fn w189a_a_line_armys_clear_deferred_for_the_input_goes_later_and_a_refused_one_is_retried() {
-    // w189a (4 Dec 2026): Armee West Süd's clear was marked at W+0.9 while the war's turn by
+    // w189a: Armee West Süd's clear was marked at W+0.9 while the war's turn by
     // command deferred it; it was never sent and its bed fronts 17 and 18 (24 divisions) stood
     // unexecuted beside Army Group 2's executing front 157 to W+35
     let game = Game::new();
@@ -9552,7 +10000,7 @@ impl Tools for RefuseClear<'_> {
 
 #[test]
 fn w189a_the_supply_hold_waits_while_supply_rises_and_ends_when_it_stands_still() {
-    // w189a (4 Dec 2026): Army Group 1 on its new front 191 read 35, 41, 59, 69, 71% over 3.8
+    // w189a: Army Group 1 on its new front 191 read 35, 41, 59, 69, 71% over 3.8
     // days against the plan's resume of 70: rising, the wait was worth it. A stack whose supply
     // stands still between the hard hold and the resume level gets nothing more by waiting.
     let game = Game::new();
@@ -9607,4 +10055,3460 @@ fn w189a_the_supply_hold_waits_while_supply_rises_and_ends_when_it_stands_still(
     assert!(matches!(pace(&mut low, 20.0, START), Paced::Acted(_)));
     assert_eq!(pace(&mut low, 30.0, START + DAY), Paced::Held);
     assert_eq!(pace(&mut low, 30.0, START + 2 * DAY), Paced::Held);
+}
+
+/// pr6b 1939.03.10 (state/1939.03.10.22.json, peace): Armee Süd (24) and Panzergruppe Ost (14)
+/// both held state 67 by one area defence each; its five provinces 479 10/-5.3, 11467 8/-3.6,
+/// 6512 8/-2.5, 9511 8/-1.6, 9457 6/-0.1. Armee Mitte stood in 64/66/68 with room, Armee Pommern
+/// in 63 (9252 at -0.8 with two of its divisions: under one division's draw).
+struct Stations {
+    calls: RefCell<Vec<(String, Value)>>,
+    /// the hoi4_supply reply
+    supply: RefCell<Value>,
+}
+impl Tools for Stations {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        Ok(match name {
+            "hoi4_supply" => self.supply.borrow().clone(),
+            "hoi4_states" => {
+                // the game's centres (hoi4_states GER, b38g); 74 is own (Sudeten Silesia)
+                let rows: Vec<Value> = [
+                    (67, 3088.0, 1531.0),
+                    (74, 3077.0, 1518.0),
+                    (66, 3060.0, 1544.0),
+                    (68, 3042.0, 1570.0),
+                    (64, 3005.0, 1567.0),
+                    (63, 3056.0, 1595.0),
+                    (65, 3014.0, 1544.0),
+                ]
+                .iter()
+                .map(|(id, x, z)| json!({"state_id": id, "x": x, "z": z, "owner": "GER", "controller": "GER"}))
+                .collect();
+                json!({"states": rows})
+            }
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+fn pr6b_roster() -> Value {
+    let area = json!([{"kind": "area_defense", "id": 1, "states": []}]);
+    json!({"armies": [
+        {"army": "Armee Süd", "division_count": 24, "commander": "List", "states": {"67": 24},
+         "main_state": 67, "plan": area, "battle_plan_orders": 1},
+        {"army": "Panzergruppe Ost", "division_count": 14, "commander": "Guderian",
+         "states": {"67": 14}, "main_state": 67, "plan": area, "battle_plan_orders": 1},
+        {"army": "Armee Mitte", "division_count": 24, "commander": "Kluge",
+         "states": {"64": 16, "66": 6, "68": 2}, "main_state": 64, "plan": area, "battle_plan_orders": 1},
+        {"army": "Armee Pommern", "division_count": 24, "commander": "Manstein",
+         "states": {"63": 24}, "main_state": 63, "plan": area, "battle_plan_orders": 1}]})
+}
+
+/// The pr6b 1939.03.10 supply read: (province, state, supply, headroom, [(army, divisions)]).
+/// (province, state, supply, headroom, [(army, divisions)])
+type ProvinceRow<'a> = (i64, i64, f64, f64, &'a [(&'a str, usize)]);
+
+fn pr6b_supply(heads: &[ProvinceRow]) -> Value {
+    let mut divs = Vec::new();
+    let mut provs = Vec::new();
+    for (p, st, sup, h, who) in heads {
+        provs.push(json!({"province_id": p, "state_id": st, "supply": sup, "demand": sup - h, "headroom": h}));
+        for (army, n) in who.iter() {
+            for i in 0..*n {
+                divs.push(
+                    json!({"id": format!("{army}-{p}-{i}"), "army": army, "province_id": p,
+                    "state_id": st, "supply_need": 1.27}),
+                );
+            }
+        }
+    }
+    json!({"supply_available": true, "divisions": divs, "provinces": provs})
+}
+
+const SUED: &str = "Armee Süd";
+const PZO: &str = "Panzergruppe Ost";
+const MITTE: &str = "Armee Mitte";
+const POMM: &str = "Armee Pommern";
+
+fn pr6b_0310() -> Value {
+    pr6b_supply(&[
+        (479, 67, 7.311, -5.347, &[(SUED, 5), (PZO, 3)]),
+        (6512, 67, 8.869, -2.479, &[(SUED, 5), (PZO, 3)]),
+        (9511, 67, 8.869, -1.581, &[(SUED, 5), (PZO, 3)]),
+        (11467, 67, 7.701, -3.551, &[(SUED, 5), (PZO, 3)]),
+        (9457, 67, 8.869, -0.123, &[(SUED, 4), (PZO, 2)]),
+        (375, 64, 21.994, 21.146, &[(MITTE, 1)]),
+        (478, 64, 20.39, 19.542, &[(MITTE, 1)]),
+        (3367, 64, 17.292, 16.445, &[(MITTE, 1)]),
+        (552, 66, 10.876, 10.311, &[(MITTE, 1)]),
+        (3283, 66, 7.231, 6.666, &[(MITTE, 1)]),
+        (444, 68, 11.935, 11.456, &[(MITTE, 1)]),
+        (9252, 63, 2.52, -0.815, &[(POMM, 2)]),
+        (6282, 63, 14.819, 11.483, &[(POMM, 3)]),
+    ])
+}
+
+fn feed_call(state: &mut State, tools: &Stations, wars: &Value, now: GameHour) -> Option<String> {
+    let plan = json!({"war": {"me": "GER"}});
+    stations(state, tools, &plan, &pr6b_roster(), wars, &[], "l", now).unwrap()
+}
+
+fn peace() -> Value {
+    json!({"wars": {"validated": true, "enemies": []}})
+}
+
+fn widened(tools: &Stations) -> Vec<(String, Value)> {
+    tools
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_area_defense")
+        .map(|(_, a)| (text(&a["army"]).to_string(), a["states"].clone()))
+        .collect()
+}
+
+fn station_armies(read: &Value, roster: &Value) -> Vec<StationArmy> {
+    list(roster, "armies")
+        .iter()
+        .map(|r| {
+            let name = text(&r["army"]).to_string();
+            let v: Vec<f64> = list(read, "divisions")
+                .iter()
+                .filter(|d| text(&d["army"]) == name)
+                .filter_map(|d| d["supply_need"].as_f64())
+                .collect();
+            StationArmy {
+                divisions: r["division_count"].as_u64().unwrap_or(0) as usize,
+                need: v.iter().sum::<f64>() / v.len().max(1) as f64,
+                prefer: area_states(r),
+                name,
+            }
+        })
+        .collect()
+}
+
+fn read_rooms(read: &Value) -> HashMap<i64, StateRoom> {
+    let all: Vec<String> = list(read, "divisions")
+        .iter()
+        .map(|d| text(&d["army"]).to_string())
+        .collect();
+    station_rooms(read, &all)
+}
+
+fn pr6b_centres() -> HashMap<i32, (f64, f64)> {
+    [
+        (67, 3088.0, 1531.0),
+        (74, 3077.0, 1518.0),
+        (66, 3060.0, 1544.0),
+        (68, 3042.0, 1570.0),
+        (64, 3005.0, 1567.0),
+        (63, 3056.0, 1595.0),
+        (65, 3014.0, 1544.0),
+    ]
+    .iter()
+    .map(|(s, x, z)| (*s, (*x, *z)))
+    .collect()
+}
+
+#[test]
+fn pr6b_two_armies_holding_one_state_are_solved_apart() {
+    // pr6b 1939.03.10: Armee Süd (24) and Panzergruppe Ost (14) both held state 67 (five
+    // provinces at -0.1..-5.3); the solve keeps 67 for one of them and gives the other read room
+    let read = pr6b_0310();
+    let solved = solve_stations(
+        &station_armies(&read, &pr6b_roster()),
+        &read_rooms(&read),
+        &pr6b_centres(),
+        5,
+    );
+    assert_eq!(solved[SUED].0, vec![67]);
+    assert!(!solved[PZO].0.contains(&67), "{:?}", solved[PZO]);
+    assert_eq!(solved[PZO].0[0], 66, "the nearest state no army holds");
+    // no state carries more than its read supply
+    let need = 1.27;
+    let rooms = read_rooms(&read);
+    for (s, r) in &rooms {
+        let holders = solved.values().filter(|(v, _)| v.contains(s)).count();
+        assert!(
+            holders <= 1 || r.low * r.provinces as f64 >= need * 14.0,
+            "state {s} shared"
+        );
+    }
+}
+
+/// pr8b 1939.06.15 (state/1939.06.15.08.json `stacking.provinces`: supply, headroom and the
+/// division count per province): 11467, state 67's hub, at -3.0 with 8 divisions of 4 armies
+/// (measured by measure275: Panzergruppe Ost 5, Pommern, Süd and Nord 1 each); every army's one
+/// area order held the shared core states. The split by army outside 11467 follows the
+/// armies' states (the snapshot keeps counts only).
+fn pr8b_0615() -> Value {
+    const NORD: &str = "Armee Nord";
+    pr6b_supply(&[
+        (
+            11467,
+            67,
+            7.825,
+            -3.001,
+            &[(PZO, 5), (POMM, 1), (SUED, 1), (NORD, 1)],
+        ),
+        (
+            9511,
+            67,
+            8.994,
+            3.069,
+            &[(PZO, 3), (SUED, 1), (POMM, 1), (NORD, 1)],
+        ),
+        (
+            479,
+            67,
+            7.313,
+            0.468,
+            &[(PZO, 2), (SUED, 1), (POMM, 1), (NORD, 1)],
+        ),
+        (6512, 67, 9.213, 0.897, &[(SUED, 2), (POMM, 1), (NORD, 1)]),
+        (9457, 67, 11.953, 1.771, &[(SUED, 2), (POMM, 1), (NORD, 1)]),
+        (6282, 63, 14.478, 11.092, &[(POMM, 3)]),
+        (6309, 63, 8.701, 5.315, &[(POMM, 3)]),
+        (9252, 63, 2.607, -0.779, &[(POMM, 3)]),
+        (9361, 63, 7.264, 3.878, &[(POMM, 3)]),
+        (552, 66, 10.879, 6.889, &[(SUED, 4)]),
+        (3283, 66, 7.233, 3.243, &[(SUED, 4)]),
+        (9570, 66, 8.979, 4.988, &[(SUED, 4)]),
+        (3438, 66, 11.004, 8.052, &[(SUED, 3)]),
+        (6521, 64, 21.718, 18.047, &[(NORD, 4)]),
+        (375, 64, 24.331, 23.438, &[(NORD, 1)]),
+        (3473, 68, 16.316, 13.794, &[(NORD, 3)]),
+        (444, 68, 11.938, 11.109, &[(NORD, 1)]),
+        (3258, 62, 18.52, 17.062, &[(NORD, 3)]),
+    ])
+}
+
+fn pr8b_roster() -> Value {
+    let area = |s: &[i64]| json!([{"kind": "area_defense", "id": 1, "states": s}]);
+    json!({"armies": [
+        {"army": SUED, "division_count": 24, "commander": "List", "states": {"66": 15, "67": 7},
+         "plan": area(&[67, 66, 53, 52, 62, 63, 64, 68]), "battle_plan_orders": 1},
+        {"army": POMM, "division_count": 24, "commander": "Manstein", "states": {"63": 12, "67": 5},
+         "plan": area(&[63, 67, 62, 64, 66, 68, 53, 52]), "battle_plan_orders": 1},
+        {"army": "Armee Nord", "division_count": 18, "commander": "Bock", "states": {"64": 5, "67": 5},
+         "plan": area(&[64, 67, 68, 62, 63, 66]), "battle_plan_orders": 1},
+        {"army": PZO, "division_count": 14, "commander": "Guderian", "states": {"67": 10},
+         "plan": area(&[67]), "battle_plan_orders": 1}]})
+}
+
+fn moves(tools: &Stations) -> Vec<(String, String, Value)> {
+    tools
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_area_defense" || n == "hoi4_army_plan")
+        .map(|(n, a)| (n.clone(), text(&a["army"]).to_string(), a["states"].clone()))
+        .collect()
+}
+
+#[test]
+fn pr8b_four_armies_meeting_in_11467_are_stationed_apart_by_whole_moves() {
+    let read = pr8b_0615();
+    let provinces = province_supply(&read).unwrap();
+    let stationed: Vec<String> = [SUED, POMM, "Armee Nord", PZO]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    // 11467 is short 3.0 (two divisions' draw) and holds four armies; 9511 holds 6, over the
+    // stack limit; 9252's -0.8 is one army's, under one division's draw: noise
+    assert_eq!(
+        station_trouble(&read, &provinces, &stationed),
+        vec![9511, 11467]
+    );
+    let solved = solve_stations(
+        &station_armies(&read, &pr8b_roster()),
+        &read_rooms(&read),
+        &pr6b_centres(),
+        5,
+    );
+    // one assignment: the troubled state 67 is one army's; a state is shared only where the
+    // supply left carried the whole rest of the second army
+    let holders_67: Vec<&String> = solved
+        .iter()
+        .filter(|(_, (v, _))| v.contains(&67))
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(holders_67, vec![&SUED.to_string()], "{solved:?}");
+    assert_eq!(solved[POMM].0[0], 63);
+    assert_eq!(solved[SUED].0[0], 67);
+    assert!(!solved[PZO].0.contains(&67));
+    // the step: armies move whole (clear, then one area order over the solved states), one a
+    // call, each at most once in its walk; no one-state widening
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(read.clone()),
+    };
+    let mut state = State::default();
+    let plan = json!({"war": {"me": "GER"}});
+    let mut lines = Vec::new();
+    for _ in 0..6 {
+        if let Some(l) = stations(
+            &mut state,
+            &tools,
+            &plan,
+            &pr8b_roster(),
+            &peace(),
+            &[],
+            "l",
+            START,
+        )
+        .unwrap()
+        {
+            lines.push(l);
+        }
+    }
+    let m = moves(&tools);
+    assert!(
+        lines[0].contains("Panzergruppe Ost's station [67] has 8 division(s)"),
+        "{lines:?}"
+    );
+    assert_eq!(m[0].0, "hoi4_army_plan");
+    assert_eq!(
+        m[1],
+        (
+            "hoi4_army_area_defense".into(),
+            PZO.into(),
+            json!(solved[PZO].0)
+        )
+    );
+    let mut per: HashMap<&str, usize> = HashMap::new();
+    for (tool, army, _) in &m {
+        if tool == "hoi4_army_area_defense" {
+            *per.entry(army.as_str()).or_default() += 1;
+        }
+    }
+    assert!(per.values().all(|n| *n == 1), "{m:?}");
+    // once the stations read fed nothing moves again (no re-solve without a clear change)
+    let before = moves(&tools).len();
+    *tools.supply.borrow_mut() = pr6b_supply(&[
+        (11467, 67, 7.825, 1.2, &[(SUED, 4)]),
+        (552, 66, 10.879, 2.0, &[(PZO, 5)]),
+        (9252, 63, 2.607, -0.5, &[(POMM, 2)]),
+    ]);
+    for d in [DAY, 8 * DAY, 30 * DAY] {
+        assert_eq!(
+            stations(
+                &mut state,
+                &tools,
+                &plan,
+                &pr8b_roster(),
+                &peace(),
+                &[],
+                "l",
+                START + d
+            )
+            .unwrap(),
+            None
+        );
+    }
+    assert_eq!(moves(&tools).len(), before);
+}
+
+#[test]
+fn stationing_by_supply_leaves_war_operations_and_unread_supply_alone() {
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(pr6b_0310()),
+    };
+    // at war the stations no operation owns (and in contact with no enemy) are still cured
+    // (round 6); the unordered armies' first stations stay a peace step
+    let war = json!({"wars": {"validated": true, "enemies": ["POL"]}});
+    assert!(feed_call(&mut State::default(), &tools, &war, START).is_some());
+    tools.calls.borrow_mut().clear();
+    // an army an operation owns is its operation's (Armee Süd: not moved, its draw is taken off
+    // each of 67's provinces, which leaves none a division's room): Panzergruppe Ost leaves 67
+    let mut state = State::default();
+    state.op_owned.insert(SUED.into(), "op".into());
+    let line = feed_call(&mut state, &tools, &peace(), START).unwrap();
+    assert!(
+        line.starts_with("operation station: Panzergruppe Ost's station [67]"),
+        "{line}"
+    );
+    let m = moves(&tools);
+    assert!(m.iter().all(|(_, a, _)| a == PZO), "{m:?}");
+    assert!(!m.last().unwrap().2.as_array().unwrap().contains(&json!(67)));
+    tools.calls.borrow_mut().clear();
+    // a read the game was rebuilding (pr6b 1939.03.03: every province at 0.0) moves nothing
+    *tools.supply.borrow_mut() = pr6b_supply(&[
+        (479, 67, 0.0, -11.4, &[(SUED, 5), (PZO, 2)]),
+        (6282, 63, 0.0, -3.3, &[(POMM, 2)]),
+    ]);
+    assert_eq!(
+        feed_call(&mut State::default(), &tools, &peace(), START),
+        None
+    );
+    assert!(widened(&tools).is_empty());
+}
+
+/// pr9b 1938.10.02 (state/1938.10.02.11.json): 479, state 67's hub, at -1.4 with Armee Süd's 4
+/// and the two returned Legion divisions (no station of theirs); state 67 as a whole had room,
+/// so the per-state solve of round 5 left Süd's station [67] "solved" from 1938.09 to 1939.01.
+fn pr9b_1002() -> Value {
+    const LC: &str = "Legion Condor";
+    const LC2: &str = "Legion Condor II";
+    let rows: &[ProvinceRow] = &[
+        (479, 67, 5.115, -1.426, &[(LC, 1), (LC2, 1), (SUED, 4)]),
+        (6512, 67, 6.364, 1.879, &[(SUED, 4)]),
+        (9511, 67, 6.673, 2.188, &[(SUED, 4)]),
+        (11467, 67, 5.505, 1.019, &[(SUED, 4)]),
+        (9457, 67, 6.364, 3.0, &[(SUED, 3)]),
+        (552, 66, 7.235, 5.264, &[(MITTE, 2)]),
+        (3283, 66, 5.035, 3.065, &[(MITTE, 2)]),
+        (3438, 66, 6.002, 4.031, &[(MITTE, 2)]),
+        (3485, 66, 5.115, 3.144, &[(MITTE, 2)]),
+        (3510, 66, 3.742, 1.77, &[(MITTE, 2)]),
+        (3545, 66, 4.081, 2.109, &[(MITTE, 2)]),
+        (6462, 66, 6.673, 4.702, &[(MITTE, 2)]),
+        (6534, 66, 6.251, 4.281, &[(MITTE, 2)]),
+        (6595, 66, 9.488, 7.517, &[(MITTE, 2)]),
+        (9470, 66, 5.759, 3.001, &[(MITTE, 2)]),
+        (3473, 68, 11.718, 6.382, &[(PZO, 2)]),
+        (444, 68, 6.725, 6.402, &[(PZO, 1)]),
+        (6282, 63, 10.765, 8.724, &[(POMM, 2)]),
+        (6309, 63, 5.404, 3.363, &[(POMM, 2)]),
+        (6334, 63, 6.887, 4.846, &[(POMM, 2)]),
+        (11372, 63, 4.13, 2.089, &[(POMM, 2)]),
+    ];
+    let mut v = pr6b_supply(rows);
+    // the read's own draw: 479's six divisions demand 6.541 (1.09 each)
+    for d in v["divisions"].as_array_mut().unwrap() {
+        d["supply_need"] = json!(1.09);
+    }
+    v
+}
+
+fn pr9b_roster() -> Value {
+    let area = |s: &[i64]| json!([{"kind": "area_defense", "id": 1, "states": s}]);
+    json!({"armies": [
+        {"army": SUED, "division_count": 19, "commander": "List", "states": {"67": 19},
+         "plan": area(&[67]), "battle_plan_orders": 1},
+        {"army": MITTE, "division_count": 20, "commander": "Kluge", "states": {"66": 20},
+         "plan": area(&[66]), "battle_plan_orders": 1},
+        {"army": PZO, "division_count": 3, "commander": "Guderian", "states": {"68": 3},
+         "plan": area(&[68]), "battle_plan_orders": 1},
+        {"army": POMM, "division_count": 8, "commander": "Manstein", "states": {"63": 8},
+         "plan": area(&[63]), "battle_plan_orders": 1},
+        {"army": "Legion Condor", "division_count": 1, "commander": null, "states": {"67": 1},
+         "plan": [], "battle_plan_orders": 0},
+        {"army": "Legion Condor II", "division_count": 1, "commander": null, "states": {"67": 1},
+         "plan": [], "battle_plan_orders": 0}]})
+}
+
+#[test]
+fn pr9b_a_stack_the_station_did_not_make_is_cured_by_the_same_solve() {
+    let read = pr9b_1002();
+    let provinces = province_supply(&read).unwrap();
+    let stationed: Vec<String> = [SUED, MITTE, PZO, POMM]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(station_trouble(&read, &provinces, &stationed), vec![479]);
+    // 479's supply left after the Legions (5.115 - 2.18) bounds state 67: 13 of Süd's 19
+    let rooms = station_rooms(&read, &stationed);
+    assert!((rooms[&67].low - 2.935).abs() < 1e-9, "{:?}", rooms[&67]);
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(read),
+    };
+    let mut state = State::default();
+    let plan = json!({"war": {"me": "GER"}});
+    let line = stations(
+        &mut state,
+        &tools,
+        &plan,
+        &pr9b_roster(),
+        &peace(),
+        &[],
+        "l",
+        START,
+    )
+    .unwrap()
+    .expect("Süd's station spreads");
+    assert!(
+        line.contains("Armee Süd's station [67] has 4 division(s)"),
+        "{line}"
+    );
+    // one area order that adds states (no clear): Süd keeps 67 and spreads into a second state
+    let m = moves(&tools);
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert_eq!(m[0].0, "hoi4_army_area_defense");
+    let to = m[0].2.as_array().unwrap();
+    assert!(to.contains(&json!(67)) && to.len() >= 2, "{to:?}");
+    // at war (or in the build-up) the cure still runs for the stations no operation owns; an
+    // army an operation owns is left to it
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(pr9b_1002()),
+    };
+    let war = json!({"wars": {"validated": true, "enemies": ["POL"]}});
+    let mut state = State::default();
+    assert!(stations(
+        &mut state,
+        &tools,
+        &plan,
+        &pr9b_roster(),
+        &war,
+        &[],
+        "l",
+        START
+    )
+    .unwrap()
+    .is_some());
+    let mut state = State::default();
+    state.op_owned.insert(SUED.into(), "op_poland".into());
+    tools.calls.borrow_mut().clear();
+    let _ = stations(
+        &mut state,
+        &tools,
+        &plan,
+        &pr9b_roster(),
+        &war,
+        &[],
+        "l",
+        START,
+    )
+    .unwrap();
+    assert!(moves(&tools).iter().all(|(_, a, _)| a != SUED));
+}
+
+/// pr7b 1939.03.26: after the March annexation 14 provinces read supply 0.0 for one read (9511 at
+/// -4.3), fed in the reads before and after: a partial rebuild of the supply map. The read is
+/// skipped; a province still at 0.0 at the next read is real.
+#[test]
+fn a_read_with_a_fed_province_at_zero_is_a_supply_rebuild_and_moves_nothing() {
+    let fed = pr6b_supply(&[
+        (9511, 67, 8.9, 1.0, &[(SUED, 5)]),
+        (479, 67, 7.3, 0.5, &[(SUED, 5)]),
+    ]);
+    let rebuild = pr6b_supply(&[
+        (9511, 67, 0.0, -4.3, &[(SUED, 5)]),
+        (479, 67, 7.3, -0.5, &[(SUED, 5)]),
+    ]);
+    let mut state = State::default();
+    assert!(settled_supply(&mut state, &fed).is_some());
+    assert!(
+        settled_supply(&mut state, &rebuild).is_none(),
+        "partial rebuild"
+    );
+    // the same 0.0 again: real now
+    assert!(settled_supply(&mut state, &rebuild).is_some());
+    // the station step on the rebuild read: no order
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(fed),
+    };
+    let mut state = State::default();
+    assert_eq!(feed_call(&mut state, &tools, &peace(), START), None);
+    *tools.supply.borrow_mut() = rebuild;
+    assert_eq!(
+        feed_call(&mut state, &tools, &peace(), START + 2 * DAY),
+        None
+    );
+    assert!(widened(&tools).is_empty());
+}
+
+/// pr8b 1939.09.01-09.16: Armee Pommern, Mitte and Süd stand partly in states Germany does not
+/// control; every area defence over them is refused 'invalid_arguments: state 71 is not controlled
+/// by the player'.
+struct NotControlled {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for NotControlled {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        match name {
+            "hoi4_armies" => Ok(json!({"armies": [
+                {"army": "Armee Pommern", "division_count": 18, "commander": "Kesselring",
+                 "states": {"63": 6, "71": 3, "66": 2}, "main_state": 63},
+                {"army": "Armee Mitte", "division_count": 20, "commander": "Kluge",
+                 "states": {"66": 8, "70": 4}, "main_state": 66},
+                {"army": "Armee Süd", "division_count": 19, "commander": "List",
+                 "states": {"71": 5, "68": 5}, "main_state": 68}]})),
+            "hoi4_army_area_defense" => Err(crate::error::Error::new(
+                "invalid_arguments",
+                "state 71 is not controlled by the player: an area order covers own states",
+            )),
+            _ => Ok(json!({"receipt": {"status": "Verified"}})),
+        }
+    }
+}
+
+#[test]
+fn pr8b_a_refused_order_never_holds_the_declaration_and_the_hold_is_bounded() {
+    let tools = NotControlled {
+        calls: RefCell::new(Vec::new()),
+    };
+    let plan = json!({});
+    let mut state = State::default();
+    // the declaration's tick: the three refused orders hold nothing (pr8b: each tick ended
+    // 'the declaration waits for its armies' orders' and the war never started)
+    let (sent, idle) = order_before_declaration(&mut state, &tools, &plan, "l", START).unwrap();
+    assert!(sent.is_none(), "{sent:?}");
+    assert_eq!(idle.len(), 3);
+    assert_eq!(
+        tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_area_defense")
+            .count(),
+        3
+    );
+    // past PRE_HOLD from the first pass no order is tried before this declaration
+    let before = tools.calls.borrow().len();
+    let (sent, _) =
+        order_before_declaration(&mut state, &tools, &plan, "l", START + PRE_HOLD + 1).unwrap();
+    assert!(sent.is_none());
+    assert!(tools.calls.borrow()[before..]
+        .iter()
+        .all(|(n, _)| n != "hoi4_army_area_defense"));
+}
+
+/// The same armies, with the player's controlled states readable (hoi4_states owned_only).
+struct Controlled {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for Controlled {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        match name {
+            "hoi4_states" => Ok(json!({"states": [
+                {"state_id": 63, "owner": "GER", "controller": "GER"},
+                {"state_id": 66, "owner": "GER", "controller": "GER"},
+                {"state_id": 68, "owner": "GER", "controller": "GER"}]})),
+            _ => NotControlled {
+                calls: RefCell::new(Vec::new()),
+            }
+            .call(name, args)
+            .or_else(|_| Ok(json!({"receipt": {"status": "Verified"}}))),
+        }
+    }
+}
+
+#[test]
+fn pr8b_the_area_defence_covers_only_states_the_player_controls() {
+    let tools = Controlled {
+        calls: RefCell::new(Vec::new()),
+    };
+    let plan = json!({"war": {"me": "GER"}});
+    let mut state = State::default();
+    let (sent, _) = order_before_declaration(&mut state, &tools, &plan, "l", START).unwrap();
+    assert!(sent.is_some());
+    let calls = tools.calls.borrow();
+    let (_, args) = calls
+        .iter()
+        .find(|(n, _)| n == "hoi4_army_area_defense")
+        .unwrap();
+    assert_eq!(args["army"], "Armee Pommern");
+    assert_eq!(args["states"], json!([63, 66]), "state 71 is not ours");
+}
+
+#[test]
+fn a_declaration_no_longer_due_clears_its_hold_for_the_next_war() {
+    let mut state = State::default();
+    state.done.insert(PREDECL_FIRST.into(), START);
+    state
+        .done
+        .insert("predecl:Armee Pommern".into(), IDLE_HOLD_TRIES);
+    // still due: the bounded hold stays
+    predecl_settle(&mut state, true);
+    assert!(state.done.contains_key(PREDECL_FIRST));
+    // no declaration due any more (sent, or never sent): a later war starts a fresh hold
+    predecl_settle(&mut state, false);
+    assert!(!state.done.contains_key(PREDECL_FIRST));
+    assert!(!state.done.contains_key("predecl:Armee Pommern"));
+}
+
+// THE DECISIVE OBJECTIVE (seat 293, after pr193c, c287a and w189a)
+
+/// pr193c's France on 1940.06.09 as a small graph: we stand in Champagne 18 (3560); Picardy
+/// 785 and Paris 16 lie open beyond it, Centre 24 behind Paris; Alsace 28 has a fort on every
+/// way in (549, 11502: bunker 10 in the 1.20.1 history) and Brittany 14 is not in the read.
+fn decisive_france_graph() -> HashMap<i64, ground::Prov> {
+    let fort = |p: i64, borders: &[(i64, f64)]| {
+        let mut r = graph_row(p, 28, "hills", borders);
+        r["forts_in_history"] = json!([{"building": "bunker", "level": 10.0}]);
+        r
+    };
+    ground::read_graph(&json!({"provinces": [
+        graph_row(3560, 18, "plains", &[(549, -0.6), (11606, 0.0), (3447, 0.0)]),
+        graph_row(3447, 785, "plains", &[(3560, 0.0), (11606, 0.0)]),
+        graph_row(11606, 16, "plains", &[(3560, 0.0), (3447, 0.0), (512, 0.0)]),
+        graph_row(512, 24, "plains", &[(11606, 0.0)]),
+        fort(549, &[(3560, -0.6), (11502, 0.0)]),
+        fort(11502, &[(549, 0.0), (9575, 0.0)]),
+        graph_row(9575, 42, "plains", &[(11502, 0.0)])]}))
+}
+
+fn france_land() -> HashSet<i64> {
+    [16, 28, 785, 24, 14, 17].into_iter().collect()
+}
+
+#[test]
+fn alsace_is_behind_forts_while_lorraine_is_french_and_open_from_behind_once_it_is_ours() {
+    // 1.20.1 map (scripts/hoi4facts/mapgraph.py): Alsace 28's provinces and their borders out of
+    // the state; bunker 10 on all but 1346 (mountain), which borders only Lorraine 17
+    let fort = |p: i64, borders: &[(i64, f64)]| {
+        let mut r = graph_row(p, 28, "hills", borders);
+        r["forts_in_history"] = json!([{"building": "bunker", "level": 10.0}]);
+        r
+    };
+    let g = ground::read_graph(&json!({"provinces": [
+        fort(549, &[(563, 0.0), (3530, 0.0), (1346, 0.0)]),
+        fort(3629, &[(11516, 0.0), (11531, 0.0)]),
+        fort(9559, &[(5291, 0.0), (9575, 0.0), (11516, 0.0)]),
+        graph_row(1346, 28, "mountain", &[(521, 0.0), (11516, 0.0), (549, 0.0)]),
+        graph_row(563, 42, "plains", &[(549, 0.0)]),
+        graph_row(11531, 42, "plains", &[(3629, 0.0)]),
+        graph_row(9575, 42, "plains", &[(9559, 0.0)]),
+        graph_row(3530, 978, "plains", &[(549, 0.0)]),
+        graph_row(5291, 18, "hills", &[(9559, 0.0)]),
+        graph_row(521, 17, "plains", &[(1346, 0.0)]),
+        graph_row(11516, 17, "forest", &[(1346, 0.0), (3629, 0.0), (9559, 0.0)])]}));
+    assert!(fortified_states(&g, &france_land()).contains(&28));
+    let lorraine_ours: HashSet<i64> = [16, 28, 785, 24, 14].into_iter().collect();
+    assert!(!fortified_states(&g, &lorraine_ours).contains(&28));
+}
+
+#[test]
+fn pr193c_france_at_half_its_surrender_paris_is_decisive_and_the_maginot_is_left_alone() {
+    let g = decisive_france_graph();
+    let fortified = fortified_states(&g, &france_land());
+    assert!(fortified.contains(&28), "{fortified:?}");
+    assert!(!fortified.contains(&18) && !fortified.contains(&16) && !fortified.contains(&42));
+    let allowed = |_: i64| true;
+    let infrastructure = |_: i64| None;
+    let enemy = |_: i64| 0.0;
+    let gr = ground::Ground {
+        g: &g,
+        allowed: &allowed,
+        infrastructure: &infrastructure,
+        enemy: &enemy,
+    };
+    let costs = ground::state_costs(&gr, &[3560], &ground::INFANTRY);
+    // pr193c 06.09: progress 0.497 with Pas de Calais 29 (308) and Champagne 18 (122) held
+    let need = decisive_need(430.0, 4578.0, Some(0.497), 0.3);
+    assert!((need - 435.2).abs() < 1.0, "{need}");
+    // worth from the 1.20.1 state files: 1 a province + 10 a victory point
+    let rows = vec![
+        (16, 509.0),
+        (28, 208.0),
+        (785, 55.0),
+        (24, 259.0),
+        (14, 270.0),
+    ];
+    let (set, off) = decisive_pick(&rows, &costs, &fortified, need);
+    assert_eq!(set.first(), Some(&16), "Paris first: {set:?} {costs:?}");
+    assert!(!set.contains(&28), "{set:?}");
+    assert!(off.contains(&28), "the Maginot is left alone: {off:?}");
+    assert!(off.contains(&14), "no way read to Brittany: {off:?}");
+    assert!(
+        !off.contains(&785),
+        "Picardy, on the way, stays open: {off:?}"
+    );
+    assert!(!off.contains(&16));
+}
+
+#[test]
+fn at_the_declaration_the_decisive_set_covers_the_limit_share_and_still_leaves_the_forts() {
+    let g = decisive_france_graph();
+    let fortified = fortified_states(&g, &france_land());
+    let allowed = |_: i64| true;
+    let infrastructure = |_: i64| None;
+    let enemy = |_: i64| 0.0;
+    let gr = ground::Ground {
+        g: &g,
+        allowed: &allowed,
+        infrastructure: &infrastructure,
+        enemy: &enemy,
+    };
+    let costs = ground::state_costs(&gr, &[3560], &ground::INFANTRY);
+    // nothing held, no progress read: the plan's limit share of all the worth
+    let need = decisive_need(0.0, 2000.0, None, 0.3);
+    assert!((need - 600.0).abs() < 1e-9);
+    let rows = vec![(16, 509.0), (28, 208.0), (785, 55.0), (24, 259.0)];
+    let (set, off) = decisive_pick(&rows, &costs, &fortified, need);
+    assert!(set.contains(&16) && set.contains(&24), "{set:?}");
+    assert!(off.contains(&28) && !set.contains(&28), "{set:?} {off:?}");
+}
+
+#[test]
+fn a_country_behind_forts_everywhere_is_still_attacked_where_it_must_be() {
+    // only fortified states: the open ones cannot cover the need, so the forts enter the set
+    let g = decisive_france_graph();
+    let fortified = fortified_states(&g, &france_land());
+    let mut costs = HashMap::new();
+    costs.insert(28, 5.0);
+    let (set, off) = decisive_pick(&[(28, 208.0)], &costs, &fortified, 100.0);
+    assert_eq!(set, vec![28]);
+    assert!(off.is_empty());
+}
+
+#[test]
+fn with_no_ground_read_the_decisive_objective_restricts_nothing() {
+    let (set, off) = decisive_pick(
+        &[(16, 509.0), (28, 208.0)],
+        &HashMap::new(),
+        &HashSet::new(),
+        100.0,
+    );
+    assert!(set.is_empty() && off.is_empty());
+}
+
+#[test]
+fn a_line_aimed_only_at_left_alone_states_turns_to_the_decisive_state() {
+    // pr193c 06.02: Panzergruppe Ost's arrow [28, 18] (plan_state spearfor 28) and the stuck
+    // point at 549; with 28 left alone its line keeps 18, and a line of [28] alone turns to Paris
+    let mut state = State::default();
+    state.done.insert("op:op_france:decisive:0".into(), 16);
+    state.done.insert("op:op_france:decisiveoff:28".into(), 1);
+    let u = Unit {
+        name: "Panzergruppe Ost".into(),
+        role: Role::Mobile,
+        members: vec![],
+        enemy: "FRA".into(),
+        own_states: vec![],
+        click: None,
+        line: vec![28, 18],
+        anchor: None,
+        spear: true,
+        side: None,
+        own_enemy: false,
+        ring: false,
+        path: vec![],
+        enemies: vec![],
+    };
+    let roster = json!({"armies": []});
+    assert_eq!(
+        decisive_trim(&mut state, &roster, "op_france", &u, vec![28, 18]),
+        vec![18]
+    );
+    assert_eq!(
+        decisive_trim(&mut state, &roster, "op_france", &u, vec![28]),
+        vec![16]
+    );
+    assert_eq!(
+        decisive_trim(&mut state, &roster, "op_france", &u, vec![16, 785]),
+        vec![16, 785]
+    );
+    assert!(decisive_off(&state, "op_france", 28));
+    assert!(!decisive_off(&state, "op_france", 785));
+}
+
+#[test]
+fn pr193c_the_worn_line_gives_its_worn_divisions_for_the_fresh_of_the_idle_army() {
+    // pr193c 06.16: Army Group 1 rests, its fighting divisions at organisation 19 of the rested
+    // 41; Army 2 (fresh, 46) idle on a hold at home. Balanced share 0.7 -> worn under 28.7,
+    // careful 0.85 -> fresh from 34.85 (illustrative defines; the live ones are read)
+    let read = json!({"divisions": [
+        {"id": "m1", "army": "Armee Mitte", "organisation": 12.0},
+        {"id": "m2", "army": "Armee Mitte", "organisation": 19.0},
+        {"id": "m3", "army": "Armee Mitte", "organisation": 40.0},
+        {"id": "n1", "army": "Armee Nord", "organisation": 25.0},
+        {"id": "r1", "army": "Army 2", "organisation": 46.0},
+        {"id": "r2", "army": "Army 2", "organisation": 45.0},
+        {"id": "r3", "army": "Army 2", "organisation": 46.06},
+        {"id": "t1", "army": "Army 3", "organisation": 30.0}]});
+    let members = vec!["Armee Mitte".to_string(), "Armee Nord".to_string()];
+    let idle = vec!["Army 2".to_string(), "Army 3".to_string()];
+    let (m, worn, r, fresh) =
+        rotation_pick(&read, &members, &idle, 0.7 * 41.0, 0.85 * 41.0).unwrap();
+    assert_eq!(m, "Armee Mitte");
+    assert_eq!(worn, vec!["m1", "m2"]);
+    assert_eq!(r, "Army 2");
+    assert_eq!(fresh, vec!["r3", "r1"]);
+    // no fresh division anywhere: no rotation
+    assert!(rotation_pick(
+        &read,
+        &members,
+        &["Army 3".to_string()],
+        0.7 * 41.0,
+        0.85 * 41.0
+    )
+    .is_none());
+}
+
+#[test]
+fn pr193c_the_armour_s_bare_front_gives_its_divisions_to_the_arrowed_one() {
+    // pr193c 06.02: Panzergruppe Ost front 150 (3 divisions, offensive into [28, 18]) and front
+    // 151 (5, no offensive)
+    let fronts = vec![
+        json!({"kind": "front", "id": 150, "divisions": 3, "offensives": [{"id": 193}]}),
+        json!({"kind": "front", "id": 151, "divisions": 5, "offensives": []}),
+    ];
+    let read = json!({"divisions": [
+        {"id": "p1", "army": "Panzergruppe Ost", "province_id": 10, "heading_province": null},
+        {"id": "p2", "army": "Panzergruppe Ost", "province_id": 20, "heading_province": null},
+        {"id": "p3", "army": "Panzergruppe Ost", "province_id": 21, "heading_province": null},
+        {"id": "p4", "army": "Panzergruppe Ost", "province_id": 21, "heading_province": 10}]});
+    let root_of: HashMap<i64, i64> = [(10, 150), (20, 151), (21, 151)].into_iter().collect();
+    let ours: HashSet<String> = ["p1", "p2", "p3", "p4"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        spear_one_axis(&fronts, &read, &root_of, &ours),
+        Some((150, vec!["p2".to_string(), "p3".to_string()]))
+    );
+    // both fronts arrowed (or none): nothing to move
+    let both = vec![
+        fronts[0].clone(),
+        json!({"id": 151, "offensives": [{"id": 9}]}),
+    ];
+    assert_eq!(spear_one_axis(&both, &read, &root_of, &ours), None);
+}
+
+// pr9b: op_poland primed 09.01.14, its declaration due 09.03.07, held
+// by "planning 0.26 against 0.27 wanted" to 09.06.16 for a bonus no plan named a wait for
+#[test]
+fn pr9b_a_planning_bonus_short_by_a_hundredth_never_holds_the_declaration_past_its_date() {
+    let units = vec![unit(
+        "Armee Nord".into(),
+        Role::Line,
+        &Value::Null,
+        &Value::Null,
+    )];
+    let roster = json!({"armies": [{"army": "Armee Nord", "division_count": 24, "planning": {"mean": 0.26}}]});
+    let op = json!({"planning_gate": true});
+    // before the date the bonus is still built
+    let mut state = State::default();
+    assert!(planning_held(&mut state, "op_poland", &op, &units, &roster, START).is_some());
+    // in the declaration's own pass (the pre-declaration burst) it holds nothing
+    state.done.insert("preexec".into(), START + DAY);
+    assert!(planning_held(&mut state, "op_poland", &op, &units, &roster, START + DAY).is_none());
+    // the declaration due and waiting: nothing held either
+    let mut state = State::default();
+    planning_held(&mut state, "op_poland", &op, &units, &roster, START);
+    mark_due(&mut state, "op_poland", START + DAY);
+    assert!(planning_held(&mut state, "op_poland", &op, &units, &roster, START + DAY).is_none());
+}
+
+// pr9b: Panzergruppe Ost's attack was refused in the declaration's burst (09.06.16), then waited
+// "to commence its attack for organisation 20 of 27" until 09.17 and executed on 09.20
+#[test]
+fn pr9b_the_opening_blows_armour_commences_at_once_not_after_a_rest() {
+    let game = Game::new();
+    game.unit("Mitte", |r| r["planning"] = json!({"mean": 0.05}));
+    *game.supply.borrow_mut() = Some(mitte_orgs([20.0, 20.0, 20.0, 20.0]));
+    let tools = WithDefines(&game);
+    let plan = json!({"war": {"rest_max_days": 20}});
+    let op = json!({"id": "op_poland"});
+    let mut pz = unit(
+        "Panzergruppe Ost".into(),
+        Role::Strike,
+        &Value::Null,
+        &Value::Null,
+    );
+    pz.enemy = "POL".into();
+    let roster = game.roster.borrow().clone();
+    let declared = START + 5 * DAY;
+    let mut state = State::default();
+    state.done.insert("op:op_poland:primed".into(), START);
+    state.done.insert("op:op_poland:war0:POL".into(), declared);
+    assert!(commence_wait(
+        &mut state,
+        &tools,
+        &plan,
+        "op_poland",
+        &op,
+        &pz,
+        &roster,
+        declared + 3
+    )
+    .is_none());
+    // a phase after the opening (the operation executed once) waits as before
+    state.done.insert("op:op_poland:exec".into(), declared + 6);
+    state.done.remove("op:op_poland:commenced:Mitte");
+    let _ = commence_wait(
+        &mut state,
+        &tools,
+        &plan,
+        "op_poland",
+        &op,
+        &pz,
+        &roster,
+        declared + DAY,
+    );
+    // an operation first prepared at war (primed after it met the war) is no opening blow
+    let mut late = State::default();
+    late.done.insert("op:op_poland:war0:POL".into(), declared);
+    late.done
+        .insert("op:op_poland:primed".into(), declared + DAY);
+    assert!(!opening_blow(&late, "op_poland", "POL"));
+    assert!(opening_blow(
+        &{
+            let mut s = State::default();
+            s.done.insert("op:op_poland:primed".into(), START);
+            s.done.insert("op:op_poland:war0:POL".into(), declared);
+            s
+        },
+        "op_poland",
+        "POL"
+    ));
+}
+
+// pr9b: states 36 -> 40 by 09.13, then flat; the per-day line names it
+#[test]
+fn pr9b_the_opening_writes_one_line_a_day_with_executed_armour_and_states_taken() {
+    let mut pz = unit(
+        "Panzergruppe Ost".into(),
+        Role::Strike,
+        &Value::Null,
+        &Value::Null,
+    );
+    pz.enemy = "POL".into();
+    let mut nord = unit("Armee Nord".into(), Role::Wing, &Value::Null, &Value::Null);
+    nord.enemy = "POL".into();
+    let roster = json!({"armies": [
+        {"army": "Panzergruppe Ost", "plan_executing": false,
+         "plan": [{"offensives": [{"target": {"states": [87, 10]}, "executing": false}]}]},
+        {"army": "Armee Nord", "plan_executing": true,
+         "plan": [{"offensives": [{"target": {"states": [97]}, "executing": true}]}]}
+    ]});
+    let wars = json!({"wars": {"wars": [{"enemy": {"tag": "POL"}, "enemy_land": {"states_owned": 22, "states_controlled": 18}}]}});
+    let units = vec![pz, nord];
+    let mut state = State::default();
+    state.done.insert("op:op_poland:war0:POL".into(), START);
+    state.done.insert("op:op_poland:primed".into(), START - DAY);
+    let line = opening_day(
+        &mut state,
+        "op_poland",
+        &units,
+        &roster,
+        &wars,
+        "POL",
+        START + 7 * DAY + 3,
+    )
+    .expect("the day's line");
+    assert!(
+        line.starts_with("opening POL: day 8, executed 1 of 2,"),
+        "{line}"
+    );
+    assert!(
+        line.contains("Panzergruppe Ost [10, 87] NOT executing"),
+        "{line}"
+    );
+    assert!(line.contains("states taken 4 of 22"), "{line}");
+    // once a day
+    assert!(opening_day(
+        &mut state,
+        "op_poland",
+        &units,
+        &roster,
+        &wars,
+        "POL",
+        START + 7 * DAY + 9
+    )
+    .is_none());
+    assert!(opening_day(
+        &mut state,
+        "op_poland",
+        &units,
+        &roster,
+        &wars,
+        "POL",
+        START + 8 * DAY
+    )
+    .is_some());
+}
+
+// pr9b 1939.07-08 (seat 281's measure): Panzergruppe Ost marched whole into state
+// 67, whose tightest province had room for under 3 divisions; the march spreads by room now
+#[test]
+fn pr9b_the_armours_march_spreads_over_its_start_states_by_the_tightest_province() {
+    let read = json!({
+        "provinces": [
+            {"state_id": 67, "province_id": 479, "supply": 4.935},
+            {"state_id": 67, "province_id": 480, "supply": 6.0},
+            {"state_id": 67, "province_id": 481, "supply": 7.0},
+            {"state_id": 66, "province_id": 470, "supply": 6.0},
+            {"state_id": 66, "province_id": 471, "supply": 9.0},
+            {"state_id": 68, "province_id": 490, "supply": 9.0}
+        ],
+        "divisions": [
+            {"army": "Armee Süd", "province_id": 479, "supply_need": 1.0},
+            {"army": "Armee Süd", "province_id": 479, "supply_need": 1.0},
+            {"army": "Panzergruppe Ost", "province_id": 900, "supply_need": 1.0},
+            {"army": "Panzergruppe Ost", "province_id": 900, "supply_need": 1.0}
+        ]
+    });
+    // 67: 2.935 left in 479 a province, 3 provinces -> 8; 66: 5 a province (the stack), 2 -> 10
+    assert_eq!(
+        march_states(&read, "Panzergruppe Ost", &[67, 66, 68], 14),
+        vec![67, 66]
+    );
+    // few enough for the first state: it alone
+    assert_eq!(
+        march_states(&read, "Panzergruppe Ost", &[67, 66, 68], 8),
+        vec![67]
+    );
+    // nothing read: the first state as before
+    assert_eq!(
+        march_states(&Value::Null, "Panzergruppe Ost", &[67, 66], 14),
+        vec![67]
+    );
+}
+
+// s1pol (10.11-10.12): the layout carved Armee Rhein out of Armee Mitte, the next day op_lowlands'
+// assembly moved 12 divisions into Mitte and 1 out: one destination per army within CLAIM_HOLD
+#[test]
+fn s1pol_an_army_the_layout_carved_is_not_pulled_by_an_assembly_the_same_days() {
+    let mut state = State::default();
+    claim_army(&mut state, "Armee Mitte", "layout", START);
+    assert_eq!(
+        claimed_elsewhere(
+            &state,
+            &["Panzergruppe Ost", "Armee Mitte"],
+            "op_lowlands",
+            START + DAY
+        ),
+        Some("layout".to_string())
+    );
+    // its own owner goes on; another army is free
+    assert!(claimed_elsewhere(&state, &["Armee Mitte"], "layout", START + DAY).is_none());
+    assert!(claimed_elsewhere(&state, &["Army 2"], "op_lowlands", START + DAY).is_none());
+    // after CLAIM_HOLD the army is free again, and old claims are dropped
+    assert!(
+        claimed_elsewhere(&state, &["Armee Mitte"], "op_lowlands", START + CLAIM_HOLD).is_none()
+    );
+    claim_army(&mut state, "Army 2", "op_lowlands", START + CLAIM_HOLD);
+    assert!(!state
+        .done
+        .keys()
+        .any(|k| k.starts_with("claim:Armee Mitte")));
+}
+
+// s2aw (1940.04.09): the pre-declaration burst of Denmark's and Norway's declaration
+// executed op_france (execute_on at_war_with:HOL, HOL never at war) and op_lowlands; 9915 German
+// losses against 95 French in 14 days. The burst is for the declarations due now only.
+#[test]
+fn s2aw_a_declarations_burst_executes_only_the_operations_of_that_war() {
+    let france = json!({"id": "op_france", "enemies": ["FRA", "LUX", "BEL"], "execute_on": "at_war_with:HOL"});
+    let lowlands =
+        json!({"id": "op_lowlands", "enemies": ["BEL", "HOL"], "execute_on": "at_war_with:HOL"});
+    let denmark =
+        json!({"id": "op_weser_den", "enemies": ["DEN"], "execute_on": "at_war_with:DEN"});
+    let now = 60_796_756;
+    let mut state = State::default();
+    state.done.insert("preexec".into(), now);
+    // no target recorded: every operation, as before
+    assert!(pre_executing_op(&state, &france, now));
+    state.done.insert(format!("{PRE_FOR}DEN"), now);
+    state.done.insert(format!("{PRE_FOR}NOR"), now);
+    assert!(pre_executing_op(&state, &denmark, now));
+    assert!(!pre_executing_op(&state, &france, now));
+    assert!(!pre_executing_op(&state, &lowlands, now));
+    // the burst over, nothing
+    assert!(!pre_executing_op(&state, &denmark, now + PRE_EXECUTE + 1));
+}
+
+// p10a (cut10): the date's tick (09.02.10) spent its turn on 'Armee West Nord has no
+// order before the declaration'; Poland went on 09.02.14. The orders go out ahead of the date,
+// outside the PRE_HOLD bound, and leave the date's own hold fresh.
+#[test]
+fn p10a_the_armies_get_their_orders_ahead_of_the_declarations_date() {
+    let tools = Unordered {
+        calls: RefCell::new(Vec::new()),
+    };
+    let plan = json!({});
+    let mut state = State::default();
+    // days ahead of the date, long past any PRE_HOLD of an earlier pass
+    state.done.insert(PREDECL_FIRST.into(), START - 3 * DAY);
+    let line = order_ahead_of_declaration(&mut state, &tools, &plan, "l", START)
+        .unwrap()
+        .expect("an order ahead of the date");
+    assert!(line.contains("Armee West Süd has no order"), "{line}");
+    assert!(tools
+        .calls
+        .borrow()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_area_defense" && a["army"] == "Armee West Süd"));
+    // the date's own bound is not started by the orders ahead
+    assert_eq!(state.done.get(PREDECL_FIRST), Some(&(START - 3 * DAY)));
+    // a declaration near keeps the tries (no retry of a refused order every tick)
+    predecl_settle(&mut state, true);
+    assert_eq!(state.done.get("predecl:Armee West Süd"), Some(&1));
+}
+
+// cut9w8 (op_france executes on HOL's hour; France at war since 1939): the opening
+// blow counts from the newest war of any of the operation's enemies, so an attacker facing France
+// commences at once too
+#[test]
+fn w10f_an_operation_whose_old_enemy_is_long_at_war_still_opens_at_once_on_the_new_war() {
+    let mut state = State::default();
+    state.done.insert("op:op_france:war0:FRA".into(), START);
+    state
+        .done
+        .insert("op:op_france:primed".into(), START + 100 * DAY);
+    assert!(!opening_blow(&state, "op_france", "FRA"));
+    state
+        .done
+        .insert("op:op_france:war0:BEL".into(), START + 200 * DAY);
+    assert!(opening_blow(&state, "op_france", "FRA"));
+    state
+        .done
+        .insert("op:op_france:exec".into(), START + 200 * DAY);
+    assert!(!opening_blow(&state, "op_france", "FRA"));
+}
+
+#[test]
+fn w10f_the_attack_executes_first_once_execute_on_holds_while_another_enemy_is_at_war() {
+    // w10f: op_france (enemies FRA, LUX, BEL; execute_on at_war_with:HOL) was at war
+    // with FRA since 1939, so the pass before a declaration never applied; from HOL's declaration
+    // each pass ended at a prepare order (stacking, 'supply before the attack: railway toward
+    // province 3488 (state 980 ...)') and Army Group 3 executed 41 days later
+    let game = Game::new();
+    let mut plan = plan();
+    plan["operations"][0]["execute_on"] = json!("at_war_with:HOL");
+    let mut state = State::default();
+    prepared(&mut state, &game, &plan);
+    *game.enemies.borrow_mut() = vec!["POL"];
+    burst(&mut state, &game, &plan, START + DAY);
+    assert!(state.op_notes["op_pol"].contains("waits for execute_on"));
+    // the start line starves: the prepare has a railway to ask for
+    let ids = |n: usize| -> Vec<Value> { (0..n).map(|i| json!(format!("a{i}"))).collect() };
+    let divisions: Vec<Value> = (0..26)
+        .map(|i| json!({"id": format!("a{i}"), "army": "Mitte"}))
+        .collect();
+    *game.supply.borrow_mut() = Some(json!({"divisions": divisions,
+        "supply_nodes": [{"node": 1, "kind": "hub", "province_id": 3500, "railway_level": 0}],
+        "provinces": [
+        {"province_id": 3488, "state_id": 67, "divisions": 26, "division_ids": ids(26),
+         "supply": 1.66, "demand": 21.3, "railway_level": 0,
+         "flows": [{"node": 1, "flow": 1.4, "node_province": 3500}]}]}));
+    game.calls.borrow_mut().clear();
+    *game.enemies.borrow_mut() = vec!["POL", "HOL"];
+    burst(&mut state, &game, &plan, START + 2 * DAY);
+    let sent = game.orders();
+    let first_exec = sent
+        .iter()
+        .position(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(true))
+        .expect("an execute");
+    let first_prep = sent
+        .iter()
+        .position(|(n, _)| n == "hoi4_railway_build" || n == "hoi4_army_detach");
+    assert!(
+        first_prep.is_none_or(|p| p > first_exec),
+        "{:?}",
+        sent.iter()
+            .map(|(n, a)| format!("{n} {}", text(&a["army"])))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(first_exec, 0, "{sent:?}");
+}
+
+// c11w (cut11): op_france printed 'opening FRA: day 229' every day (France
+// at war since 1939, before the prepare), and the orders ahead gave grouped, owned armies area
+// defences their operation cleared again in the declaration's burst
+#[test]
+fn c11w_no_opening_line_for_an_old_war_and_no_order_ahead_for_a_grouped_army() {
+    let units: Vec<Unit> = Vec::new();
+    let roster = json!({"armies": []});
+    let wars = json!({});
+    let mut state = State::default();
+    state.done.insert("op:op_france:war0:FRA".into(), START);
+    state
+        .done
+        .insert("op:op_france:primed".into(), START + 60 * DAY);
+    assert!(opening_day(
+        &mut state,
+        "op_france",
+        &units,
+        &roster,
+        &wars,
+        "FRA",
+        START + 229 * DAY
+    )
+    .is_none());
+    state
+        .done
+        .insert("op:op_france:war0:BEL".into(), START + 228 * DAY);
+    assert!(opening_day(
+        &mut state,
+        "op_france",
+        &units,
+        &roster,
+        &wars,
+        "BEL",
+        START + 229 * DAY
+    )
+    .is_some());
+    // ahead: an army an operation owns gets no area defence (Unordered: Armee West Süd has a general)
+    let tools = Unordered {
+        calls: RefCell::new(Vec::new()),
+    };
+    let mut state = State::default();
+    state
+        .op_owned
+        .insert("Armee West Süd".into(), "op_france".into());
+    let _ = order_ahead_of_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert!(!tools
+        .calls
+        .borrow()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_area_defense" && a["army"] == "Armee West Süd"));
+}
+
+/// c11n: Armee Pommern stands in Army Group 2 (op_lowlands' group, no front drawn yet), a general,
+/// no order of its own.
+struct GroupedIdle;
+impl Tools for GroupedIdle {
+    fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+        Ok(match name {
+            "hoi4_armies" => json!({"armies": [
+                {"army": "Armee Pommern", "division_count": 12, "commander": "Bock",
+                 "army_group": "Army Group 2", "states": {"51": 6, "56": 6}, "main_state": 51},
+                {"army": "Army Group 2", "division_count": 0}]}),
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+#[test]
+fn c11n_an_army_of_an_operations_group_gets_no_area_defence_at_the_declaration() {
+    let mut state = State::default();
+    state
+        .op_owned
+        .insert("Army Group 2".into(), "op_lowlands".into());
+    let (sent, idle) =
+        order_before_declaration(&mut state, &GroupedIdle, &json!({}), "l", START).unwrap();
+    assert!(sent.is_none(), "{sent:?}");
+    assert_eq!(idle, vec!["Armee Pommern"]);
+    // a group no operation owns: the army still gets its hold
+    let mut free = State::default();
+    let (sent, _) =
+        order_before_declaration(&mut free, &GroupedIdle, &json!({}), "l", START).unwrap();
+    assert!(sent.is_some());
+}
+
+#[test]
+fn c11n_an_enemy_across_a_strait_that_has_not_capitulated_is_not_out() {
+    // c11n: Denmark lost Jutland, Sonderjylland and Fyn, kept Zealand (Copenhagen,
+    // VP 20) across the Great Belt: no land border, `no_land_front` lists it, the game's flag
+    // reads false; op_weser_den called it "enemy out of the war", cleared Army 7 and Denmark stood
+    let mut state = State::default();
+    let fought = json!({"wars": {"enemies": ["DEN"], "no_land_front": []},
+        "borders": [{"neighbour_tag": "DEN", "own_border_states": [909], "neighbour_states": [912]}]});
+    assert!(!left_the_land(&mut state, "op_weser_den", &fought, "DEN"));
+    let islands = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"],
+            "wars": [{"enemy": {"tag": "DEN"}, "enemy_capitulated": false}],
+            "wars_won": [], "fighting": ["DEN"]},
+        "borders": []});
+    assert!(!left_the_land(&mut state, "op_weser_den", &islands, "DEN"));
+    assert!(!really_out(&islands, "DEN"));
+    // an unread flag is no capitulation either
+    let unread = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"]}, "borders": []});
+    assert!(!left_the_land(&mut state, "op_weser_den", &unread, "DEN"));
+    // the game's own flag, or no state left, makes it out
+    let fell = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"],
+            "wars": [{"enemy": {"tag": "DEN"}, "enemy_capitulated": true}]},
+        "borders": []});
+    assert!(left_the_land(&mut state, "op_weser_den", &fell, "DEN"));
+    let landless = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"],
+            "wars_won": ["DEN"]}, "borders": []});
+    assert!(left_the_land(&mut state, "op_weser_den", &landless, "DEN"));
+}
+
+#[test]
+fn c11w_a_worn_group_never_stops_its_whole_arrow_while_the_armour_carries() {
+    // c11w: Army Group 3 stopped its arrow to rest 06.16-06.24, 06.28-07.09 and
+    // 07.12-07.14 ('rested 7.2 days', 'rested 11.6 days') while Panzergruppe Ost carried alone
+    let game = Game::new();
+    for a in ["Mitte", "Nord"] {
+        game.unit(a, |r| {
+            r["plan_executing"] = json!(true);
+            r["planning"] = json!({"mean": 0.12});
+        });
+    }
+    game.unit("Mitte", |r| r["army_group"] = json!("Army Group 3"));
+    let tools = WithDefines(&game);
+    let plan = json!({});
+    let op = json!({"id": "op_x"});
+    let mut grp = unit(
+        "Army Group 3".into(),
+        Role::Group,
+        &Value::Null,
+        &Value::Null,
+    );
+    grp.enemy = "FRA".into();
+    let mut armour = unit("Nord".into(), Role::Mobile, &Value::Null, &Value::Null);
+    armour.enemy = "FRA".into();
+    let units = vec![grp.clone(), armour];
+    let at_war = vec!["FRA".to_string()];
+    let mut state = State::default();
+    let roster = game.roster.borrow().clone();
+    let pace = |state: &mut State, now: GameHour| {
+        ready_pace(
+            state, &tools, &plan, "op_x", &op, &grp, &units, &roster, &at_war, "l", now,
+        )
+        .unwrap()
+    };
+    *game.supply.borrow_mut() = Some(mitte_orgs([68.0, 70.0, 70.0, 72.0]));
+    *game.battles.borrow_mut() = Some(mitte_battles(0, 0));
+    assert_eq!(pace(&mut state, START), Paced::Go);
+    // worn and losing 6 of 9 while the armour carries: a wing would rest; the group attacks on
+    *game.supply.borrow_mut() = Some(mitte_orgs([35.0, 38.0, 60.0, 65.0]));
+    *game.battles.borrow_mut() = Some(mitte_battles(9, 6));
+    assert_eq!(pace(&mut state, START + DAY), Paced::Go);
+    assert!(!game
+        .orders()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(false)));
+    assert!(!state.done.contains_key("op:op_x:readyheld:Army Group 3"));
+    // named exhausted: the mode rule keeps its worn divisions out (balanced)
+    assert!(
+        state.done.contains_key("op:op_x:exhausted:Army Group 3"),
+        "{:?} {:?}",
+        state.done,
+        state.op_notes
+    );
+    assert!(
+        state.op_notes["op_x:ready:Army Group 3"].contains("a group never stops its whole arrow"),
+        "{}",
+        state.op_notes["op_x:ready:Army Group 3"]
+    );
+}
+
+/// c11n: op_weser_nor drew land fronts against Norway, 'no_border', 05.16-05.30.
+/// No land border with the enemy: no front; an unread borders list says nothing.
+#[test]
+fn no_land_front_against_a_country_with_no_land_border() {
+    let wars = json!({"borders": [
+        {"neighbour_tag": "DEN", "hostile": true, "own_border_states": [58], "neighbour_states": [99]},
+        {"neighbour_tag": "SWI", "hostile": false, "own_border_states": [1], "neighbour_states": [2]}]});
+    assert!(no_land_border(&wars, "NOR"));
+    assert!(!no_land_border(&wars, "DEN"));
+    assert!(!no_land_border(&json!({}), "NOR"));
+    assert!(!no_land_border(&json!({"borders": []}), "NOR"));
+    assert!(!no_land_border(&wars, ""));
+}
+
+#[test]
+fn t299p_a_border_front_whose_enemy_capitulated_attacks_the_next_enemy_from_where_it_stands() {
+    // c11w/t299p: Belgium fell on 06.07; Army Group 3's front 164 already spanned the
+    // new French border, held 41 divisions, had no offensive and did not execute to 07.16
+    let game = Game::new();
+    two_fronts(&game, 30, 38);
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(420, 42, "plains", &[(60, 0.0)]),
+        graph_row(60, 6, "forest", &[(420, 0.0), (61, 0.0)]),
+        graph_row(61, 6, "plains", &[(60, 0.0), (900, 0.0)])]}));
+    let mut grp = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "HOL", "enemies": ["HOL", "BEL"], "own_states": [57, 56, 42]}),
+        &json!({"target_line": [7]}),
+    );
+    grp.members = vec!["Mitte".into()];
+    let units = vec![grp];
+    let op = json!({"id": "op", "enemies": ["HOL", "BEL", "FRA"]});
+    let mut state = State::default();
+    state.done.insert(key("op", "by_command"), 1);
+    state.done.insert(key("op", "deep_line"), 1);
+    state.done.insert(key("op", "spread:Army Group 1:2"), START);
+    state
+        .done
+        .insert(key("op", "bfront:Army Group 1:110"), START);
+    state.done.insert(key("op", "out:BEL"), START);
+    state.done.insert(key("op", "out:HOL"), START);
+    // Belgium is out; France borders the front's state 42
+    let wars = json!({"wars": {"enemies": ["FRA"]}, "borders": [
+        {"neighbour_tag": "FRA", "neighbour_states": [6], "own_border_states": [42]}]});
+    let roster = game.roster.borrow().clone();
+    state.skip(START, "opexec", "Army Group 1", DAY);
+    let line = border_fronts(
+        &mut state, &game, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("the turn on France");
+    assert!(line.contains("against FRA from its front 110"), "{line}");
+    assert!(
+        state.op_notes["op:bturn:Army Group 1:110"].contains("its standing front 110 turns on FRA")
+    );
+    let off = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_offensive")
+        .unwrap();
+    assert_eq!(off.1["parent_order"], json!(110));
+    // the execute follows in the war's next call
+    assert!(!state.skipped(START, "opexec", "Army Group 1"));
+}
+
+#[test]
+fn c13w_a_stretch_facing_only_states_left_alone_takes_no_room_in_the_spread() {
+    // c13w (07.09): 58 of the groups' 139 divisions stood fresh in the Saar and the
+    // Rhineland facing only the Maginot 28, which the decisive objective leaves alone
+    let game = Game::new();
+    capacity_theatre(&game, 0, 68);
+    let wars = json!({"wars": {"enemies": ["HOL", "BEL"]}, "borders": [
+        {"neighbour_tag": "HOL", "neighbour_states": [7], "own_border_states": [57]},
+        {"neighbour_tag": "BEL", "neighbour_states": [6], "own_border_states": [42]}]});
+    let mut grp = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "HOL", "enemies": ["HOL", "BEL"], "own_states": [57, 42]}),
+        &json!({"target_line": [7]}),
+    );
+    grp.members = vec!["Mitte".into(), "Sued".into()];
+    let units = vec![grp];
+    let op = json!({"id": "op", "enemies": ["HOL", "BEL"], "refine_days": 0});
+    let mut state = State::default();
+    state.done.insert(key("op", "by_command"), 1);
+    state.done.insert(key("op", "deep_line"), 1);
+    // the forest state 6 is left alone by the decisive objective
+    state.done.insert(key("op", "decisiveoff:6"), START);
+    let roster = game.roster.borrow().clone();
+    let line = border_fronts(
+        &mut state, &game, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("a spread");
+    assert!(line.contains("by capacity"), "{line}");
+    let spread = game
+        .orders()
+        .into_iter()
+        .find(|(n, a)| n == "hoi4_army_plan" && a["distribute"].is_object())
+        .expect("a spread by weights");
+    assert_eq!(
+        spread.1["distribute"]["weights"],
+        json!({"109": 10, "110": 0})
+    );
+    assert!(state.op_notes["op:capacity_off:Army Group 1"].contains("no room facing [6]"));
+}
+
+#[test]
+fn c13w2_a_front_without_an_attack_beside_one_that_has_it_gets_its_own_offensive() {
+    // c13w2: Army Group 3's front 202 held 35-37 divisions with no offensive from
+    // 06.09 to 06.21 beside front 163's offensive 167; France stood at 0.0
+    let game = Game::new();
+    game.unit("Army Group 1", |r| {
+        r["plan"] = json!([
+            {"kind": "front", "id": 109, "executing": true, "divisions": 10,
+             "line": {"states": [57]}, "offensives": [{"id": 111, "divisions": 10}]},
+            {"kind": "front", "id": 110, "executing": true, "divisions": 35,
+             "line": {"states": [42]}, "offensives": []}]);
+    });
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(420, 42, "plains", &[(60, 0.0)]),
+        graph_row(60, 6, "forest", &[(420, 0.0), (61, 0.0)]),
+        graph_row(61, 6, "plains", &[(60, 0.0), (900, 0.0)])]}));
+    let mut grp = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "FRA", "own_states": [57, 42]}),
+        &json!({"target_line": [7]}),
+    );
+    grp.members = vec!["Mitte".into()];
+    let units = vec![grp];
+    let op = json!({"id": "op", "enemies": ["FRA"]});
+    let wars = json!({"wars": {"enemies": ["FRA"]}, "borders": [
+        {"neighbour_tag": "FRA", "neighbour_states": [6, 7], "own_border_states": [42, 57]}]});
+    let mut state = State::default();
+    state.done.insert(key("op", "by_command"), 1);
+    state.done.insert(key("op", "deep_line"), 1);
+    state.done.insert(key("op", "spread:Army Group 1:2"), START);
+    let roster = game.roster.borrow().clone();
+    // before the operation's attack executed: nothing drawn
+    let mut early = State::default();
+    early.done.insert(key("op", "by_command"), 1);
+    early.done.insert(key("op", "deep_line"), 1);
+    early.done.insert(key("op", "spread:Army Group 1:2"), START);
+    early.skip(START, "opspread", "Army Group 1", DAY);
+    early.skip(START, "opcap", "Army Group 1", DAY);
+    assert!(
+        border_fronts(&mut early, &game, "op", &op, &units, &roster, &wars, "l", START)
+            .unwrap()
+            .is_none()
+    );
+    state.done.insert(key("op", "exec"), START);
+    state.skip(START, "opspread", "Army Group 1", DAY);
+    state.skip(START, "opcap", "Army Group 1", DAY);
+    let line = border_fronts(
+        &mut state, &game, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("front 110's own offensive");
+    assert!(line.contains("against FRA from its front 110"), "{line}");
+}
+
+struct TwoIdle {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+
+impl Tools for TwoIdle {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        Ok(match name {
+            "hoi4_armies" => json!({"armies": [
+                {"army": "Armee West Nord", "division_count": 20, "commander": "Leeb",
+                 "states": {"56": 8, "66": 6}, "main_state": 56},
+                {"army": "Army 1", "division_count": 8, "commander": "Kluge",
+                 "states": {"66": 8}, "main_state": 66}]}),
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+#[test]
+fn c15p_every_armys_order_goes_in_the_declarations_own_tick() {
+    // c15p (cut15): 09.01.01 sent Armee West Nord's area defence and ended the tick; Poland was
+    // declared 11 game hours later. Both idle armies get their order in one call, none is left
+    let tools = TwoIdle {
+        calls: RefCell::new(Vec::new()),
+    };
+    let mut state = State::default();
+    let (sent, idle) =
+        orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent[0].contains(": Armee West Nord has no order"),
+        "{sent:?}"
+    );
+    assert!(sent[1].contains(": Army 1 has no order"), "{sent:?}");
+    assert!(idle.is_empty(), "{idle:?}");
+    let sends = tools
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_area_defense")
+        .count();
+    assert_eq!(sends, 2);
+    // the same tick again sends nothing more (each army once per hour)
+    let (again, _) = orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert!(again.is_empty(), "{again:?}");
+}
+
+/// l0, l0b, l1l2, w19a: offensives went to "Army Group 2": an order the
+/// server refuses `army_group_not_army` goes to each army the refusal names, by the same tool.
+#[test]
+fn an_order_refused_for_an_army_group_goes_to_the_groups_armies() {
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_army_offensive" && args["army"] == json!("Group A") {
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "an army group")
+                        .with_data(json!({"army_group": "Group A", "armies": ["One", "Two"]})),
+                );
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let line = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_x",
+        "offensive of Group A",
+        "hoi4_army_offensive",
+        json!({"army": "Group A", "state_id": 7}),
+    )
+    .unwrap();
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    assert_eq!(sent, ["Group A", "One", "Two"], "{line}");
+    assert!(line.contains("to the group's armies"), "{line}");
+}
+
+/// 03:42: an operation addresses a group's armies directly for a tool that
+/// takes one army; the call the server refuses for a group is never sent.
+#[test]
+fn an_order_for_an_army_group_goes_to_its_armies_once_the_server_refused_it() {
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_armies" {
+                return Ok(
+                    json!({"army_groups": [{"army_group": "Group A"}], "armies": [
+                    {"army": "One", "army_group": "Group A", "division_count": 4},
+                    {"army": "Two", "army_group": "Group A", "division_count": 3},
+                    {"army": "Three", "army_group": null, "division_count": 3}]}),
+                );
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Group A") {
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "an army group")
+                        .with_data(json!({"army_group": "Group A", "armies": ["One", "Two"]})),
+                );
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let mut lines = Vec::new();
+    for _ in 0..2 {
+        lines.push(
+            order(
+                &mut state,
+                &tools,
+                "lease",
+                "op_x",
+                "offensive of Group A",
+                "hoi4_army_offensive",
+                json!({"army": "Group A", "state_id": 7}),
+            )
+            .unwrap(),
+        );
+    }
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    // the first refusal teaches it; the second order is never sent to the group
+    assert_eq!(sent, ["Group A", "One", "Two", "One", "Two"], "{lines:?}");
+}
+
+/// F47 (bridge 61c3354c; live w21c: the per-army offensives NotApplied, the armies had no front
+/// of their own once the group's offensive was refused): with the server's own refusal shapes
+/// (answer_shapes), an army the group refusal names without a front gets its own front first,
+/// then the offensive; an army refused `army_has_no_front` gets its front and the offensive
+/// again.
+#[test]
+fn an_army_without_its_own_front_gets_one_before_its_offensive() {
+    struct Server(RefCell<Vec<(String, Value)>>, RefCell<bool>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            let refusal = |n: &str| {
+                let e = crate::answer_shapes::sample(n).unwrap()["error"].clone();
+                let code: &'static str = Box::leak(text(&e["code"]).to_string().into_boxed_str());
+                Err(crate::error::Error::new(code, text(&e["message"]))
+                    .with_data(e["data"].clone()))
+            };
+            if name == "hoi4_army_offensive" && args["army"] == json!("Heeresgruppe Nord") {
+                return refusal("hoi4_army_offensive.army_group_not_army");
+            }
+            // Armee Nord has a front of its own; once, the server says it has none
+            if name == "hoi4_army_offensive"
+                && args["army"] == json!("Armee Nord")
+                && !*self.1.borrow()
+            {
+                *self.1.borrow_mut() = true;
+                return refusal("hoi4_army_offensive.army_has_no_front");
+            }
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()), RefCell::new(false));
+    let mut state = State::default();
+    let line = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_x",
+        "offensive of Heeresgruppe Nord",
+        "hoi4_army_offensive",
+        json!({"army": "Heeresgruppe Nord", "state_id": 78}),
+    )
+    .unwrap();
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive" || n == "hoi4_army_front")
+        .map(|(n, a)| {
+            format!(
+                "{} {}",
+                n.trim_start_matches("hoi4_army_"),
+                text(&a["army"])
+            )
+        })
+        .collect();
+    // (bridge 13597159: the refusal's front_states name 3. Armee's state across: 85 from 64)
+    let third: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a["army"] == json!("3. Armee"))
+        .map(|(_, a)| a.clone())
+        .collect();
+    assert!(
+        !third.is_empty()
+            && third
+                .iter()
+                .all(|a| a["state_id"] == json!(85) && a["from_states"] == json!([64])),
+        "{third:?}"
+    );
+    assert_eq!(
+        sent,
+        [
+            "offensive Heeresgruppe Nord",
+            "offensive Armee Nord",
+            "front Armee Nord",
+            "offensive Armee Nord",
+            "front 3. Armee",
+            "offensive 3. Armee"
+        ],
+        "{line}"
+    );
+}
+
+/// The reads an army's own front is drawn from (F54): Armee Nord stands in 5 and 6, 3. Armee in
+/// 7; hostile 78 borders 5 and 7, hostile 79 borders 6; 90 (the far target) borders none.
+fn border_reads(name: &str) -> Option<Value> {
+    match name {
+        "hoi4_armies" => Some(json!({"armies": [
+            {"army": "Armee Nord", "army_group": "Heeresgruppe Nord", "states": {"5": 4, "6": 2}, "division_count": 6},
+            {"army": "3. Armee", "army_group": "Heeresgruppe Nord", "states": {"7": 3}, "division_count": 3}],
+            "army_groups": [{"army_group": "Heeresgruppe Nord", "armies": ["Armee Nord", "3. Armee"]}]})),
+        "hoi4_wars" => {
+            Some(json!({"borders": [{"hostile": true, "neighbour_states": [78, 79, 90]}]}))
+        }
+        "hoi4_province_graph" => Some(json!({"provinces": [
+            {"province": 50, "state_id": 5, "borders": [{"province": 780}]},
+            {"province": 60, "state_id": 6, "borders": [{"province": 790}]},
+            {"province": 70, "state_id": 7, "borders": [{"province": 781}]},
+            {"province": 780, "state_id": 78, "borders": []},
+            {"province": 781, "state_id": 78, "borders": []},
+            {"province": 790, "state_id": 79, "borders": []},
+            {"province": 900, "state_id": 90, "borders": []}]})),
+        _ => None,
+    }
+}
+
+/// F54 (w24a: every army's own front toward the operation's far target refused
+/// army_cannot_reach, 42 refusal lines, no offensive): the army's own front goes onto the
+/// hostile state across the border it stands on (from the own states touching it), the
+/// offensive toward the target after it; a refused front is asked once, never again.
+#[test]
+fn an_armys_own_front_is_drawn_on_the_border_it_stands_on_and_asked_once() {
+    struct Server(RefCell<Vec<(String, Value)>>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Heeresgruppe Nord") {
+                let e = crate::answer_shapes::sample("hoi4_army_offensive.army_group_not_army")
+                    .unwrap()["error"]
+                    .clone();
+                let mut data = e["data"].clone();
+                data["armies"] = json!(["Armee Nord", "3. Armee"]);
+                data["army_fronts"] = json!([{"army": "Armee Nord", "fronts": []},
+                    {"army": "3. Armee", "fronts": []}]);
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_front" && args["army"] == json!("3. Armee") {
+                return Err(crate::error::Error::new("army_cannot_reach", "no"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    for _ in 0..2 {
+        order(
+            &mut state,
+            &tools,
+            "lease",
+            "op_x",
+            "offensive of Heeresgruppe Nord",
+            "hoi4_army_offensive",
+            json!({"army": "Heeresgruppe Nord", "state_id": 90}),
+        )
+        .unwrap();
+    }
+    let fronts: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a.get("request_id").is_some())
+        .map(|(_, a)| a.clone())
+        .collect();
+    let nord: Vec<&Value> = fronts
+        .iter()
+        .filter(|a| a["army"] == json!("Armee Nord"))
+        .collect();
+    let third = fronts
+        .iter()
+        .filter(|a| a["army"] == json!("3. Armee"))
+        .count();
+    assert!(
+        nord.first()
+            .is_some_and(|a| a["state_id"] == json!(78) && a["from_state"] == json!(5))
+            && third == 1,
+        "{fronts:?}"
+    );
+}
+
+/// F57 (w26a, plan-op-1796878038-68 to 84: Armee Mitte's offensive was
+/// refused army_has_no_front 13 times in about 60 s, its own front never went: the own-soil
+/// guard refused an army-wide front while one of its divisions was out on a strike): the
+/// army's own front goes for the divisions it has free (the one out left out), and after a
+/// typed refusal the offensive is not sent again unchanged: three order steps send it at most
+/// twice (once, and once after its front).
+#[test]
+fn an_armys_front_goes_for_its_free_divisions_and_a_refusal_is_not_met_twice_unchanged() {
+    struct Server(RefCell<Vec<(String, Value)>>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_supply" {
+                return Ok(json!({"divisions": [
+                    {"id": "m1", "army": "Armee Mitte", "province_id": 1, "state_id": 63},
+                    {"id": "m2", "army": "Armee Mitte", "province_id": 1, "state_id": 63},
+                    {"id": "m3", "army": "Armee Mitte", "province_id": 1, "state_id": 63}]}));
+            }
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Army Group 2") {
+                let e = crate::answer_shapes::sample("hoi4_army_offensive.army_group_not_army")
+                    .unwrap()["error"]
+                    .clone();
+                let mut data = e["data"].clone();
+                data["armies"] = json!(["Armee Mitte"]);
+                data["army_fronts"] = json!([{"army": "Armee Mitte", "fronts": [{"id": 78}],
+                    "front_states": [{"state_id": 90, "controller": "POL", "borders": 5}]}]);
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" && args.get("request_id").is_some() {
+                return Err(crate::error::Error::new("army_has_no_front", "no front"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    state
+        .oblige
+        .detached
+        .insert("m1".into(), ("Armee Mitte".into(), 61, vec![61], 0));
+    for _ in 0..3 {
+        order(
+            &mut state,
+            &tools,
+            "lease",
+            "op_x",
+            "offensive of Army Group 2",
+            "hoi4_army_offensive",
+            json!({"army": "Army Group 2", "state_id": 90}),
+        )
+        .unwrap();
+    }
+    let sent = |tool: &str| -> Vec<Value> {
+        tools
+            .0
+            .borrow()
+            .iter()
+            .filter(|(n, a)| {
+                n == tool && a.get("request_id").is_some() && a["army"] == json!("Armee Mitte")
+            })
+            .map(|(_, a)| a.clone())
+            .collect()
+    };
+    let fronts = sent("hoi4_army_front");
+    let offensives = sent("hoi4_army_offensive").len();
+    assert!(
+        fronts.len() == 1
+            && fronts[0]["divisions"] == json!(["m2", "m3"])
+            && fronts[0]["state_id"] == json!(90)
+            && offensives <= 2,
+        "fronts {fronts:?}; offensives {offensives}"
+    );
+}
+
+#[test]
+fn an_operation_that_wants_the_sky_starts_only_under_it_or_past_its_bound() {
+    // the plans state `air.superiority: true` per operation and
+    // nothing read it; the start now waits while the enemy's fighters out-size ours there
+    let game = Game::new();
+    let mut plan = plan();
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    assert!(
+        state.done.contains_key(&key("op_pol", "ready")),
+        "the base plan reads ready"
+    );
+    plan["operations"][0]["air"] =
+        json!({"regions": [5], "superiority": true, "cas": false, "max_wait_days": 4});
+    let game = Game::new();
+    let mut state = State::default();
+    state.military.air_seen.insert(5, (300.0, START));
+    burst(&mut state, &game, &plan, START);
+    assert!(!state.done.contains_key(&key("op_pol", "ready")));
+    assert!(
+        state.op_notes["op_pol:sky"].contains("the start waits"),
+        "{:?}",
+        state.op_notes
+    );
+    // our fighters hold the region by the ratio a day later: the start goes on
+    state.military.air_seen.insert(5, (0.0, START + DAY));
+    burst(&mut state, &game, &plan, START + DAY);
+    assert!(state.done.contains_key(&key("op_pol", "ready")));
+    assert!(!state.op_notes.contains_key("op_pol:sky"));
+    // the plan's bound: a lost sky past max_wait_days from the date holds no longer
+    let mut state = State::default();
+    mark_due(&mut state, "op_pol", START);
+    state.military.air_seen.insert(5, (300.0, START + 4 * DAY));
+    burst(&mut state, &game, &plan, START + 4 * DAY);
+    assert!(state.done.contains_key(&key("op_pol", "ready")));
+    assert!(state.op_notes["op_pol:sky"].contains("the attack starts"));
+}
+
+/// The game with a pockets read (hoi4_pockets' answer shape, launch/macos/pockets.rs `answer`).
+struct WithPockets<'a>(&'a Game, Value);
+impl Tools for WithPockets<'_> {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if name == "hoi4_pockets" {
+            self.0
+                .calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            return Ok(self.1.clone());
+        }
+        self.0.call(name, args)
+    }
+}
+
+#[test]
+fn a_pocket_the_map_shows_is_attacked_by_the_divisions_waiting_beside_it() {
+    // READINESS F8/B11: operations had no reduce step and no executor file called
+    // hoi4_pockets; J2c read 0 pockets, so this is the read's own answer shape on the shed bed:
+    // 6583 (state 8) cut off, 14 divisions waiting in the reserve of a full battle beside it
+    let game = Game::new();
+    let reserve: Vec<Value> = (0..14)
+        .map(|i| json!({"id": format!("r{i}"), "province": 11435, "width": 10.0}))
+        .collect();
+    let engaged: Vec<Value> = (0..7)
+        .map(|i| json!({"id": format!("e{i}"), "province": 11436, "width": 10.0}))
+        .collect();
+    *game.battles.borrow_mut() = Some(json!({"list": [
+        {"province": 3488, "state": 980, "hours": 30, "our_side": "attacker", "winning": "attacker",
+         "width": {"attacker_max": 70.0, "attacker_engaged": 70.0, "full": true},
+         "attacker": {"engaged": 7, "reserve": 14, "engaged_divisions": engaged,
+                      "reserve_divisions": reserve},
+         "defender": {"engaged": 2, "reserve": 0}}]}));
+    let mut divs: Vec<Value> = (0..14)
+        .map(|i| {
+            json!({"id": format!("r{i}"), "army": "West", "template": "Inf", "province_id": 11435,
+                        "organisation": 40.0 + i as f64})
+        })
+        .collect();
+    divs.extend((0..7).map(|i| {
+        json!({"id": format!("e{i}"), "army": "West", "template": "Inf",
+                                      "province_id": 11436, "organisation": 30.0})
+    }));
+    *game.supply.borrow_mut() = Some(json!({"divisions": divs}));
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(3488, 980, "forest", &[(11435, 0.0), (11436, 0.0), (3500, 0.0)]),
+        graph_row(3500, 980, "plains", &[(11435, 0.0), (3488, 0.0)]),
+        graph_row(6583, 8, "forest", &[(11435, 0.0)]),
+        graph_row(11435, 42, "forest", &[(3488, 0.0), (3500, 0.0), (6583, 0.0)]),
+        graph_row(11436, 42, "plains", &[(3488, 0.0)])]}));
+    let wars = json!({"wars": {"enemies": ["BEL"]}, "borders": [
+        {"neighbour_tag": "BEL", "own_border_states": [42], "neighbour_states": [980]}]});
+    let units = vec![unit("West".into(), Role::Wing, &Value::Null, &Value::Null)];
+    let roster = game.roster.borrow().clone();
+    let read = json!({"enemy_side": ["BEL"], "supplied_areas": 1, "pockets": [
+        {"provinces": 1, "province_ids": [6583], "states": [8], "touches_port": false}]});
+    let tools = WithPockets(&game, read);
+    let op = json!({"id": "op", "enemies": ["BEL"]});
+    let mut state = State::default();
+    let line = stuck_push_step(
+        &mut state, &tools, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("the pocket is attacked");
+    assert!(line.contains("reduce:"), "{line}");
+    let mv = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_move")
+        .unwrap();
+    assert_eq!(mv.1["province_id"], json!(6583));
+    assert_eq!(mv.1["divisions"], json!(["r13", "r12", "r11"]));
+    assert_eq!(state.done[&key("op", "reduce_orders")], 1);
+    // `pockets: false` leaves the pocket to the group's plan
+    let game2 = Game::new();
+    *game2.battles.borrow_mut() = game.battles.borrow().clone();
+    *game2.supply.borrow_mut() = game.supply.borrow().clone();
+    *game2.graph.borrow_mut() = game.graph.borrow().clone();
+    let tools2 = WithPockets(&game2, tools.1.clone());
+    let off = json!({"id": "op", "enemies": ["BEL"], "pockets": false});
+    let mut state = State::default();
+    assert!(
+        stuck_push_step(&mut state, &tools2, "op", &off, &units, &roster, &wars, "l", START)
+            .unwrap()
+            .is_none()
+    );
+    assert!(game2.orders().iter().all(|(n, _)| n != "hoi4_army_move"));
+}
+
+/// the declaration's tick sent four army orders by mouse, 22 s, about four game
+/// days at speed 3, before Denmark and Norway went out. The game's clock, read live after each
+/// order, ends the orders once PRE_HOLD has run.
+#[test]
+fn j2e_the_orders_before_the_declaration_stop_when_the_games_clock_passes_the_hold() {
+    struct Clocked {
+        hour: RefCell<i64>,
+        calls: RefCell<Vec<(String, Value)>>,
+    }
+    impl Tools for Clocked {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            Ok(match name {
+                "hoi4_armies" => json!({"armies": [
+                    {"army": "A", "division_count": 6, "commander": "x", "states": {"51": 6}},
+                    {"army": "B", "division_count": 6, "commander": "y", "states": {"42": 6}},
+                    {"army": "C", "division_count": 6, "commander": "z", "states": {"56": 6}}]}),
+                "hoi4_overview" => json!({"date": {"raw": *self.hour.borrow()}}),
+                "hoi4_army_area_defense" => {
+                    // one order by mouse: about 20 game hours at speed 3
+                    *self.hour.borrow_mut() += 20;
+                    json!({"receipt": {"status": "Verified"}})
+                }
+                _ => json!({"receipt": {"status": "Verified"}}),
+            })
+        }
+    }
+    let tools = Clocked {
+        hour: RefCell::new(START),
+        calls: RefCell::new(Vec::new()),
+    };
+    let mut state = State::default();
+    let (sent, idle) =
+        orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(idle.len(), 2, "{idle:?}");
+}
+
+/// J2f (plan leg-v3): op_weser_den's offensive for Armee Dänemark and Army 3 was
+/// refused army_has_no_front on 04.01 and 04.03 (no border with a hostile state before the
+/// war); the operation never read ready and would have held Denmark's declaration to 04.19.
+#[test]
+fn j2f_an_operation_whose_attack_stands_refused_holds_no_declaration() {
+    let plan = json!({"operations": [{"id": "op_weser_den", "enemies": ["DEN"],
+        "formations": [{"army": "Armee Dänemark", "role": "line"}, {"army": "Army 3", "role": "line"}]}]});
+    let mut state = State::default();
+    state.done.insert(key("op_weser_den", "prep"), 60796560);
+    state.last_hour = super::super::date_hour("1940.4.9").unwrap() + 15;
+    assert_eq!(
+        unready(&state, &plan, "DEN").as_deref(),
+        Some("op_weser_den")
+    );
+    state.oblige.op_refused.insert(
+        ("Armee Dänemark".into(), "hoi4_army_offensive".into()),
+        ("army_has_no_front".into(), String::new(), 60796624),
+    );
+    assert_eq!(unready(&state, &plan, "DEN"), None);
+}
+
+#[test]
+fn j2e_the_declarations_burst_runs_only_its_own_operations() {
+    // J2g (tick ending 1796948435): Denmark's burst ran op_lowlands' Armee Süd detach (11.5 s)
+    // before both declarations; J2e: in Denmark's and Norway's burst op_lowlands (HOL) sent
+    // its second-echelon detach (19 s) before the declaration went out
+    let game = Game::new();
+    let plan = plan();
+    let mut state = State::default();
+    // op_pol has started its prepare; the burst is for a declaration on FRA (op_west's enemy)
+    state.done.insert(key("op_pol", "prep"), START - DAY);
+    state.done.insert("preexec".into(), START);
+    state.done.insert(format!("{PRE_FOR}FRA"), START);
+    let lines = burst(&mut state, &game, &plan, START);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(game.orders().is_empty(), "{:?}", game.orders());
+    // the burst over, op_pol prepares again
+    let mut state = State::default();
+    state.done.insert(key("op_pol", "prep"), START - DAY);
+    assert!(!burst(&mut state, &game, &plan, START).is_empty());
+}
+
+#[test]
+fn j2e_a_groups_offensive_goes_as_one_objective() {
+    // 'offensive of Army Group 3 through 912-99-911-37: false
+    // army_group_not_army: ... its offensive goes only in process under its split-0 front (one
+    // objective, no states list ...)', then to its armies: army_has_no_front x2
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_armies" => Ok(json!({
+                    "armies": [{"army": "Armee Dänemark", "army_group": "Army Group 3", "division_count": 4},
+                               {"army": "Army 3", "army_group": "Army Group 3", "division_count": 20}],
+                    "army_groups": [{"army_group": "Army Group 3"}]})),
+                "hoi4_army_offensive" if args["army"] == json!("Army Group 3") && args["states"].is_array() => {
+                    Err(crate::error::Error::new("army_group_not_army", "one objective, no states list")
+                        .with_data(json!({"army_group": "Army Group 3", "armies": ["Armee Dänemark", "Army 3"]})))
+                }
+                "hoi4_army_offensive" if args["army"] != json!("Army Group 3") => Err(
+                    crate::error::Error::new("army_has_no_front", "an army group's front is not its own"),
+                ),
+                _ => Ok(json!({"receipt": {"status": "Verified"}})),
+            }
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let line = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_weser_den",
+        "offensive of Army Group 3 through 912-99-911-37",
+        "hoi4_army_offensive",
+        json!({"army": "Army Group 3", "state_id": 99, "states": [912, 99, 911, 37]}),
+    )
+    .unwrap();
+    assert!(line.contains(": true "), "{line}");
+    let sent: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| a.clone())
+        .collect();
+    // the line's list is refused, then the group takes one objective
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1]["army"], json!("Army Group 3"));
+    assert_eq!(sent[1]["state_id"], json!(99));
+    assert!(sent[1].get("states").is_none());
+}
+
+/// R-q18, J2n (feed.jsonl seq 192-204, plan_state.json): op_lowlands ready since
+/// 60796939; the pre-declaration burst of 05.13.11 (60797578) sent 'execute Army Group 2' to its
+/// armies: Armee Pommern, Armee Mitte, Armee Süd; on 05.15.09 each was refused invalid_target
+/// 'This army has no battle plan; draw a front line first', on 05.13 and 05.18 each 'waits'
+/// / 'skipped' on that refusal. The game's own answers replayed through the operation's order:
+/// the execute is a step only the war lets the game take, so op_lowlands holds no declaration on
+/// HOL, BEL or LUX, neither the burst's wait for attackers nor the opening's hold; an execute the
+/// game took (a peace step) clears it.
+struct J2nExecute(RefCell<Vec<String>>, RefCell<bool>);
+impl Tools for J2nExecute {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if name == "hoi4_armies" {
+            return Ok(json!({"armies": [
+                {"army": "Armee Pommern", "army_group": "Army Group 2", "division_count": 18},
+                {"army": "Armee Mitte", "army_group": "Army Group 2", "division_count": 18},
+                {"army": "Armee Süd", "army_group": "Army Group 2", "division_count": 16}],
+                "army_groups": [{"army_group": "Army Group 2"}]}));
+        }
+        if name == "hoi4_army_plan" && args.get("request_id").is_some() {
+            self.0.borrow_mut().push(text(&args["army"]).to_string());
+            if *self.1.borrow() {
+                return Ok(json!({"receipt": {"status": "Verified"}}));
+            }
+            return Err(crate::error::Error::new(
+                "invalid_target",
+                "This army has no battle plan; draw a front line first",
+            ));
+        }
+        Ok(json!({}))
+    }
+}
+
+#[test]
+fn r_q18_j2n_an_execute_only_the_war_allows_holds_no_low_countries_declaration() {
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "execute_on": "at_war_with:HOL",
+         "formations": [{"army": "Armee Pommern", "role": "line"}]}]});
+    let tools = J2nExecute(RefCell::new(Vec::new()), RefCell::new(false));
+    let mut state = State {
+        army_only: vec!["hoi4_army_plan".to_string()],
+        ..Default::default()
+    };
+    let burst = 60797578;
+    state.last_hour = burst;
+    for (k, v) in [
+        ("op:op_lowlands:prep", 60796560),
+        ("op:op_lowlands:primed", 60796939),
+        ("op:op_lowlands:ready", 60796939),
+        ("op:op_lowlands:prepending", burst),
+    ] {
+        state.done.insert(k.into(), v);
+    }
+    let line = order(
+        &mut state,
+        &tools,
+        "l",
+        "op_lowlands",
+        "execute Army Group 2",
+        "hoi4_army_plan",
+        json!({"army": "Army Group 2", "execute": true}),
+    )
+    .unwrap();
+    assert!(line.contains("Armee Pommern: false"), "{line}");
+    assert_eq!(
+        tools.0.borrow().len(),
+        3,
+        "the three armies' executes were sent"
+    );
+    assert!(state.done.contains_key("op:op_lowlands:warstep"));
+    // the burst's wait for attackers and the opening's hold both pass
+    assert!(pre_pending(&state, burst + 1).is_empty());
+    for tag in ["HOL", "BEL", "LUX"] {
+        assert_eq!(unready(&state, &plan, tag), None, "{tag}");
+    }
+    // 05.18: the repeats ('waits' on the refusal) keep the mark
+    let _ = order(
+        &mut state,
+        &tools,
+        "l",
+        "op_lowlands",
+        "execute Army Group 2",
+        "hoi4_army_plan",
+        json!({"army": "Army Group 2", "execute": true}),
+    )
+    .unwrap();
+    assert!(state.done.contains_key("op:op_lowlands:warstep"));
+    // an execute the game takes is a peace step: the attackers hold again until they read back
+    *tools.1.borrow_mut() = true;
+    state.oblige.op_refused.clear();
+    state.failures.clear();
+    let _ = order(
+        &mut state,
+        &tools,
+        "l",
+        "op_lowlands",
+        "execute Army Group 2",
+        "hoi4_army_plan",
+        json!({"army": "Army Group 2", "execute": true}),
+    )
+    .unwrap();
+    assert!(!state.done.contains_key("op:op_lowlands:warstep"));
+    assert!(!pre_pending(&state, burst + 1).is_empty());
+}
+
+#[test]
+fn r_q18_the_war_only_classes_by_tool_and_code() {
+    let exec = json!({"army": "A", "execute": true});
+    assert!(war_only_step("hoi4_army_plan", &exec, "invalid_target"));
+    assert!(!war_only_step(
+        "hoi4_army_plan",
+        &json!({"army": "A"}),
+        "invalid_target"
+    ));
+    assert!(war_only_step("hoi4_army_front", &json!({}), "no_border"));
+    assert!(war_only_step(
+        "hoi4_army_offensive",
+        &json!({}),
+        "army_has_no_front"
+    ));
+    assert!(!war_only_step(
+        "hoi4_army_front",
+        &json!({}),
+        "input_geometry_unverified"
+    ));
+}
+
+/// J2n (plan.json and native.stderr [ops]): the four operations prepare from 04.01
+/// (prepare_from capitulated:POL); op_france's first note came on 04.15 (60796963) and its first
+/// order taken on 05.13, behind op_weser_den, op_weser_nor and op_lowlands, which acted in every
+/// war turn, and 25 turns the tick's budget cut. The turn order: an operation with no turn for a
+/// game day goes first (the one waiting longest first), so a turn cut by the budget resumes with
+/// the ones it did not reach; otherwise the nearest dated declaration first. Function-level.
+#[test]
+fn j2n_every_preparing_operation_gets_its_turn_and_the_nearest_declaration_leads() {
+    let plan = json!({
+        "diplomacy": [
+            {"id": "dip_declare_den", "action": "declare", "target": "DEN", "war_day": "1940.4.9"},
+            {"id": "dip_declare_nor", "action": "declare", "target": "NOR", "war_day": "1940.4.9"},
+            {"id": "dip_declare_hol", "action": "declare", "target": "HOL", "war_day": "1940.5.10"}],
+        "operations": [
+            {"id": "op_weser_den", "enemies": ["DEN"]},
+            {"id": "op_weser_nor", "enemies": ["NOR"]},
+            {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"]},
+            {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"]}]});
+    let active: Vec<(String, Value)> = list(&plan, "operations")
+        .iter()
+        .map(|o| (text(&o["id"]).to_string(), o.clone()))
+        .collect();
+    let mut state = State::default();
+    let start = 60796560; // 1940.04.01.01
+                          // the first turn: none has had one: plan order among equals, DEN/NOR's date first
+    assert_eq!(turn_order(&state, &plan, &active, start), vec![0, 1, 2, 3]);
+    // the turn reached op_weser_den, op_weser_nor and op_lowlands; the budget cut it there
+    for id in ["op_weser_den", "op_weser_nor", "op_lowlands"] {
+        state.done.insert(format!("op:{id}:turn"), start);
+    }
+    let next = turn_order(&state, &plan, &active, start + 12);
+    assert_eq!(
+        next[0], 3,
+        "op_france, never reached, goes first in the next turn"
+    );
+    // a day later all have had a turn within the day: the nearest declaration (DEN/NOR) leads
+    state.done.insert("op:op_france:turn".into(), start + 12);
+    for id in ["op_weser_den", "op_weser_nor", "op_lowlands"] {
+        state.done.insert(format!("op:{id}:turn"), start + 20);
+    }
+    let then = turn_order(&state, &plan, &active, start + 30);
+    assert_eq!(&then[..2], &[0, 1]);
+    // op_france a full day without a turn: first again
+    let later = turn_order(&state, &plan, &active, start + 12 + DAY);
+    assert_eq!(later[0], 3);
+}
+
+/// J2n (feed.jsonl seq 204, 05.18.09): op_france's 'front of Army 5 near state 8: false
+/// input_geometry_unverified' (its last peace step, nothing taken since 05.17.xx): after a game
+/// day it holds no declaration on HOL, BEL, LUX and the step is named; a step taken resets it.
+#[test]
+fn j2n_a_hold_whose_steps_all_fail_for_a_day_ends() {
+    let plan = json!({"operations": [
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"], "execute_on": "at_war_with:HOL"}]});
+    let mut state = State::default();
+    state.done.insert("op:op_france:prep".into(), 60796560);
+    let refused = 60797682;
+    state.done.insert("op:op_france:undone".into(), refused);
+    state.op_notes.insert(
+        "op_france:undone".into(),
+        "front of Army 5 near state 8: false input_geometry_unverified".into(),
+    );
+    state.last_hour = refused + 6;
+    assert_eq!(unready(&state, &plan, "HOL").as_deref(), Some("op_france"));
+    state.last_hour = refused + DAY;
+    assert_eq!(unready(&state, &plan, "HOL"), None);
+    assert!(stalled(&state, "op_france")
+        .unwrap()
+        .contains("front of Army 5 near state 8"));
+}
+
+/// J2n (native.stderr [ops]): op_france's 'clear Army Group 1 (its front stands off its own
+/// piece [51]): drawn again: false deferred: the lanes have this tick's input' from 04.15
+/// (60796963) to 04.24 and 'front of Armee West Nord near state 28: false deferred' from 04.26
+/// (60797235) to 05.16: the operation's order owed the input goes first in the next turn, and
+/// once owed half a game day the war's turn takes the input (`input_owed_since`, plan_run
+/// by_command_turn's overdue); the order taken clears it. Function-level.
+#[test]
+fn j2n_an_operation_order_deferred_for_the_input_is_owed_it_within_a_day() {
+    struct Deferring;
+    impl Tools for Deferring {
+        fn call(&self, _: &str, _: &Value) -> Result<Value> {
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let plan = json!({"operations": [
+        {"id": "op_weser_den", "enemies": ["DEN"]},
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"]},
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"]}]});
+    let active: Vec<(String, Value)> = list(&plan, "operations")
+        .iter()
+        .map(|o| (text(&o["id"]).to_string(), o.clone()))
+        .collect();
+    let first = 60796963;
+    let mut state = State {
+        last_hour: first,
+        ..Default::default()
+    };
+    for id in ["op_weser_den", "op_lowlands", "op_france"] {
+        state.done.insert(format!("op:{id}:turn"), first);
+    }
+    // the war's turn by command alone: the mouse order waits
+    state.sched.input_yield = true;
+    super::super::note_tool_input("hoi4_army_front", true);
+    let line = order(
+        &mut state,
+        &Deferring,
+        "l",
+        "op_france",
+        "front of Armee West Nord near state 28",
+        "hoi4_army_front",
+        json!({"army": "Armee West Nord", "state_id": 28}),
+    )
+    .unwrap();
+    assert!(
+        line.contains("deferred: the lanes have this tick's input"),
+        "{line}"
+    );
+    assert_eq!(input_owed_since(&state), Some(first));
+    // the next turn: op_france first
+    assert_eq!(turn_order(&state, &plan, &active, first + 6)[0], 2);
+    // owed half a day: the war's turn takes the input
+    state.sched.input_yield = false;
+    state.last_hour = first + INPUT_OWED_LIMIT;
+    let line = order(
+        &mut state,
+        &Deferring,
+        "l",
+        "op_france",
+        "front of Armee West Nord near state 28",
+        "hoi4_army_front",
+        json!({"army": "Armee West Nord", "state_id": 28}),
+    )
+    .unwrap();
+    assert!(line.contains("true"), "{line}");
+    assert_eq!(
+        input_owed_since(&state),
+        None,
+        "taken within the day: no longer owed"
+    );
+}
+
+/// J3b fault A (05.11.06 and 05.12.12: 'Armee Pommern stands on no border with a
+/// hostile state (its states [51, 56]): no front of its own; not asked again' after the
+/// declaration on Holland made that border): an own-front refusal read in peace is kept only
+/// while its world holds; the declaration that makes the border asks for the front again in the
+/// next order, not a day later and not never.
+#[test]
+fn a_front_refusal_read_before_the_declaration_is_dropped_by_it() {
+    struct Server(RefCell<Vec<(String, Value)>>, RefCell<bool>, RefCell<bool>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            let war = *self.1.borrow();
+            if name == "hoi4_army_front" && war {
+                *self.2.borrow_mut() = true;
+            }
+            match name {
+                "hoi4_armies" => {
+                    return Ok(json!({"armies": [
+                        {"army": "Armee Pommern", "army_group": "Army Group 2", "states": {"51": 4, "56": 2}, "division_count": 6}],
+                        "army_groups": [{"army_group": "Army Group 2", "armies": ["Armee Pommern"]}]}))
+                }
+                "hoi4_wars" => {
+                    let n: Vec<i64> = if war { vec![36] } else { vec![] };
+                    return Ok(
+                        json!({"borders": [{"hostile": war, "neighbour_states": [36]},
+                        {"hostile": true, "neighbour_states": n}]}),
+                    );
+                }
+                "hoi4_province_graph" => {
+                    return Ok(json!({"provinces": [
+                        {"province": 510, "state_id": 51, "borders": [{"province": 360}]},
+                        {"province": 560, "state_id": 56, "borders": []},
+                        {"province": 360, "state_id": 36, "borders": []}]}))
+                }
+                _ => {}
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Army Group 2") {
+                let mut data = json!({});
+                data["armies"] = json!(["Armee Pommern"]);
+                data["army_fronts"] = json!([{"army": "Armee Pommern", "fronts": []}]);
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" && !*self.2.borrow() {
+                return Err(crate::error::Error::new("army_has_no_front", "no front"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(
+        RefCell::new(Vec::new()),
+        RefCell::new(false),
+        RefCell::new(false),
+    );
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.10").unwrap(),
+        ..Default::default()
+    };
+    let go = |state: &mut State| {
+        order(
+            state,
+            &tools,
+            "lease",
+            "op_lowlands",
+            "offensive of Army Group 2 through 36",
+            "hoi4_army_offensive",
+            json!({"army": "Army Group 2", "state_id": 36, "states": [36]}),
+        )
+        .unwrap()
+    };
+    let peace = go(&mut state);
+    assert!(peace.contains("stands on no border"), "{peace}");
+    // the declaration on Holland: the border is hostile an hour later
+    *tools.1.borrow_mut() = true;
+    state.war_active = true;
+    state.last_hour += 1;
+    tools.0.borrow_mut().clear();
+    let war = go(&mut state);
+    let fronts: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a["army"] == json!("Armee Pommern"))
+        .map(|(_, a)| a.clone())
+        .collect();
+    assert!(
+        !war.contains("not asked again") && fronts.iter().any(|a| a["state_id"] == json!(36)),
+        "{war} / {fronts:?}"
+    );
+}
+
+/// J3b (05.12.12: Army Group 1's offensive read 'true' because one army took it; Army 1's stroke
+/// was refused input_readback_failed and the line was not asked of it again for 27 days): an
+/// army that did not take its group's fanned-out offensive stays owed, and the next fan-out of
+/// the same order goes to it alone.
+#[test]
+fn an_army_that_missed_its_groups_offensive_is_owed_it() {
+    struct Server(RefCell<Vec<(String, Value)>>);
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if let Some(r) = border_reads(name) {
+                return Ok(r);
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Heeresgruppe Nord") {
+                let data = json!({"armies": ["Armee Nord", "3. Armee"], "army_fronts": []});
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("3. Armee") {
+                return Err(crate::error::Error::new(
+                    "input_readback_failed",
+                    "expected game change not observed",
+                ));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(RefCell::new(Vec::new()));
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.12").unwrap(),
+        ..Default::default()
+    };
+    let args = json!({"army": "Heeresgruppe Nord", "state_id": 78, "states": [78]});
+    let go = |state: &mut State| {
+        order(
+            state,
+            &tools,
+            "lease",
+            "op_france",
+            "offensive of Heeresgruppe Nord through 78",
+            "hoi4_army_offensive",
+            args.clone(),
+        )
+        .unwrap()
+    };
+    go(&mut state);
+    assert_eq!(
+        owed_armies(&state, "op_france", "Heeresgruppe Nord"),
+        ["3. Armee"]
+    );
+    state.last_hour += DAY + 1;
+    tools.0.borrow_mut().clear();
+    let again = go(&mut state);
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_offensive" && a.get("request_id").is_some())
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    assert!(
+        !sent.is_empty() && sent.iter().all(|a| a == "3. Armee"),
+        "{sent:?} / {again}"
+    );
+}
+
+/// J3c (05.12.20, two days into the war with Holland): a fresh ask answered 'Armee
+/// Pommern stands on no border with a hostile state (its states [51, 56])' while the recorded
+/// hoi4_wars read Holland hostile across own states [51, 56, 57]. The province graph lists the
+/// provinces of the states it is asked for only (launch/macos.rs `province_graph_answer`), and
+/// the army's own front asked it for the army's states alone. With J3c's recorded reads (the
+/// armies' states, the borders) and a graph of that shape, every army of the group gets its own
+/// front on the Dutch border.
+#[test]
+fn j3c_an_armys_own_front_finds_the_hostile_border_its_states_touch() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-j3c/border_reads.json"
+    ))
+    .unwrap();
+    // provinces of 51, 56 and 57 touching provinces of Holland's 35 and 36 (the graph's shape)
+    let provinces: Vec<(i64, i64, Vec<i64>)> = vec![
+        (5100, 51, vec![3600, 5600]),
+        (5600, 56, vec![3600, 3500, 5100, 5700]),
+        (5700, 57, vec![3500, 5600]),
+        (3600, 36, vec![5100, 5600, 3500]),
+        (3500, 35, vec![5600, 5700, 3600]),
+    ];
+    struct Server(
+        Value,
+        Vec<(i64, i64, Vec<i64>)>,
+        RefCell<Vec<(String, Value)>>,
+        RefCell<Vec<String>>,
+    );
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.2.borrow_mut().push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_wars" | "hoi4_armies" => return Ok(self.0[name].clone()),
+                "hoi4_province_graph" => {
+                    let asked: Vec<i64> = args["states"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect();
+                    let rows: Vec<Value> = self
+                        .1
+                        .iter()
+                        .filter(|(_, s, _)| asked.contains(s))
+                        .map(|(p, s, n)| json!({"province": p, "state_id": s,
+                            "borders": n.iter().map(|q| json!({"province": q})).collect::<Vec<_>>()}))
+                        .collect();
+                    return Ok(json!({"provinces": rows}));
+                }
+                _ => {}
+            }
+            let army = text(&args["army"]).to_string();
+            if name == "hoi4_army_offensive" && army == "Army Group 2" {
+                let data = json!({"armies": ["Armee Pommern", "Armee Mitte", "Armee Süd"],
+                    "army_fronts": [{"army": "Armee Pommern", "fronts": []},
+                        {"army": "Armee Mitte", "fronts": []}, {"army": "Armee Süd", "fronts": []}]});
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_front" {
+                self.3.borrow_mut().push(army.clone());
+            }
+            if name == "hoi4_army_offensive" && !self.3.borrow().contains(&army) {
+                return Err(crate::error::Error::new(
+                    "army_has_no_front",
+                    "no front of its own",
+                ));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Server(
+        fx,
+        provinces,
+        RefCell::new(Vec::new()),
+        RefCell::new(Vec::new()),
+    );
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.12").unwrap() + 20,
+        war_active: true,
+        ..Default::default()
+    };
+    let out = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_lowlands",
+        "offensive of Army Group 2 through 36",
+        "hoi4_army_offensive",
+        json!({"army": "Army Group 2", "state_id": 36, "states": [36]}),
+    )
+    .unwrap();
+    let fronts: Vec<(String, Value)> = tools
+        .2
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a.get("request_id").is_some())
+        .map(|(_, a)| (text(&a["army"]).to_string(), a["state_id"].clone()))
+        .collect();
+    for army in ["Armee Pommern", "Armee Mitte", "Armee Süd"] {
+        assert!(
+            fronts
+                .iter()
+                .any(|(a, s)| a == army && (s == &json!(35) || s == &json!(36))),
+            "{army}: {fronts:?} / {out}"
+        );
+    }
+    assert!(!out.contains("stands on no border"), "{out}");
+}
+
+/// an offensive no army of the group could be given at war (each refused for
+/// want of a front or a border) is a failing operation the same day, not on day 9.7.
+#[test]
+fn j3c_an_attack_no_army_can_take_is_raised_failing_at_once() {
+    struct Server;
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            match name {
+                "hoi4_armies" => {
+                    return Ok(json!({"armies": [{"army": "Armee Nord", "army_group": "HG",
+                        "states": {"5": 3}, "division_count": 3}]}))
+                }
+                "hoi4_wars" => return Ok(json!({"borders": []})),
+                "hoi4_province_graph" => return Ok(json!({"provinces": []})),
+                _ => {}
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("HG") {
+                let data = json!({"armies": ["Armee Nord"],
+                    "army_fronts": [{"army": "Armee Nord", "fronts": []}]});
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "group").with_data(data)
+                );
+            }
+            if name == "hoi4_army_offensive" {
+                return Err(crate::error::Error::new("army_has_no_front", "no front"));
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let mut state = State {
+        last_hour: super::super::date_hour("1940.5.11").unwrap(),
+        war_active: true,
+        ..Default::default()
+    };
+    let out = order(
+        &mut state,
+        &Server,
+        "lease",
+        "op_x",
+        "offensive of HG through 36",
+        "hoi4_army_offensive",
+        json!({"army": "HG", "state_id": 36}),
+    )
+    .unwrap();
+    assert!(
+        state.op_notes.contains_key("op_x:notgiven")
+            && state.done.contains_key(&key("op_x", "notgiven")),
+        "{out}"
+    );
+}
+
+/// J3d (the daily reads of 05.16.22, war day 6): Armee Mitte (11 divisions) and
+/// Armee West Süd held no order (battle_plan_orders 0, plan_executing false) and none of their
+/// divisions stood on an executing front; Army Group 2's executing front held only Armee
+/// Pommern's 3 and Armee Süd's 2. The outcome rule reads that once a game day and gives each
+/// army that does not attack its own front on the hostile border and executes it, past the
+/// remembered refusals (an own-front memory and an unchanged-refusal wait on Armee Mitte here).
+/// The armies no formation names (Army 3, 8, 14, 16) are read too, and a war new to the rule
+/// has every army not attacking offered in the same call (its first day).
+#[test]
+fn j3d_every_attacking_army_that_holds_no_executing_order_gets_one() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-j3d/outcome_reads.json"
+    ))
+    .unwrap();
+    // provinces of the own border states and Holland's 35 and 36 (the graph lists asked states)
+    let provinces: Vec<(i64, i64, Vec<i64>)> = vec![
+        (4200, 42, vec![9800, 5100]),
+        (5100, 51, vec![3600, 5600, 4200, 9800]),
+        (5600, 56, vec![3600, 3500, 5100, 5700]),
+        (5700, 57, vec![3500, 5600]),
+        (3600, 36, vec![5100, 5600, 3500]),
+        (3500, 35, vec![5600, 5700, 3600]),
+        (9800, 980, vec![4200, 5100]),
+    ];
+    struct Server(
+        Value,
+        Vec<(i64, i64, Vec<i64>)>,
+        RefCell<Vec<(String, Value)>>,
+    );
+    impl Tools for Server {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.2.borrow_mut().push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_wars" | "hoi4_armies" => Ok(self.0[name].clone()),
+                "hoi4_province_graph" => {
+                    let asked: Vec<i64> = args["states"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect();
+                    let rows: Vec<Value> = self
+                        .1
+                        .iter()
+                        .filter(|(_, s, _)| asked.contains(s))
+                        .map(|(p, s, n)| json!({"province": p, "state_id": s,
+                            "borders": n.iter().map(|q| json!({"province": q})).collect::<Vec<_>>()}))
+                        .collect();
+                    Ok(json!({"provinces": rows}))
+                }
+                _ => Ok(json!({"receipt": {"status": "Verified"}})),
+            }
+        }
+    }
+    let tools = Server(fx, provinces, RefCell::new(Vec::new()));
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "formations": [
+            {"army": "Armee Pommern", "role": "line"}, {"army": "Armee Mitte", "role": "line"},
+            {"army": "Armee Süd", "role": "line"}]},
+        {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"], "formations": [
+            {"army": "Panzergruppe Ost", "role": "mobile"}, {"army": "Armee West Süd", "role": "line"},
+            {"army": "Armee Nord", "role": "line"}]}]});
+    let now = super::super::date_hour("1940.5.16").unwrap() + 22;
+    let mut state = State {
+        last_hour: now,
+        war_active: true,
+        ..Default::default()
+    };
+    // the memories J3d held: the own front refused before, and the unchanged-refusal wait
+    state.oblige.front_refused.insert(
+        "Armee Mitte".into(),
+        (
+            "Armee Mitte stands on no border with a hostile state".into(),
+            "x".into(),
+        ),
+    );
+    state.oblige.op_refused.insert(
+        ("Armee Mitte".into(), "hoi4_army_offensive".into()),
+        ("army_has_no_front".into(), "[]/0".into(), now),
+    );
+    // the war is new to the rule: every army not attacking is offered in the first call
+    let lines: Vec<String> = outcome_step(&mut state, &tools, &plan, "lease", now)
+        .unwrap()
+        .into_iter()
+        .collect();
+    let sent = tools.2.borrow();
+    let given = |army: &str, tool: &str| {
+        sent.iter()
+            .any(|(n, a)| n == tool && a.get("request_id").is_some() && a["army"] == json!(army))
+    };
+    // the named armies, and the armies no formation names: Army 8 in
+    // Army Group 1, Army 3, 14 and 16 on the Dutch and Belgian border with no order at all
+    for army in [
+        "Armee Mitte",
+        "Armee West Süd",
+        "Army 8",
+        "Army 3",
+        "Army 14",
+        "Army 16",
+    ] {
+        assert!(
+            given(army, "hoi4_army_front") && given(army, "hoi4_army_plan"),
+            "{army}: {lines:?}"
+        );
+    }
+    // Armee Nord and Panzergruppe Ost execute their own fronts; Armee Pommern (3 of 3) and Armee
+    // Süd (2 of 2) stand on Army Group 2's executing front: they attack
+    for army in [
+        "Armee Nord",
+        "Panzergruppe Ost",
+        "Armee Pommern",
+        "Armee Süd",
+    ] {
+        assert!(!given(army, "hoi4_army_front"), "{army} attacks: {lines:?}");
+    }
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("outcome rule: Armee Mitte")
+                && l.contains("own_front_refused_before")
+                && l.contains("hoi4_army_offensive waits")),
+        "{lines:?}"
+    );
+    drop(sent);
+    // once a game day: nothing more today
+    assert_eq!(
+        outcome_step(&mut state, &tools, &plan, "lease", now + 1).unwrap(),
+        None
+    );
+}
+
+/// J3d item 4 (J3b 06.25-07.10: Army 5's offensive into Luxembourg executed, planning 0.58, its
+/// division in province 11435 out of combat for 15 days, nothing raised): from the recorded
+/// daily reads, the stand is raised `attack_stalled` once it has lasted three game days, once,
+/// with the strength on the Luxembourg border the reads show as its cause.
+#[test]
+fn j3d_an_executing_attack_that_neither_moves_nor_fights_is_raised_stalled() {
+    let fx: Value =
+        serde_json::from_str(include_str!("../../tests/replay/live-j3d/stall_reads.json")).unwrap();
+    struct Server(RefCell<Value>);
+    impl Tools for Server {
+        fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+            let r = self.0.borrow();
+            Ok(if r[name].is_null() {
+                json!({"provinces": []})
+            } else {
+                r[name].clone()
+            })
+        }
+    }
+    let reads = list(&fx, "reads").to_vec();
+    let tools = Server(RefCell::new(reads[0].clone()));
+    let plan = json!({"operations": [{"id": "op_lux", "enemies": ["LUX"],
+        "formations": [{"army": "Army 5", "role": "line"}]}]});
+    let hours = [
+        super::super::date_hour("1940.6.25").unwrap() + 9,
+        super::super::date_hour("1940.6.28").unwrap(),
+        super::super::date_hour("1940.6.30").unwrap() + 12,
+    ];
+    let mut state = State {
+        war_active: true,
+        ..Default::default()
+    };
+    let mut said = Vec::new();
+    for (i, now) in hours.iter().enumerate() {
+        *tools.0.borrow_mut() = reads[i].clone();
+        state.last_hour = *now;
+        said.push(outcome_step(&mut state, &tools, &plan, "l", *now).unwrap());
+    }
+    assert!(said[0].is_none() && said[1].is_none(), "{said:?}");
+    let line = said[2].clone().unwrap_or_default();
+    assert!(
+        line.contains("attack_stalled: Army 5") && line.contains("strength 19 own to 17 LUX"),
+        "{line}"
+    );
+    assert!(state.op_notes.contains_key("op_lux:stalled:Army 5"));
+    // the same stand is not raised again the next day
+    let next = hours[2] + DAY;
+    state.last_hour = next;
+    assert!(outcome_step(&mut state, &tools, &plan, "l", next)
+        .unwrap()
+        .is_none_or(|l| !l.contains("attack_stalled")));
+}
+
+/// DRESS-q26 (05.13-05.29: the oblige stopped Army 16's losing attack 14 times and the outcome
+/// rule executed it again 11 times, a stop and an execute a day): an army the obliged responder
+/// stopped rests until its hold ends; the outcome rule does not offer it an attack meanwhile.
+#[test]
+fn dress_an_army_the_oblige_stopped_is_not_executed_again_by_the_outcome_rule() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-j3d/outcome_reads.json"
+    ))
+    .unwrap();
+    let plan = json!({"operations": [
+        {"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"], "formations": [
+            {"army": "Armee Pommern", "role": "line"}, {"army": "Armee Mitte", "role": "line"},
+            {"army": "Armee Süd", "role": "line"}]}]});
+    let now = super::super::date_hour("1940.5.16").unwrap() + 22;
+    let mut state = State {
+        last_hour: now,
+        war_active: true,
+        ..Default::default()
+    };
+    let wars = &fx["hoi4_wars"];
+    let fighting = war_tags(wars);
+    let idle = not_attacking(&state, &plan, &fx["hoi4_armies"], wars, &fighting);
+    assert!(idle.iter().any(|(a, _)| a == "Armee Mitte"), "{idle:?}");
+    state.war_cool.insert("Armee Mitte".into(), now + 3 * DAY);
+    let idle = not_attacking(&state, &plan, &fx["hoi4_armies"], wars, &fighting);
+    assert!(!idle.iter().any(|(a, _)| a == "Armee Mitte"), "{idle:?}");
+    // the hold over, it is offered again
+    state.last_hour = now + 4 * DAY;
+    let idle = not_attacking(&state, &plan, &fx["hoi4_armies"], wars, &fighting);
+    assert!(idle.iter().any(|(a, _)| a == "Armee Mitte"), "{idle:?}");
+}
+
+/// A fake server over recorded reads: answers the named reads from `reads`, records every
+/// order and verifies it; `refuse` names a tool it refuses with `inproc_refused`.
+struct Replay {
+    reads: Value,
+    sent: RefCell<Vec<(String, Value)>>,
+    refuse: Option<&'static str>,
+}
+impl Tools for Replay {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if !self.reads[name].is_null() {
+            return Ok(self.reads[name].clone());
+        }
+        if name == "hoi4_province_graph" {
+            return Ok(json!({"provinces": []}));
+        }
+        if args.get("request_id").is_some() {
+            self.sent
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            if self.refuse == Some(name) {
+                return Err(crate::error::Error::new(
+                    "inproc_refused",
+                    "refused in process",
+                ));
+            }
+            return Ok(json!({"receipt": {"status": "Verified"}}));
+        }
+        Ok(json!({}))
+    }
+}
+
+/// DRESS-q26 tempo cause 1 (05.10-05.28: Army Group 1's fronts on [42, 51] and [42] held no
+/// offensive at war; its arrow to 35 and Army Group 2's arrow to 7 read 0 of 1 for 18 days):
+/// from the 05.18 reads, a front of an attacking group without an offensive gets one to the
+/// state across it with the best odds (Belgium's 980: 66 own to 7), and an arrow whose line and
+/// target read the same for the days the plan's checkpoint lead gives (cp_1940_lowlands: 21
+/// days from the war over 3 items) is given a new one.
+#[test]
+fn dress_a_front_without_an_arrow_and_a_stale_arrow_are_drawn_again() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-dress/tempo_reads.json"
+    ))
+    .unwrap();
+    let tools = Replay {
+        reads: fx["arrows"].clone(),
+        sent: RefCell::new(Vec::new()),
+        refuse: None,
+    };
+    let plan = json!({"checkpoints": [{"id": "cp_1940_lowlands", "by": "1940.5.31",
+        "must": ["capitulated:HOL", "capitulated:BEL", "capitulated:LUX"]}],
+        "operations": [{"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"]},
+                       {"id": "op_france", "enemies": ["FRA", "LUX", "BEL", "HOL"]}]});
+    let war = super::super::date_hour("1940.5.10").unwrap() + 20;
+    let mut state = State {
+        war_active: true,
+        ..Default::default()
+    };
+    state.done.insert(format!("{OUTCOME_WAR}BEL,HOL,LUX"), war);
+    assert_eq!(
+        arrow_patience(&plan, war, war + DAY).map(|p| p / DAY),
+        Some(6)
+    );
+    let roster = fx["arrows"]["hoi4_armies"].clone();
+    let wars = fx["arrows"]["hoi4_wars"].clone();
+    // 05.11: Army Group 1's front 358 on [42, 51] has no offensive: one to 980
+    let first = war + 15;
+    state.last_hour = first;
+    let said = arrow_watch(&mut state, &tools, &plan, "l", first, &roster, &wars).unwrap();
+    assert!(
+        said.iter()
+            .any(|l| l.contains("front 358") && l.contains("offensive to 980")),
+        "{said:?}"
+    );
+    // 05.18: the arrows to 35 and 7 read the same for 7 days: each group gets a new arrow
+    let later = super::super::date_hour("1940.5.18").unwrap() + 12;
+    state.last_hour = later;
+    let said = arrow_watch(&mut state, &tools, &plan, "l", later, &roster, &wars).unwrap();
+    assert!(said.iter().any(|l| l.contains("arrow to [35]")), "{said:?}");
+    assert!(said.iter().any(|l| l.contains("arrow to [7]")), "{said:?}");
+    let offensives = tools
+        .sent
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_offensive" && a["state_id"] == json!(980))
+        .count();
+    assert!(offensives >= 3, "{:?}", tools.sent.borrow());
+    // the same line is not drawn twice
+    let again = later + DAY;
+    state.last_hour = again;
+    let said = arrow_watch(&mut state, &tools, &plan, "l", again, &roster, &wars).unwrap();
+    assert!(
+        !said
+            .iter()
+            .any(|l| l.contains("front 358") || l.contains("arrow to [35]")),
+        "{said:?}"
+    );
+}
+
+/// DRESS-q26 tempo cause 2 (05.28: 14 divisions in province 3488 at 10.2 supply against 27.3
+/// demand): the stack keeps what the supply carries and the out-of-combat rest of each army
+/// steps back to a state of its army behind the line, inside the same army.
+#[test]
+fn dress_an_overdrawn_stack_keeps_what_its_supply_carries() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-dress/tempo_reads.json"
+    ))
+    .unwrap();
+    let tools = Replay {
+        reads: fx["overdraw"].clone(),
+        sent: RefCell::new(Vec::new()),
+        refuse: None,
+    };
+    let now = super::super::date_hour("1940.5.28").unwrap() + 6;
+    let mut state = State {
+        war_active: true,
+        last_hour: now,
+        ..Default::default()
+    };
+    let roster = fx["overdraw"]["hoi4_armies"].clone();
+    let wars = fx["overdraw"]["hoi4_wars"].clone();
+    let said = overdraw_watch(&mut state, &tools, "l", now, &roster, &wars).unwrap();
+    let moves: Vec<(String, Value)> = tools
+        .sent
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_move")
+        .cloned()
+        .collect();
+    assert!(
+        said.iter().any(|l| l.contains("province 3488 carries")),
+        "{said:?}"
+    );
+    let pz = moves
+        .iter()
+        .find(|(_, a)| a["army"] == json!("Panzergruppe Ost"))
+        .expect("Panzergruppe Ost steps back");
+    assert_eq!(pz.1["state_id"], json!(51));
+    let moved: usize = moves
+        .iter()
+        .map(|(_, a)| a["divisions"].as_array().map_or(0, Vec::len))
+        .sum();
+    // 14 there, 5 carried: at most 9 step back, none in combat
+    assert!(moved > 0 && moved <= 9, "{moves:?}");
+    // once a day
+    assert!(
+        overdraw_watch(&mut state, &tools, "l", now + 1, &roster, &wars)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// DRESS-q26 (Army Group 1's offensive through 35 waited "refused inproc_refused and nothing
+/// changed since"): at war a refusal of the input route does not hold the next order.
+#[test]
+fn dress_an_input_route_refusal_does_not_hold_an_order_at_war() {
+    let tools = Replay {
+        reads: json!({"hoi4_armies": {"armies": [{"army": "Army 1", "division_count": 3,
+            "states": {"51": 3}, "plan": [{"id": 9, "kind": "front"}]}]},
+            "hoi4_wars": {"borders": []}}),
+        sent: RefCell::new(Vec::new()),
+        refuse: Some("hoi4_army_offensive"),
+    };
+    let mut state = State {
+        war_active: true,
+        last_hour: START,
+        ..Default::default()
+    };
+    let args = json!({"army": "Army 1", "state_id": 35});
+    for _ in 0..2 {
+        let _ = order(
+            &mut state,
+            &tools,
+            "l",
+            "op",
+            "offensive of Army 1 through 35",
+            "hoi4_army_offensive",
+            args.clone(),
+        );
+        state.ledger_forget("hoi4_army_offensive", &args);
+    }
+    let sent = tools
+        .sent
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .count();
+    assert_eq!(sent, 2, "{:?}", tools.sent.borrow());
+}
+
+/// Reads keyed by tool, and by `<tool>:<query>` where a query is given; orders recorded.
+struct Keyed {
+    reads: RefCell<Value>,
+    sent: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for Keyed {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if args.get("request_id").is_some() {
+            self.sent
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            return Ok(json!({"receipt": {"status": "Verified"}}));
+        }
+        let reads = self.reads.borrow();
+        if let Some(q) = args["query"].as_str() {
+            let v = &reads[format!("{name}:{q}").as_str()];
+            if !v.is_null() {
+                return Ok(v.clone());
+            }
+        }
+        let v = &reads[name];
+        Ok(if v.is_null() { json!({}) } else { v.clone() })
+    }
+}
+
+/// THE POCKET (the fault that ended the stream). Poland
+/// capitulated with two provinces of conquered Warszawa still its own and cut off: at
+/// 63bb0ddf op_poland counted it out (no state on our border, capitulated) and nothing faced
+/// the pocket. Now the pocket is a duty: the nearest army is released from its operation and
+/// moves a detachment onto it, measured again at the deadline (the next army joins); Poland is
+/// back in its operation while the pocket stands, and out once it is gone.
+#[test]
+fn pocket_a_capitulated_enemy_s_pocket_in_conquered_land_is_cleared_and_keeps_it_in() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-pocket/poland_pocket.json"
+    ))
+    .unwrap();
+    let tools = Keyed {
+        reads: RefCell::new(fx.clone()),
+        sent: RefCell::new(Vec::new()),
+    };
+    let plan = json!({"war": {"me": "GER"}});
+    let now = super::super::date_hour("1939.10.6").unwrap() + 6;
+    let mut state = State {
+        war_active: true,
+        last_hour: now,
+        ..Default::default()
+    };
+    state
+        .op_owned
+        .insert("Army 3".to_string(), "op_poland".to_string());
+    state
+        .done
+        .insert(key("op_poland", "fought:POL"), now - 30 * DAY);
+    let wars = fx["hoi4_wars"].clone();
+    let roster = fx["hoi4_armies"].clone();
+    let at_war: Vec<String> = vec!["POL".into(), "FRA".into(), "ENG".into(), "HOL".into()];
+    // Holland capitulated before (op_lowlands counted it out)
+    state
+        .done
+        .insert(key("op_lowlands", "fought:HOL"), now - 20 * DAY);
+    assert!(enemy_out(
+        &mut state,
+        &tools,
+        "op_lowlands",
+        &wars,
+        &at_war,
+        "HOL",
+        now
+    ));
+    // as at 63bb0ddf: capitulated, no state on our border: out
+    assert!(enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        now
+    ));
+    // the capitulation's pocket read: Army 3 (in and beside Warszawa) leaves op_poland and moves
+    // its out-of-combat divisions, those in Warszawa first, onto 3544
+    let said = pocket_watch(
+        &mut state, &tools, &plan, "l", now, &roster, &wars, &at_war, true,
+    )
+    .unwrap();
+    let moves = |tools: &Keyed| -> Vec<Value> {
+        tools
+            .sent
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_move")
+            .map(|(_, a)| a.clone())
+            .collect()
+    };
+    let m = moves(&tools);
+    assert_eq!(m.len(), 1, "{said:?}");
+    assert_eq!(m[0]["army"], json!("Army 3"));
+    assert_eq!(m[0]["state_id"], json!(10));
+    assert_eq!(m[0]["province_id"], json!(3544));
+    let ids: Vec<&str> = m[0]["divisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(ids.len(), POCKET_DIVISIONS);
+    assert_eq!(&ids[..2], &["3.2", "3.3"]);
+    assert!(!ids.contains(&"3.1"), "a division in combat stays");
+    assert!(!state.op_owned.contains_key("Army 3"));
+    assert!(said
+        .iter()
+        .any(|l| l.contains("pocket of POL at province 3544")));
+    // BACK IN before it re-emerges: op_poland faces Poland again while the pocket stands
+    assert!(!enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        now + 1
+    ));
+    assert!(!state.done.contains_key(&key("op_poland", "out:POL")));
+    // a day on, inside its deadline: nothing more is sent
+    pocket_watch(
+        &mut state,
+        &tools,
+        &plan,
+        "l",
+        now + DAY,
+        &roster,
+        &wars,
+        &at_war,
+        false,
+    )
+    .unwrap();
+    assert_eq!(moves(&tools).len(), 1);
+    // past the deadline and still standing: the next nearest army joins; Army 4 holds an
+    // executing offensive and is never taken, so Army 6 goes
+    let later = now + POCKET_DEADLINE + 1;
+    let said = pocket_watch(
+        &mut state, &tools, &plan, "l", later, &roster, &wars, &at_war, false,
+    )
+    .unwrap();
+    let m = moves(&tools);
+    assert_eq!(m.len(), 2, "{said:?}");
+    assert_eq!(m[1]["army"], json!("Army 6"));
+    assert!(said.iter().any(|l| l.contains("still standing")));
+    assert!(!enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        later
+    ));
+    // the pocket is ours: its records end and Poland is out again
+    tools.reads.borrow_mut()["hoi4_pockets"]["pockets"] = json!([]);
+    let gone = later + DAY + 1;
+    pocket_watch(
+        &mut state, &tools, &plan, "l", gone, &roster, &wars, &at_war, false,
+    )
+    .unwrap();
+    assert!(!state.done.keys().any(|k| k.starts_with("oppocket:of:")
+        || k.starts_with("oppocket:sent:")
+        || k.starts_with("oppocket:tried:")));
+    assert!(enemy_out(
+        &mut state,
+        &tools,
+        "op_poland",
+        &wars,
+        &at_war,
+        "POL",
+        gone
+    ));
+}
+
+/// The owner: "just make sure maginot will not be attacked from day one on full
+/// force". From the DRESS-q26 05.18 border read: a front on 978 faces only French 28 (36 own to 27,
+/// 1.33): with a bunker of level 5 on the crossing it gets no arrow and holds; without the
+/// bunker it does; front 358 on [42, 51] still goes to Belgian 980 (66 to 7).
+#[test]
+fn dress_a_front_facing_only_a_fortified_line_gets_no_arrow() {
+    let fx: Value = serde_json::from_str(include_str!(
+        "../../tests/replay/live-dress/tempo_reads.json"
+    ))
+    .unwrap();
+    let wars = fx["arrows"]["hoi4_wars"].clone();
+    let graph = |level: i64| {
+        json!({"provinces": [
+            {"province": 100, "state_id": 28, "terrain": "forest",
+             "forts_in_history": [{"building": "bunker", "level": level}],
+             "borders": [{"province": 200}]},
+            {"province": 200, "state_id": 978, "terrain": "plains", "borders": [{"province": 100}]},
+            {"province": 300, "state_id": 980, "terrain": "plains", "borders": [{"province": 400}]},
+            {"province": 400, "state_id": 42, "terrain": "plains", "borders": [{"province": 300}]}]})
+    };
+    assert_eq!(arrow_target(&wars, &graph(5), &[978], &[]), None);
+    assert_eq!(
+        arrow_target(&wars, &graph(0), &[978], &[]).map(|t| t.0),
+        Some(28)
+    );
+    assert_eq!(
+        arrow_target(&wars, &graph(5), &[42, 51], &[]).map(|t| t.0),
+        Some(980)
+    );
+    // the outcome rule's first-war-day offer: the army whose own front faces fortified 28 from
+    // 978 holds; unfortified it attacks; the Belgian front is offered as before
+    assert!(fortified_hold(&wars, &graph(5), 28, &[978]).is_some());
+    assert!(fortified_hold(&wars, &graph(0), 28, &[978]).is_none());
+    assert!(fortified_hold(&wars, &graph(5), 980, &[42, 51]).is_none());
 }

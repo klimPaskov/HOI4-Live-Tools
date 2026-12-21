@@ -127,3 +127,23 @@ the first horizon at the start, the last at the goal deadline and `stop_date` at
 
 Everything above is tested offline behind seams, including a replay of the recorded runs sk9 and sk10 through
 the triggers. What only a running game can show is scripted in `scripts/live_checks/rolling_plan.py`.
+
+## 8. Continuous planning: the next stage while the game runs
+
+The rolling planner above keeps the stage in force filled. Continuous planning writes the stage after it,
+toward a standing end goal, when the stage in force is finished, and it works without the play supervisor (a
+run started by any launcher). Off unless the plan says `"continuous": {"enabled": true}`.
+
+| Step | Who | What |
+| --- | --- | --- |
+| judge | executor, strategy layer (`native/src/plan_stage.rs`), reads only | every `goals[]` row with a `done` predicate, at the strategy cadence (6 game hours). Due when every judgeable row holds, the plan `goal` is reached, no row is judgeable, or the player called `hoi4_plan {op:"request_revision"}` (kept as `RUN/stage/ask.json`). An unknown predicate waits. One request per finished stage. |
+| request | executor | `RUN/stage/request-<n>.json`: reason, the rows' truth, the sha256 of plan.json, `continuous.end_goal` (default `world_conquest`), and `hoi4_overview`, `hoi4_wars`, `hoi4_diplomacy_countries`; feed `stage_due`. |
+| write | `python -m hoi4_live.planner.stage RUN --watch` (one small watcher beside the run; no model call until a request exists) | a packet (end goal, the mode's rule, the run spec, the goal rows, the plan's strategy summary and one row of each operations/invasions/phases as the format, the reads compacted) to the `strategist` role through `scripts/strategist/run.py` (the configured provider; Claude default Sonnet at xhigh on the logged-in CLI, no API key). The model writes `patch.json` (section 1 D6's format, escalated) and `brief.md`. |
+| gates | writer | shape (only stage keys, never `active`, `continuous`, `stop_on_failure`, `_meta`, `speed`), the patch applies, no row id of any list lost, nothing done listed again, at least one new goal row with an id, a `done` predicate and a `by` after today, no goal against the own country or a tag the reads do not know, then (with the planning tools) `validate_plan --strict` and the lint ratchet against the plan in force. A failing proposal goes back once with its errors; the second failure refuses the request (`refused-<n>.json`). |
+| merge | executor, before it reads the plan | `RUN/plan.stage.json {seq, base_sha256, summary, keys}` is applied only for the open request and only on the plan it was written for; the plan in force is kept as `RUN/plans/plan.v<k>.json`, `_meta.stages` records the stage, the merge holds the lock `hoi4_plan {op:set}` holds. Feed `plan_revised` and a wake_player row; the writer appends the brief as `## Stage <n>` to `plan.brief.md`. A changed plan (the player's set in between) answers `stale-<n>.json` and the writer applies the same patch to the new plan without a model call (at most 3 times). |
+| refuse | executor | a refusal (writer or executor) or no answer within `continuous.retry_days` (30) game days: feed `stage_refused`, wake_player once, the plan in force runs on, and the request is made again after the rest. |
+
+The end goal lives in the plan (`continuous.end_goal`; a run spec's `end_goal` is copied there by the plan's
+author). FAIR: history frames diplomacy and chronology while a goal row whose source is not `stage` is open;
+military and economy are min-maxed; once none is open the writer chooses freely. Nothing names a country:
+targets come from the live reads and the game, so the same loop serves any country and any mod.

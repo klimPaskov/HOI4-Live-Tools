@@ -4,7 +4,7 @@
 //! The worst kind stops the game without closing it. On macOS, Control with a function key is a
 //! "symbolic hotkey" (Control+F2 moves the keyboard focus to the menu bar): the app's main thread
 //! then sits in the system's menu tracking loop, the game clock stops while memory reads still
-//! answer, and SIGTERM no longer ends the process (build-up segment bu4e, 29 Nov 2026: the clock
+//! answer, and SIGTERM no longer ends the process (build-up segment bu4e: the clock
 //! stood at 1939.02.19 after the navy map-mode key). The same hazard has other forms elsewhere:
 //! on Linux desktops Control+Alt+F1..F12 switch virtual terminals and Alt+F2 / Alt+F4 open the
 //! run dialog or close the window; on Windows Alt+F4 closes the window, Shift+F10 opens the

@@ -159,6 +159,26 @@ impl Record {
         }
         validate(&self.epoch, &self.context())
     }
+    /// live A8 (test mode only, pure): the record after the console's `tag` switch to `context.player`: the
+    /// same game, playthrough, roots, setup and no regressed date; only the player moves.
+    fn followed(&self, context: &ClockContext) -> Result<Record> {
+        if context.playthrough_id != self.playthrough || context.anchors != self.anchors {
+            return Err(changed("Controller epoch playthrough or roots differ"));
+        }
+        if context.difficulty != self.difficulty || context.historical_raw != self.historical_raw {
+            return Err(changed("Controller epoch campaign setup differs"));
+        }
+        if context.date_raw < self.high_water_date {
+            return Err(changed(
+                "Controller epoch timeline regressed below its persisted high water",
+            ));
+        }
+        let mut next = self.clone();
+        next.epoch.player = context.player.clone();
+        next.high_water_date = context.date_raw;
+        validate(&next.epoch, context)?;
+        Ok(next)
+    }
     fn accepts(&self, proposed: &Epoch, context: &ClockContext) -> Result<()> {
         // Only a newly proposed nonce may differ on reopen. This does not
         // normalize identities or accept a new process/player/campaign scope.
@@ -317,6 +337,72 @@ pub(super) struct ControllerEpoch {
     record: Record,
     poisoned: bool,
 }
+/// c10 (TESTS ONLY): a save loaded inside the running game (the module's load_save) gives the same game process a new
+/// playthrough, new roots and an earlier or later date: the persisted controller of the old game cannot accept it.
+/// In a testing session (the caller checks: never a campaign or play session), when the record names this very
+/// game process and its playthrough, roots, setup or date differ from the live ones, the record and every history
+/// file move into `<run>/loads/<unix ms>/` (kept, never deleted), so the bind that follows bootstraps a fresh
+/// controller exactly as a new run folder would. Returns the folder they went to; None when nothing was moved.
+pub(super) fn set_aside_after_load(
+    path: &Path,
+    game: &Identity,
+    context: &ClockContext,
+) -> Result<Option<PathBuf>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+        return Ok(None); // an unreadable record is never moved by this path
+    };
+    if !loaded_over(&record, game, context) {
+        return Ok(None);
+    }
+    let directory = path
+        .parent()
+        .ok_or_else(|| invalid("Private controller directory required"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let to = directory.join("loads").join(stamp.to_string());
+    std::fs::create_dir_all(&to)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("Controller state file name required"))?;
+    std::fs::rename(path, to.join(name))?;
+    for h in HISTORY {
+        let from = directory.join(h);
+        if from.symlink_metadata().is_ok() {
+            std::fs::rename(&from, to.join(h))?;
+        }
+    }
+    eprintln!(
+        "[controller] test mode: the save loaded into game pid {} replaced playthrough {} (date {}) by {} (date {}); \
+         the old controller and its history are kept in {}",
+        game.pid,
+        record.playthrough,
+        record.high_water_date,
+        context.playthrough_id,
+        context.date_raw,
+        to.display()
+    );
+    Ok(Some(to))
+}
+
+/// (pure) the record is of this very game process and the live game is another playthrough or timeline: a load.
+fn loaded_over(record: &Record, game: &Identity, context: &ClockContext) -> bool {
+    // the same save loaded as another country keeps playthrough, roots, setup and date: only the player moved
+    record.epoch.game == *game
+        && (context.playthrough_id != record.playthrough
+            || context.player != record.epoch.player
+            || context.anchors != record.anchors
+            || context.difficulty != record.difficulty
+            || context.historical_raw != record.historical_raw
+            || context.date_raw < record.high_water_date)
+}
+
 impl ControllerEpoch {
     /// The caller proves session ownership and supplies a random proposed epoch.
     /// Missing state is permitted only for an explicitly new empty controller;
@@ -438,6 +524,79 @@ impl ControllerEpoch {
         }
         result
     }
+    /// live A8: a test-mode country switch moves the persisted epoch to the new player (see `Record::followed`).
+    pub(super) fn follow_player(&mut self, context: &ClockContext) -> Result<Epoch> {
+        self.check()?;
+        let next = self.record.followed(context)?;
+        self.store
+            .replace(&serde_json::to_vec(&next).map_err(|e| invalid(&e.to_string()))?)?;
+        let pinned = PinnedFile::open(&self.path)?;
+        self.store.check()?;
+        pinned.check(&self.path)?;
+        self.pinned = pinned;
+        self.record = next;
+        Ok(self.record.epoch.clone())
+    }
+    /// c10, TESTS ONLY (the caller checks the session): an in-session save load seen by a RUNNING server. When the
+    /// live game is the record's own process but another playthrough, other roots or setup, or an earlier date (a load
+    /// in either direction: a forward load changes the playthrough or the roots), a copy of the old record goes to
+    /// `<run>/loads/<unix ms>/` and the record moves to the loaded game under a new campaign nonce; the journals stay
+    /// where they are (they are open and append-only). Returns the new epoch, None when the live game is no load.
+    pub(super) fn rebase_after_load(
+        &mut self,
+        game: &Identity,
+        context: &ClockContext,
+        nonce: &str,
+    ) -> Result<Option<Epoch>> {
+        self.check()?;
+        if !loaded_over(&self.record, game, context) {
+            return Ok(None);
+        }
+        let next = Record {
+            version: 1,
+            epoch: Epoch {
+                game: game.clone(),
+                campaign: format!("{nonce}:{}", context.playthrough_id),
+                player: context.player.clone(),
+            },
+            playthrough: context.playthrough_id.clone(),
+            anchors: context.anchors,
+            difficulty: context.difficulty,
+            historical_raw: context.historical_raw,
+            high_water_date: context.date_raw,
+        };
+        validate(&next.epoch, context)?;
+        if let Some(directory) = self.path.parent() {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let to = directory.join("loads").join(stamp.to_string());
+            std::fs::create_dir_all(&to)?;
+            std::fs::write(
+                to.join("controller-epoch.json"),
+                serde_json::to_vec(&self.record).map_err(|e| invalid(&e.to_string()))?,
+            )?;
+            eprintln!(
+                "[controller] test mode: a save loaded into game pid {} while this server ran: playthrough {} (date {}) \
+                 -> {} (date {}); the old record is kept in {}",
+                game.pid,
+                self.record.playthrough,
+                self.record.high_water_date,
+                context.playthrough_id,
+                context.date_raw,
+                to.display()
+            );
+        }
+        self.store
+            .replace(&serde_json::to_vec(&next).map_err(|e| invalid(&e.to_string()))?)?;
+        let pinned = PinnedFile::open(&self.path)?;
+        self.store.check()?;
+        pinned.check(&self.path)?;
+        self.pinned = pinned;
+        self.record = next;
+        Ok(Some(self.record.epoch.clone()))
+    }
     pub(super) fn blocked(&self) -> bool {
         self.poisoned
     }
@@ -525,6 +684,126 @@ mod tests {
         }
     }
 
+    /// Whether two guards may both observe and write the epoch file (the question a second controller raises):
+    /// no. The file's store holds an exclusive lock for as long as its guard lives, so a second guard on the same
+    /// file cannot even bind (plan_busy) while the first stands; it binds once the first is gone. A second
+    /// controller therefore never opens this file: it checks the first guard's published copy (clock_lane.rs).
+    #[test]
+    fn two_writers_of_the_epoch_file_quarantine_each_other() {
+        let t = Temp::new();
+        let mut first = t.open();
+        let second = ControllerEpoch::open(&t.path(), epoch('a'), &context(), false);
+        assert_eq!(
+            error(second).code,
+            "plan_busy",
+            "a second guard cannot bind while the first stands"
+        );
+        let mut later = context();
+        later.date_raw = DATE + 1;
+        first.observe(&epoch('a'), &later).unwrap();
+        drop(first);
+        let mut again = ControllerEpoch::open(&t.path(), epoch('a'), &later, false).unwrap();
+        again.observe(&epoch('a'), &later).unwrap();
+    }
+
+    #[test]
+    fn a_save_loaded_into_the_same_game_sets_the_old_controller_aside_and_a_fresh_one_binds() {
+        let t = Temp::new();
+        drop(t.open());
+        write_private(&t.0.join("clock-actions.jsonl"), b"{\"x\":1}\n");
+        // the same game, another date earlier: a load
+        let mut loaded = context();
+        loaded.date_raw = DATE + 24;
+        let mut other_run = PLAYTHROUGH.to_string();
+        let last = if other_run.ends_with('0') { "1" } else { "0" };
+        other_run.replace_range(35.., last);
+        loaded.playthrough_id = other_run;
+        let game = epoch('a').game;
+        let other = Identity {
+            pid: 121,
+            ..game.clone()
+        };
+        assert_eq!(
+            set_aside_after_load(&t.path(), &other, &loaded).unwrap(),
+            None
+        ); // another process: never
+        assert_eq!(
+            set_aside_after_load(&t.path(), &game, &context()).unwrap(),
+            None
+        ); // nothing changed: kept
+        let to = set_aside_after_load(&t.path(), &game, &loaded)
+            .unwrap()
+            .expect("set aside");
+        assert!(
+            to.join("controller-epoch.json").exists() && to.join("clock-actions.jsonl").exists()
+        );
+        assert!(!t.path().exists() && !t.0.join("clock-actions.jsonl").exists());
+        let mut fresh = epoch('b');
+        fresh.campaign = format!("{}:{}", "b".repeat(32), loaded.playthrough_id);
+        ControllerEpoch::open(&t.path(), fresh, &loaded, true).expect("a fresh controller binds");
+    }
+
+    #[test]
+    fn a_running_controller_follows_a_load_in_either_direction() {
+        let t = Temp::new();
+        let mut guard = t.open();
+        let game = epoch('a').game;
+        assert_eq!(
+            guard
+                .rebase_after_load(&game, &context(), &"c".repeat(32))
+                .unwrap(),
+            None
+        );
+        // forward: another playthrough at a later date
+        let mut later = context();
+        later.playthrough_id = "11bbccdd-1122-4344-8566-778899aabbcc".into();
+        later.date_raw = DATE + 24 * 600;
+        let moved = guard
+            .rebase_after_load(&game, &later, &"c".repeat(32))
+            .unwrap()
+            .expect("rebased");
+        assert!(moved.campaign.ends_with(&later.playthrough_id));
+        guard
+            .observe(&moved, &later)
+            .expect("the loaded game is now the controller's");
+        // backward: the first playthrough again, earlier
+        let mut other = game.clone();
+        other.pid += 1;
+        assert_eq!(
+            guard
+                .rebase_after_load(&other, &context(), &"d".repeat(32))
+                .unwrap(),
+            None
+        );
+        let back = guard
+            .rebase_after_load(&game, &context(), &"d".repeat(32))
+            .unwrap()
+            .expect("rebased back");
+        guard
+            .observe(&back, &context())
+            .expect("observed after the backward load");
+        assert!(fs::read_dir(t.0.join("loads")).unwrap().count() >= 1);
+    }
+
+    #[test]
+    fn a_load_of_the_same_save_as_another_country_rebases_instead_of_quarantining() {
+        let t = Temp::new();
+        let mut guard = t.open();
+        let game = epoch('a').game;
+        // the same playthrough, roots, setup and date: only the player differs (load_save with another tag)
+        let mut other = context();
+        other.player = "ITA".into();
+        let moved = guard
+            .rebase_after_load(&game, &other, &"e".repeat(32))
+            .unwrap()
+            .expect("a load as another country is a load");
+        assert_eq!(moved.player, "ITA");
+        guard
+            .observe(&moved, &other)
+            .expect("the controller follows the loaded country, not quarantined");
+        assert!(!guard.blocked());
+    }
+
     #[test]
     fn reopen_keeps_original_random_epoch_and_exclusive_lock_for_its_lifetime() {
         let t = Temp::new();
@@ -549,6 +828,32 @@ mod tests {
         assert_eq!(guard.pinned.stamp, stamp);
         assert_eq!(fs::read(t.path()).unwrap(), before);
         assert_eq!(read(&t.path())["version"], 1);
+    }
+
+    #[test]
+    fn a_test_mode_country_switch_moves_the_epoch_and_nothing_else() {
+        // live A8 (w14a): after `tag POL` the next switch was refused invalid_controller_epoch
+        let t = Temp::new();
+        let mut guard = t.open();
+        let mut pol = context();
+        pol.player = "POL".into();
+        pol.date_raw += 1;
+        let moved = guard.follow_player(&pol).unwrap();
+        assert_eq!(moved.player, "POL");
+        assert_eq!(moved.campaign, epoch('a').campaign);
+        guard.observe(&moved, &pol).unwrap();
+        // and back
+        let mut ger = pol.clone();
+        ger.player = "GER".into();
+        assert_eq!(guard.follow_player(&ger).unwrap(), epoch('a'));
+        // another playthrough never follows
+        let mut other = ger.clone();
+        other.player = "POL".into();
+        other.playthrough_id = "aabbccdd-1122-4344-8566-000000000000".into();
+        assert_eq!(
+            guard.follow_player(&other).unwrap_err().code,
+            "ownership_changed"
+        );
     }
 
     #[test]

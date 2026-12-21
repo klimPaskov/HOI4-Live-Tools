@@ -1,0 +1,617 @@
+{
+ "source": "J3c-france calls.jsonl (player reads), first hoi4_wars with Holland hostile and the next hoi4_armies",
+ "hoi4_wars": {
+  "borders": [
+   {
+    "covered": true,
+    "heuristic": true,
+    "hostile": true,
+    "hostile_basis": [
+     "war_relation"
+    ],
+    "hostile_divisions_in_border_states": 4,
+    "neighbour_divisions_in_border_states": 4,
+    "neighbour_states": [
+     980
+    ],
+    "neighbour_tag": "BEL",
+    "own_border_states": [
+     42,
+     51
+    ],
+    "own_divisions_in_border_states": 61,
+    "uncovered_own_border_states": []
+   },
+   {
+    "covered": true,
+    "heuristic": true,
+    "hostile": true,
+    "hostile_basis": [
+     "war_relation"
+    ],
+    "hostile_divisions_in_border_states": 24,
+    "neighbour_divisions_in_border_states": 24,
+    "neighbour_states": [
+     28
+    ],
+    "neighbour_tag": "FRA",
+    "own_border_states": [
+     42,
+     978
+    ],
+    "own_divisions_in_border_states": 36,
+    "uncovered_own_border_states": []
+   },
+   {
+    "covered": true,
+    "heuristic": true,
+    "hostile": true,
+    "hostile_basis": [
+     "war_relation"
+    ],
+    "hostile_divisions_in_border_states": 27,
+    "neighbour_divisions_in_border_states": 21,
+    "neighbour_states": [
+     35,
+     36
+    ],
+    "neighbour_tag": "HOL",
+    "own_border_states": [
+     51,
+     56,
+     57
+    ],
+    "own_divisions_in_border_states": 64,
+    "uncovered_own_border_states": []
+   },
+   {
+    "covered": true,
+    "heuristic": true,
+    "hostile": true,
+    "hostile_basis": [
+     "war_relation"
+    ],
+    "hostile_divisions_in_border_states": 1,
+    "neighbour_divisions_in_border_states": 1,
+    "neighbour_states": [
+     8
+    ],
+    "neighbour_tag": "LUX",
+    "own_border_states": [
+     42
+    ],
+    "own_divisions_in_border_states": 26,
+    "uncovered_own_border_states": []
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     912
+    ],
+    "neighbour_tag": "DEN",
+    "own_border_states": [
+     909
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     909
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     73,
+     155,
+     664
+    ],
+    "neighbour_tag": "HUN",
+    "own_border_states": [
+     88,
+     975
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     88,
+     975
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     39,
+     160,
+     736
+    ],
+    "neighbour_tag": "ITA",
+    "own_border_states": [
+     153
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     153
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     70,
+     71
+    ],
+    "neighbour_tag": "SLO",
+    "own_border_states": [
+     4,
+     72,
+     75,
+     88,
+     972,
+     975
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     4,
+     72,
+     75,
+     88,
+     972,
+     975
+    ]
+   },
+   {
+    "covered": true,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     89,
+     91,
+     93,
+     94,
+     97,
+     189,
+     814
+    ],
+    "neighbour_tag": "SOV",
+    "own_border_states": [
+     5,
+     10,
+     88,
+     92,
+     98,
+     188,
+     763
+    ],
+    "own_divisions_in_border_states": 23,
+    "uncovered_own_border_states": [
+     5,
+     10,
+     88,
+     92,
+     98
+    ]
+   },
+   {
+    "covered": true,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     3,
+     151,
+     845
+    ],
+    "neighbour_tag": "SWI",
+    "own_border_states": [
+     153,
+     848,
+     978
+    ],
+    "own_divisions_in_border_states": 10,
+    "uncovered_own_border_states": [
+     153,
+     848
+    ]
+   },
+   {
+    "covered": false,
+    "heuristic": true,
+    "hostile": false,
+    "hostile_basis": [],
+    "hostile_divisions_in_border_states": 0,
+    "neighbour_divisions_in_border_states": null,
+    "neighbour_states": [
+     102
+    ],
+    "neighbour_tag": "YUG",
+    "own_border_states": [
+     153,
+     975,
+     976
+    ],
+    "own_divisions_in_border_states": 0,
+    "uncovered_own_border_states": [
+     153,
+     975,
+     976
+    ]
+   }
+  ],
+  "hostile_tags": [
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "AST"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "BEL"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "BRM"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "CAN"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "ENG"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "FRA"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "HOL"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "JOR"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "KUW"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "LEB"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "LUX"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "MAL"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "NOR"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "NZL"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "OMA"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "PAL"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "POL"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "RAJ"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "SAF"
+   },
+   {
+    "basis": [
+     "war_relation"
+    ],
+    "tag": "SYR"
+   }
+  ]
+ },
+ "hoi4_armies": {
+  "armies": [
+   {
+    "army": "Armee Pommern",
+    "army_group": "Army Group 2",
+    "battle_plan_orders": 0,
+    "commander": "Erich von Manstein",
+    "defensive_orders": 0,
+    "division_count": 3,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:0000001b",
+     "00001269:00002f84",
+     "00001269:0000301c"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 56,
+    "motorization": 2,
+    "plan": [],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "51": 1,
+     "56": 2
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 6,
+     "held_by_others": 6,
+     "neighbour_provinces": 16,
+     "share": 0.38,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Armee Mitte",
+    "army_group": "Army Group 2",
+    "battle_plan_orders": 0,
+    "commander": "Günther von Kluge",
+    "defensive_orders": 0,
+    "division_count": 10,
+    "division_limit": 24,
+    "divisions": [
+     "00000033:0000001a",
+     "00001269:000012c2",
+     "00001269:000012d9",
+     "00001269:00001670",
+     "00001269:00001674",
+     "00001269:00001675",
+     "00001269:00001bf3",
+     "00001269:00001c3c",
+     "00001269:00003962",
+     "00001269:00004ef2"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 0,
+    "fuel_use_base": 0.0,
+    "main_state": 51,
+    "motorization": 2,
+    "plan": [],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "51": 5,
+     "56": 3,
+     "57": 2
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 8,
+     "held_by_others": 8,
+     "neighbour_provinces": 18,
+     "share": 0.44,
+     "wars_read": true
+    }
+   },
+   {
+    "army": "Armee Süd",
+    "army_group": "Army Group 2",
+    "battle_plan_orders": 0,
+    "commander": "Wilhelm List",
+    "defensive_orders": 0,
+    "division_count": 2,
+    "division_limit": 24,
+    "divisions": [
+     "00001269:00001901",
+     "00001269:00004e1b"
+    ],
+    "exercise_stop_at_max": false,
+    "exercising": false,
+    "fuel_burning_divisions": 1,
+    "fuel_use_base": 1460.0,
+    "main_state": 57,
+    "motorization": 2,
+    "plan": [],
+    "plan_executing": false,
+    "planning": {
+     "max": 0.0,
+     "mean": 0.0,
+     "min": 0.0
+    },
+    "states": {
+     "56": 1,
+     "57": 1
+    },
+    "threat": {
+     "encirclement_risk": false,
+     "held_by_enemies": 3,
+     "held_by_others": 3,
+     "neighbour_provinces": 10,
+     "share": 0.3,
+     "wars_read": true
+    }
+   }
+  ],
+  "army_groups": [
+   {
+    "army_group": "Army Group 1",
+    "army_limit": 5,
+    "field_marshal": "Gerd von Rundstedt",
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:0000248c",
+       "00001269:00002491",
+       "00000033:00000013",
+       "00000033:00000010",
+       "00000033:00000012",
+       "00000033:00000018",
+       "00000033:00000003",
+       "00000033:0000000c",
+       "00000033:0000000e",
+       "00000033:0000000f"
+      ],
+      "divisions": 10,
+      "executing": false,
+      "id": 352,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 12,
+       "ends": [
+        11435,
+        9522
+       ],
+       "ids": [
+        11435,
+        11470,
+        3547,
+        9522
+       ],
+       "most_in_one_province": 4,
+       "provinces": 4,
+       "states": [
+        42,
+        51
+       ]
+      },
+      "offensives": null,
+      "split_by_army": false
+     }
+    ]
+   },
+   {
+    "army_group": "Army Group 2",
+    "army_limit": 5,
+    "field_marshal": "Fedor von Bock",
+    "plan": [
+     {
+      "division_ids": [
+       "00001269:0000301c",
+       "00001269:00002f84",
+       "00000033:0000001b",
+       "00001269:00001c3c",
+       "00001269:00001bf3",
+       "00001269:00001901",
+       "00001269:00004e1b",
+       "00001269:00004ef2",
+       "00001269:00001675",
+       "00001269:00001674",
+       "00001269:00003962",
+       "00000033:0000001a",
+       "00001269:000012c2",
+       "00001269:000012d9",
+       "00001269:00001670"
+      ],
+      "divisions": 15,
+      "executing": false,
+      "id": 325,
+      "kind": "front",
+      "line": {
+       "divisions_on_line": 15,
+       "ends": [
+        9522,
+        11360
+       ],
+       "ids": [
+        9522,
+        3444,
+        3512,
+        6622,
+        11346,
+        9281,
+        11264,
+        11360
+       ],
+       "most_in_one_province": 2,
+       "provinces": 8,
+       "states": [
+        51,
+        57,
+        56
+       ]
+      },
+      "offensives": null,
+      "split_by_army": false
+     }
+    ]
+   }
+  ]
+ }
+}

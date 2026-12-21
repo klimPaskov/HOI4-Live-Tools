@@ -63,7 +63,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(d, "plan.pre-reconcile.json")))
 
     def test_a_template_the_plan_creates_is_not_a_dangling_reference(self):
-        # gp1, 16 Nov: Germany's training line for "Panzer-Division 36" (templates[], created on
+        # gp1: Germany's training line for "Panzer-Division 36" (templates[], created on
         # 1937.04.01) stopped the launch on day one as unresolved
         plan = {"templates": [{"name": "Panzer-Division 36", "base": "Divisione di Fanteria"}],
                 "training": [{"template": "Panzer-Division 36"}, {"template": "Divisione di Fanteria"}],
@@ -73,7 +73,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(report.get("unresolved") or [], [])
 
     def test_a_production_target_the_equipment_files_define_is_a_later_switch(self):
-        # g126a (28 Nov 2026): a dated "replace ship_hull_submarine_2" row stopped the start as
+        # g126a: a dated "replace ship_hull_submarine_2" row stopped the start as
         # unresolved although the game's equipment files define it
         game = tempfile.mkdtemp()
         folder = os.path.join(game, "common", "units", "equipment")
@@ -136,7 +136,7 @@ class ReconcileTests(unittest.TestCase):
 
     def test_only_memory_reads_are_called(self):
         # The supervisor reconciles without a lease: a tool that opens a panel (hoi4_air_wings) refuses
-        # with invalid_arguments and the whole day-one check was lost (Part C run, 16 Nov 2026).
+        # with invalid_arguments and the whole day-one check was lost (Part C run).
         called = []
 
         def call(tool, args):

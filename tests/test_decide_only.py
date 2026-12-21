@@ -51,7 +51,7 @@ def plan(**over):
 
 class LaneTable(unittest.TestCase):
     def test_lanes_are_the_executors_and_the_weight_is_per_order(self):
-        # builder 197 (#592): the executor weighs each action by its own taken orders, not by
+        # #592: the executor weighs each action by its own taken orders, not by
         # its lane, so LANE_WEIGHT is gone; the decide-only table keeps a per-lane estimate for
         # its output, and its lane names must still be the executor's
         files = ["plan_run.rs", "plan_manage.rs", "plan_affairs.rs", "plan_military.rs"]

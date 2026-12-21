@@ -1,4 +1,4 @@
-//! The agency's cipher work through the in-process module (engineer 133, family `decrypt`), each the command the
+//! The agency's cipher work through the in-process module (family `decrypt`), each the command the
 //! cryptology view posts, checked by the game's own "can do" before it is posted:
 //! * `decrypt.start`: CStartStopDecryptionCommand(own tag, target tag, start 1 / stop 0): start decrypting a country (a
 //!   valid target whose cipher is not broken yet) or stop decrypting it;
@@ -120,7 +120,7 @@ pub(super) fn precheck(
 fn post(ch: &mut Channel, req: Value, what: &str) -> Routed {
     match ch.post_raw(req) {
         Ok(reply) => routed(reply, what),
-        Err(_) => Routed::Gui,
+        Err(e) => super::inproc::after_error(&e),
     }
 }
 

@@ -5,7 +5,7 @@
 //! (`CCountryOccupationStatus +0x108`, the key `hoi4_occupation` reports).
 //!
 //! The Default Law list is not reachable from the interface manager; its rows are clicked by
-//! their fixed place at 1920x1080 and GUI scale 1 (mapped live 5 November 2026: the list's
+//! their fixed place at 1920x1080 and GUI scale 1 (mapped live: the list's
 //! first row at y 187, rows 38 apart). The laws and their order come from the game's own files
 //! (`common/occupation_laws` of the content the game loaded, mods included, by `gui_order` and
 //! then file order), and a row holds a law only when its `visible` trigger holds for the player:

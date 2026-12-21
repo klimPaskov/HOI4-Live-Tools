@@ -1,6 +1,6 @@
 //! `hoi4_railway_build`: queue one railway with the construction panel's railway mode.
 //!
-//! The game's own route (railway mode tooltip, 1.19.4.1, read live 6 Nov 2026): Shift+Click on a
+//! The game's own route (railway mode tooltip, 1.19.4.1, read live): Shift+Click on a
 //! node (a supply hub, a naval base or the capital) and click the target province: the game builds
 //! the shortest path, re-using existing railways. Start and target come from the game's (or a
 //! mod's) map files: `map/supply_nodes.txt`, the state history's naval bases and
@@ -8,7 +8,7 @@
 //! construction queue holding more lines than before (railway lines carry a path, not a state
 //! building, so the line count is the evidence).
 //!
-//! engineer 159: with the module's `railway` family the order goes by command instead
+//! with the module's `railway` family the order goes by command instead
 //! (CBuildRailwayCommand, the construction view's own railway command): the path is drawn here
 //! over own-controlled land and the receipt names the railway line the game queued. The mouse
 //! stays the route without the family (off under HOI4_BACKEND=auto until S43-RAILWAY passes).
@@ -91,7 +91,23 @@ pub(super) fn parse_victory_points(text: &str) -> Vec<(i32, f64)> {
     out
 }
 
-fn state_text(dir: &Path, state: i32) -> Result<String> {
+/// Kept per (folder, state) (hoi4_reach read the folder once per neighbouring state per call).
+pub(super) fn state_text(dir: &Path, state: i32) -> Result<String> {
+    type Kept = std::collections::HashMap<(std::path::PathBuf, i32), String>;
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Kept>> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    let key = (dir.to_path_buf(), state);
+    if let Some(t) = kept.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return Ok(t.clone());
+    }
+    let t = state_text_uncached(dir, state)?;
+    kept.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, t.clone());
+    Ok(t)
+}
+
+fn state_text_uncached(dir: &Path, state: i32) -> Result<String> {
     let entries = std::fs::read_dir(dir.join("history/states"))
         .map_err(|_| Error::new("map_data_unavailable", "State history unreadable"))?;
     for entry in entries.flatten() {
@@ -209,7 +225,7 @@ fn pan_to(
             format!("No map position for province {province}"),
         )
     })?;
-    // A far target (Eritrea to Wello, live 6 Nov 2026) is out of reach of a few taps: the
+    // A far target (Eritrea to Wello, live) is out of reach of a few taps: the
     // wheel zooms out first (up to three steps; zooming keeps the railway in progress), and a
     // point behind the camera means the target lies below the screen.
     let mut zooms = 0;
@@ -308,14 +324,14 @@ fn aim_both(
     Ok(both(pa, pb))
 }
 /// Queue lines plus the levels queued on railway lines: a railway along a path already in the
-/// queue raises that line's level count instead of adding a line (live 6 Nov 2026: four
+/// queue raises that line's level count instead of adding a line (live: four
 /// Asmara-Tigray orders made one line of 4 levels, and the line count never moved).
 fn queue_lines(process: &dyn Process) -> Result<i64> {
     // The queue is rewritten on game days; a torn snapshot is read again.
     let mut attempt = 0;
     loop {
         match queue_work(process) {
-            Err(e) if e.code == "torn_read" && attempt < 8 => {
+            Err(e) if e.code == "torn_read" && attempt < 8 && !crate::image::on_image() => {
                 attempt += 1;
                 crate::phase::sleep(Duration::from_millis(15 * attempt));
             }
@@ -737,7 +753,7 @@ pub(super) fn resolve(
             NODE_SEARCH_LIMIT,
         )?;
         // An own start node the target does not reach over own-controlled land: the game lays
-        // track only through own land, so it queues nothing (n1, 16 Nov: 13250 -> 1984 three
+        // track only through own land, so it queues nothing (n1: 13250 -> 1984 three
         // times). The uncontrolled provinces on the shortest way over any land say what to take.
         let cut = match (asked, from_ok) {
             (Some((p, _)), Some((true, true)))
@@ -865,7 +881,7 @@ pub(super) fn resolve(
 }
 
 // ---------------------------------------------------------------------------
-// engineer 159: the railway by command (the module's `railway` family, CBuildRailwayCommand).
+// the railway by command (the module's `railway` family, CBuildRailwayCommand).
 //
 // The construction view's railway tool posts the province path its route finder drew; the game's
 // own check takes it when one end is a railway node of the player (a supply node, a province with
@@ -1328,16 +1344,16 @@ pub(super) fn dispatch(
         let (x, y) = match ends {
             Some((a, _)) => a,
             // The construction panel covers the left of the screen: both ends are clicked in
-            // the open map to its right (a Shift+Click on Asmara landed on the panel, 6 Nov 2026).
+            // the open map to its right (a Shift+Click on Asmara landed on the panel).
             None => pan_to(process, keys, dir, from_p)?,
         };
         // The game runs while the camera moves: an event that opened meanwhile would take the
-        // click (live 10 Nov 2026: a news window over Mogadishu during the aim).
+        // click (live: a news window over Mogadishu during the aim).
         no_event_open(process)?;
         clicked.set(true);
         keys.shift_click(GAME, x, y)?;
         crate::phase::sleep(Duration::from_millis(120));
-        // The Find view would end the railway in progress (live 6 Nov 2026: 'Railway must start
+        // The Find view would end the railway in progress (live: 'Railway must start
         // on a supply node'), so a target still off screen is reached with the arrow keys.
         let (x, y) = match ends {
             Some((_, b)) => b,
@@ -1384,8 +1400,8 @@ fn no_event_open(process: &dyn Process) -> Result<()> {
     if open.is_empty() {
         return Ok(());
     }
-    Err(Error::new(
-        "events_open",
+    Err(Error::events_open(
+        &open,
         format!(
             "An event opened while the camera moved ({}); no railway click was sent",
             open.join(", ")

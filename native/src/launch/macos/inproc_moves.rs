@@ -1,4 +1,4 @@
-//! Division moves through the in-process module (engineer 105, family `move`): the command a right click on a
+//! Division moves through the in-process module (family `move`): the command a right click on a
 //! province posts for each selected division (CMoveCommand), built by the game's own constructor and checked by the
 //! game's own "can do" before it is posted (a refusal is deleted, never posted). hoi4_army_move keeps its name, schema
 //! and Verified read-back (the divisions' headings); the mouse path stays the fallback in the same call. The family is
@@ -45,7 +45,7 @@ pub(super) fn pending(
                 .is_some_and(|h| *h == to || wanted.contains(h))
         })
         .filter(|d| {
-            // standing there counts only while it is not marching away (live 115, 28 Nov 2026: a
+            // standing there counts only while it is not marching away (live 115: a
             // division in the target province heading elsewhere was skipped)
             let marching_away = headings
                 .get(*d)
@@ -98,6 +98,94 @@ pub(super) fn wait_started(
     }
 }
 
+/// After the posts: in a batch with deferred verdicts (crate::image::VerdictMode::Defer) note what
+/// was sent and return at once (the verdict comes from a newer image, `judge`); otherwise wait for
+/// the headings as before (START_WAIT_MS).
+pub(super) fn after_post(
+    read: impl FnMut() -> crate::error::Result<BTreeMap<String, i32>>,
+    before: &BTreeMap<String, i32>,
+    ids: &[String],
+    to: i32,
+    wanted: &[i32],
+) {
+    if crate::image::verdict_mode() == crate::image::VerdictMode::Defer {
+        let before: BTreeMap<&String, i32> = ids
+            .iter()
+            .map(|d| (d, before.get(d).copied().unwrap_or(0)))
+            .collect();
+        crate::image::note_expect(json!({"kind": EXPECT_KIND, "divisions": ids,
+            "before": before, "to": to, "wanted": wanted}));
+        return;
+    }
+    wait_started(read, before, ids);
+}
+
+/// The expectation a deferred move notes (see `judge`).
+pub(super) const EXPECT_KIND: &str = "moves_started";
+
+/// Whether a look at a deferred move may call it unchanged: only the last look (`Final`, two game hours after the post).
+/// The game executing the command is not enough: the heading is set when its path search ends, later than the frame
+/// that ran the command, so an executed move read unchanged at a `Judge` look is still unknown. Pure.
+pub(super) fn settled_look(mode: crate::image::VerdictMode) -> bool {
+    mode == crate::image::VerdictMode::Final
+}
+
+/// A deferred move judged on a newer image: every posted division has a new heading on the target
+/// (or any new heading: a sea or long route heads for its first leg) or stands in a wanted province
+/// -> reached; otherwise unknown until `settled_look` (a look at least one game hour after the post):
+/// then none -> unchanged, some -> diverged. Pure.
+pub(super) fn judge(
+    expect: &Value,
+    headings: &BTreeMap<String, i32>,
+    at: &BTreeMap<String, Option<i32>>,
+    settled_look: bool,
+) -> super::journal::Outcome {
+    use super::journal::Outcome;
+    let ids: Vec<String> = expect["divisions"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let wanted: Vec<i32> = expect["wanted"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_i64().map(|x| x as i32))
+                .collect()
+        })
+        .unwrap_or_default();
+    let before = |d: &str| expect["before"][d].as_i64().unwrap_or(0) as i32;
+    let moved: Vec<&String> = ids
+        .iter()
+        .filter(|d| {
+            let h = headings.get(*d).copied().unwrap_or(0);
+            (h != 0 && h != before(d))
+                || at
+                    .get(*d)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|p| wanted.contains(&p))
+        })
+        .collect();
+    let detail = json!({"divisions": ids.len(), "started_or_there": moved.len(),
+        "not_started": ids.iter().filter(|d| !moved.contains(d)).collect::<Vec<_>>(), "judged": "newer_image"});
+    if ids.is_empty() {
+        return Outcome::Unobservable;
+    }
+    if moved.len() == ids.len() {
+        Outcome::Reached(detail)
+    } else if !settled_look {
+        Outcome::Unknown
+    } else if moved.is_empty() {
+        Outcome::Unchanged(detail)
+    } else {
+        Outcome::Diverged(detail)
+    }
+}
+
 /// The answer of the posts for one order: Done when any division's command was posted (the read-back judges the
 /// whole order, and a mouse pass after it would order the posted divisions twice), Refused when the game's own check
 /// refused every division and nothing was posted, Gui otherwise (nothing posted: the mouse path decides).
@@ -137,6 +225,33 @@ pub(super) fn move_divisions(ch: &mut Channel, divs: &[u64], province: i32) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// THE BENCH'S FALSE VERDICTS: a one-division move the module reported executed read its old heading at the
+    /// look after execution and at the next picture (the path search had not ended), and closed NotApplied though
+    /// the division moved (4-5 orders a run at speeds 3 and 4). Unchanged is said only at the last look.
+    #[test]
+    fn an_executed_move_read_unchanged_is_unknown_until_the_last_look() {
+        use crate::image::VerdictMode;
+        let expect =
+            json!({"divisions": ["d1"], "before": {"d1": 6402}, "wanted": [3351], "to": 3351});
+        let headings: BTreeMap<String, i32> = [("d1".to_string(), 6402)].into();
+        let at: BTreeMap<String, Option<i32>> = [("d1".to_string(), Some(6000))].into();
+        for mode in [VerdictMode::Early, VerdictMode::Judge] {
+            assert!(matches!(
+                judge(&expect, &headings, &at, settled_look(mode)),
+                super::super::journal::Outcome::Unknown
+            ));
+        }
+        assert!(matches!(
+            judge(&expect, &headings, &at, settled_look(VerdictMode::Final)),
+            super::super::journal::Outcome::Unchanged(_)
+        ));
+        let moved: BTreeMap<String, i32> = [("d1".to_string(), 3351)].into();
+        assert!(matches!(
+            judge(&expect, &moved, &at, settled_look(VerdictMode::Judge)),
+            super::super::journal::Outcome::Reached(_)
+        ));
+    }
 
     #[test]
     fn a_move_request_names_the_divisions_and_one_province() {
@@ -202,6 +317,29 @@ mod tests {
             &ids
         ));
         assert!(!all_started(&before, &both, &[]));
+    }
+
+    #[test]
+    fn a_deferred_move_is_judged_on_a_newer_image() {
+        use super::super::journal::Outcome;
+        let e = json!({"kind": EXPECT_KIND, "divisions": ["a", "b"], "before": {"a": 0, "b": 5},
+            "to": 7, "wanted": [7]});
+        let none = BTreeMap::from([("a".to_string(), 0), ("b".to_string(), 5)]);
+        let at: BTreeMap<String, Option<i32>> = BTreeMap::new();
+        assert!(matches!(judge(&e, &none, &at, false), Outcome::Unknown));
+        assert!(matches!(judge(&e, &none, &at, true), Outcome::Unchanged(_)));
+        let half = BTreeMap::from([("a".to_string(), 7), ("b".to_string(), 5)]);
+        assert!(matches!(judge(&e, &half, &at, false), Outcome::Unknown));
+        assert!(matches!(judge(&e, &half, &at, true), Outcome::Diverged(_)));
+        // b already stands in the target
+        let at_b = BTreeMap::from([("b".to_string(), Some(7))]);
+        assert!(matches!(
+            judge(&e, &half, &at_b, false),
+            Outcome::Reached(_)
+        ));
+        // a sea route: a new heading that is not the target counts as started
+        let leg = BTreeMap::from([("a".to_string(), 99), ("b".to_string(), 98)]);
+        assert!(matches!(judge(&e, &leg, &at, false), Outcome::Reached(_)));
     }
 
     #[test]

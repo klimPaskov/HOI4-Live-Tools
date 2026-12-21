@@ -2,8 +2,8 @@
 //! the player and the gates get (`hoi4_wait_change` `now.omissions`, beside the game's alerts).
 //! The game raises no alert for a field marshal left in the pool while a group has none, for
 //! command power or political power piling up with something to buy, or for a doctrine track
-//! left empty with the experience on hand; a strong player sees them all (owner, 23 Nov 2026:
-//! "generals without field marshals, free construction slots, too much free pp, no doctrine").
+//! left empty with the experience on hand; a strong player sees them all
+//! ("generals without field marshals, free construction slots, too much free pp, no doctrine").
 //!
 //! Each row is a fact from a read, never a bare threshold: a spend is named only when the
 //! thing it buys is on offer and affordable now, and the row carries the owning rule's last
@@ -11,6 +11,8 @@
 //! technology) reads as that reason. Rows: army_group_without_field_marshal,
 //! army_without_general, command_power_at_cap, political_power_unspent, doctrine_affordable,
 //! research_slot_idle, weak_formation_fielded (plan_divisions' judgement on the own templates),
+//! armour_gap (our main template's piercing against the largest armour our battles showed, or an
+//! armoured template pierced by the largest piercing seen; hoi4_sim versus "seen" with its fixes),
 //! special_project_facility_idle (a facility running nothing while a project of its kind is
 //! open or a scientist is free), trains_falling (the train stock falls and no line makes
 //! trains: logistics strikes or captures eat it; with fewer trains than the network needs
@@ -23,7 +25,7 @@
 //! once a game day with the alerts.
 use super::{list, text, GameHour, State, Tools, DAY};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One row in the shape of the alert rows (plan_manage.rs `omission_rows`).
 /// A row whose owner's note says the plan leaves it (`plan_manage::LEFT_BY_PLAN`: a dated saving,
@@ -137,7 +139,7 @@ pub(super) fn affordable_decisions(read: &Value, budget: f64, plan: &Value) -> V
 /// Doctrine picks open now: an empty track of a folder whose grand doctrine is taken, or a folder
 /// with no grand doctrine, while the game itself says a doctrine can be taken (`game_open`: its
 /// doctrines_available alert). No price is compared here: the read's cost is the files' before
-/// the game's cost modifiers (owner, 27 Nov 2026: costs are the game's to judge); pure.
+/// the game's cost modifiers; pure.
 pub(super) fn affordable_doctrines(read: &Value, game_open: bool) -> Vec<String> {
     let mut out = Vec::new();
     if !game_open {
@@ -188,8 +190,11 @@ pub(super) fn cp_stuck(samples: &[(GameHour, f64)]) -> Option<f64> {
 
 /// Facilities that run no project while a project of their specialisation is open (no
 /// facility runs it), and facilities with no scientist at all; pure. A scientist with nothing
-/// open does basic research, which counts as running.
-pub(super) fn idle_facilities(read: &Value) -> Vec<String> {
+/// open does basic research, which counts as running. A project the special-projects step will
+/// not send again at this pool (`refused`: the game refused it or the facility's window does not
+/// offer it) is not open: bu193fd named the air facility idle for 103 days ('3 open air
+/// projects') while its scientist did basic research and every one of the three was refused.
+pub(super) fn idle_facilities(read: &Value, refused: &HashSet<String>) -> Vec<String> {
     let free_scientists = list(read, "scientists")
         .iter()
         .filter(|c| c["assigned_facility_id"].is_null())
@@ -201,12 +206,13 @@ pub(super) fn idle_facilities(read: &Value) -> Vec<String> {
         }
         let spec = text(&f["specialization"]);
         // a project the breakthrough points cannot pay is no work for the facility yet: it
-        // waits, with its reason in the special_projects note (w163b, 29 Nov 2026: "8 open
+        // waits, with its reason in the special_projects note (w163b: "8 open
         // land projects" for 108 days while the game disabled Start for each, short of points)
         let open = list(read, "projects")
             .iter()
             .filter(|p| text(&p["specialization"]) == spec && p["running_in_facility_id"].is_null())
             .filter(|p| project_affordable(read, p) != Some(false))
+            .filter(|p| !refused.contains(text(&p["key"])))
             .count();
         // a scientist with no project open does basic research (breakthrough points, a
         // research bonus): that is work; a facility with nobody in it does nothing
@@ -437,7 +443,7 @@ pub(super) fn derived(
         open.push((
             "command_power_at_cap".to_string(),
             format!(
-                "command power {cp:.0} gains nothing: a group without a field marshal, a general's assignable trait (hoi4_general_trait list:true), or a preferred tactic or army ability (no tool yet) would use it"
+                "command power {cp:.0} gains nothing: a group without a field marshal, a general's assignable trait (hoi4_general_trait list:true), an army ability at war (hoi4_army_abilities trigger, by the army's situation) or a preferred tactic (no tool yet) would use it"
             ),
             "cp_spend",
             super::plan_seams::note_of(state, "cp_spend").map(String::from),
@@ -448,7 +454,7 @@ pub(super) fn derived(
     if let Some(pp) = super::plan_manage::political_power(tools) {
         let (reserve, held) = super::plan_manage::politics_reserve(state, tools, plan, now);
         // the lane always says why the power waits: what each plan pick holds and the standing
-        // order's last finding (t1939n, 27 Nov 2026: "no reason given" for 118 days while the
+        // order's last finding (t1939n: "no reason given" for 118 days while the
         // standing order had not run and 975 power sat held for picks)
         let auto = super::plan_manage::note_of(state, "politics_auto").map(String::from);
         let picks = if held.is_empty() {
@@ -510,7 +516,7 @@ pub(super) fn derived(
             // the standing order found nothing to buy while power above the plan's reserve sits
             // unspent: a judgement for the player (an adviser, a law, a decision, improve
             // relations or a justification the plan wants), with what the order saw (cmps1,
-            // 27 Nov 2026: 480 power banked for weeks and no row, no monitor issue)
+            // 480 power banked for weeks and no row, no monitor issue)
             let idle = pol.as_deref().filter(|n| n.contains("nothing to buy"));
             if let (false, Some(note)) = (named, idle) {
                 open.push((
@@ -558,6 +564,17 @@ pub(super) fn derived(
     }
     // formations: fielded templates worse than the plan's own (plan_divisions)
     if let Ok(read) = tools.call("hoi4_template_get", &json!({})) {
+        let (read, _) = super::plan_divisions::with_exact_stats(tools, &read);
+        // armour against the enemy our battles showed (hoi4_sim versus "seen", FAIR)
+        let gaps = super::plan_divisions::armour_gap(tools, &read);
+        if !gaps.is_empty() {
+            open.push((
+                "armour_gap".to_string(),
+                gaps.join("; "),
+                "formations",
+                super::plan_manage::note_of(state, "formations").map(String::from),
+            ));
+        }
         let verdicts = super::plan_divisions::weak_templates(&read, plan);
         if !verdicts.is_empty() {
             let acting = plan["formations"]["act"] == json!(true);
@@ -583,7 +600,7 @@ pub(super) fn derived(
     }
     // special projects: a facility running nothing while something could run there
     if let Ok(read) = tools.call("hoi4_special_projects", &json!({"rules": true})) {
-        let idle = idle_facilities(&read);
+        let idle = idle_facilities(&read, &super::sp_refused_now(state, &read));
         if !idle.is_empty() {
             open.push((
                 "special_project_facility_idle".to_string(),
@@ -819,7 +836,7 @@ fn due_count(
             }
             tools
                 .call("hoi4_special_projects", &json!({"rules": true}))
-                .map(|read| idle_facilities(&read).len())
+                .map(|read| idle_facilities(&read, &super::sp_refused_now(state, &read)).len())
                 .unwrap_or(0)
         }
         "navy" => {
@@ -999,7 +1016,7 @@ mod tests {
         );
     }
 
-    /// w163b (29 Nov 2026): "8 open land projects" for 108 days while the game disabled Start
+    /// w163b: "8 open land projects" for 108 days while the game disabled Start
     /// for each, short of breakthrough points: a wait the game sets, not an idle facility.
     #[test]
     fn a_facility_whose_projects_the_points_cannot_pay_waits_and_is_not_idle() {
@@ -1014,7 +1031,7 @@ mod tests {
                  "rules": {"breakthrough_cost": {"land": 2}}},
                 {"key": "sp_b", "specialization": "land", "running_in_facility_id": null,
                  "rules": {"breakthrough_cost": {"land": 3}}}]});
-        assert!(idle_facilities(&read).is_empty());
+        assert!(idle_facilities(&read, &HashSet::new()).is_empty());
         let waits = facilities_waiting_for_points(&read);
         assert_eq!(waits.len(), 1);
         assert!(
@@ -1025,13 +1042,13 @@ mod tests {
         // one point more: the cheaper project is work, the facility idles until it starts
         let mut more = read.clone();
         more["specializations"][0]["breakthrough_points"] = json!(2);
-        assert_eq!(idle_facilities(&more).len(), 1);
+        assert_eq!(idle_facilities(&more, &HashSet::new()).len(), 1);
         assert!(facilities_waiting_for_points(&more).is_empty());
         // without rules the read cannot judge the price: the project counts as open
         let mut bare = read.clone();
         bare["projects"][0]["rules"] = Value::Null;
         assert_eq!(project_affordable(&bare, &bare["projects"][0]), None);
-        assert_eq!(idle_facilities(&bare).len(), 1);
+        assert_eq!(idle_facilities(&bare, &HashSet::new()).len(), 1);
     }
 
     #[test]
@@ -1123,7 +1140,7 @@ mod tests {
             "projects": [{"key": "sp_air_radar", "specialization": "specialization_air",
                 "running_in_facility_id": null}],
             "scientists": [{"name": "x", "assigned_facility_id": 2}]});
-        let rows = idle_facilities(&read);
+        let rows = idle_facilities(&read, &HashSet::new());
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows[0].starts_with("facility 2 (air) runs nothing: 1 open"));
         // the naval facility has no scientist: named although no naval project is open
@@ -1131,7 +1148,13 @@ mod tests {
         let busy = json!({"facilities": [{"facility_id": 2, "specialization": "specialization_air",
             "project": null, "scientist": {"name": "x"}}], "projects": [],
             "scientists": [{"name": "x", "assigned_facility_id": 2}]});
-        assert!(idle_facilities(&busy).is_empty());
+        assert!(idle_facilities(&busy, &HashSet::new()).is_empty());
+        // bu193fd 1938.10: every open air project refused at this pool: the scientist does
+        // basic research, the facility is not idle
+        let refused: HashSet<String> = ["sp_air_radar".to_string()].into();
+        let rows = idle_facilities(&read, &refused);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].starts_with("facility 3 (naval)"));
     }
 
     #[test]

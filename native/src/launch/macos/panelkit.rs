@@ -117,7 +117,7 @@ pub(super) const OPERATIVE_ORDERS: Class = Class {
 pub(super) const OPERATIVE_RECRUIT: Class = Class {
     name: "COperativeLeaderRecruitmentWindow",
     vtable: 0x369bd60,
-    // operativeleaderwindow (mapped live 6 Nov 2026; it shared the bar's name before).
+    // operativeleaderwindow (mapped live; it shared the bar's name before).
     root_name: "operativeleaderwindow",
 };
 pub(super) const OPERATION_OVERVIEW: Class = Class {
@@ -137,7 +137,7 @@ pub(super) const MIO_LIST: Class = Class {
 };
 pub(super) const MIO_DETAIL: Class = Class {
     name: "NIndustrialOrganisation::COrganisationDetailWindow",
-    // 0x362cd98 on 1.19.4.1 (live 6 Nov 2026); reached by SLOT_PATHS
+    // 0x362cd98 on 1.19.4.1 (live); reached by SLOT_PATHS
     vtable: 0x362cd98,
     root_name: "industrial_organisation_detail_window",
 };
@@ -391,15 +391,15 @@ pub(super) fn locate(r: &Reader<'_>, image: u64, class: &Class) -> Result<Option
 }
 /// (child window vtable, owning view vtable, offset of the child in the owner, offset of the
 /// child's root container): on 1.19.4.1 the agency upgrades window hangs off the agency view
-/// at +0x4a8 with its root at +0x50 (mapped live 1 November 2026).
+/// at +0x4a8 with its root at +0x50 (mapped live).
 /// The organisation list hangs off the politics view at +0x3958 (also referenced from each
 /// later organisation slot record, stride 0x470) with its root at +0xf0.
 /// (root name, manager slot, field of the slot's view, root field of that window), mapped live:
-/// the operative bottom bar (operativeleader.gui) on 1.19.4.1, 6 Nov 2026
+/// the operative bottom bar (operativeleader.gui) on 1.19.4.1
 /// (dbg_find_root 1d0: 0x530 -> 0x430).
 /// Windows found by scanning an owner object (manager slot, hops) for pointers to objects of the
 /// class's vtable, with the root at one of the given offsets: the organisation detail and policy
-/// windows move between fields of the MIO list window (+0x2dd8 / +0x2de0 seen live, 6 Nov 2026).
+/// windows move between fields of the MIO list window (+0x2dd8 / +0x2de0 seen live).
 /// (root name, manager slot, hops to the owner, span of the owner to scan, root fields)
 type OwnerScan = (&'static str, u64, &'static [u64], u64, &'static [u64]);
 const OWNER_SCANS: &[OwnerScan] = &[
@@ -439,7 +439,7 @@ const CHILD_WINDOWS: &[(Class, Class, Hops, u64)] = &[
         0x50,
     ),
     // The operation overview (Prepare on an operation row) at agency view +0x4a0, root +0x50;
-    // its operative selection window at overview +0x1358, root +0x518 (live 14 Nov 2026).
+    // its operative selection window at overview +0x1358, root +0x518 (live).
     (
         OPERATION_OVERVIEW,
         AGENCY_VIEW,
@@ -456,7 +456,7 @@ const CHILD_WINDOWS: &[(Class, Class, Hops, u64)] = &[
         0x518,
     ),
     // Name and insignia window (the logo window Create Agency opens): Linux +0x340, root +0x50 (live
-    // 5 Nov 2026); macOS +0x498 -> 0x48 (dbg_find_root e8, live 6 Nov 2026).
+    // 5 Nov); macOS +0x498 -> 0x48 (dbg_find_root e8, live).
     (AGENCY_LOGO, AGENCY_VIEW, &[(AGENCY_LOGO, 0x498)], 0x48),
     (MIO_LIST, POLITICS_VIEW, &[(MIO_LIST, 0x3958)], 0xf0),
 ];
@@ -995,7 +995,7 @@ pub(super) fn debug_owner(process: &dyn Process, spec: &str) -> Result<serde_jso
     read(process, |r, i| {
         let want = i + vt;
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let slots = r.read(manager, MANAGER_SCAN)?;
         let mut hits = Vec::new();
         for (si, c) in slots.chunks_exact(8).enumerate() {
@@ -1048,7 +1048,7 @@ pub(super) fn debug_deep(process: &dyn Process, spec: &str) -> Result<serde_json
     read(process, |r, i| {
         let want = i + vt;
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let view = r.u64(r.u64(idler + MANAGER)? + slot)?;
+        let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + slot)?;
         let words = |p: u64, n: usize| -> Vec<u64> {
             r.read(p, n)
                 .map(|b| {
@@ -1096,7 +1096,7 @@ pub(super) fn widget_anywhere(
     name: &str,
 ) -> Result<Option<(u64, gui_tree::Rect)>> {
     let idler = r.u64(i + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let slots = r.read(manager, MANAGER_SCAN)?;
     for c in slots.chunks_exact(8) {
         let view = u64::from_le_bytes(c.try_into().unwrap());
@@ -1133,7 +1133,7 @@ pub(super) fn debug_widget_anywhere(
 ) -> Result<serde_json::Value> {
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let slots = r.read(manager, MANAGER_SCAN)?;
         let mut hits = Vec::new();
         for (si, c) in slots.chunks_exact(8).enumerate() {
@@ -1177,7 +1177,7 @@ pub(super) fn debug_tree(process: &dyn Process, spec: &str) -> Result<serde_json
         let mut p = if chain.first() == Some(&1) {
             idler
         } else {
-            r.u64(idler + MANAGER)?
+            r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?
         };
         for off in chain.iter().skip(usize::from(chain.first() == Some(&1))) {
             p = r.u64(p + off)?;
@@ -1219,7 +1219,7 @@ pub(super) fn debug_bytes(process: &dyn Process, spec: &str) -> Result<serde_jso
         let mut p = if chain.first() == Some(&1) {
             idler
         } else {
-            r.u64(idler + MANAGER)?
+            r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?
         };
         for off in chain.iter().skip(usize::from(chain.first() == Some(&1))) {
             p = r.u64(p + off)?;
@@ -1317,7 +1317,7 @@ pub(super) fn debug_image_save(process: &dyn Process, spec: &str) -> Result<serd
 /// Probe-only: windows in the game GUI's popup list (vtable, root offset, root name).
 /// Visible pop-up roots whose .gui name is in `names`, from every window in the game's pop-up
 /// list whatever its class (a mod or a game update that keeps the window's name still matches;
-/// the confirmation class list missed `default_confirmation_popup` on 1.19.4.1, 6 Nov 2026).
+/// the confirmation class list missed `default_confirmation_popup` on 1.19.4.1).
 pub(super) fn popup_roots_named(r: &Reader<'_>, i: u64, names: &[&str]) -> Result<Vec<u64>> {
     let abi = r.string_abi();
     let idler = r.u64(i + game::layout(r).idler_global)?;
@@ -1508,7 +1508,7 @@ pub(super) fn debug_slot_object(process: &dyn Process, spec: &str) -> Result<ser
     let field = u64::from_str_radix(b, 16).map_err(|_| Error::new("invalid_arguments", "field"))?;
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let mut view = r.u64(manager + slot)?;
         for hop in &hops {
             view = r.u64(view + hop)?;
@@ -1565,7 +1565,7 @@ pub(super) fn scan_path_for_root(
     name: &str,
 ) -> Result<Vec<String>> {
     let idler = r.u64(i + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let mut view = r.u64(manager + slot)?;
     for hop in hops {
         view = r.u64(view + hop)?;
@@ -1607,7 +1607,7 @@ pub(super) fn scan_path_for_root(
 /// as scan_path_for_root), each once, in field order.
 pub(super) fn view_roots(r: &Reader<'_>, i: u64, slot: u64, name: &str) -> Result<Vec<u64>> {
     let idler = r.u64(i + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let view = r.u64(manager + slot)?;
     let mut out = Vec::new();
     for field in (0..0x6000u64).step_by(8) {
@@ -1677,7 +1677,7 @@ pub(super) fn debug_find_root(process: &dyn Process, spec: &str) -> Result<serde
         u64::from_str_radix(slot, 16).map_err(|_| Error::new("invalid_arguments", "SLOT"))?;
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let view = r.u64(r.u64(idler + MANAGER)? + slot)?;
+        let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + slot)?;
         let mut hits = Vec::new();
         let named = |p: u64| -> bool {
             plausible(p)
@@ -1715,7 +1715,7 @@ pub(super) fn debug_find_root(process: &dyn Process, spec: &str) -> Result<serde
 pub(super) fn debug_alerts(process: &dyn Process) -> Result<serde_json::Value> {
     read(process, |r, i| {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let view = r.u64(r.u64(idler + MANAGER)? + 0x188)?;
+        let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + 0x188)?;
         let root = gui_tree::container(r, r.u64(view + 0x68)?, i)?
             .ok_or_else(|| Error::new("invalid_gui", "top bar root"))?;
         let mut stack = vec![(root, 0u32)];
@@ -1764,7 +1764,7 @@ pub(super) fn debug_views(process: &dyn Process) -> Result<serde_json::Value> {
 pub(super) fn debug_views_read(r: &Reader<'_>, i: u64) -> Result<serde_json::Value> {
     {
         let idler = r.u64(i + game::layout(r).idler_global)?;
-        let manager = r.u64(idler + MANAGER)?;
+        let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
         let mut out = Vec::new();
         for slot in (0..0x800u64).step_by(8) {
             let Ok(view) = r.u64(manager + slot) else {
@@ -1790,7 +1790,7 @@ pub(super) fn debug_views_read(r: &Reader<'_>, i: u64) -> Result<serde_json::Val
     }
 }
 
-/// Top-bar panels (interface-manager slots, root at +0x490; mapped live 5 November 2026):
+/// Top-bar panels (interface-manager slots, root at +0x490; mapped live):
 /// production through factions. An open one covers the map and swallows army clicks.
 const TOPBAR_PANELS: [u64; 19] = [
     0xd8, 0xe0, 0xe8, 0xf0, 0xf8, 0x100, 0x108, 0x110, 0x118, 0x120, 0x128, 0x130, 0x138, 0x140,
@@ -1800,7 +1800,7 @@ const TOPBAR_PANELS: [u64; 19] = [
 /// Names of the open top-bar panels (diplomacy, research, production, ...).
 pub(super) fn open_panels(r: &Reader<'_>, image: u64) -> Result<Vec<String>> {
     let idler = r.u64(image + game::layout(r).idler_global)?;
-    let manager = r.u64(idler + MANAGER)?;
+    let manager = r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)?;
     let mut open = Vec::new();
     for slot in TOPBAR_PANELS {
         let view = r.u64(manager + slot)?;
@@ -1822,7 +1822,7 @@ pub(super) fn open_panels(r: &Reader<'_>, image: u64) -> Result<Vec<String>> {
 /// One Escape per panel that reads as open, the next only after the open panels changed: a
 /// panel still reads as open for a moment after the Escape that closed it, and an Escape on a
 /// timer then went to the free map and opened the game menu, which pauses the game (the army
-/// orders that followed a focus or research action in the shakedown of 10 November 2026).
+/// orders that followed a focus or research action in the shakedown).
 pub(super) fn close_panels(process: &dyn Process, keys: &dyn GameInput) -> Result<Vec<String>> {
     let _phase = crate::phase::enter("close");
     let first = read(process, open_panels)?;
@@ -1835,12 +1835,12 @@ pub(super) fn close_panels(process: &dyn Process, keys: &dyn GameInput) -> Resul
 
 /// The national focus tree (manager slot 0x130). Its search box keeps keyboard focus while the
 /// tree is open, so hotkeys (T for construction, Space for pause) become search text (Ethiopia
-/// continuation, 6 Nov 2026: "t" in the search box, a pause that never happened).
+/// continuation: "t" in the search box, a pause that never happened).
 const FOCUS_TREE_SLOT: u64 = 0x130;
 
 fn focus_tree_open(r: &Reader<'_>, image: u64) -> Result<bool> {
     let idler = r.u64(image + game::layout(r).idler_global)?;
-    let view = r.u64(r.u64(idler + MANAGER)? + FOCUS_TREE_SLOT)?;
+    let view = r.u64(r.u64(idler + crate::xlayout::mac_idler(MANAGER)?)? + FOCUS_TREE_SLOT)?;
     if !plausible(view) {
         return Ok(false);
     }

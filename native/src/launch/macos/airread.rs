@@ -31,7 +31,7 @@ const BASE_CONTAINERS: u64 = 0x48;
 const CONTAINER_VTABLE: u64 = 0x3519c88;
 const CONTAINER_POOLS: u64 = 0xb8;
 /// i32 country (tag) index of the container's owner: a base holds one container per country
-/// whose wings stand there (an ally's wings at a shared base included). Found live 18 Nov 2026
+/// whose wings stand there (an ally's wings at a shared base included). Found live
 /// (bp2 1939, Germany 1 beside Italy 16 at the same bases).
 const CONTAINER_OWNER: u64 = 0xb0;
 const POOL_VTABLE: u64 = 0x34ac6c0;
@@ -55,10 +55,16 @@ const REGION_FILE: u64 = 0x40;
 /// at +0x98 and the province list at +0xc0 stay stale after a Hold, so only the pointer counts.
 const WING_REGION_PTR: u64 = 0xb8;
 /// The army a wing is attached to: pointer to the army's unit-group object at +0x950, written by
-/// the right click on an army card (read live 23 November 2026, 1.19.4.1: SKG 1 0 -> Armee West
+/// the right click on an army card (read live, 1.19.4.1: SKG 1 0 -> Armee West
 /// Nord's object, then -> Panzergruppe Ost's; the army's own object gained a one-entry array at
 /// +0x70/+0x78 each time). A wing loaded attached from a save can read 0 until it is attached again.
 pub(super) const WING_ATTACHED_ARMY: u64 = 0x950;
+/// The wing's reinforcement rule, a byte 0..3 (1.20.1 binary: CSetWingReinforcementPreferenceCommand's execute
+/// 0x100a27b00 stores its byte at the wing object +0x964 for every wing it names; its check refuses 4 and above). The
+/// air wing view offers four rules (localisation AIR_REINFORCE_OBSOLETE_ONLY, _ANY, _ONLY_NEW, _ONLY_SAME); the
+/// byte-to-rule order is the localisation's order and is not yet compared with the view (validated:false).
+const WING_REINFORCE_RULE: u64 = 0x964;
+pub(super) const REINFORCE_RULES: [&str; 4] = ["obsolete_only", "any", "only_new", "only_same"];
 /// Owners of the fields above (macOS 1.19.4.1 RTTI names and vtables).
 const STRATEGIC_AIR: xlayout::Class = xlayout::Class::new("CStrategicAir", STRATEGIC_AIR_VTABLE);
 const BASE: xlayout::Class = xlayout::Class::new("CAirBase", BASE_VTABLE);
@@ -66,7 +72,7 @@ const CONTAINER: xlayout::Class = xlayout::Class::new("CCountryAirContainer", CO
 const POOL: xlayout::Class = xlayout::Class::new("CAirWingPool", POOL_VTABLE);
 pub(super) const WING: xlayout::Class = xlayout::Class::new("CAirWing", WING_VTABLE);
 /// Aircraft capacity of one air base level.
-const CAPACITY_PER_LEVEL: i32 = 200;
+pub(super) const CAPACITY_PER_LEVEL: i32 = 200;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Wing {
@@ -90,6 +96,8 @@ pub(super) struct Wing {
     pub attached_army: Option<String>,
     /// The variant's air_range (km) as the variant carries it; None when unread.
     pub range_km: Option<f64>,
+    /// The reinforcement rule byte (WING_REINFORCE_RULE); None when unread.
+    pub reinforce_rule: Option<u8>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Base {
@@ -165,9 +173,164 @@ fn wing(r: &Reader<'_>, image: u64, address: u64, base: &Base) -> Result<Wing> {
             .and_then(|a| super::armies::army_name(r, a).ok())
             .filter(|n| !n.is_empty()),
         range_km,
+        reinforce_rule: w(WING_REINFORCE_RULE)
+            .ok()
+            .and_then(|at| r.byte(address + at).ok())
+            .filter(|b| *b < 4),
     })
 }
+/// A wing's reinforcement state (pure): the rule it reinforces by and its variants. The game's reinforcement limit (the
+/// wing view's "Set Limit") is not located; `aircraft` is the strength now.
+pub(super) fn reinforcement_json(w: &Wing) -> Value {
+    json!({"rule": w.reinforce_rule.map(|b| REINFORCE_RULES[b as usize]), "rule_byte": w.reinforce_rule,
+        "aircraft": w.planes, "variant": (!w.variant.is_empty()).then_some(&w.variant),
+        "limit": null, "limit_reason": "the wing's reinforcement limit is not located",
+        "validated": false})
+}
+
 /// Own air bases and the wings stationed at each, from `strategic`.
+// ---- air superiority per region, the player's side ------------------------------------------------
+// research-1210/AIR-SUPERIORITY.md, checked against the binary (1.20.1 B8BF4554): the record
+// getter 0x100a01400 is `region ? *(sa + 0xe0) + *(i32*)(region + 0x58) * 0xb0 : static zero record`; the region
+// window's bar 0x102436970 takes the PLAYER's CStrategicAir (0x1012589d0: gs +0x630, count +0x3c, table +0x30 by
+// country index), reads rec[0] (our power) and rec[1] (enemy power), shows the bar only when their sum >= 1 and fills
+// it with our / (our + enemy) capped at 1. The tooltip shows rec[2] as WE_COVERAGE. Only the player's own record:
+// exactly what the region window shows, never another country's. Not yet compared live (research section 7).
+const SA_REGION_RECORDS: u64 = 0xe0;
+const SA_REGION_MISSIONS: u64 = 0x98;
+const REGION_RECORD_STRIDE: u64 = 0xb0;
+const MISSION_LIST_STRIDE: u64 = 0x18;
+const MISSION_LIST_COUNT: u64 = 0xc;
+const REGION_INDEX: u64 = 0x58;
+const GS_STRATEGIC_REGIONS: u64 = 0x2a8;
+/// CFixedPoint: 1.0 = 100000.
+const FP_ONE: f64 = 100_000.0;
+
+/// One region's air superiority row as the region window shows it (pure): `shown` only when our + enemy power >= 1
+/// (raw), then the bar's percentage our / (our + enemy) capped at 100; else the disabled text, `no_wings` when the
+/// player has no mission in the region.
+pub(super) fn superiority_row(
+    region_id: i32,
+    our: i64,
+    enemy: i64,
+    coverage: i64,
+    own_missions: i32,
+) -> Value {
+    let sum = our.saturating_add(enemy);
+    let shown = sum >= 1;
+    let pct = shown.then(|| {
+        let v = (i128::from(our.max(0)) * 100_000 / i128::from(sum)).min(100_000);
+        (v as f64 / 100.0).round() / 10.0
+    });
+    json!({"region_id": region_id, "shown": shown, "superiority_pct": pct,
+        "our_air_power": shown.then(|| (our as f64 / FP_ONE * 10.0).round() / 10.0),
+        "enemy_air_power": shown.then(|| (enemy as f64 / FP_ONE * 10.0).round() / 10.0),
+        "our_coverage_pct": shown.then(|| (coverage.clamp(0, 100_000) as f64 / 100.0).round() / 10.0),
+        "no_wings": !shown && own_missions == 0})
+}
+
+/// Every strategic region of the game state: (object address, region file id, name), slot 0 skipped as the game's
+/// own loops do. Used by the naval dominance read (navaldom.rs), which hands the addresses to the in-process module.
+pub(super) fn strategic_regions(
+    r: &Reader<'_>,
+    image: u64,
+) -> Result<Vec<(u64, i32, Option<String>)>> {
+    let abi = r.string_abi();
+    let g = crate::game::layout(r);
+    let gs = r.u64(image + g.gs_global)?;
+    let (_, regions, count) =
+        r.array_header(gs + fld(abi, &fleetmem::GAME_STATE, GS_STRATEGIC_REGIONS)?)?;
+    if count > 4096 {
+        return Err(Error::new(
+            "invalid_array",
+            "strategic regions exceed bound",
+        ));
+    }
+    let mut out = Vec::new();
+    for i in 1..count as u64 {
+        let region = r.u64(regions + 8 * i)?;
+        if region == 0 {
+            continue;
+        }
+        let id = r.i32(region + fld(abi, &fleetmem::REGION, REGION_FILE)?)?;
+        let template = r.u64(region + fld(abi, &fleetmem::REGION, fleetmem::REGION_TEMPLATE)?)?;
+        let name = if template == 0 {
+            None
+        } else {
+            r.string_bounded(
+                template
+                    + fld(
+                        abi,
+                        &fleetmem::REGION_TEMPLATE_CLASS,
+                        fleetmem::TEMPLATE_NAME,
+                    )?,
+                128,
+            )
+            .ok()
+        };
+        out.push((region, id, name));
+    }
+    Ok(out)
+}
+
+/// The player's side's air superiority in every strategic region where the region window would show a bar (our +
+/// enemy power >= 1), from the player's own CStrategicAir per-region records.
+pub(super) fn superiority(r: &Reader<'_>, image: u64, strategic: u64) -> Result<Vec<Value>> {
+    expect(r, strategic, STRATEGIC_AIR_VTABLE, image, "Strategic air")?;
+    let abi = r.string_abi();
+    let g = crate::game::layout(r);
+    let gs = r.u64(image + g.gs_global)?;
+    let (_, regions, count) =
+        r.array_header(gs + fld(abi, &fleetmem::GAME_STATE, GS_STRATEGIC_REGIONS)?)?;
+    if count > 4096 {
+        return Err(Error::new(
+            "invalid_array",
+            "strategic regions exceed bound",
+        ));
+    }
+    let records = r.u64(strategic + fld(abi, &STRATEGIC_AIR, SA_REGION_RECORDS)?)?;
+    let (_, missions, mcount) =
+        r.array_header(strategic + fld(abi, &STRATEGIC_AIR, SA_REGION_MISSIONS)?)?;
+    if records == 0 {
+        return Err(Error::new(
+            "not_mapped",
+            "the player's air records are not allocated",
+        ));
+    }
+    let mut out = Vec::new();
+    // slot 0 is unused (the game's own loops start at 1)
+    for i in 1..count as u64 {
+        let region = r.u64(regions + 8 * i)?;
+        if region == 0 {
+            continue;
+        }
+        let index = r.i32(region + fld(abi, &fleetmem::REGION, REGION_INDEX)?)?;
+        if index < 0 || index as usize >= count {
+            return Err(Error::new(
+                "torn_read",
+                format!("region index {index} outside 0..{count}"),
+            ));
+        }
+        let rec = records + index as u64 * REGION_RECORD_STRIDE;
+        let (our, enemy, cov) = (
+            r.u64(rec)? as i64,
+            r.u64(rec + 8)? as i64,
+            r.u64(rec + 0x10)? as i64,
+        );
+        let own_missions = if (index as usize) < mcount {
+            r.i32(missions + index as u64 * MISSION_LIST_STRIDE + MISSION_LIST_COUNT)?
+        } else {
+            0
+        };
+        let id = r.i32(region + fld(abi, &fleetmem::REGION, REGION_FILE)?)?;
+        let row = superiority_row(id, our, enemy, cov, own_missions);
+        if row["shown"] == true {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn bases_and_wings(
     r: &Reader<'_>,
     image: u64,
@@ -239,6 +402,36 @@ pub(super) fn bases_and_wings_owned(
     Ok((bases, wings))
 }
 
+/// own wings at other countries' air bases (air volunteers: the game keeps a wing
+/// sent abroad in the host's air base, in a container owned by us). Every other strategic slot
+/// is walked; a slot whose read fails is skipped (another country's table is not ours to judge).
+pub(super) fn wings_abroad(r: &Reader<'_>, image: u64, own: u64, owner: i32) -> Vec<Wing> {
+    let Ok(slots) = fleetmem::strategic_slots(r, image, GS_AIR_MANAGER, AIR_BY_COUNTRY) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for slot in slots.into_iter().filter(|s| *s != own) {
+        if let Ok((_, wings)) = bases_and_wings_owned(r, image, slot, Some(owner)) {
+            out.extend(wings);
+        }
+    }
+    out
+}
+/// the air bases of the country `tag` (a three-letter tag or `?<index>`) and our own
+/// wings stationed there.
+pub(super) fn host_bases(r: &Reader<'_>, image: u64, tag: &str) -> Result<(Vec<Base>, Vec<Wing>)> {
+    let index = super::diplomacy_state::tag_index_of(r, image, tag)?;
+    let owner = fleetmem::own_tag(r, image)?;
+    if index == owner {
+        return Err(Error::new(
+            "invalid_arguments",
+            "host names our own country",
+        ));
+    }
+    let slot = fleetmem::strategic_of_tag(r, image, GS_AIR_MANAGER, AIR_BY_COUNTRY, index)
+        .map_err(|_| Error::new("air_base_unknown", format!("{tag} has no air bases")))?;
+    bases_and_wings_owned(r, image, slot, Some(owner))
+}
 /// Mission names set in `mask` (bit n = toolbar frame n + 1).
 /// Training runs with no region (region 0, the bit set): the game shows "Pilot Exercises".
 /// The training mission's bit in a wing's mission mask (from the mission list; 0 when it has none).
@@ -336,13 +529,36 @@ fn view(
                 "missions":if w.region_id > 0 { missions_in(w.mission_mask) } else if training(w.mission_mask) { vec!["training"] } else { Vec::new() },
                 "standing_by":w.region_id <= 0 && !training(w.mission_mask),"last_mission_selection":missions_in(w.mission_mask),
                 "attached_army":w.attached_army,"air_range_km":w.range_km,
+                "reinforcement":reinforcement_json(w),
                 "coverage":geo.zip(province_of(w.base_id)).map_or(Value::Null, |(g, p)| super::aircover::wing_row(g, w.region_id, p, w.range_km)),
                 "region":(w.region_id > 0).then(|| json!({"id":w.region_id,"name":w.region_name.as_ref().or_else(|| names.get(&w.region_id))}))})
         })
         .collect();
+    // REACH (seat 300): per base, the least range that covers each region an own wing flies over
+    // in full, so a wing short of its region finds the base that reaches it (c13w2:
+    // 14 fighter wings flew over Benelux from Emsland at 0.436 coverage while bases in Western
+    // Germany covered it whole)
+    let mut flown: Vec<i32> = wings
+        .iter()
+        .map(|w| w.region_id)
+        .filter(|r| *r > 0)
+        .collect();
+    flown.sort_unstable();
+    flown.dedup();
     let base_rows: Vec<Value> = bases
         .iter()
         .map(|b| {
+            let reach: Vec<Value> = geo
+                .map(|g| {
+                    flown
+                        .iter()
+                        .filter_map(|r| {
+                            g.range_for(*r, b.province, 1.0)
+                                .map(|km| json!({"region_id": r, "range_for_full_km": km}))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let here: Vec<&Wing> = wings.iter().filter(|w| w.base_id == b.id).collect();
             let used: i32 = here.iter().map(|w| w.planes).sum();
             json!({"base_id":b.id,"state_id":b.state,"province":b.province,
@@ -350,6 +566,7 @@ fn view(
                 "level":b.capacity / CAPACITY_PER_LEVEL,"capacity":b.capacity,
                 "aircraft_stationed":used,"free":b.capacity - used,
                 "over_capacity":super::aircover::over_capacity(b.capacity, used),
+                "reach_full_km":reach,
                 "wings":here.iter().map(|w| w.name.as_str()).collect::<Vec<_>>()})
         })
         .collect();
@@ -367,23 +584,86 @@ pub(super) fn tool(process: &dyn Process, args: &Map<String, Value>) -> Result<V
     if filter.is_some_and(|f| f.len() > 64 || f.chars().any(char::is_control)) {
         return Err(Error::new("invalid_arguments", "Invalid wing filter"));
     }
-    let (bases, wings) = super::ui::read(process, |r, image| {
+    let host = args.get("host").and_then(Value::as_str);
+    if host.is_some_and(|t| !super::volunteers::valid_tag(t)) {
+        return Err(Error::new(
+            "invalid_arguments",
+            "host must be a country tag or ?<index>",
+        ));
+    }
+    let abroad = host.is_some() || args.get("abroad").and_then(Value::as_bool) == Some(true);
+    let (bases, mut wings, hosted) = super::ui::read(process, |r, image| {
         let own = fleetmem::own_strategic(r, image, GS_AIR_MANAGER, AIR_BY_COUNTRY)?;
-        bases_and_wings(r, image, own)
+        let (bases, mut wings) = bases_and_wings(r, image, own)?;
+        if abroad {
+            let owner = fleetmem::own_tag(r, image)?;
+            wings.extend(wings_abroad(r, image, own, owner));
+        }
+        let hosted = match host {
+            Some(t) => Some(host_bases(r, image, t)?.0),
+            None => None,
+        };
+        Ok((bases, wings, hosted))
     })?;
     let dir = process
         .identity()
         .and_then(|i| super::mapdata::game_dir(&i.exe).ok());
     let names = dir.as_ref().map(|d| region_names(d)).unwrap_or_default();
     let geo = dir.as_ref().and_then(|d| super::aircover::geometry(d));
-    Ok(view(&bases, &wings, &names, filter, geo.as_deref()))
+    let home: std::collections::HashSet<i32> = bases.iter().map(|b| b.id).collect();
+    let mut out = view(&bases, &wings, &names, filter, geo.as_deref());
+    if abroad {
+        // a wing at a base that is not ours is abroad (a volunteer)
+        if let Some(rows) = out["wings"].as_array_mut() {
+            for row in rows {
+                let at = row["air_base"]["base_id"].as_i64().unwrap_or(-1) as i32;
+                row["abroad"] = json!(!home.contains(&at));
+            }
+        }
+        wings.retain(|w| !home.contains(&w.base_id));
+    }
+    if let (Some(tag), Some(hb)) = (host, hosted) {
+        let rows: Vec<Value> = hb
+            .iter()
+            .map(|b| {
+                let used: i32 = wings
+                    .iter()
+                    .filter(|w| w.base_id == b.id || w.transfer_base_id == b.id)
+                    .map(|w| w.planes)
+                    .sum();
+                json!({"base_id":b.id,"state_id":b.state,"province":b.province,
+                    "region":b.region_id.map(|id| json!({"id":id,"name":names.get(&id)})),
+                    "capacity":b.capacity,"own_planes":used})
+            })
+            .collect();
+        out["host"] = json!({"tag": tag, "air_bases": rows,
+            "note": "the host's air bases (capacity is the base's whole capacity; own_planes our planes there or flying there)"});
+    }
+    Ok(out)
 }
 pub(super) fn schema() -> Value {
-    json!({"name":"hoi4_air","description":"Own air wings and air bases read from game memory (no panel, no input, never pauses). Per wing: name, unit type (light/medium/heavy plane), aircraft type and variant, aircraft count, manpower, air base (id and state), missions set (bitmask decoded with the toolbar order) and assigned strategic region. Per air base: state, level (capacity/200), capacity, aircraft stationed, free capacity and the wings there. Mission mask bits (air superiority 1, CAS 2, interception 4, strategic bombing 8) and the region (pointer at wing +0xb8, null while the wing stands by after Hold) were validated against the Air Forces Overview after own orders on 26 October 2026; the mask keeps the last mission after Hold, so judge by `region`; `transfer_to_base_id` is the destination base id while a wing flies a transfer (arrival moves the base). Orders: hoi4_air_mission, hoi4_air_rebase, hoi4_air_wing_create/disband/split/merge, hoi4_air_hold; hoi4_air_regions groups the same data by region.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":64,"description":"Only wings whose name contains this text"}},"additionalProperties":false}})
+    json!({"name":"hoi4_air","description":"Own air wings and air bases read from game memory (no panel, no input, never pauses). Per wing: name, unit type (light/medium/heavy plane), aircraft type and variant, aircraft count, manpower, air base (id and state), missions set (bitmask decoded with the toolbar order) and assigned strategic region. Per air base: state, level (capacity/200), capacity, aircraft stationed, free capacity and the wings there. Mission mask bits (air superiority 1, CAS 2, interception 4, strategic bombing 8) and the region (pointer at wing +0xb8, null while the wing stands by after Hold) were validated against the Air Forces Overview after own orders on 26 October 2026; the mask keeps the last mission after Hold, so judge by `region`; `transfer_to_base_id` is the destination base id while a wing flies a transfer (arrival moves the base). Orders: hoi4_air_mission, hoi4_air_rebase, hoi4_air_wing_create/disband/split/merge, hoi4_air_hold; hoi4_air_regions groups the same data by region.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":64,"description":"Only wings whose name contains this text"},"abroad":{"type":"boolean","description":"Also own wings stationed at other countries' air bases (air volunteers), each marked abroad"},"host":{"type":"string","maxLength":8,"description":"A country tag (or ?<index>): its air bases under host.air_bases (state, region, capacity, our planes there); implies abroad"}},"additionalProperties":false}})
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn air_superiority_is_shown_as_the_region_window_shows_it() {
+        // research-1210: bar = our / (our + enemy), shown only when the sum >= 1, capped at 100
+        let r = superiority_row(37, 300_000, 100_000, 45_000, 2);
+        assert_eq!(r["shown"], true);
+        assert_eq!(r["superiority_pct"], 75.0);
+        assert_eq!(r["our_air_power"], 3.0);
+        assert_eq!(r["enemy_air_power"], 1.0);
+        assert_eq!(r["our_coverage_pct"], 45.0);
+        let none = superiority_row(38, 0, 0, 0, 0);
+        assert_eq!(none["shown"], false);
+        assert_eq!(none["superiority_pct"], Value::Null);
+        assert_eq!(none["no_wings"], true);
+        assert_eq!(superiority_row(39, 0, 0, 0, 1)["no_wings"], false);
+        assert_eq!(superiority_row(40, 5, 0, 0, 1)["superiority_pct"], 100.0);
+    }
+
     use super::super::testmem::{Mem, IMAGE};
     use super::*;
 

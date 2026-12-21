@@ -1149,11 +1149,23 @@ fn apply_upgrade(process: &dyn Process, keys: &dyn GameInput, plan: &Planned) ->
     let _ = wait(process, "design saved", |r, i| {
         Ok(!dui::designer_open(r, i)? || designs_have(r, i, &plan.want))
     });
+    saved_designer_settles(process);
     Ok(
         json!({"designer":"upgrade","experience_cost":cost,"experience_before":experience_before,
         "levels":targets.iter().map(|(w, l)| json!({"row":w,"level":l})).collect::<Vec<_>>(),
         "stats_planned":stats,"base_stats":s.base_stats,"name":plan.want.name}),
     )
+}
+/// After Save: give the designer the moment it takes to close itself, so the tidy-up that follows
+/// presses no Escape for a window that is already going (the saved design is listed before the
+/// designer has closed; an Escape sent then lands past it).
+fn saved_designer_settles(process: &dyn Process) {
+    let _ = super::ui::wait_up_to(
+        process,
+        "saved designer closes before the tidy-up",
+        Duration::from_millis(1500),
+        |r, i| Ok(!dui::designer_open(r, i)?),
+    );
 }
 fn designs_have(r: &crate::memory::Reader<'_>, image: u64, want: &Want) -> bool {
     let Ok((_, production)) = crate::economy::own_production(r, image) else {
@@ -1273,7 +1285,7 @@ fn apply_modules(
             format!("{:?} instead of {:?}", s.name, plan.want.name),
         ));
     }
-    // Save disabled with its cost held: not the experience (builder 197, film179: Ju 87 A and
+    // Save disabled with its cost held: not the experience (film179: Ju 87 A and
     // He 115 A refused 4 times each as insufficient_experience, a resource wait retried every
     // 10 days for the run). The designer disables Save for a copy of an existing design; name it.
     if !s.save_enabled && affordable(s.save_cost, s.experience) {
@@ -1292,6 +1304,7 @@ fn apply_modules(
     let _ = wait(process, "design saved", |r, i| {
         Ok(!dui::designer_open(r, i)? || designs_have(r, i, &plan.want))
     });
+    saved_designer_settles(process);
     Ok(
         json!({"designer":format!("{kind}_modules"),"experience_cost":cost,"experience_before":experience_before,
         "modules_before":start,"modules_planned":want_modules,"stats_planned":planned_stats,
@@ -1568,7 +1581,7 @@ pub(super) fn set_production_apply(
                 };
                 if !accepted && wait(process, "line retargeted", retargeted).is_err() {
                     // The 'progress will be lost' confirmation is not a known command dialog
-                    // class (it stayed open, live 6 Nov 2026): Return accepts the modal window
+                    // class (it stayed open, live): Return accepts the modal window
                     // this click opened.
                     keys.press_code(crate::platform::game_input::vk::RETURN)?;
                 }
