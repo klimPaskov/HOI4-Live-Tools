@@ -37,7 +37,7 @@ show a 1920x1080 window (an external monitor, or a "More Space" display setting 
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
+curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
 ```
 
 Then, once:
@@ -67,7 +67,7 @@ the Windows OCR component for English (installed with an English display languag
 **Install** (PowerShell):
 
 ```powershell
-irm https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.ps1 | iex
+irm https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.0/install.ps1 | iex
 ```
 
 The Python server starts in testing mode; a client passes nothing for it (`HOI4_LIVE_MODE=campaign` starts a
@@ -84,21 +84,21 @@ by its own launcher under its own X display, and no MCP client is registered for
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
+curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
 ```
 
 The launcher and its requirements: [The owned Linux launcher](OWNED_LINUX_LAUNCHER.md).
 
 ### Manual install from the release files
 
-From the [1.5.0 release page](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.5.0):
+From the [1.5.0 release page](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/tag/v1.5.0):
 
 - `hoi4-live-tools-1.5.0.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
   install.py`) in that folder. On macOS and Linux it also downloads the native archive of the same release.
 - `hoi4-live-native-1.5.0-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
   macOS archive also holds `libhoi4live_inproc.dylib`, the in-game command module, and its `MODULE.md`).
 - `SHA256SUMS.txt`: check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`),
-  and its build provenance with `gh attestation verify <file> --repo klimPaskov/HOI4-Live-Tools`.
+  and its build provenance with `gh attestation verify <file> --repo hoops-mccann-dev/HOI4-Live-Tools`.
 
 ### MCP clients
 
@@ -145,31 +145,31 @@ folder>/hoi4-live`), or add `~/.local/bin` to your `PATH`.
 
 ## The stable release 1.4.2
 
-Download from the [1.4.2 release](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.4.2). 1.4.2 has no one-line installer; its installer is
-`install.py` inside the ZIP. Its own instructions: the [1.4.2 README](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.4.2/README.md).
+Download from the [1.4.2 release](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/tag/v1.4.2). 1.4.2 has no one-line installer; its installer is
+`install.py` inside the ZIP. Its own instructions: the [1.4.2 README](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/README.md).
 
 - **Windows** (10 or 11, HOI4 from Steam windowed or borderless at UI scale 1, Python 3.9+, the English Windows OCR
-  component): download [`hoi4-live-tools-1.4.2.zip`](https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-tools-1.4.2.zip), unpack
+  component): download [`hoi4-live-tools-1.4.2.zip`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-tools-1.4.2.zip), unpack
   it, run `python install.py` in that folder, restart your coding client, then run
   `%LOCALAPPDATA%\hoi4-live-tools\app\hoi4-live-tools.cmd selftest`. In 1.4.2 the server starts in campaign mode;
   for mod testing (console, events, effects) set `HOI4_LIVE_MODE=test` before starting it. Usage:
-  [Windows setup and usage (1.4.2)](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.4.2/docs/LEGACY_WINDOWS_USAGE.md).
+  [Windows setup and usage (1.4.2)](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/docs/LEGACY_WINDOWS_USAGE.md).
 - **macOS**: the same ZIP and `python3 install.py` install the Python server, which is not live-tested on macOS. The
-  native runtime, [`hoi4-live-native-1.4.2-macos-arm64.tar.gz`](https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-macos-arm64.tar.gz),
+  native runtime, [`hoi4-live-native-1.4.2-macos-arm64.tar.gz`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-macos-arm64.tar.gz),
   reads only HOI4 1.19.4.1 (checksum f584, under Rosetta) and refuses 1.20.1. Setup:
-  [native setup (1.4.2)](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.4.2/native/README.md).
+  [native setup (1.4.2)](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/native/README.md).
 - **Linux**: the 1.4.2 `install.py` refuses Linux. The native runtime,
-  [`hoi4-live-native-1.4.2-linux-x86_64.tar.gz`](https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-linux-x86_64.tar.gz),
+  [`hoi4-live-native-1.4.2-linux-x86_64.tar.gz`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-linux-x86_64.tar.gz),
   reads only HOI4 1.19.4.1 and refuses 1.20.1. Its launcher:
-  [the owned Linux launcher (1.4.2)](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.4.2/docs/OWNED_LINUX_LAUNCHER.md).
+  [the owned Linux launcher (1.4.2)](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/docs/OWNED_LINUX_LAUNCHER.md).
 
-Check a download against [`SHA256SUMS.txt`](https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.4.2/SHA256SUMS.txt):
+Check a download against [`SHA256SUMS.txt`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/SHA256SUMS.txt):
 `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`).
 
 ## From a checkout (contributors)
 
 ```sh
-git clone https://github.com/klimPaskov/HOI4-Live-Tools.git
+git clone https://github.com/hoops-mccann-dev/HOI4-Live-Tools.git
 cd HOI4-Live-Tools
 python3 install.py                     # installs this checkout, same layout as a release
 ```

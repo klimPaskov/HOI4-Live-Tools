@@ -93,7 +93,7 @@ LAUNCHERS = (WINDOWS_LAUNCHER, POSIX_LAUNCHER)
 SUPPORTED_PLATFORMS = ("win32", "darwin", "linux")
 # Where the Python server runs. On Linux the native runtime is the game adapter and the server refuses.
 SERVER_PLATFORMS = ("win32", "darwin")
-REPO = "klimPaskov/HOI4-Live-Tools"
+REPO = "hoops-mccann-dev/HOI4-Live-Tools"
 SUMS_NAME = "SHA256SUMS.txt"
 NATIVE_BINARY = "hoi4-live-native"
 COMMAND = "hoi4-live"

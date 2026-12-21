@@ -35,7 +35,7 @@ recorded campaign attempts with this server did not reach their goals. See [Stat
 
 The quickest route is the release archive:
 
-1. Download `hoi4-live-tools-<version>.zip` from the [releases page](https://github.com/klimPaskov/HOI4-Live-Tools/releases)
+1. Download `hoi4-live-tools-<version>.zip` from the [releases page](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases)
    and unpack it anywhere (the folder is only the installer's source).
 2. Run, from that folder:
 
@@ -51,9 +51,9 @@ The quickest route is the release archive:
 3. Restart the coding client and check the server is listed (Claude Code: `/mcp`). Check the game side without
    touching the game: `%LOCALAPPDATA%\hoi4-live-tools\app\hoi4-live-tools.cmd selftest`.
 
-The [HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) app installs the same release for you when you
+The [HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup) app installs the same release for you when you
 select **HOI4 Live Tools** under the optional workflows, together with the playtest skill of the
-[Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding) package.
+[Agentic HOI4 Modding](https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding) package.
 
 To remove everything the installer made: `python install.py uninstall` (add `--purge` to delete `config.json` and
 `artifacts\` too). Registrations it wrote are removed; a `hoi4-live` entry that belongs to another program is left

@@ -1,7 +1,7 @@
 #!/bin/sh
 # HOI4 Live Tools: one-line installer for macOS and Linux.
 #
-#   curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/latest/download/install.sh | sh
 #
 # It finds Python 3.9 or newer, downloads install.py from the release, checks it against the release's
 # SHA256SUMS.txt and runs it. install.py then downloads and checks the rest. Arguments go to install.py:
@@ -12,7 +12,7 @@
 # location: an https address shaped like the GitHub releases page, or a local folder holding the release files.
 set -eu
 
-BASE=${HOI4_LIVE_RELEASE_BASE:-https://github.com/klimPaskov/HOI4-Live-Tools/releases}
+BASE=${HOI4_LIVE_RELEASE_BASE:-https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases}
 BASE=${BASE%/}
 VERSION=${HOI4_LIVE_VERSION:-}
 

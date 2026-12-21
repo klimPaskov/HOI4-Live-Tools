@@ -118,7 +118,7 @@ class ReleaseTests(Sandbox):
                              "https://example.invalid/releases/download/v1.2.3/a.zip")
         with mock.patch.dict(os.environ, {"HOI4_LIVE_RELEASE_BASE": ""}):
             self.assertTrue(install.asset_location(None, "a").startswith(
-                "https://github.com/klimPaskov/HOI4-Live-Tools/releases/latest/download/"))
+                "https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/latest/download/"))
 
     def test_only_https_and_local_files_are_fetched(self):
         for location in ("http://example.invalid/x", "ftp://example.invalid/x", "file:///etc/hosts"):

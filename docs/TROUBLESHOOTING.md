@@ -98,5 +98,5 @@ its OCR feature, or use an English display language.
 
 ## Still stuck
 
-Open an [issue](https://github.com/klimPaskov/HOI4-Live-Tools/issues) with your system, the game version, the output
+Open an [issue](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/issues) with your system, the game version, the output
 of `hoi4-live doctor`, the tool call and its reply, and for a campaign the run folder's `report.md`.

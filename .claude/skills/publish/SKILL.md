@@ -1,6 +1,6 @@
 ---
 name: publish
-description: How a change reaches the public repository klimPaskov/HOI4-Live-Tools or the owner's other public repositories (HOI4-Mod-Setup, Agentic-HOI4-Modding), and how GitHub issues are kept. Use for "publish/push this README or docs fix", "open a PR on the public repo", "update the public page", before any git push, when a GitHub issue says something is broken, and when closing, triaging or re-verifying issues.
+description: How a change reaches the public repository hoops-mccann-dev/HOI4-Live-Tools or the owner's other public repositories (HOI4-Mod-Setup, Agentic-HOI4-Modding), and how GitHub issues are kept. Use for "publish/push this README or docs fix", "open a PR on the public repo", "update the public page", before any git push, when a GitHub issue says something is broken, and when closing, triaging or re-verifying issues.
 ---
 # Publish
 
@@ -21,7 +21,7 @@ anything sensitive or with large consequences, deleting history or branches with
    (must be empty), every added/changed file read (`git diff --stat origin/master..HEAD`; template:
    `<work>/c10/public/history_audit.sh`). Then `HOI4_AUDITED_PUSH=1 git push origin <branch>` (the hook blocks
    any other push; never --all, --mirror, --force or unrelated tags).
-4. `gh pr create -R klimPaskov/<repo>` with a plain-text body (what changed, why, the issue it closes); no
+4. `gh pr create -R hoops-mccann-dev/<repo>` with a plain-text body (what changed, why, the issue it closes); no
    attribution line. The coordinator reads the rendered page on GitHub (links, images, tables), then merges.
 5. Afterwards `python3 -I <work>/c10/loop/public_check.py`: DRIFT lines must not grow (public-drift.txt;
    state.py counts them). Remove the worktree after merge.
