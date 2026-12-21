@@ -9,7 +9,7 @@
   <a href="https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases"><img alt="Download" src="https://img.shields.io/github/v/release/hoops-mccann-dev/HOI4-Live-Tools?include_prereleases&label=Download&logo=github&color=2ea44f"></a>
   <a href="https://discord.gg/rAXesGcT2t"><img alt="Discord" src="https://img.shields.io/badge/Discord-Join%20Community-7289da?logo=discord&logoColor=white"></a>
   <a href="https://www.youtube.com/@ChaosRedux"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-Chaos%20Redux-ff0000?logo=youtube&logoColor=white"></a>
-  <a href="https://ko-fi.com/klimpaskov"><img alt="Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support%20the%20Project-ff5e5b?logo=kofi&logoColor=white"></a>
+  <a href="https://ko-fi.com/hoopsmccann"><img alt="Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support%20the%20Project-ff5e5b?logo=kofi&logoColor=white"></a>
   <a href="https://github.com/hoops-mccann-dev/HOI4-Live-Tools/issues"><img alt="Issues" src="https://img.shields.io/badge/Bugs%20%26%20Ideas-Issues-24292f?logo=github&logoColor=white"></a>
 </p>
 
@@ -293,7 +293,7 @@ game's files or saves, and is off unless you start the game with it: [The in-gam
 
 Bugs, questions and ideas: [GitHub Issues](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/issues) or the
 [Discord](https://discord.gg/rAXesGcT2t). A useful report names your system, the game version, the output of
-`hoi4-live doctor`, the tool call and its reply. Support the project on [Ko-fi](https://ko-fi.com/klimpaskov).
+`hoi4-live doctor`, the tool call and its reply. Support the project on [Ko-fi](https://ko-fi.com/hoopsmccann).
 
 Pull requests are welcome. Python 3.9+: `python -m pip install -e .` and `python -m unittest discover -s tests`.
 Rust (the native runtime): `cargo test --manifest-path native/Cargo.toml --locked`. The conventions are in
