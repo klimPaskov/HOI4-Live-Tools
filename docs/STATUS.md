@@ -1,6 +1,6 @@
 # Status
 
-This page says what the current release (1.5.0, 20 December 2026; the previous release is 1.4.2, see
+This page says what the current release (1.5.1, the code of 1.5.0 unchanged; an older release is 1.4.2, see
 [Install](INSTALL.md)) does on each system, what has been tested live and what has not.
 
 ## Platforms

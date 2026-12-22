@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1 - 2026-12-24
+
+The code of 1.5.0 unchanged. Only the developer name in the licence files and package data, the repository links and two
+outdated documentation lines (which release is the stable one) differ. Supported game builds and known limits: see 1.5.0.
+
 ## 1.5.0 - 2026-12-20
 
 Supported game builds: Windows (Python server) reads HOI4 1.20.3.0 (unit-tested, not yet confirmed in a live check). macOS: the native runtime reads HOI4 1.20.3.0, build A7252CC4, only. Linux: the native runtime reads 1.20.1.0 only (its layout table has no 1.20.2 or 1.20.3 entry).
