@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.1 - 2026-12-24
+## 1.5.1 - 2026-12-23
 
 The code of 1.5.0 unchanged. Only the developer name in the licence files and package data, the repository links and two
 outdated documentation lines (which release is the stable one) differ. Supported game builds and known limits: see 1.5.0.
