@@ -4,8 +4,8 @@ How HOI4 Live Tools is installed, registered and used by the other two projects 
 
 | project | what it does with HOI4 Live Tools |
 |---|---|
-| [HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup) | installs the release as an optional component and registers it for the user's coding clients |
-| [Agentic HOI4 Modding](https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding) | ships the pinned bootstrap that the setup app runs, the `hoi4-live-playtest` skill and the `hoi4-debug-playtest` routing that make live play the normal way to test a mod |
+| [HOI4 Agentic Setup](https://github.com/hoopsmc/HOI4-Mod-Setup) | installs the release as an optional component and registers it for the user's coding clients |
+| [Agentic HOI4 Modding](https://github.com/hoopsmc/Agentic-HOI4-Modding) | ships the pinned bootstrap that the setup app runs, the `hoi4-live-playtest` skill and the `hoi4-debug-playtest` routing that make live play the normal way to test a mod |
 
 ## The installer contract
 

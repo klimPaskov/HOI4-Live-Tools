@@ -246,8 +246,8 @@ For mod tests on macOS without a plan, see [attach to a running game without a p
 
 ## With HOI4 Agentic Setup and Agentic HOI4 Modding
 
-[HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup) installs HOI4 Live Tools as an optional workflow for a
-mod project, and [Agentic HOI4 Modding](https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding) gives the agent the
+[HOI4 Agentic Setup](https://github.com/hoopsmc/HOI4-Mod-Setup) installs HOI4 Live Tools as an optional workflow for a
+mod project, and [Agentic HOI4 Modding](https://github.com/hoopsmc/Agentic-HOI4-Modding) gives the agent the
 `hoi4-live-playtest` skill (checks before the first call, a feature-test recipe: set up, trigger, advance, inspect,
 compare saves) and routes debugging play tests through these tools. How the projects fit together:
 [Integration](integration.md).
