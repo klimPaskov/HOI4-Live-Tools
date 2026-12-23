@@ -104,14 +104,15 @@ class Logs:
         return rows[-limit:] if len(rows) > limit else rows, info
 
     def tail(self, log, n=40):
+        """The last n lines of a log; n=None gives every line of its last 8 MB."""
         p = self.path(log)
         if not os.path.exists(p):
             return []
         size = os.path.getsize(p)
         with open(p, "rb") as f:
-            f.seek(max(0, size - 256 * 1024))
+            f.seek(max(0, size - (8 * 1024 * 1024 if n is None else 256 * 1024)))
             data = f.read().decode("utf-8", "replace")
-        return data.splitlines()[-n:]
+        return data.splitlines()[-(n or 0):]
 
     def idle_seconds(self, log="game"):
         p = self.path(log)

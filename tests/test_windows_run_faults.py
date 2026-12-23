@@ -69,6 +69,17 @@ class DoubledLogPrefixTests(unittest.TestCase):
         session = NS(logs=NS(tail=lambda *a: [ENGINE, DAY, MOD, OLD_MOD]))
         self.assertEqual(understanding._log_notes(session), ["EXAMPLE factories civ=35 mil=28"])
 
+    def test_the_briefing_finds_a_mod_message_behind_weeks_of_telemetry(self):
+        # recorded: the mod wrote on 1 January, the briefing came on 21 January, 450 telemetry lines later
+        answer = "[16:36:20][1936.01.01.12]: [16:36:25][1936.01.21.24]: HLT982_1 TRUE"
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "game.log"), "w", encoding="utf-8") as f:
+                f.write("\n".join([MOD] + [DAY] * 450 + [answer]) + "\n")
+            log = logs.Logs.__new__(logs.Logs)
+            log.path = lambda name: os.path.join(folder, name + ".log")
+            self.assertEqual(understanding._log_notes(NS(logs=log), limit=10), ["EXAMPLE factories civ=35 mil=28"])
+            self.assertEqual(len(log.tail("game", 40)), 40)
+
     def test_repeats_fold_whatever_time_the_first_prefix_carries(self):
         later = MOD.replace("15:38:52", "15:41:00").replace("15:39:17", "15:42:00")
         self.assertEqual(logs._strip_time(MOD), logs._strip_time(later))

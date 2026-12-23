@@ -3,7 +3,8 @@
 ## Unreleased
 
 Windows (Python server), from the first live run on game 1.20.3.0. The causes come from that run's calls, pictures and
-logs. The repairs are tested on them, not yet repeated in the game.
+logs. A second live run with the repairs passed 59 of 60 steps. The last one, `log_notes`, is repaired after it and tested on
+its log.
 
 - `hoi4_telemetry read`, `hoi4_state`, the briefing's log notes and test plans read the log lines of game 1.20.3.0
   again. The game now writes the time and date twice before a script `log` line and no longer names the source file.
@@ -19,6 +20,8 @@ logs. The repairs are tested on them, not yet repeated in the game.
 - A windowed game as large as the Windows screen: `hoi4_launch` and `hoi4-live doctor` say so before the start and
   name the cure (Options > Graphics > Display mode: Borderless). The capture first moves the title bar off the screen
   by itself.
+- `hoi4_briefing` with `log_notes` finds a mod's messages behind weeks of telemetry lines, shows as many as asked for,
+  and leaves out the answers of `hoi4_check_trigger`.
 - `hoi4_logs` with `since: "launch"` starts before the game process, so a mod's load errors are included.
 
 ## 1.5.1 - 2026-12-23
