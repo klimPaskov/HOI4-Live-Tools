@@ -19,7 +19,7 @@ something stops. Everything here is what the `hoi4-live` command does today.
 This guide needs 1.5.0 or later (1.4.2 does not read HOI4 1.20 on macOS):
 
 ```sh
-curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.0/install.sh | sh
+curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.1/install.sh | sh
 hoi4-live doctor
 ```
 
