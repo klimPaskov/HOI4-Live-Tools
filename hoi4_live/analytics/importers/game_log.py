@@ -80,11 +80,11 @@ import re
 import shlex
 import time
 
+from ... import logprefix
 from .. import gamehour, registry as registry_mod, store
 from ..store import VisibilityError
 
 IMPORTER = "game_log_v1"
-PREFIX_UNIT = re.compile(r"\[([^\[\]]*)\]\[([^\[\]]*)\]:\s?")
 WALL = re.compile(r"^(\d{1,2}):(\d\d):(\d\d)$")
 DATE = re.compile(r"^(-?\d{1,5})\.(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?$")
 DEFAULT_CRASH = (r"(?i)\bcrash(ed)?\b", r"(?i)unhandled exception", r"(?i)assertion failed")
@@ -105,17 +105,10 @@ class MapError(ValueError):
 
 def engine_prefix(line):
     """-> (wall seconds or None, game hour or None, message). The last prefix before the message wins."""
-    pos, wall, hour = 0, None, None
-    while True:
-        m = PREFIX_UNIT.match(line, pos)
-        if not m:
-            break
-        w = WALL.match(m.group(1).strip())
-        if w:
-            wall = int(w.group(1)) * 3600 + int(w.group(2)) * 60 + int(w.group(3))
-        hour = date_hour(m.group(2).strip())
-        pos = m.end()
-    return wall, hour, line[pos:]
+    clock, date, _, message, _ = logprefix.split(line)
+    w = WALL.match(clock or "")
+    wall = int(w.group(1)) * 3600 + int(w.group(2)) * 60 + int(w.group(3)) if w else None
+    return wall, date_hour(date), message
 
 
 def date_hour(text):

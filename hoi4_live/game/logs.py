@@ -137,7 +137,7 @@ class Logs:
         return False
 
 
-_TS = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\[[^\]]*\]")
+_TS = re.compile(r"^(?:\[\d{2}:\d{2}:\d{2}\]\[[^\]]*\]:\s*(?=\[\d{2}:\d{2}:\d{2}\]))*\[\d{2}:\d{2}:\d{2}\]\[[^\]]*\]")
 
 
 def _strip_time(line):

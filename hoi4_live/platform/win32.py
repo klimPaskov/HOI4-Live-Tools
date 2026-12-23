@@ -215,6 +215,13 @@ def foreground():
     return user32.GetForegroundWindow()
 
 
+def primary_size():
+    """(width, height) of the main screen in physical pixels."""
+    set_dpi_awareness()
+    size = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    return size if all(size) else None
+
+
 def monitor_of(hwnd):
     """(index, (left, top, right, bottom)) of the monitor holding most of the window; index follows
     EnumDisplayMonitors order, which matches DXGI output order on single-adapter systems."""

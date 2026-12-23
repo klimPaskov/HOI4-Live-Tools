@@ -22,6 +22,8 @@ import re
 import subprocess
 import sys
 
+from .platform import display_fit
+
 OK, FIX, NOTE = "ok", "fix", "note"
 SERVER, NATIVE, BOTH = "server", "native", "both"
 VERIFIED_SIZE = (1920, 1080)
@@ -165,7 +167,10 @@ def check_display(facts):
         return []
     out, where = [], "in the game: Options > Graphics > {what}"
     mode, size, scale = display.get("mode"), display.get("resolution"), display.get("gui_scale")
-    if mode == "fullscreen":
+    hangs = display_fit.problem(display, facts.get("screen")) if facts["system"] == "windows" else None
+    if hangs:
+        out.append(item(FIX, hangs, display_fit.CURE, SERVER))
+    elif mode == "fullscreen":
         out.append(item(FIX, "the game is set to exclusive fullscreen, which cannot be captured or clicked reliably",
                         where.format(what="Display mode: Borderless (or Windowed)"), SERVER))
     elif mode:
@@ -475,6 +480,8 @@ def gather(prefix):
     facts["display"] = read_display(cfg.user_dir)
     facts["mods"] = read_mods(cfg.user_dir)
     facts["steam_running"] = steam_running(system)
+    if windows:
+        facts["screen"] = display_fit.screen_size()
     if system == "macos":
         facts.update(mac_permissions())
     if facts["native"]["installed"]:

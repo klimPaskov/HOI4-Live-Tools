@@ -215,7 +215,7 @@ Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage
 | Runtime | native: reads the game's memory, over 200 tools | Python server: reads the screen, 56 tools | native, for developers ([launcher](docs/OWNED_LINUX_LAUNCHER.md)) |
 | Mod testing | yes | yes, including launching with your playset | no |
 | Campaigns (`hoi4-live play`) | yes | through the Python server | no |
-| Game version | 1.20.3.0 (build A7252CC4) | any (1.20.3.0: unit-tested, not yet confirmed in a live check) | 1.20.1.0 |
+| Game version | 1.20.3.0 (build A7252CC4) | any (1.20.3.0: first live run on 23 December 2026) | 1.20.1.0 |
 
 > [!NOTE]
 > The native runtime reads exactly the game builds it has a table for and refuses any other build by name, so a

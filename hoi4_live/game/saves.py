@@ -131,7 +131,8 @@ def load(session, name, timeout=None):
         menu.main_menu_load(session)
     elif scr != "load_screen":
         raise ToolError(f"cannot load from the current screen ({scr})", {"evidence": state.get("evidence")})
-    picked = menu.pick_save_in_dialog(session, base, want)
+    others = [f[:-5] for f in os.listdir(os.path.dirname(path)) if f.lower().endswith(".hoi4")]
+    picked = menu.pick_save_in_dialog(session, base, want, others=others)
     steps.append({"picked": picked})
     session.logs.mark("load", ("error", "game", "system"))
     t0 = time.time()
@@ -160,6 +161,7 @@ def load(session, name, timeout=None):
         raise ToolError("the game did not return to the map after loading", {"steps": steps})
     steps.append({"saw_loading_screen": saw_loading})
     session.window.close_notepad_logs()
+    session.started_as = hdr.get("player") or getattr(session, "started_as", None)
     result = {"loaded": base, "date_on_screen": got["hoi4"], "save_date": want, "player": hdr.get("player"),
               "seconds": round(time.time() - t0, 1), "steps": steps}
     if want:
