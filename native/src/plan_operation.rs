@@ -1562,7 +1562,7 @@ fn army_point(state: &State, roster: &Value, name: &str) -> Option<(f64, f64)> {
         z += p.1 * c;
         n += c;
     }
-    (n > 0.0).then(|| (x / n, z / n))
+    (n > 0.0).then_some((x / n, z / n))
 }
 
 /// The line armies in two parts (the low side's first, each sorted along the axis) when there

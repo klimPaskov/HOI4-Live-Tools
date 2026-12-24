@@ -210,7 +210,7 @@ fn power(f: &SideFacts, other: &SideFacts) -> f64 {
 /// that foe (armour against their piercing, piercing against their armour); None when unusable.
 pub fn class_against(div: &SideFacts, line: &SideFacts, foe: &SideFacts) -> Option<f64> {
     let (d, l) = (power(div, foe), power(line, foe));
-    (d > 0.0 && l > 0.0 && d.is_finite() && l.is_finite()).then(|| d / l)
+    (d > 0.0 && l > 0.0 && d.is_finite() && l.is_finite()).then_some(d / l)
 }
 
 /// A foe division's value against one of ours from both sides' facts: their power over ours.

@@ -36,7 +36,7 @@ fn army_at(w: &World, a: &super::world::Army) -> Option<(f64, f64)> {
             n += f64::from(*k);
         }
     }
-    (n > 0.0).then(|| (x / n, z / n))
+    (n > 0.0).then_some((x / n, z / n))
 }
 
 /// Every own state on a hostile border at war (any enemy at war, not only an operation's target).

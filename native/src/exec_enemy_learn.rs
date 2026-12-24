@@ -304,7 +304,7 @@ impl Calib {
     }
 
     pub fn brier(&self) -> Option<f64> {
-        (self.n > 0).then(|| self.brier_sum / self.n as f64)
+        (self.n > 0).then_some(self.brier_sum / self.n as f64)
     }
 }
 

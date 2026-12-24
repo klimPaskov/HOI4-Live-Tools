@@ -432,14 +432,14 @@ pub fn line_need(row: &Value, drawn: f64, goal: &Value, horizon: f64) -> LineNee
         wanted * horizon / goal_days
     };
     let need = short + drawn + goal_part + consumed * horizon;
-    let per_factory = (factories > 0.0 && made > 0.0).then(|| made / factories);
+    let per_factory = (factories > 0.0 && made > 0.0).then_some(made / factories);
     let rate = need / horizon.max(1.0);
     LineNeed {
         need,
         stock,
         made,
         factories: per_factory.map(|p| ((need - stock).max(0.0) / horizon.max(1.0)) / p),
-        stock_days: (rate > 0.0).then(|| stock / rate),
+        stock_days: (rate > 0.0).then_some(stock / rate),
     }
 }
 
