@@ -23,9 +23,9 @@ a table keyed otherwise). The tool catalogue has 189 `hoi4_*` names (about
 |---|---|---|---|
 | Tools in the build | all | all (the same modules) | all compiled and unit-tested; reads of a game the runtime started itself, no input: the core tools and eight more (`native/src/launch/macos/reads.rs`: country status, events, states, armies, templates, commanders, research, wars) |
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
-| Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0: 98 of 99 image keys, 550 of 654 field keys the sources use | 1.20.3.0: 215 of 218 image keys, 1,795 of 3,342 fields of the Linux table (349 of the 654 keys the sources use); the core layouts complete |
+| Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0: 98 of 99 image keys, 550 of 654 field keys the sources use | 1.20.3.0: 215 of 218 image keys, 1,968 of 3,342 fields of the Linux table (421 of the 654 keys the sources use); the core layouts complete |
 | Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested; a file-driven probe (development builds only, `dev-table`) bound, activated, clicked, typed and scrolled in the live game, left drag partly, right drag not shown; not wired into the product tools |
-| Last proven live | continuously | 5 November 2026: 104 tools verified, 11 refusal-only, 8 not reached | native: never; the separate Python runtime ran on 1.20.3.0 on 23 December 2026 |
+| Last proven live | continuously | 5 November 2026: 104 tools verified, 11 refusal-only, 8 not reached | native: 24 December 2026, first run on 1.20.3.0: date, speed, pause, player, own factories, projects, political power, stability, war support, division count and research slots right against the game; the separate Python runtime ran on 1.20.3.0 on 23 December 2026 |
 
 ## Linux
 

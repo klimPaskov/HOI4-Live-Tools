@@ -17,7 +17,7 @@ reads every build that has a table in `native/layouts/` (1.20.3.0 today).
 | macOS | 1.19.4.1 (checksum f584) | Mach-O UUID `DFA875A5-25BA-35E0-9736-627F8A5C4396` | the canonical build: the sources hold its values; a runtime built straight from the sources reads it (not the released one) | any version, limited |
 | Linux | 1.19.4.1 | GNU build ID `2265e6e7c1f527bf4b1f2c4b4ca3efd4371dc082` | no longer accepted (its table moved to 1.20.0.0) | not available |
 | Windows | any other | | none (`unsupported_build`, see [Windows](#windows)) | screen reader, last tested on 1.20.3.0 |
-| Windows | 1.20.3.0 (open beta) | CodeView `A78299FB51744BA292BBCFA02B3513211` | layout ready (`scripts/pe_match.py`), not yet read in a running game; reads only a game the runtime started itself | supported; the top bar is read from the game's TrueType fonts, as the beta ships no `.fnt` files; run live on 23 December 2026 (59 of 60 steps of a mod test: launch, new game, event, own window, focus, saves, loading, time, telemetry) |
+| Windows | 1.20.3.0 (open beta) | CodeView `A78299FB51744BA292BBCFA02B3513211` | the core reads (date, speed, pause, player, own numbers) checked in a running game on 24 December 2026, the other reads repaired after that run and not yet checked again; reads only a game the runtime started itself | supported; the top bar is read from the game's TrueType fonts, as the beta ships no `.fnt` files; run live on 23 December 2026 (59 of 60 steps of a mod test: launch, new game, event, own window, focus, saves, loading, time, telemetry) |
 | Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet | supported |
 | macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed 24 Nov 2026 | |
 | macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module) | |
@@ -316,7 +316,7 @@ The Python runtime is the supported Windows path today. For the native runtime o
   the source because its strings have the size of MSVC's. `scripts/data/pe-links-1.20.3.0.json` names how the
   game reaches its main objects, so that every function that touches a country, a state or a production line
   counts, not only the virtual ones.
-- For 1.20.3.0 it places 215 of 218 addresses and 1,795 of 3,342 fields, 13 of them read by hand in both executables (`known` in that file). Of 28 offsets known from other
+- For 1.20.3.0 it places 215 of 218 addresses and 1,968 of 3,342 fields, 227 of them read by hand in both executables, most from the constructors (`known` in that file). A member that breaks the common order of a class is dropped. Of 28 offsets known from other
   sources it finds 27 and leaves one open. A field it cannot place refuses with `layout_unmapped`.
 - MSVC keeps the tail padding of a base class, so the first members of a derived class can sit 4 or 8 bytes
   later than on Linux and macOS.
