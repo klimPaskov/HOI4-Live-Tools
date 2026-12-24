@@ -902,7 +902,7 @@ fn read_variant(r: &Reader<'_>, image: u64, v: u64) -> Result<Variant> {
         // never a reason to refuse the whole read; on a build where no field moved every key resolves
         let off = match fld(r.string_abi(), &VARIANT, *off) {
             Ok(o) => o,
-            Err(e) if e.code == "unsupported_field" => continue,
+            Err(e) if matches!(e.code, "unsupported_field" | "layout_unmapped") => continue,
             Err(e) => return Err(e),
         };
         stats.insert(*name, round(fixed(r, v + off)?, 3));

@@ -22,6 +22,14 @@ def code(*lines, start=0x1000):
     return out
 
 
+class Order(unittest.TestCase):
+    def test_a_member_out_of_order_is_dropped_and_a_reviewed_one_stays(self):
+        found = {'a': (0x10, 0x18), 'b': (0x50, 0x58), 'c': (0x58, 0x30), 'd': (0x60, 0x68), 'same': (0x60, 0x68)}
+        self.assertEqual(pm.disordered(found), {'c'})
+        self.assertEqual(pm.disordered(found, {'c'}), {'b'})
+        self.assertEqual(pm.disordered({}), set())
+
+
 class Accesses(unittest.TestCase):
     def taken(self, *lines, seeds=('rcx',), **more):
         return pm.accesses(code(*lines), seeds, pm.WIN_CLOBBERED, **more)

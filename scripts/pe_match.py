@@ -562,6 +562,23 @@ class Matcher(xmap.Matcher):
         return out, len(pairs)
 
 
+def disordered(pairs, sure=()):
+    """The keys that do not fit the others: both compilers keep the members of a class in one order, so the places on
+    Windows rise with the places on Linux. The longest rising chain stays, a `sure` key counts for all found ones."""
+    rows = sorted((x, y, key) for key, (x, y) in pairs.items())
+    spots = sorted({(x, y) for x, y, _ in rows})
+    keys = {s: [k for x, y, k in rows if (x, y) == s] for s in spots}
+    best = []
+    for i, (x, y) in enumerate(spots):
+        before = max(((best[j][0], j) for j in range(i) if spots[j][0] < x and spots[j][1] < y), default=(0, None))
+        best.append((before[0] + sum(1000 if k in sure else 1 for k in keys[x, y]), before[1]))
+    keep, i = set(), max(range(len(spots)), key=lambda i: best[i][0], default=None)
+    while i is not None:
+        keep.update(keys[spots[i]])
+        i = best[i][1]
+    return set(pairs) - keep
+
+
 def move_table(m, table, scan, hints, extra, known=None):
     """The Windows table for a Linux one: the same keys, every value that is found."""
     image, fields, report = {}, {}, dict(image={}, classes={})
@@ -611,6 +628,13 @@ def move_table(m, table, scan, hints, extra, known=None):
     for cls, values in (known or {}).items():
         fields.setdefault(cls, {}).update(values)
         conf['fields'].setdefault(cls, {}).update(dict.fromkeys(values, 'reviewed'))
+    for cls, got in fields.items():
+        out_of_order = disordered({k: (int(table['fields'].get(cls, {}).get(k, '0'), 16), int(v, 16)) for k, v in got.items()
+                                   if k in table['fields'].get(cls, {})}, set((known or {}).get(cls, ())))
+        for key in out_of_order:
+            del got[key], conf['fields'][cls][key]
+        if out_of_order:
+            report['classes'].setdefault(cls, {})['out_of_order'] = sorted(out_of_order)
     return dict(image=image, fields=fields, confidence=conf), report
 
 

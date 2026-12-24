@@ -145,6 +145,8 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
     let abi = r.string_abi();
     let m = &MACOS;
     let f = |class: &xlayout::Class, mac: u64| fld(abi, class, mac);
+    // the army bar, the commander list and drawn orders: only their own reads need them
+    let part = |class: &xlayout::Class, mac: u64| xlayout::fld_or_unmapped(abi, class, mac);
     Ok(Ui {
         country_divisions: f(&COUNTRY, m.country_divisions)?,
         division_vtable: img(abi, m.division_vtable)?,
@@ -154,10 +156,10 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         selection_size: f(&IDLER, m.selection_size)?,
         manager: f(&IDLER, m.manager)?,
         leader_view_vtable: img(abi, m.leader_view_vtable)?,
-        leader_view: f(&IFACE_MANAGER, m.leader_view)?,
-        leader_portraits: f(&LEADER_VIEW, m.leader_portraits)?,
-        portrait_window: f(&PORTRAIT, m.portrait_window)?,
-        portrait_group: f(&PORTRAIT, m.portrait_group)?,
+        leader_view: part(&IFACE_MANAGER, m.leader_view)?,
+        leader_portraits: part(&LEADER_VIEW, m.leader_portraits)?,
+        portrait_window: part(&PORTRAIT, m.portrait_window)?,
+        portrait_group: part(&PORTRAIT, m.portrait_group)?,
         group_handle: f(&GROUP, m.group_handle)?,
         group_orders: f(&GROUP, m.group_orders)?,
         // Unmapped in a build: those orders go uncounted, the other army tools keep working.
@@ -169,15 +171,15 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         province_id: crate::construction::layout(r).province_id,
         order_vtable: img(abi, m.order_vtable)?,
         order_children: [
-            f(&ORDER, m.order_children[0])?,
-            f(&ORDER, m.order_children[1])?,
+            part(&ORDER, m.order_children[0])?,
+            part(&ORDER, m.order_children[1])?,
         ],
-        armies_view: f(&IFACE_MANAGER, m.armies_view)?,
-        leader_window: f(&ARMIES_VIEW, m.leader_window)?,
-        leader_window_root: f(&LEADER_WINDOW, m.leader_window_root)?,
-        grid_items: f(&GRID, m.grid_items)?,
-        item_container: f(&GRID_ITEM, m.item_container)?,
-        text: f(&TEXT_BOX, m.text)?,
+        armies_view: part(&IFACE_MANAGER, m.armies_view)?,
+        leader_window: part(&ARMIES_VIEW, m.leader_window)?,
+        leader_window_root: part(&LEADER_WINDOW, m.leader_window_root)?,
+        grid_items: part(&GRID, m.grid_items)?,
+        item_container: part(&GRID_ITEM, m.item_container)?,
+        text: part(&TEXT_BOX, m.text)?,
         group_leader: f(&GROUP, m.group_leader)?,
         leader_name: f(&LEADER, m.leader_name)?,
         container_vtable: img(abi, m.container_vtable)?,

@@ -14,7 +14,7 @@ use crate::{
         game_input::{Capture, GameInput},
         Process,
     },
-    xlayout::{fld, img, Class},
+    xlayout::{fld, fld_or_unmapped, img, Class},
 };
 use serde_json::{json, Value};
 
@@ -102,14 +102,14 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         container_base: fld(abi, &CONTAINER, m.container_base)?,
         grid_items: fld(abi, &GRID, m.grid_items)?,
         item_container: fld(abi, &GRID_ITEM, m.item_container)?,
-        grid_position: fld(abi, &GRID, m.grid_position)?,
-        grid_slot: fld(abi, &GRID, m.grid_slot)?,
-        grid_screen: fld(abi, &GRID, m.grid_screen)?,
-        icon_position: fld(abi, &ICON, m.icon_position)?,
+        grid_position: fld_or_unmapped(abi, &GRID, m.grid_position)?,
+        grid_slot: fld_or_unmapped(abi, &GRID, m.grid_slot)?,
+        grid_screen: fld_or_unmapped(abi, &GRID, m.grid_screen)?,
+        icon_position: fld_or_unmapped(abi, &ICON, m.icon_position)?,
         text: fld(abi, &TEXT_BOX, m.text)?,
         manager: fld(abi, &IDLER, m.manager)?,
-        peace_view: fld(abi, &MANAGER, m.peace_view)?,
-        peace_window: fld(abi, &PEACE, m.peace_window)?,
+        peace_view: fld_or_unmapped(abi, &MANAGER, m.peace_view)?,
+        peace_window: fld_or_unmapped(abi, &PEACE, m.peace_window)?,
     })
 }
 /// The peace conference window object (null while none was opened).
@@ -189,8 +189,14 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
         }
         let event = r.u64(entry + u.event)?;
         let id = r.string_bounded(event + u.event_id, 128)?;
-        // the secondary vtable's offset-to-top (Itanium ABI: the i64 two slots before it) leads to the window object
-        let to_top = r.u64(image + u.event_window_vtable - 16)? as i64;
+        // the way from the secondary base to the window object: the Itanium ABI keeps the offset-to-top two slots before
+        // the vtable, MSVC the base's offset in the complete object locator the slot before it leads to
+        let to_top = if r.string_abi() == crate::memory::StringAbi::Msvc {
+            let locator = r.u64(image + u.event_window_vtable - 8)?;
+            -i64::from(r.i32(locator + 4)?)
+        } else {
+            r.u64(image + u.event_window_vtable - 16)? as i64
+        };
         // (named `object`: the GUI container `window` above stays the one the widget finds walk; s6u: shadowing
         // it made every read with an event open fail "Event options not found")
         let object = entry.wrapping_add_signed(to_top);
@@ -225,7 +231,11 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             };
             options.push(text);
         }
-        let (centres, scan) = option_centres(r, image, window, grid, &kind, options.len())?;
+        // where to click: a build whose table lacks a place on the grid still answers what the event says
+        let (centres, scan) = match option_centres(r, image, window, grid, &kind, options.len()) {
+            Err(e) if unplaced(r, &e) => (None, None),
+            found => found?,
+        };
         // the window's bottom edge: a container has no sprite of its own to measure, so the
         // window's own Background sprite gives it (builder 284I, w10f: every read was 'window
         // bottom None', and the scan's last bar, the commanders' row at y 995 under
@@ -480,6 +490,17 @@ fn peace_conference_open(r: &Reader<'_>, image: u64) -> Result<bool> {
         None => Ok(false),
     }
 }
+/// A field this Linux or Windows build's table does not place (`xlayout::UNMAPPED`): that part stays unknown.
+fn unplaced(r: &Reader<'_>, e: &Error) -> bool {
+    r.string_abi() != crate::memory::StringAbi::LibCxx && e.code == "read_bound"
+}
+/// `peace_conference_open`, None where this build's table does not place the window.
+fn peace_shown(r: &Reader<'_>, image: u64) -> Result<Option<bool>> {
+    match peace_conference_open(r, image) {
+        Err(e) if unplaced(r, &e) => Ok(None),
+        open => open.map(Some),
+    }
+}
 /// Root container of the open peace conference window, None while closed.
 /// Same pointer path as `peace_conference_open` (validated only for the
 /// closed/open flag; names below it come from peaceconferencewindow.gui).
@@ -540,7 +561,7 @@ pub(super) fn peace_status(process: &dyn Process) -> Result<Value> {
 /// Open events in list order; the last one is drawn on top.
 /// What decides `list`'s answer, read cheaply (the popup array and each event window's visibility, the
 /// peace screen): the open event windows (entry, visible) and whether the peace conference is open.
-type PopupPrint = (Vec<(u64, bool)>, bool);
+type PopupPrint = (Vec<(u64, bool)>, Option<bool>);
 
 fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
     let u = ui(r)?;
@@ -560,7 +581,7 @@ fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
         };
         windows.push((entry, visible));
     }
-    Ok((windows, peace_conference_open(r, image)?))
+    Ok((windows, peace_shown(r, image)?))
 }
 
 /// The last answer of `list` and the print it was made for (with the game's identity): while no event
@@ -586,7 +607,7 @@ pub(super) fn list(process: &dyn Process) -> Result<Value> {
 
 fn list_read(process: &dyn Process) -> Result<Value> {
     let open = read(process, open_events)?;
-    let peace = read(process, peace_conference_open)?;
+    let peace = read(process, peace_shown)?;
     let last = open.len().saturating_sub(1);
     // The content folder (install, or the merged mod layer) names each shown option the way
     // the event script does; without it the names are simply unknown.
