@@ -19,7 +19,7 @@ fn fixture() -> Fixture {
     for (line, variant) in [(0x80000, 0xd0000), (0x81000, 0xe0000), (0x82000, 0xf0000)] {
         f.word(line + 0x88, variant);
         f.word(variant, BASE + 0x45c2d80);
-        f.put(variant + 0x1c, &INTERN.to_le_bytes());
+        f.put(variant + 0x14, &INTERN.to_le_bytes());
         f.word(variant + 0x408, TYPE);
     }
     f
@@ -41,7 +41,7 @@ fn intern_keys_are_not_indices_and_distinct_variants_share_a_base_type() {
         assert_eq!(row["input_authorized"], false);
     }
     assert_eq!(v["lines"][1]["line_handle"], "0xffff000100000039");
-    production_not_read(&f, &[SENTINEL, 0xd0014, 0xd0018, 0xe0018, 0xf0018]);
+    production_not_read(&f, &[SENTINEL, 0xd0018, 0xd001c, 0xe0018, 0xf0018]);
     assert_eq!(f.tracked_reads.borrow()[&(DB + 0x60)], 2);
 }
 #[test]
@@ -96,7 +96,7 @@ fn nulls_and_unknown_primary_types_are_explicit_and_never_assume_payload() {
             "unsupported_variant_type",
             0xd0408,
         ),
-        (0xd0408, 0, "no_type", 0xd001c),
+        (0xd0408, 0, "no_type", 0xd0014),
         (
             TYPE,
             BASE + 0x45c13f8,
@@ -157,7 +157,7 @@ fn catalog_header_pointer_and_duplicate_bounds_precede_selected_payload() {
 fn intern_mismatch_refuses_before_name_and_is_checked_for_cached_types() {
     for variant in [0xd0000, 0xf0000] {
         let mut f = fixture();
-        f.put(variant + 0x1c, &(INTERN + 1).to_le_bytes());
+        f.put(variant + 0x14, &(INTERN + 1).to_le_bytes());
         assert_eq!(
             hoi4_live_native::production_lines::page(&f, 0, 1)
                 .unwrap_err()
@@ -195,7 +195,7 @@ fn malformed_names_and_duplicate_selected_keys_never_become_equipment_identity()
     f.put(OTHER + 8, &(INTERN + 1).to_le_bytes());
     f.string(OTHER + 0x10, "infantry_eq_1");
     f.word(0xf0408, OTHER);
-    f.put(0xf001c, &(INTERN + 1).to_le_bytes());
+    f.put(0xf0014, &(INTERN + 1).to_le_bytes());
     assert_eq!(
         hoi4_live_native::production_lines::page(&f, 0, 1)
             .unwrap_err()
@@ -209,7 +209,7 @@ fn every_join_catalog_and_key_byte_is_witnessed_before_any_page_returns() {
         (0x80088, 8),
         (0xd0000, 8),
         (0xd0408, 8),
-        (0xd001c, 4),
+        (0xd0014, 4),
         (BASE + 0x4779d50, 8),
         (DB, 8),
         (DB + 0x60, 16),
@@ -218,7 +218,7 @@ fn every_join_catalog_and_key_byte_is_witnessed_before_any_page_returns() {
         (TYPE + 8, 4),
         (TYPE + 0x10, 32),
         (0xf0408, 8),
-        (0xf001c, 4),
+        (0xf0014, 4),
     ] {
         let mut f = fixture();
         let mut changed: Vec<_> = (0..width).map(|i| f.data[&(address + i)]).collect();

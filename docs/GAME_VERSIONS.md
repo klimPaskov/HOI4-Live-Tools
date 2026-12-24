@@ -25,7 +25,7 @@ reads every build that has a table in `native/layouts/` (1.20.3.0 today).
 | macOS | 1.20.3.0 open beta (checksum e297) | Mach-O UUID `A7252CC4-F9B2-3529-9F4A-48228933AE29` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-A7252CC4.json` (code moved, a new linker layout, a Metal renderer, TrueType fonts; [HOI4_1_20_3_UPDATE.md](HOI4_1_20_3_UPDATE.md)); offline checks pass with the same field evidence as 1.20.2 but one key; the runtime of 1.5.0 is built from this map and played its test wars and campaigns on this build | supported |
 | Linux | 1.20.0.0 (checksum 0c4f) | GNU build ID `71806afa707a46fb72f0738a719c3f1c3f5e2e42` | no longer accepted; its table (generated and moved from 1.19.4.1) was checked live on 24 Nov 2026 and moved to 1.20.1.0 | not available |
 | Linux | 1.20.1.0 (checksum 724a) | GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458` | read by the releases up to 1.5.2; its table moved to 1.20.3.0 | not available |
-| Linux | 1.20.3.0 (open beta) | GNU build ID `937d4e0e60e4c9a60a87c01c5341313459286e38` | layout ready (moved from 1.20.1.0 by matched code), not yet read in a running game | not available |
+| Linux | 1.20.3.0 (open beta) | GNU build ID `937d4e0e60e4c9a60a87c01c5341313459286e38` | layout moved from 1.20.1.0 by matched code, the core reads checked in a running game on 24 December 2026 | not available |
 | Windows | 1.20.1.0 (checksum 724a) | CodeView `BF781FCA70344BAC96568ED624D0FAE81` | vtables only (164 of 179), at the same addresses as 1.20.0.0; core game and army layouts read live on 1.20.0.0, not yet re-checked; no release attachment | supported |
 
 `hoi4-live-native --supported-builds` prints the same list as JSON.

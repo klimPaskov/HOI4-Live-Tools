@@ -439,6 +439,9 @@
     "0xc8": "medium",
     "0xd0": "medium"
    },
+   "CCheckBox": {
+    "0xa8": "live"
+   },
    "CCombatManager": {
     "0x14": "high",
     "0x18": "high",
@@ -597,6 +600,7 @@
     "0x4a8": "medium",
     "0x550": "carried",
     "0x560": "filled",
+    "0x56c": "live",
     "0x8": "carried",
     "0x908": "medium",
     "0xc18": "medium",
@@ -1437,6 +1441,11 @@
     "0x298": "filled",
     "0x2a0": "filled",
     "0x2d8": "carried",
+    "0x2e0": "live",
+    "0x2e8": "live",
+    "0x2f0": "live",
+    "0x2f8": "live",
+    "0x318": "live",
     "0x3c0": "carried",
     "0x3e0": "carried",
     "0x3e8": "carried",
@@ -1596,7 +1605,9 @@
     "0xb28": "medium"
    },
    "CIdeaResearchBonus": {
-    "0x10": "carried"
+    "0x10": "carried",
+    "0x30": "live",
+    "0x38": "live"
    },
    "CInGameIdler": {
     "0x18": "high",
@@ -2127,6 +2138,7 @@
     "0xa4": "high",
     "0xb0": "medium",
     "0xbc": "medium",
+    "0xc8": "live",
     "0xe0": "medium",
     "0xec": "medium"
    },
@@ -2495,6 +2507,7 @@
     "0x238": "high",
     "0x248": "medium",
     "0x258": "medium",
+    "0x320": "live",
     "0x334": "carried",
     "0x48": "high",
     "0x58": "medium",
@@ -3288,6 +3301,24 @@
     "0x240": "medium",
     "0x8": "high"
    },
+   "diplomacy.relation": {
+    "0x10": "live",
+    "0x20": "live",
+    "0x38": "live",
+    "0xc": "live"
+   },
+   "division.pool": {
+    "0x10": "live"
+   },
+   "division.pool.size": {
+    "0x18": "live"
+   },
+   "division.variant": {
+    "0x8": "live"
+   },
+   "division.variant.size": {
+    "0x10": "live"
+   },
    "find.result_row": {
     "0x10": "high",
     "0x20": "medium",
@@ -3362,6 +3393,14 @@
     "0xe8": "high",
     "0xf0": "high"
    },
+   "gui.object": {
+    "0x50": "live",
+    "0x65": "live"
+   },
+   "gui.sprite_type": {
+    "0x78": "live",
+    "0x8c": "live"
+   },
    "gui.text": {
     "0x100": "medium",
     "0x120": "high",
@@ -3398,6 +3437,9 @@
     "0x1c0": "filled",
     "0x1d0": "carried",
     "0x1e8": "carried"
+   },
+   "gui.type": {
+    "0x28": "live"
    },
    "idea.category": {
     "0x10": "carried"
@@ -3488,6 +3530,9 @@
     "0xe0": "filled",
     "0xf0": "filled",
     "0xf8": "filled"
+   },
+   "leader.trait.size": {
+    "0x20": "live"
    },
    "leader_group.portrait": {
     "0x1110": "medium",
@@ -3776,6 +3821,12 @@
     "0xf0": "medium",
     "0xf8": "medium"
    },
+   "subunit.need": {
+    "0x8": "live"
+   },
+   "subunit.need.size": {
+    "0x10": "live"
+   },
    "topbar": {
     "0x58": "medium",
     "0x5938": "medium",
@@ -3793,6 +3844,9 @@
     "0x8be0": "high",
     "0x8c88": "high",
     "0x8c90": "medium"
+   },
+   "unit.leader": {
+    "0x38": "live"
    }
   },
   "image": {
@@ -4454,6 +4508,9 @@
    "0xc8": "0x108",
    "0xd0": "0x110"
   },
+  "CCheckBox": {
+   "0xa8": "0xb8"
+  },
   "CCombatManager": {
    "0x14": "0x14",
    "0x18": "0x18",
@@ -4612,6 +4669,7 @@
    "0x4a8": "0x4e8",
    "0x550": "0x5a0",
    "0x560": "0x5b0",
+   "0x56c": "0x5bc",
    "0x8": "0x8",
    "0x908": "0xa48",
    "0xc": "0xc",
@@ -5453,6 +5511,11 @@
    "0x298": "0x2a8",
    "0x2a0": "0x2b0",
    "0x2d8": "0x2e8",
+   "0x2e0": "0x2f8",
+   "0x2e8": "0x300",
+   "0x2f0": "0x308",
+   "0x2f8": "0x310",
+   "0x318": "0x330",
    "0x3c0": "0x3e8",
    "0x3e0": "0x408",
    "0x3e8": "0x410",
@@ -5612,7 +5675,9 @@
    "0xb28": "0xcd0"
   },
   "CIdeaResearchBonus": {
-   "0x10": "0x10"
+   "0x10": "0x10",
+   "0x30": "0x38",
+   "0x38": "0x40"
   },
   "CInGameIdler": {
    "0x18": "0x18",
@@ -6143,6 +6208,7 @@
    "0xa4": "0xa4",
    "0xb0": "0xb0",
    "0xbc": "0xbc",
+   "0xc8": "0xc8",
    "0xe0": "0xe0",
    "0xec": "0xec"
   },
@@ -6511,6 +6577,7 @@
    "0x238": "0x230",
    "0x248": "0x240",
    "0x258": "0x250",
+   "0x320": "0x330",
    "0x334": "0x344",
    "0x48": "0x58",
    "0x58": "0x68",
@@ -7304,6 +7371,24 @@
    "0x240": "0x258",
    "0x8": "0x8"
   },
+  "diplomacy.relation": {
+   "0x10": "0x10",
+   "0x20": "0x20",
+   "0x38": "0x38",
+   "0xc": "0xc"
+  },
+  "division.pool": {
+   "0x10": "0x10"
+  },
+  "division.pool.size": {
+   "0x18": "0x18"
+  },
+  "division.variant": {
+   "0x8": "0x8"
+  },
+  "division.variant.size": {
+   "0x10": "0x10"
+  },
   "find.result_row": {
    "0x10": "0x10",
    "0x20": "0x18",
@@ -7378,6 +7463,14 @@
    "0xe8": "0xf8",
    "0xf0": "0x100"
   },
+  "gui.object": {
+   "0x50": "0x60",
+   "0x65": "0x75"
+  },
+  "gui.sprite_type": {
+   "0x78": "0x90",
+   "0x8c": "0xa4"
+  },
   "gui.text": {
    "0x100": "0x110",
    "0x120": "0x138",
@@ -7414,6 +7507,9 @@
    "0x1c0": "0x1c8",
    "0x1d0": "0x1d8",
    "0x1e8": "0x1f8"
+  },
+  "gui.type": {
+   "0x28": "0x28"
   },
   "idea.category": {
    "0x10": "0x10"
@@ -7504,6 +7600,9 @@
    "0xe0": "0xe0",
    "0xf0": "0xf0",
    "0xf8": "0xf8"
+  },
+  "leader.trait.size": {
+   "0x20": "0x28"
   },
   "leader_group.portrait": {
    "0x1110": "0xb70",
@@ -7792,6 +7891,12 @@
    "0xf0": "0xf0",
    "0xf8": "0xf8"
   },
+  "subunit.need": {
+   "0x8": "0x8"
+  },
+  "subunit.need.size": {
+   "0x10": "0x10"
+  },
   "topbar": {
    "0x58": "0x68",
    "0x5938": "0x3ba8",
@@ -7809,6 +7914,9 @@
    "0x8be0": "0x5d68",
    "0x8c88": "0x5e10",
    "0x8c90": "0x5e18"
+  },
+  "unit.leader": {
+   "0x38": "0x40"
   }
  },
  "game_version": "1.20.3.0",

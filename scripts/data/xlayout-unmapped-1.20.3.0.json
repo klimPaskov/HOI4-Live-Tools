@@ -18,14 +18,6 @@
   "CConvoys+0x6c": [
    "launch/macos/naval.rs"
   ],
-  "CCountry+0x56c": [
-   "launch/macos/armies.rs",
-   "launch/macos/deployment.rs",
-   "launch/macos/diplomacy_state.rs",
-   "launch/macos/doctrines.rs",
-   "launch/macos/economy_detail.rs",
-   "launch/macos/inproc_cfocus.rs"
-  ],
   "CCountryContinuousFocus+0x18": [
    "launch/macos/inproc_cfocus.rs"
   ],
@@ -59,25 +51,11 @@
   "CEquipmentType.slot.size+0x40": [
    "launch/macos/fleetmem.rs"
   ],
-  "CEquipmentVariant+0x318": [
-   "launch/macos/fleetmem.rs",
-   "launch/macos/production.rs",
-   "launch/macos/resources.rs",
-   "launch/macos/stockpile.rs",
-   "launch/macos/units.rs",
-   "production_lines.rs"
-  ],
   "CFindView+0xd50": [
    "launch/macos/construction_place/point.rs"
   ],
   "CFindView+0xd58": [
    "launch/macos/construction_place/point.rs"
-  ],
-  "CIdeaResearchBonus+0x30": [
-   "launch/macos/research_extras.rs"
-  ],
-  "CIdeaResearchBonus+0x38": [
-   "launch/macos/research_extras.rs"
   ],
   "CLandCombat+0x1c": [
    "launch/macos/battles.rs"
@@ -113,14 +91,6 @@
   ],
   "CProductionResourceCost.size+0x20": [
    "launch/macos/resources.rs"
-  ],
-  "CStandardGridBox+0x320": [
-   "launch/macos/air.rs",
-   "launch/macos/armies.rs",
-   "launch/macos/construction.rs",
-   "launch/macos/decisions.rs",
-   "launch/macos/deployment.rs",
-   "launch/macos/design_ui.rs"
   ],
   "CStrategicRegion+0x58": [
    "launch/macos/fleetmem.rs"
@@ -209,30 +179,6 @@
   "diplomacy.action_controller+0x8d8": [
    "launch/macos/diplomacy.rs"
   ],
-  "diplomacy.relation+0x10": [
-   "launch/macos/diplomacy_state.rs"
-  ],
-  "diplomacy.relation+0x20": [
-   "launch/macos/diplomacy_state.rs"
-  ],
-  "diplomacy.relation+0x38": [
-   "launch/macos/diplomacy_state.rs"
-  ],
-  "diplomacy.relation+0xc": [
-   "launch/macos/diplomacy_state.rs"
-  ],
-  "division.pool+0x10": [
-   "launch/macos/units.rs"
-  ],
-  "division.pool.size+0x18": [
-   "launch/macos/units.rs"
-  ],
-  "division.variant+0x8": [
-   "launch/macos/units.rs"
-  ],
-  "division.variant.size+0x10": [
-   "launch/macos/units.rs"
-  ],
   "division_template+0x20": [
    "launch/macos/deployment.rs"
   ],
@@ -240,26 +186,8 @@
    "launch/macos/construction_place/point.rs",
    "xlayout.rs"
   ],
-  "gui.object+0x50": [
-   "gui_tree.rs"
-  ],
-  "gui.object+0x65": [
-   "gui_tree.rs"
-  ],
   "gui.popup+0x490": [
    "launch/macos/airui.rs"
-  ],
-  "gui.sprite_type+0x78": [
-   "gui_tree.rs"
-  ],
-  "gui.sprite_type+0x8c": [
-   "gui_tree.rs"
-  ],
-  "gui.type+0x28": [
-   "gui_tree.rs"
-  ],
-  "leader.trait.size+0x20": [
-   "launch/macos/units.rs"
   ],
   "modifier.entry.size+0x10": [
    "launch/macos/economy_detail.rs"
@@ -290,12 +218,6 @@
   ],
   "state.slot_item+0x28": [
    "launch/macos/stateslots.rs"
-  ],
-  "subunit.need+0x8": [
-   "launch/macos/units.rs"
-  ],
-  "subunit.need.size+0x10": [
-   "launch/macos/units.rs"
   ],
   "supply_flow.size+0x10": [
    "launch/macos/supplymem.rs"
@@ -335,9 +257,6 @@
   ],
   "supply_state.size+0x28": [
    "launch/macos/supplymem.rs"
-  ],
-  "unit.leader+0x38": [
-   "launch/macos/armies.rs"
   ]
  },
  "image": {

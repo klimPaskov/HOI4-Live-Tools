@@ -79,18 +79,19 @@ pub(crate) fn own_production(r: &Reader<'_>, base: u64) -> Result<(u64, u64)> {
             "Positive own country tag required",
         ));
     }
-    production_in(r, base, gs, tag)
+    production_in(r, base, gs, tag, true)
 }
 /// the country and production status of any country by its tag index (the same join as the own one):
-/// another country's design list is what the licence dialog shows of it.
+/// another country's design list is what the licence dialog shows of it. A side of a civil war (D01, original
+/// tag SPR) does not hold its own tag in the country object, so there the game's index alone joins the two.
 pub(crate) fn production_of(r: &Reader<'_>, base: u64, tag: i32) -> Result<(u64, u64)> {
     let g = game::layout(r);
     let gs = r.u64(base + g.gs_global)?;
     exact(r, gs, base + g.gs_vtable)?;
-    production_in(r, base, gs, tag)
+    production_in(r, base, gs, tag, false)
 }
 /// The join from a checked game state.
-fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32) -> Result<(u64, u64)> {
+fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32, own: bool) -> Result<(u64, u64)> {
     let g = game::layout(r);
     if !(1..4096).contains(&tag) {
         return Err(Error::new(
@@ -112,7 +113,7 @@ fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32) -> Result<(u64, u
             .unwrap(),
     );
     exact(r, country, base + g.country_vtable)?;
-    if r.i32(country + 8)? != tag {
+    if own && r.i32(country + 8)? != tag {
         return Err(Error::new(
             "invalid_economy_owner",
             "Own country tag join required",

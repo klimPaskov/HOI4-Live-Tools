@@ -29,7 +29,7 @@ pub(crate) struct Layout {
     equipment_catalog: u64,
     variant_vtable: u64,
     variant_type: u64,
-    /// The variant's intern key of its base type. 1.20.3.0 put eight bytes in front of the variant's handle.
+    /// The variant's intern key of its base type: the word its constructor copies from the type's +8.
     variant_intern: u64,
     equipment_type_vtable: u64,
 }
@@ -44,7 +44,7 @@ const LINUX: Layout = Layout {
     equipment_catalog: 0x60,
     variant_vtable: 0x45c2d80,
     variant_type: 0x408,
-    variant_intern: 0x1c,
+    variant_intern: 0x14,
     equipment_type_vtable: 0x45c13f0,
 };
 /// macOS Mach-O 089EA519 (libc++), mapped live on 18 October 2026: vtables by
@@ -73,7 +73,7 @@ const WINDOWS: Layout = Layout {
     equipment_catalog: 0x68,
     variant_vtable: 0x2af6480,
     variant_type: 0x408,
-    variant_intern: 0x20,
+    variant_intern: 0x18,
     equipment_type_vtable: 0x2addeb0,
 };
 /// Where a production or construction line keeps its active and damaged factories.

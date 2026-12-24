@@ -23,17 +23,19 @@ a table keyed otherwise). The tool catalogue has 189 `hoi4_*` names (about
 |---|---|---|---|
 | Tools in the build | all | all (the same modules) | all compiled and unit-tested; reads of a game the runtime started itself, no input: the core tools and eight more (`native/src/launch/macos/reads.rs`: country status, events, states, armies, templates, commanders, research, wars) and `hoi4_flags` |
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
-| Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0: 98 of 99 image keys, 550 of 654 field keys the sources use | 1.20.3.0: 215 of 218 image keys, 1,968 of 3,342 fields of the Linux table (421 of the 654 keys the sources use); the core layouts complete |
+| Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0: 98 of 99 image keys, 572 of 654 field keys the sources use | 1.20.3.0: 215 of 218 image keys, 1,974 of 3,371 fields of the Linux table; the core layouts complete |
 | Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested; a file-driven probe (development builds only, `dev-table`) bound, activated, clicked, typed and scrolled in the live game, left drag partly, right drag not shown; not wired into the product tools |
-| Last proven live | continuously | 5 November 2026: 104 tools verified, 11 refusal-only, 8 not reached | native: 24 December 2026, first run on 1.20.3.0: date, speed, pause, player, own factories, projects, political power, stability, war support, division count and research slots right against the game; the separate Python runtime ran on 1.20.3.0 on 23 December 2026 |
+| Last proven live | continuously | 24 December 2026 on 1.20.3.0: the core reads ([below](#live-check-on-24-december-2026-12030)); 5 November 2026 on 1.19.4.1: 104 tools verified, 11 refusal-only, 8 not reached | native: 24 December 2026, first run on 1.20.3.0: date, speed, pause, player, own factories, projects, political power, stability, war support, division count and research slots right against the game; the separate Python runtime ran on 1.20.3.0 on 23 December 2026 |
 
 ## Flags and variables
 
 `hoi4_flags` (`native/src/launch/script_flags.rs`, Linux and Windows, test mode only) reads the script flags and
 variables of a country, a state or the whole game. Its places come from the constructors of the owning classes and from
 the functions that write a save, in both executables of 1.20.3.0. They stand in the module as one table per system,
-because macOS has no reviewed values yet. A new game version needs that table read again. Not yet compared with a save of
-a running game.
+because macOS has no reviewed values yet. A new game version needs that table read again. On Linux all flags and variables
+of the game, its countries and sixty states were compared with a text save of the same moment, twice (24 December 2026,
+1 January and 9 February 1936): 49 and 64 flags, 3,898 and 3,926 variables, no difference. The reserve tags D01 to D03
+refused in that run and were repaired after it. On Windows the comparison is still open.
 
 ## Linux
 
@@ -55,7 +57,7 @@ What is missing:
 - 39 tools were added after the Linux live check (battles, army orders such as gather, detach, attack and
   fallback, occupation and its laws, stockpile, war statistics, operations, railways, the learning
   tools, the executor and watcher). None has run on Linux.
-- 1 image key and 104 field keys the tools use are not in the Linux 1.20.3.0 table. They are
+- 1 image key and 82 field keys the tools use are not in the Linux 1.20.3.0 table. They are
   listed by source file in `scripts/data/xlayout-unmapped-1.20.3.0.json`; the tools that need them
   refuse on Linux until they are mapped.
 - No screen recorder (the macOS recorder uses ScreenCaptureKit).
@@ -66,6 +68,19 @@ the 1.20.1.0 table by matched code: 216 of 218 image values, and 2,919 fields mo
 between the same versions. Where the code said nothing, a field was carried when the macOS build of the same class did
 not move it (108) or when both neighbours moved alike (65). 107 fields were left out and refuse. Four classes
 (`CAirWing`, `CShip`, `CSubUnitDefinition`, `CEquipmentVariant`) grew by 0x18 on Linux where macOS grew by 8.
+
+### Live check on 24 December 2026 (1.20.3.0)
+
+An owned game on Xvfb (GER 1936), started twice. Right against the screen or a save of the same moment: date, speed and
+pause (60 reads in a row while the clock ran at speed 5), player, own factories, political power, stability, war support,
+the running and the finished focus, the running research, an open news event with its key, title, text and option, and the
+owned factories of every country (95 and 94 countries, no difference). `hoi4_army`, `hoi4_armies`, `hoi4_wars`,
+`hoi4_commanders`, `hoi4_template_get`, `hoi4_states` and `hoi4_construction_queue` answered and were not compared value by
+value. 28 fields the move had left out went into the table with this run (confidence `live`).
+`hoi4_production_lines` refused, because the variant's key was read at the wrong place. That was read in the code of both
+executables, confirmed on all 4,519 loaded variants and repaired after the run. `hoi4_focus_list` refuses, because the
+window addresses it checks are still those of 1.20.1.0. The division experience, the balance of power and the convoy
+detail stay unavailable. Openbox withdraws the window of this build, so the display runs without a window manager.
 
 Its predecessor was 1.20.1.0 (GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458`, SHA-256
 `0ad0c8cad5c8f65d86750454afd79c3f26ba5ca9e0f205a3abfaa8dff96c57a9`). Its table joins two results.

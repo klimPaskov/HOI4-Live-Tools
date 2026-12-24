@@ -16,7 +16,8 @@ fn world(abi: StringAbi) -> Fixture {
     let c = construction::layout(&Reader::new(&f));
     for (country, production, tag) in [(COUNTRY, PRODUCTION, 1), (FOREIGN, FOREIGN_PRODUCTION, 2)] {
         f.word(country, BASE + g.country_vtable);
-        f.int(country + 8, tag);
+        // the second one is a side of a civil war: its object holds the tag it came from
+        f.int(country + 8, 1);
         f.word(country + g.country_production, production);
         f.word(production, BASE + g.production_vtable);
         f.word(production + g.production(0x290), country);
