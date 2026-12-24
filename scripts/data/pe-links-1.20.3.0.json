@@ -1,0 +1,39 @@
+{
+ "about": "How the game reaches its objects, for scripts/pe_match.py --links. Linux 1.20.3.0 (937d4e0e) and Windows 1.20.3.0 (63fe9050) values. globals: class -> the variables that hold the one object. links: class, member on Linux, member on Windows, class it leads to, pointer or array of pointers. methods: classes derived from a linked one.",
+ "globals": {
+  "CCurrentGameState": ["0x47e3ac0", "0x356dea0"],
+  "CInGameIdler": ["0x47e39d0", "0x356e320"],
+  "CBuildingDatabase": ["0x4779d10", "0x356da60"],
+  "CTechnologyDatabase": ["0x4779d60", "0x356dce0"],
+  "CNationalFocusDatabase": ["0x477a3e0", "0x356dbb0"],
+  "CEquipmentDatabase": ["0x4779d50", "0x356daf8"]
+ },
+ "methods": {"CProductionLine": ["CMilitaryProductionLine", "CNavalProductionLine", "CBuildingProductionLine"]},
+ "links": [
+  ["CCurrentGameState", "0x310", "0x310", "CCountry", "array"],
+  ["CCurrentGameState", "0x2c8", "0x2c8", "CState", "array"],
+  ["CCurrentGameState", "0x2b0", "0x2b0", "CProvince", "array"],
+  ["CCountry", "0xf40", "0xf68", "CProductionStatus", "pointer"],
+  ["CCountry", "0xf38", "0xf60", "CTechnologyStatus", "pointer"],
+  ["CCountry", "0xf68", "0xf90", "CPoliticalStatus", "pointer"],
+  ["CCountry", "0x1348", "0x1380", "CNationalFocusProgress", "pointer"],
+  ["CCountry", "0x290", "0x290", "CArmy", "array"],
+  ["CProvince", "0xe0", "0xc0", "CState", "pointer"],
+  ["CState", "0x158", "0x158", "CBuilding", "array"],
+  ["CBuilding", "0x1c0", "0x1c0", "CBuildingTemplate", "pointer"],
+  ["CBuildingDatabase", "0x48", "0x48", "CBuildingTemplate", "array"],
+  ["CTechnologyDatabase", "0x48", "0x48", "CTechnologyTemplate", "array"],
+  ["CTechnologyStatus", "0xa0", "0xa0", "CResearchSlot", "array"],
+  ["CTechnologyStatus", "0x40", "0x40", "CTechnology", "array"],
+  ["CTechnologyStatus", "0x88", "0x88", "CTechnology", "array"],
+  ["CResearchSlot", "0x18", "0x18", "CTechnology", "pointer"],
+  ["CTechnology", "0x160", "0x160", "CTechnologyTemplate", "pointer"],
+  ["CCountry", "0x1338", "0x1370", "CNationalFocusTree", "pointer"],
+  ["CNationalFocusTree", "0x30", "0x30", "CNationalFocus", "array"],
+  ["CNationalFocusProgress", "0x10", "0x10", "CNationalFocus", "pointer"],
+  ["CNationalFocusDatabase", "0x58", "0x58", "CNationalFocus", "array"],
+  ["CProductionStatus", "0x58", "0x58", "CProductionLine", "array"],
+  ["CProductionLine", "0x88", "0x88", "CEquipmentVariant", "pointer"],
+  ["CEquipmentVariant", "0x408", "0x408", "CEquipmentType", "pointer"]
+ ]
+}
