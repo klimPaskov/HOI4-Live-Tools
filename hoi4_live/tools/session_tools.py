@@ -452,12 +452,11 @@ def hoi4_new_game(session, args):
         if session.mode != "test":
             raise ToolError("tag switching is a console command; use test mode")
         rep["tag"] = console.run(session, [f"tag {args['tag']}"])
-    session.started_as, session.started_country = args.get("tag"), args.get("country")
+    session.started_as = args.get("tag")
     d, img = timectl.read_date(session)
     rep["date"] = d.get("hoi4")
     if d.get("hoi4"):
-        # game.log is not rewritten for a new game: forget the days of the timeline that was left
-        rep["telemetry_days_dropped"] = session.telemetry.drop_after(d["hoi4"])
+        rep["telemetry_days_dropped"] = session.telemetry_days_dropped
     res = ToolResult(f"new game started; date {d.get('hoi4')}", rep)
     return attach(res, session, img, "new_game")
 
@@ -475,13 +474,12 @@ def hoi4_new_game(session, args):
 def hoi4_load(session, args):
     apply_mode(session, args)
     from ..game import gamemode
-    gamemode.begin_run(session)
     rep = saves.load(session, args["save"], args.get("timeout_s"))
     if rep.get("date_matches") is True:
         gamemode.bind_save(session, saves.save_path(session, args["save"]))
+        session.started_as = rep.get("player")
     if rep.get("date_on_screen"):
-        # the telemetry log still holds the days of the timeline that was left: drop those after the loaded date
-        rep["telemetry_days_dropped"] = session.telemetry.drop_after(rep["date_on_screen"])
+        rep["telemetry_days_dropped"] = session.telemetry_days_dropped
     img = session.grab()
     res = ToolResult(f"loaded {rep['loaded']}: map date {rep['date_on_screen']} (save {rep.get('save_date')})", rep)
     if rep.get("date_matches") is False:

@@ -48,6 +48,8 @@ The quickest route is the release archive:
    it finds (Claude Code, Codex, Cursor, OpenCode). Options: `--register claude,codex` (or `all`, `none`),
    `--prefix <folder>`; `python install.py status` shows what is installed and registered.
    Running it again upgrades in place and keeps your `config.json`, `artifacts\` and registrations.
+   If you have 1.5.1, use this install command. Its old `hoi4-live update` command can remove
+   `HOI4_TEST_MODE` from your Claude Code or Codex configuration.
 3. Restart the coding client and check the server is listed (Claude Code: `/mcp`). Check the game side without
    touching the game: `%LOCALAPPDATA%\hoi4-live-tools\app\hoi4-live-tools.cmd selftest`.
 

@@ -32,7 +32,15 @@ def text(line):
     return split(line)[3].strip()
 
 
+GAME_DATE = re.compile(r"\d{4}\.(?:0?[1-9]|1[012])\.(?:0?[1-9]|[12]\d|3[01])\.(?:[01]?\d|2[0-4])")
+ENGINE_TRACE = re.compile(r"(?:Start|End) RestoreDeviceObjects\b|Executing History from |"
+                          r"\S+\.txt:\d+:\s*(?:random_list:|[\d.]+ SumSoFar=)")
+
+
 def is_script_log(line):
-    """Whether a script `log` effect wrote this game.log line (the engine also doubles the prefix of a few of its own)."""
-    _, _, source, _, count = split(line)
-    return (source or "").startswith("effectbase.cpp") or count > 1
+    """Recognize script log effects. In 1.20.3 even a single prefix can omit the source."""
+    clock, date, source, body, _ = split(line)
+    if source:
+        return source.startswith("effectbase.cpp")
+    return bool(CLOCK_RX.fullmatch(clock or "") and GAME_DATE.fullmatch(date or "")
+                and body.strip() and not ENGINE_TRACE.match(body.lstrip()))

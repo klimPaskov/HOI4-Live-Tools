@@ -24,7 +24,8 @@ reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS an
   [show how to switch test mode on](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.5.2/docs/MOD_TESTING.md#switch-test-mode-on),
   with the entries for Claude Code and Codex on Windows. A `config.json` written by PowerShell is read too.
 - **Updating** no longer empties the `env` entry you set for the server in Claude Code or Codex, which switched test mode
-  off. When upgrading from 1.5.1, run the new install command to keep your client settings. The old updater runs the previous installer once.
+  off. **Upgrading from 1.5.1? Run the install command again.** The 1.5.1 `hoi4-live update` command
+  can remove `HOI4_TEST_MODE` from your Claude Code and Codex settings. The new installer preserves it.
 - **Errors while the game starts.** The log mark `launch` is now set before the game starts, so `hoi4_logs` and the check
   for map errors include what was written before the window appears.
 - **Separate user folder on Windows.** `hoi4_launch` goes by `gameDataPath` in `launcher-settings.json`. The Windows game
@@ -39,6 +40,9 @@ reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS an
 - **Windowed play on macOS.** The Python server can read the game when the window exposes only its title bar.
   It checks the current game resolution against the window controls before capturing the screen.
   A process-only status check still works if the server cannot verify the window bounds.
+- **Loading another campaign.** The server clears the previous player's identity and telemetry.
+  If a save cannot identify the new player, a map request for the capital asks for a target.
+- **Mac log messages.** Briefings also recognize script messages with a single date and no source file.
 
 ### Windows on game 1.20.3.0
 

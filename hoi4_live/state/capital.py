@@ -1,6 +1,6 @@
 """Which country the player is and where a country's capital lies, with or without a save.
 
-The newest save is asked first (a capital can move during a game), the country's history file after it.
+The current run's save is asked first (a capital can move during a game), the country's history file after it.
 """
 
 import os
@@ -8,7 +8,9 @@ import re
 
 from ..errors import ToolError
 from ..gamedata import loc, scriptdb
-from . import assemble, queries
+from ..game import gamemode
+from . import assemble
+from .savefile import SaveFile
 
 
 def player_tag(session):
@@ -46,18 +48,28 @@ def history_file(session, tag):
     return None
 
 
+def _save(session):
+    """Once we started or loaded a game, never borrow a different timeline's player or capital."""
+    if getattr(session, "_game_mode_started_wall", None) is not None:
+        current = gamemode.current(session, prefer_newer=True)
+        if not current.get("known"):
+            return None
+        if current["source"] == "verified_save_or_load":
+            return session._game_mode_save[0][0]
+        return os.path.join(session.cfg.saves_dir, current["file"])
+    return assemble.find_save(session, None, "latest")[0]
+
+
 def of(session, tag):
-    """Capital state id of a country: the newest save, else its history file; None when neither tells."""
+    """Capital from a current save, else the country's history file."""
     try:
-        path, _ = assemble.find_save(session, None, "latest")
-        save = queries.open_save(path)
-        try:
-            found = save.keys(f"countries/{tag}").get("scalars", {}).get("capital")
-        finally:
-            queries.close_all()
-        if found:
-            return int(found)
-    except (ToolError, KeyError, ValueError):
+        path = _save(session)
+        if path:
+            with SaveFile(path, use_cache=False) as save:
+                found = save.keys(f"countries/{tag}").get("scalars", {}).get("capital")
+            if found:
+                return int(found)
+    except (OSError, ToolError, KeyError, ValueError):
         pass
     found = re.search(rb"^\s*capital\s*=\s*(\d+)", history_file(session, tag) or b"", re.M)
     return int(found.group(1)) if found else None
@@ -67,8 +79,13 @@ def of_player(session):
     """Capital state id of the player's country."""
     tag = player_tag(session)
     if not tag:
-        state = assemble.collect(session, None, ["overview"], "latest", False)
-        tag = state.get("tag")
+        try:
+            path = _save(session)
+            if path:
+                with SaveFile(path, use_cache=False) as save:
+                    tag = save.header().get("player")
+        except (OSError, ToolError):
+            pass
     found = of(session, tag) if tag else None
     if not found:
         raise ToolError("capital unknown: " + (f"neither a save nor the history file of {tag} names one" if tag else

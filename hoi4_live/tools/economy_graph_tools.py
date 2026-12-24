@@ -47,10 +47,10 @@ def _how_to(session, settings):
     """What the user sets to get readable saves (the server never edits settings.txt itself)."""
     todo = []
     if settings.get("save_as_binary", "yes") != "no":
-        todo.append("close the game, set save_as_binary=no in %s and start the game again" % session.cfg.settings_path)
+        todo.append("Close the game, set save_as_binary=no in %s and start the game again." % session.cfg.settings_path)
     if settings.get("autosave", "MONTHLY").upper() != "MONTHLY":
-        todo.append('set the autosave to monthly in the game\'s options (now "%s")' % settings["autosave"])
-    return "; ".join(todo) + (". This server does not edit settings.txt." if todo else "")
+        todo.append('Set autosave to monthly in the game\'s options (now "%s").' % settings["autosave"])
+    return " ".join(todo + ["This server does not edit settings.txt."]) if todo else ""
 
 
 def _unreadable(session, exc):

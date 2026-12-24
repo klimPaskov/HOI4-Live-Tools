@@ -69,6 +69,19 @@ class DoubledLogPrefixTests(unittest.TestCase):
         session = NS(logs=NS(tail=lambda *a: [ENGINE, DAY, MOD, OLD_MOD]))
         self.assertEqual(understanding._log_notes(session), ["EXAMPLE factories civ=35 mil=28"])
 
+    def test_single_dated_prefix_keeps_script_notes_outside_the_engine_trace(self):
+        # macOS 1.20.3.0 can write one dated prefix without a source filename.
+        lines = [ENGINE, "[14:14:51][1936.01.01.12]: End RestoreDeviceObjects",
+                 "[14:14:34][1936.01.01.12]: Executing History from 2.1.1.1 to  1936.1.1.12",
+                 "[14:15:54][1936.01.01.12]: HLTf00_0 TRUE",
+                 "[14:16:31][1936.01.14.05]: planes triggered",
+                 "[14:18:31][1936.02.17.17]: events/example.txt:123: random_list: Enumerating effects:",
+                 "[14:18:31][1936.02.17.17]: events/example.txt:126: 10 SumSoFar=0",
+                 "[14:18:32][1936.02.17.18]: [demo][stage]: ready",
+                 "[14:18:33][no_game_date]: Resetting game", "[a][b]: no date"]
+        self.assertEqual(understanding._log_notes(NS(logs=NS(tail=lambda *a: lines))),
+                         ["planes triggered", "[demo][stage]: ready"])
+
     def test_the_briefing_finds_a_mod_message_behind_weeks_of_telemetry(self):
         # recorded: the mod wrote on 1 January, the briefing came on 21 January, 450 telemetry lines later
         answer = "[16:36:20][1936.01.01.12]: [16:36:25][1936.01.21.24]: HLT982_1 TRUE"
@@ -260,6 +273,94 @@ class CapitalWithoutSaveTests(unittest.TestCase):
     def test_an_unknown_player_is_named_as_the_reason(self):
         with self.assertRaisesRegex(ToolError, "player's country is not known"):
             capital.of_player(self.session)
+
+    def game(self):
+        from hoi4_live.session import Session
+        session = Session.__new__(Session)
+        session.cfg = self.session.cfg
+        session.cfg.logs_dir = self.tmp.name
+        session.logs = logs.Logs(self.tmp.name)
+        os.makedirs(session.cfg.saves_dir)
+        session.mode, session.image_mode = "test", "none"
+        session._telemetry, session._ocr = None, mock.Mock()
+        session.window = mock.Mock()
+        session.window.find.return_value = None
+        session.park_cursor = session.check_cancel = session.sleep = session.report = session.grab = mock.Mock()
+        session.started_as, session.started_country = "EXA", "Example Realm"
+        session.country_via = {"EXA": "91"}
+        with open(session.logs.path("game"), "w") as f:
+            f.write(DAY + "\n")
+        self.assertEqual(session.telemetry.player(), "GER")
+        return session
+
+    def load(self, session, date="1936.1.2.12"):
+        from hoi4_live.tools import session_tools
+        from hoi4_live.game import saves
+        d = dict(hoi4=date, year=1936, month=1, day=int(date.split(".")[2]), hour=12)
+        with mock.patch("hoi4_live.game.panels.dismiss_notices"), \
+                mock.patch.object(ui, "classify", return_value=({"screen": "load_screen"}, None)), \
+                mock.patch.object(menu, "pick_save_in_dialog", return_value={}), \
+                mock.patch.object(menu, "press_load_button"), \
+                mock.patch.object(saves.topbar, "read_date", side_effect=[{"error": "loading"}, d]), \
+                mock.patch.object(saves, "time", NS(time=mock.Mock(side_effect=range(0, 60, 2)))):
+            return session_tools.hoi4_load.__wrapped__(session, {"save": "chosen", "timeout_s": 30}).data
+
+    def test_only_a_verified_load_supplies_a_player_and_capital(self):
+        from pathlib import Path
+        session = self.game()
+        folder = Path(session.cfg.saves_dir)
+        chosen = folder / "chosen.hoi4"
+        text = 'HOI4txt\nplayer="EXA"\ndate="1936.1.2.12"\ncountries={\n EXA={ capital=72 }\n}\n'
+        chosen.write_text(text)
+        (folder / "other.hoi4").write_text(text.replace("72", "91"))
+        self.assertTrue(self.load(session)["date_matches"])
+        self.assertFalse(session.country_via)
+        self.assertEqual(capital.of_player(session), 72)
+        moved = folder / "autosave.hoi4"
+        moved.write_text(text.replace("72", "73"))
+        # Later than the load even on a filesystem with coarse timestamps.
+        signature, bound = session._game_mode_save
+        session._game_mode_save = signature, bound - 1
+        self.assertEqual(capital.of_player(session), 73)
+        self.assertFalse(self.load(session, "1936.1.8.12")["date_matches"])
+        with self.assertRaisesRegex(ToolError, "player's country is not known"):
+            capital.of_player(session)
+        chosen.write_bytes(b"HOI4bin")
+        self.load(session)
+        with self.assertRaisesRegex(ToolError, "player's country is not known"):
+            capital.of_player(session)
+        with open(session.logs.path("game"), "a") as f:
+            f.write(DAY.replace("GER", "EXA") + "\n")
+        self.assertEqual(capital.of_player(session), 64)
+
+    def test_failed_load_before_selection_keeps_the_running_game(self):
+        session = self.game()
+        with self.assertRaisesRegex(ToolError, "save not found"):
+            self.load(session)
+        self.assertEqual(capital.player_tag(session), "GER")
+
+    def test_ready_screen_does_not_apply_the_requested_country(self):
+        session = self.game()
+        lines = NS(lines=[NS(text="START"), NS(text="Back to menu")])
+        with mock.patch.object(ui, "classify", return_value=({"screen": "unknown"}, None)), \
+                mock.patch.object(ui, "ocr_screen", return_value=(None, lines)), \
+                mock.patch.object(ui, "click_text"), \
+                mock.patch("hoi4_live.perception.topbar.read_date", return_value={"hoi4": "1936.1.2.12"}):
+            menu.new_game(session, country="Example Realm")
+        self.assertIsNone(capital.player_tag(session))
+
+    def test_selected_country_uses_history_in_a_new_game(self):
+        from pathlib import Path
+        session = self.game()
+        stale = Path(session.cfg.saves_dir) / "old.hoi4"
+        stale.write_text('HOI4txt\nplayer="EXA"\ndate="1936.1.1.12"\ncountries={ EXA={ capital=91 } }\n')
+        lines = NS(lines=[NS(text="Select Country"), NS(text="Other countries")])
+        with mock.patch.object(ui, "classify", return_value=({"screen": "unknown"}, None)), \
+                mock.patch.object(ui, "ocr_screen", return_value=(None, lines)), \
+                mock.patch.object(ui, "click_text"), mock.patch.object(menu, "_wait_text"), \
+                mock.patch("hoi4_live.perception.topbar.read_date", return_value={"hoi4": "1936.1.2.12"}):
+            menu.new_game(session, country="Example Realm")
+        self.assertEqual(capital.of_player(session), 64)
 
 
 class WindowAsLargeAsTheScreenTests(unittest.TestCase):

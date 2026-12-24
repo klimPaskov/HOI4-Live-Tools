@@ -35,7 +35,6 @@ log = logging.getLogger("hoi4_live.economy")
 
 CHUNK = 8 << 20
 HEAD_BYTES = 400_000
-STEADY_HOURS = 45 * 24                 # two saves this close, in order, are one game going on (monthly autosaves)
 FIELDS = ("civ", "mil", "dock", "mil_used", "dock_used", "mil_eff", "dock_eff")
 BUILDING = {b"industrial_complex": "civ", b"arms_factory": "mil", b"dockyard": "dock"}
 SPEED_DEFINES = (("mil", "POWERED_FACTORY_SPEED_MIL"), ("dock", "POWERED_FACTORY_SPEED_NAV"))
@@ -347,30 +346,22 @@ class EconomyStore:
     def history(self, game):
         """(the rows of the history the game is in now, by date; the dates recorded in histories it left).
 
-        The game goes on from the save before, or an older one was loaded: a save that does not follow its predecessor
-        within ``STEADY_HOURS`` continues the latest one dated before it. Walking back from the save written last gives
-        the one history without a month from another."""
-        rows, seen = [], set()
+        Process saves in write order. A rewind cuts the current line at that hour. A gap in recording
+        never brings a discarded month back, even if an older play reached further into the future."""
+        kept, seen, dates = [], set(), set()
         for row in sorted(self._read(game).values(), key=lambda r: (r["sig"][1], r["hour"])):
             same = (row["hour"], json.dumps(row["countries"], sort_keys=True))
-            if same not in seen:                               # a copy of a save under another name is not a reload
-                seen.add(same)
-                rows.append(row)
-        if not rows:
-            return [], []
-        before = {}
-        for i, row in enumerate(rows[1:], 1):
-            if 0 < row["hour"] - rows[i - 1]["hour"] <= STEADY_HOURS:
-                before[i] = i - 1
-            else:
-                earlier = [(r["hour"], k) for k, r in enumerate(rows[:i]) if r["hour"] < row["hour"]]
-                before[i] = max(earlier)[1] if earlier else None
-        kept, i = [], len(rows) - 1
-        while i is not None:
-            kept.append(rows[i])
-            i = before.get(i)
-        dates = {r["date"] for r in kept}
-        return kept[::-1], [d for _h, d in sorted({(r["hour"], r["date"]) for r in rows}) if d not in dates]
+            # A renamed copy of a past save is not evidence of a reload. A newly written autosave
+            # is, even when the economy at that hour happens to be identical on both plays.
+            if same in seen and row.get("file", "").lower() not in ("autosave.hoi4", "oldautosave.hoi4", "olderautosave.hoi4"):
+                continue
+            seen.add(same)
+            dates.add((row["hour"], row["date"]))
+            while kept and kept[-1]["hour"] >= row["hour"]:
+                kept.pop()
+            kept.append(row)
+        active = {r["hour"] for r in kept}
+        return kept, [date for hour, date in sorted(dates) if hour not in active]
 
 
 def saves_in(folder):

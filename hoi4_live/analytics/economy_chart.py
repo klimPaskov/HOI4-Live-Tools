@@ -21,7 +21,7 @@ FREE = (5, 6, 1, 2, 4, 3, 0, 7)        # for every other country: first the hues
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 FONTS = {False: ("segoeui.ttf", "arial.ttf", "Arial.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf"),
          True: ("seguisb.ttf", "arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf")}
-PLOT = (140, 210, 1380, 900)           # left, top, right, bottom of the plot area
+PLOT = (140, 210, 1296, 900)           # left, top, right, bottom of the plot area
 SCALE = 2                              # marks are drawn twice as large and reduced: smooth edges
 
 
@@ -105,14 +105,32 @@ def _name(draw, xy, text, width, size, anchor):
 
 def _spread(wanted, gap, top, bottom):
     """Label heights as near as possible to ``wanted`` (ascending) with ``gap`` between them."""
-    ys = list(wanted)
-    for i in range(1, len(ys)):
-        ys[i] = max(ys[i], ys[i - 1] + gap)
-    if ys and ys[-1] > bottom:
-        ys[-1] = bottom
-        for i in range(len(ys) - 2, -1, -1):
-            ys[i] = min(ys[i], ys[i + 1] - gap)
-    return [max(top + i * gap, y) for i, y in enumerate(ys)]
+    # Remove the required gaps, pool neighbours that would cross, then put the gaps back.
+    groups = []
+    for i, y in enumerate(wanted):
+        groups.append((y - i * gap, 1))
+        while len(groups) > 1 and groups[-2][0] > groups[-1][0]:
+            b, n = groups.pop()
+            a, m = groups.pop()
+            groups.append(((a * m + b * n) / (m + n), m + n))
+    ceiling = bottom - (len(wanted) - 1) * gap
+    levels = [max(top, min(ceiling, y)) for y, count in groups for _ in range(count)]
+    return [y + i * gap for i, y in enumerate(levels)]
+
+
+def _clearance(series, at):
+    """Vertical distance to the closest other observation at each save, in pixels."""
+    by_hour = {}
+    for s in series:
+        for h, v in s["points"]:
+            by_hour.setdefault(h, []).append((at(h, v)[1], s["tag"]))
+    gaps = {}
+    for h, rows in by_hour.items():
+        rows.sort()
+        for (a, tag), (b, other) in zip(rows, rows[1:]):
+            gaps[tag, h] = min(gaps.get((tag, h), math.inf), b - a)
+            gaps[other, h] = b - a
+    return gaps
 
 
 def _dashed(draw, a, b, fill, width, on=16, off=14):
@@ -178,31 +196,37 @@ def lines(series, title, subtitle, notes=(), estimate=False, *, first_hour=None)
         x, y, r = p[0] * SCALE, p[1] * SCALE, radius * SCALE
         pen.ellipse([x - r, y - r, x + r, y + r], fill=fill)
 
+    clearance = _clearance(series, at)
     ordered = sorted(series, key=lambda s: s["points"][-1][1])  # the largest is drawn last, on top
     for s in ordered:
         pts = [at(h, v) for h, v in s["points"]]
+        gaps = [clearance.get((s["tag"], h), math.inf) for h, _ in s["points"]]
         for i in range(1, len(pts)):
             a, b = ([c * SCALE for c in p] for p in (pts[i - 1], pts[i]))
+            # Leave white space between close readings without moving the data.
+            gap = min(gaps[i - 1], gaps[i])
+            width = round(SCALE * max(2, min(5, 0.65 * gap)))
             if i in s.get("dashed", ()):
-                _dashed(pen, a, b, paint[s["tag"]], 4 * SCALE, 14 * SCALE, 12 * SCALE)
+                _dashed(pen, a, b, paint[s["tag"]], min(width, 4 * SCALE), 14 * SCALE, 12 * SCALE)
             else:
-                pen.line([tuple(a), tuple(b)], fill=paint[s["tag"]], width=5 * SCALE)
-                dot(pts[i - 1], 2.4, paint[s["tag"]])
-                dot(pts[i], 2.4, paint[s["tag"]])
+                pen.line([tuple(a), tuple(b)], fill=paint[s["tag"]], width=width)
         for i, p in enumerate(pts):
-            if i == len(pts) - 1 or not many:
+            if gaps[i] < 20:
+                # A lone observation or the end of a dashed gap still needs a mark.
+                dot(p, max(1, min(5, gaps[i] / 3)), paint[s["tag"]])
+            elif i == len(pts) - 1 or not many:
                 dot(p, 10 if i == len(pts) - 1 else 7, SURFACE)
                 dot(p, 7.5 if i == len(pts) - 1 else 5, paint[s["tag"]])
 
     ends = sorted(series, key=lambda s: -s["points"][-1][1])
     wanted = [at(*s["points"][-1])[1] for s in ends]
     heights = _spread(wanted, 62, top + 10, bottom - 6)
-    column = right + 64
+    column = right + 148
     for s, y_end, y in zip(ends, wanted, heights):
-        path = [(right + 16, y_end), (right + 34, y_end), (column - 14, y), (column - 2, y)]
-        pen.line([(x * SCALE, yy * SCALE) for x, yy in path], fill=AXIS, width=2 * SCALE, joint="curve")
-        pen.rounded_rectangle([column * SCALE, (y - 14) * SCALE, (column + 8) * SCALE, (y + 14) * SCALE],
-                              radius=4 * SCALE, fill=paint[s["tag"]])
+        color = paint[s["tag"]]
+        path = [(right + 12, y_end), (right + 24, y_end), (column - 20, y), (column + 4, y)]
+        pen.line([(x * SCALE, yy * SCALE) for x, yy in path], fill=color, width=2 * SCALE, joint="curve")
+        dot((column + 4, y), 7, color)
     img = big.resize(SIZE, Image.LANCZOS)
     draw = ImageDraw.Draw(img)
     for s, y in zip(ends, heights):

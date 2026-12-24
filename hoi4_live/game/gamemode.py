@@ -63,6 +63,10 @@ def newest_save(session):
 
 def begin_run(session, started_wall=None):
     """Forget unrelated save metadata at owned launch or before a new campaign."""
+    session.started_as = session.started_country = None
+    session.country_via = {}
+    if hasattr(session, "begin_telemetry"):
+        session.begin_telemetry()
     session._game_mode_started_wall = time.time() if started_wall is None else started_wall
     session._game_mode_save = None
     session._mode_cache = None
@@ -102,7 +106,7 @@ def bind_save(session, path):
     session._mode_cache = None
 
 
-def current(session):
+def current(session, *, prefer_newer=False):
     """Only verified loaded/saved files or saves newer than this owned run qualify.
 
     A recent save from another campaign is not the current game at the menu.
@@ -119,6 +123,16 @@ def current(session):
             if (0 <= now - observed <= FRESH_SECONDS and _signature(signature[0]) == signature):
                 p, source = signature[0], "verified_save_or_load"
         except (OSError, TypeError, ValueError, IndexError):
+            pass
+    if p and prefer_newer:
+        # A later autosave may reflect a moved capital. Mode checks keep the verified binding.
+        newer = newest_save(session)
+        baseline = getattr(session, "_game_mode_baseline", None)
+        try:
+            if (newer and isinstance(baseline, set) and observed < os.path.getmtime(newer) <= now
+                    and _signature(newer) not in baseline):
+                p, source = newer, "save_written_during_current_run"
+        except OSError:
             pass
     if p is None:
         if (type(started) not in (int, float) or not math.isfinite(started) or not 0 < started <= now):

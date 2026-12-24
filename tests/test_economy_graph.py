@@ -259,6 +259,23 @@ class Recording(Base):
         self.assertEqual(rows, [("1936-01-01", 101), ("1936-02-01", 102), ("1936-03-01", 109)])
         self.assertEqual(data["dates_left_out"]["dates"], ["1936.4.1.1", "1936.5.1.1", "1936.6.1.1"])
 
+    def test_a_gap_after_a_reload_cannot_restore_discarded_months(self):
+        rec = self.recorder()
+        self.play(rec, 1, 2, 3, 4, 5, 6)
+        self.play(rec, 3)                                      # new March replaces old March to June
+        self.play(eco.Recorder(self.session, eco.store_for(self.session)), 6)
+        data, rows = self.german()
+        self.assertEqual([n for _, n in rows], [101, 102, 107, 108])
+        self.assertEqual(data["months_missing"], ["1936.04", "1936.05"])
+        self.assertEqual(data["dates_left_out"]["dates"], ["1936.4.1.1", "1936.5.1.1"])
+
+    def test_an_autosave_after_reloading_can_match_the_original_counts(self):
+        rec = self.recorder()
+        self.play(rec, 1, 2, 3, 4)
+        self.autosave(date="1936.2.1.1", factories=dict(SOME, GER=(102, 0, 0)))
+        rec.tick(), rec.tick()
+        self.assertEqual([n for _, n in self.german()[1]], [101, 102])
+
     def test_a_restart_of_the_game_or_the_server_goes_on_with_the_line(self):
         self.play(self.recorder(), 1, 2)
         self.play(eco.Recorder(self.session, eco.store_for(self.session)), 3, 6)      # off from March to June
@@ -482,6 +499,19 @@ class Chart(unittest.TestCase):
         a, b, c = (gamehour.hour(d) for d in ("1936.1.1.12", "1937.12.1.1", "1936.1.20.1"))
         self.assertEqual([t for _h, t in chart.month_ticks(a, b)][:2], ["Jan 1936", "Apr 1936"])
         self.assertEqual([t for _h, t in chart.month_ticks(a, c)], ["1 Jan 1936", "20 Jan 1936"])
+
+    def test_close_factory_counts_keep_their_own_color_at_the_last_save(self):
+        from PIL import ImageColor
+        counts = {"USA": 161, "JAP": 57, "ITA": 56, "FRA": 54}
+        series = [{"tag": tag, "name": tag, "points": [(0, v), (744, v)]} for tag, v in counts.items()]
+        image = chart.lines(series, "Factories", "")
+        _, top, right, bottom = chart.PLOT
+        scale = (bottom - top) / chart.value_ticks(max(counts.values()))[-1]
+        for tag, value in counts.items():
+            color = ImageColor.getrgb(chart.colors(counts)[tag])
+            y = bottom - value * scale
+            pixel = image.getpixel((right - 3, round(y)))
+            self.assertLess(max(abs(a - b) for a, b in zip(color, pixel)), 60, tag)
 
     def test_labels_never_overlap(self):
         ys = chart._spread([300, 301, 302, 895, 896], 62, 220, 894)

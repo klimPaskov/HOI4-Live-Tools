@@ -711,16 +711,19 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
             session.sleep(1.0)
         steps.append(ui.click_text(session, _rx("setup", "select_scenario", r"select\s*scenario"), prefer="bottom"))
         st = _wait_country_stage(session, 120)
+    selected = None
     if st == "select_country":
         if country:
             rx = re.escape(country) if not any(c in country for c in r"\^$[]()|*+?") else country
             steps.append(ui.click_text(session, rx, retries=3))
+            selected = country
             session.sleep(1.0)
         steps.append(ui.click_text(session, _rx("setup", "select_country", r"select\s*country"), prefer="bottom"))
         _wait_text(session, _rx("setup", "start", r"start"), 120, exact=True)
         st = "ready"
     if st == "custom_country":
         steps.extend(_custom_country(session, country))
+        selected = country
         _wait_text(session, _rx("setup", "start", r"start"), 120, exact=True)
         st = "ready"
     if st != "ready":
@@ -738,6 +741,7 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
         session.check_cancel()
         d = topbar.read_date(session.grab(), session.ocr)
         if "error" not in d:
+            session.started_country = selected
             return {"steps": steps, "date": d["hoi4"], "seconds": round(time.time() - t0), "start_retries": retries}
         if time.time() - last_click > START_RETRY_SECONDS and stage() == "ready":
             # on 1.19.4.1 about one START click in five did not register and the ready screen stayed up

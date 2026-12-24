@@ -136,6 +136,8 @@ def load(session, name, timeout=None):
     steps.append({"picked": picked})
     session.logs.mark("load", ("error", "game", "system"))
     t0 = time.time()
+    from . import gamemode
+    gamemode.begin_run(session)
     menu.press_load_button(session)
     session.park_cursor()
     session.report("loading save")
@@ -161,7 +163,6 @@ def load(session, name, timeout=None):
         raise ToolError("the game did not return to the map after loading", {"steps": steps})
     steps.append({"saw_loading_screen": saw_loading})
     session.window.close_notepad_logs()
-    session.started_as = hdr.get("player") or getattr(session, "started_as", None)
     result = {"loaded": base, "date_on_screen": got["hoi4"], "save_date": want, "player": hdr.get("player"),
               "seconds": round(time.time() - t0, 1), "steps": steps}
     if want:

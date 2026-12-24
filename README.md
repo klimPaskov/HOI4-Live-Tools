@@ -201,7 +201,12 @@ To register the server by hand, the macOS entry for Claude Code is:
 claude mcp add hoi4-live-play -- "$HOME/Library/Application Support/hoi4-live-tools/hoi4-live" mcp
 ```
 
-Other clients take the same command and argument. `hoi4-live update` installs the newest release;
+Other clients take the same command and argument.
+
+**Upgrading from 1.5.1?** Run the install command above again. The old updater can remove
+`HOI4_TEST_MODE` from your Claude Code or Codex configuration.
+
+From 1.5.2 on, `hoi4-live update` installs the newest release.
 `hoi4-live uninstall` removes the program, the native runtime, the command and the client registrations.
 
 Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage and configuration:
