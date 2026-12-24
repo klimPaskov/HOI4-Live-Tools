@@ -1,6 +1,5 @@
 //! Independently recovered current Linux own Army list/handle/location getters.
 //! No native calls or action eligibility.
-use crate::xlayout::UNMAPPED;
 use crate::{
     error::{Error, Result},
     game,
@@ -24,7 +23,7 @@ struct Layout {
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
     country_divisions: 0x290,
-    division_vtable: 0x4415b30,
+    division_vtable: 0x46427c0,
     strength: 0x420,
     organisation: 0x428,
     province_id: 0xa4,
@@ -38,15 +37,14 @@ const MACOS: Layout = Layout {
     organisation: 0x420,
     province_id: 0x9c,
 };
-/// Windows PE hoi4.exe 1.20.0.0 (MSVC), read live: the own country's
-/// division list holds only CArmy objects (vtable by RTTI name); strength and organisation sit
-/// where Linux has them. The province is not measured and fails with `read_bound`.
+/// Windows PE hoi4.exe 1.20.3.0 (MSVC): the list, strength and organisation were read live on 1.20.0.0
+/// and are confirmed by `scripts/pe_match.py`, which also places the province where Linux has it.
 const WINDOWS: Layout = Layout {
     country_divisions: 0x290,
-    division_vtable: 0x29db9c8,
+    division_vtable: 0x2afefd8,
     strength: 0x420,
     organisation: 0x428,
-    province_id: UNMAPPED,
+    province_id: 0xa4,
 };
 fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {

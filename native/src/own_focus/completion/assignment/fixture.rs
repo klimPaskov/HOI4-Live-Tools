@@ -44,9 +44,7 @@ impl Fixture {
             start_ticks: match abi {
                 StringAbi::LibCxx => "1792677600.000123",
                 StringAbi::LibStdCxx => "123456789",
-                StringAbi::Msvc => {
-                    unreachable!("the fixture models the macOS and Linux builds only")
-                }
+                StringAbi::Msvc => "134110000000000000",
             }
             .into(),
             exe: "/generated/hoi4".into(),
@@ -111,16 +109,11 @@ impl Fixture {
         f.int(STATUS + 0x138, 1);
         f.int(GS + g.player_tag, 1);
         f.int(GS + g.date, DATE);
-        let (playthrough, speed, paused, difficulty, historical, slot_table) = match abi {
-            StringAbi::LibCxx => (0x6c8, 0x47c, 0x679, 0x5d0, 0x5d8, 0x35a71f8),
-            StringAbi::LibStdCxx => (0x718, 0x4b4, 0x6c1, 0x620, 0x628, 0x43ac838),
-            StringAbi::Msvc => unreachable!("the fixture models the macOS and Linux builds only"),
-        };
-        f.int(GS + speed, 0);
-        f.put(IDLER + paused, &[1]);
-        f.int(GS + difficulty, 2);
-        f.int(GS + historical, 1);
-        f.string(GS + playthrough, "aabbccdd-1122-4344-8566-778899aabbcc");
+        f.int(GS + g.speed, 0);
+        f.put(IDLER + g.paused, &[1]);
+        f.int(GS + g.difficulty, 2);
+        f.int(GS + g.historical, 1);
+        f.string(GS + g.playthrough, "aabbccdd-1122-4344-8566-778899aabbcc");
         let index = f.alloc(8);
         f.word(GS + g.tag_country_index, index);
         f.int(GS + g.tag_country_index + 8, 2);
@@ -136,7 +129,7 @@ impl Fixture {
         f.string(tags + g.tag_stride, "GER");
         f.string(COUNTRY + 0x10, "German Reich");
         f.array(STATUS + 0xa0, &[SLOT]);
-        f.word(SLOT, BASE + slot_table);
+        f.word(SLOT, BASE + technology.slot_vtable);
         f.word(SLOT + 0x10, STATUS);
         f.word(SLOT + 0x18, 0);
         f.array(PROGRESS + 0x40, &[]);
@@ -145,7 +138,7 @@ impl Fixture {
             (l.progress_vtable, "CNationalFocusProgress"),
             (l.focus_vtable, "CNationalFocus"),
             (technology.status_vtable, "CTechnologyStatus"),
-            (slot_table, "CResearchSlot"),
+            (technology.slot_vtable, "CResearchSlot"),
         ]
         .into_iter()
         .enumerate()
@@ -207,7 +200,18 @@ impl Fixture {
                     self.put(data, value.as_bytes());
                 }
             }
-            StringAbi::Msvc => unreachable!("the fixture models the macOS and Linux builds only"),
+            StringAbi::Msvc => {
+                self.put(address, &[0; 32]);
+                self.word(address + 16, value.len() as u64);
+                self.word(address + 24, value.len().max(15) as u64);
+                if value.len() <= 15 {
+                    self.put(address, value.as_bytes());
+                } else {
+                    let data = self.alloc(value.len());
+                    self.word(address, data);
+                    self.put(data, value.as_bytes());
+                }
+            }
         }
     }
     pub(crate) fn array(&mut self, address: u64, values: &[u64]) {
@@ -220,6 +224,16 @@ impl Fixture {
         }
     }
     fn rtti(&mut self, table: u64, name: &str, index: u64) {
+        if self.abi == StringAbi::Msvc {
+            // complete object locator and type descriptor, both inside the image
+            let (locator, descriptor) = (0x10_0000 + index * 0x100, 0x10_0040 + index * 0x100);
+            self.word(BASE + table - 8, BASE + locator);
+            for (i, v) in [1, 0, 0, descriptor, 0, locator].into_iter().enumerate() {
+                self.int(BASE + locator + 4 * i as u64, v as i32);
+            }
+            self.put(BASE + descriptor + 16, format!(".?AV{name}@@\0").as_bytes());
+            return;
+        }
         let info = 0x300000 + index * 0x100;
         self.word(BASE + table - 8, info);
         self.word(info + 8, info + 0x40);
@@ -253,12 +267,7 @@ impl Fixture {
         self.word(pointer, BASE + l.focus_vtable);
         self.word(pointer + l.focus_tree, TREE);
         self.string(pointer + 0x18, key);
-        let name = match self.abi {
-            StringAbi::LibCxx => 0x50,
-            StringAbi::LibStdCxx => 0x60,
-            StringAbi::Msvc => unreachable!("the fixture models the macOS and Linux builds only"),
-        };
-        self.string(pointer + name, "Generated Focus");
+        self.string(pointer + self.game_layout().focus_name, "Generated Focus");
         self.focuses.push((key.into(), pointer));
         self.catalog();
         pointer
@@ -282,12 +291,7 @@ impl Fixture {
         self.expected.date_raw = date;
     }
     pub(crate) fn set_playthrough(&mut self, value: &str) {
-        let offset = match self.abi {
-            StringAbi::LibCxx => 0x6c8,
-            StringAbi::LibStdCxx => 0x718,
-            StringAbi::Msvc => unreachable!("the fixture models the macOS and Linux builds only"),
-        };
-        self.string(GS + offset, value);
+        self.string(GS + self.game_layout().playthrough, value);
         self.expected.playthrough_id = value.into();
     }
     pub(crate) fn replace_focus(&mut self, key: &str) -> u64 {

@@ -259,7 +259,7 @@ pub fn windows_report(facts: &WindowsFacts) -> Report {
         verdict: Verdict::Unsupported,
         checks: vec![
             missing(
-                "the native runtime's Windows adapter is unfinished and refuses to attach",
+                "the native runtime on Windows reads only a game it starts itself and gives no input: it is for developers",
                 "use the Windows package instead: unzip the release and run `python install.py` (the Python server is the supported Windows path)",
             ),
             same_user,

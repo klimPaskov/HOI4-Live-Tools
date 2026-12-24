@@ -482,6 +482,7 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         list.push(json!({"name":"hoi4_autopilot","description":"Turn the resident executor on or off: while on, the server runs one standing-plan step (the same rules as hoi4_plan_run) whenever no request of yours is waiting, so routine play (events, research, focus, construction, production, armies, war rules) goes on between your turns without blocking you; your requests always go first. What it did appears in hoi4_observe as autopilot_action. An army you order yourself (any hoi4_army_* action) is left to you by its war rules for war.player_claim_seconds (default 300); release:[names] hands armies back at once. {enabled:false} stops it; {} returns its status.","inputSchema":{"type":"object","properties":{"enabled":{"type":"boolean"},"interval_ms":{"type":"integer","minimum":250,"maximum":10000},"release":{"type":"array","items":{"type":"string"},"maxItems":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}));
         list.push(json!({"name":"hoi4_wait_change","description":"Block until a change after `since` arrives (optionally only given kinds or urgent ones), or until timeout_seconds (1-30) pass; then reply like hoi4_observe with woke_because change|timeout. `now.omissions` lists what the game marks actionable and is still open (item, days_open, the game's todo, the executor rule that owns it, that rule's dated note, note_contradicts_read), longest open first, so a wake needs no alert read. Use it instead of polling: the reply comes within a few hundred milliseconds of the change. Pure read; never pauses.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"kinds":{"type":"array","items":{"type":"string"},"maxItems":32},"urgent_only":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":30},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["since"],"additionalProperties":false}}));
     }
+    value["tools"].as_array_mut().unwrap().push(json!({"name":"hoi4_factories","description":"Factories of every country in one read (Linux and Windows; on macOS use hoi4_states per country). Per tag: states owned; owned = civilian, military and naval factory levels in those states, as a save shows them; game_count = the numbers the script triggers num_of_civilian_factories, num_of_military_factories and num_of_naval_factories return (trade, subjects and occupation included). A country created during play is ?<index>. Pure read: no input, never pauses.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
     value["tools"].as_array_mut().unwrap().push(json!({"name":"hoi4_focus_input_probe","description":"Read-only Mac preview: witness the exact unfinished own Focus node in an already-open idle tree using the input binding. Optional include_pan also verifies complete obstacle geometry. Reports bounded logical payload-read counts and whole-observation time, with no controller, navigation, cursor movement, pause, eligibility or input authority. Other platforms explicitly refuse.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"include_pan":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
     value["tools"]
         .as_array_mut()
@@ -1513,6 +1514,15 @@ impl Server {
                     return Err(Error::new("invalid_arguments", "Army accepts no arguments"));
                 }
                 army::snapshot(self.process()?)
+            }
+            "hoi4_factories" => {
+                if !object.is_empty() {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        "Factories accepts no arguments",
+                    ));
+                }
+                crate::factories::snapshot(self.process()?)
             }
             "hoi4_economy" => {
                 if !object.is_empty() {

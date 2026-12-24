@@ -128,6 +128,35 @@ fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32) -> Result<(u64, u
     }
     Ok((country, production))
 }
+/// A country's factories as its script triggers count them.
+pub(crate) struct Counts {
+    pub(crate) military: i64,
+    pub(crate) naval: i64,
+    pub(crate) civilian: i64,
+    /// Civilian factories before the adjustments (the project capacity starts from it).
+    civilian_levels: i64,
+}
+/// The trigger counts of a checked production status.
+pub(crate) fn factory_counts(r: &Reader<'_>, production: u64) -> Result<Counts> {
+    let g = game::layout(r);
+    let mil = raw(r, production + g.production(0x2b8), false)? / FIXED;
+    let naval = raw(r, production + g.production(0x318), false)? / FIXED;
+    let civ = raw(r, production + g.production(0x378), false)? / FIXED;
+    Ok(Counts {
+        military: subtract(
+            mil,
+            count(r, production + g.production(0x2f8))?,
+            count(r, production + g.production(0x300))?,
+        )?,
+        naval: subtract(naval, 0, 0)?,
+        civilian: subtract(
+            civ,
+            count(r, production + g.production(0x3b8))?,
+            count(r, production + g.production(0x3c0))?,
+        )?,
+        civilian_levels: civ,
+    })
+}
 pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
     process.begin_snapshot()?;
@@ -145,20 +174,12 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
         ));
     }
     let context = game::context_from_reader(&r, base)?;
-    let mil = raw(&r, production + g.production(0x2b8), false)? / FIXED;
-    let naval = raw(&r, production + g.production(0x318), false)? / FIXED;
-    let civ = raw(&r, production + g.production(0x378), false)? / FIXED;
-    let military = subtract(
-        mil,
-        count(&r, production + g.production(0x2f8))?,
-        count(&r, production + g.production(0x300))?,
-    )?;
-    let civilian = subtract(
-        civ,
-        count(&r, production + g.production(0x3b8))?,
-        count(&r, production + g.production(0x3c0))?,
-    )?;
-    let naval = subtract(naval, 0, 0)?;
+    let Counts {
+        military,
+        naval,
+        civilian,
+        civilian_levels: civ,
+    } = factory_counts(&r, production)?;
     let project_cost = raw(&r, production + g.production(0x390), false)? / FIXED;
     let project_adjustment = count(&r, production + g.production(0x3b0))?;
     let project = civ

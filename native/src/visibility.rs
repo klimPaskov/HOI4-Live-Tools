@@ -33,6 +33,7 @@
 //!   category, region, victory points, provinces, resources and the start values from the install's
 //!   history files; its live building levels, factories and slots are removed; a query of another
 //!   country loses its live factory totals.
+//! - `hoi4_factories`: only the player's own row stays; the other countries are counted in `visibility`.
 //! - `hoi4_country_status`: only the player's own balances of power (`own: true`); the others are
 //!   counted in `balances_of_power_hidden` (live: foreign ones were returned in PLAY; whether a
 //!   foreign balance of power shows on a screen the player can open is the open live check).
@@ -67,6 +68,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         "foreign states without live buildings, factories or slots",
     ),
     ("hoi4_occupation", Class::Restricted, "own occupation only"),
+    (
+        "hoi4_factories",
+        Class::Restricted,
+        "the player's own row only",
+    ),
     // composite
     (
         "hoi4_state_snapshot",
@@ -565,7 +571,7 @@ pub fn check(tool: &str, args: &Value) -> Result<()> {
 
 /// Whether `reduce` needs the player's tag for this tool (the caller reads it once).
 pub fn needs_player(tool: &str) -> bool {
-    tool == "hoi4_states"
+    matches!(tool, "hoi4_states" | "hoi4_factories")
 }
 
 /// The player's tag for `reduce`, kept per game process (its image base): the tag of a running campaign
@@ -602,7 +608,7 @@ fn remember_player(
 pub fn reduce(tool: &str, out: &mut Value, player: Option<&str>) -> Result<()> {
     match tool {
         "hoi4_battles" => reduce_battles(out),
-        "hoi4_states" => {
+        "hoi4_states" | "hoi4_factories" => {
             // no tag ever read in this process: a failed read, not a fog rule; the caller reads again
             let Some(me) = player.filter(|p| !p.is_empty()) else {
                 return Err(Error::new(
@@ -613,7 +619,11 @@ pub fn reduce(tool: &str, out: &mut Value, player: Option<&str>) -> Result<()> {
                     ),
                 ));
             };
-            reduce_states(out, me);
+            if tool == "hoi4_factories" {
+                reduce_factories(out, me);
+            } else {
+                reduce_states(out, me);
+            }
             Ok(())
         }
         "hoi4_country_status" => {
@@ -732,6 +742,20 @@ fn reduce_states(out: &mut Value, me: &str) {
     if reduced > 0 || out["tag"].as_str().is_some_and(|t| t != me) {
         out["visibility"] = json!({"rule": "hoi4_states", "states_reduced": reduced,
             "removed": ["live buildings, factories and slots of states the player neither owns nor controls"]});
+    }
+}
+
+fn reduce_factories(out: &mut Value, me: &str) {
+    let Some(rows) = out["countries"].as_array_mut() else {
+        return;
+    };
+    let before = rows.len();
+    rows.retain(|r| r["tag"] == me);
+    let (kept, hidden) = (rows.len(), before - rows.len());
+    out["count"] = json!(kept);
+    if hidden > 0 {
+        out["visibility"] = json!({"rule": "hoi4_factories", "countries_hidden": hidden,
+            "removed": ["the factories of every other country"]});
     }
 }
 

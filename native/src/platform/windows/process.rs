@@ -1,6 +1,6 @@
 //! `platform::Process` for a Windows game this process started: the owned reader with the
-//! MSVC string layout. Production builds still refuse every executable (no reviewed Windows
-//! profile); a `dev-table` build reads the one executable named in
+//! MSVC string layout. It reads the one Windows build the layouts are for; a `dev-table` build reads the
+//! executable named in
 //! `HOI4_LIVE_DEV_WINDOWS_SHA256`, for live layout mapping.
 use super::{native::Native, Api, Identity, OwnedReader, Session, QUERY};
 use crate::{

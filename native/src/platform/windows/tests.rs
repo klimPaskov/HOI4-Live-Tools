@@ -290,7 +290,7 @@ impl Api for Fake {
     }
 }
 #[test]
-fn production_allowlist_is_empty_before_vm_rights_or_payload_and_closes_all_handles() {
+fn production_refuses_any_other_executable_before_vm_rights_or_payload_and_closes_all_handles() {
     let (f, s, _) = Fake::new();
     assert_eq!(
         OwnedReader::open(f.clone(), s).err().unwrap().code,

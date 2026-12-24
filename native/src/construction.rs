@@ -168,28 +168,28 @@ pub(crate) struct Layout {
 }
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
-    building_line_vtable: 0x43a13d8,
-    railway_line_vtable: 0x448b8e8,
+    building_line_vtable: 0x45ce0c0,
+    railway_line_vtable: 0x46b9430,
     // not mapped on Linux yet (the in-process railway route is macOS only)
     railway_path: UNMAPPED,
     railway_levels: UNMAPPED,
-    building_vtable: 0x434f3f0,
+    building_vtable: 0x457bec0,
     building_status: 0x1b8,
     building_template: 0x1c0,
-    database_global: 0x453d360,
-    database_vtable: 0x434f468,
-    template_vtable: 0x434ff58,
-    null_template_vtable: 0x434f638,
+    database_global: 0x4779d10,
+    database_vtable: 0x457bf38,
+    template_vtable: 0x457ca28,
+    null_template_vtable: 0x457c108,
     template_key: 0x248,
     template_ordinal: 0x2b8,
-    status_vtable: 0x434fcf8,
-    state_vtable: 0x43979e8,
+    status_vtable: 0x457c7c8,
+    state_vtable: 0x45c4678,
     state_owner: 0xc8,
     state_controller: 0xcc,
     state_id: 0x48,
     state_status: 0x120,
     state_extra_slots: 0,
-    province_vtable: 0x4397678,
+    province_vtable: 0x45c4308,
     province_owner: 0x1a8,
     province_state: 0xe0,
     province_id: 0xa4,
@@ -235,37 +235,36 @@ const MACOS: Layout = Layout {
     gs_states: 0x290,
     line_tail_shift: 8,
 };
-/// Windows: no reviewed layout yet. Every offset and address is past the readable range, so
-/// each read through it fails with `read_bound` instead of reading a guessed place.
+/// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
-    building_line_vtable: UNMAPPED,
-    railway_line_vtable: UNMAPPED,
+    building_line_vtable: 0x2b206c8,
+    railway_line_vtable: 0x2bce0a0,
     railway_path: UNMAPPED,
     railway_levels: UNMAPPED,
-    building_vtable: UNMAPPED,
-    building_status: UNMAPPED,
-    building_template: UNMAPPED,
-    database_global: UNMAPPED,
-    database_vtable: UNMAPPED,
-    template_vtable: UNMAPPED,
-    null_template_vtable: UNMAPPED,
-    template_key: UNMAPPED,
-    template_ordinal: UNMAPPED,
-    status_vtable: UNMAPPED,
-    state_vtable: UNMAPPED,
-    state_owner: UNMAPPED,
-    state_controller: UNMAPPED,
-    state_id: UNMAPPED,
-    state_status: UNMAPPED,
-    state_extra_slots: UNMAPPED,
-    province_vtable: UNMAPPED,
-    province_owner: UNMAPPED,
-    province_state: UNMAPPED,
-    province_id: UNMAPPED,
-    province_status: UNMAPPED,
-    gs_provinces: UNMAPPED,
-    gs_states: UNMAPPED,
-    line_tail_shift: UNMAPPED,
+    building_vtable: 0x2b2f028,
+    building_status: 0x1b8,
+    building_template: 0x1c0,
+    database_global: 0x356da60,
+    database_vtable: 0x2988f38,
+    template_vtable: 0x2989008,
+    null_template_vtable: 0x29890f0,
+    template_key: 0x270,
+    template_ordinal: 0x2e0,
+    status_vtable: 0x2b3e350,
+    state_vtable: 0x2adcde8,
+    state_owner: 0xc8,
+    state_controller: 0xcc,
+    state_id: 0x58,
+    state_status: 0x120,
+    state_extra_slots: 0,
+    province_vtable: 0x2b16728,
+    province_owner: 0x188,
+    province_state: 0xc0,
+    province_id: 0xa4,
+    province_status: 0x190,
+    gs_provinces: 0x2b0,
+    gs_states: 0x2c8,
+    line_tail_shift: 8,
 };
 pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {
@@ -282,6 +281,7 @@ pub(crate) fn lines_in(
     include_location: bool,
 ) -> Result<Lines> {
     let l = layout(r);
+    let counts = crate::production_lines::line_counts(r);
     let entries = members(r, production + 0x70, LINE_LIMIT)?;
     let mut rows = Vec::new();
     let mut known = Vec::new();
@@ -317,8 +317,8 @@ pub(crate) fn lines_in(
         if handle == 0 || (is_building && handle as u32 != 0x3b) || !handles.insert(handle) {
             return Err(invalid("Unique nonzero full construction handle required"));
         }
-        let active = r.i32(line + 0x14)?;
-        let damaged = r.i32(line + 0x18)?;
+        let active = r.i32(line + counts)?;
+        let damaged = r.i32(line + counts + 4)?;
         let cost = signed(r, line + 0x28)?;
         let speed = signed(r, line + 0x30)?;
         let produced = signed(r, line + 0x38)?;

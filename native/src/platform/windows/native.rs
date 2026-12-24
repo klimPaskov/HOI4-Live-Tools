@@ -1,6 +1,6 @@
 //! Windows 10+ x64 metadata/read implementation. All handles are RAII and
 //! non-inheritable; only query/read/synchronize process rights are requested.
-//! Dormant: no production build profile or server entry point can call reads.
+//! Reads only through `OwnedReader`, which refuses every executable but the listed build.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{

@@ -8,13 +8,13 @@ use crate::{
 use serde_json::{json, Value};
 use std::time::Instant;
 
-const FIND_VIEW: u64 = 0x44b66d0;
-const RESULT_ROW: u64 = 0x44b6978;
-const CONTAINER: u64 = 0x44e62b0;
+const FIND_VIEW: u64 = 0x46e46b0;
+const RESULT_ROW: u64 = 0x46e4958;
+const CONTAINER: u64 = 0x47144c0;
 /// CEditBox embedded text receiver, as in the live-verified Focus search box.
-const TEXT_RECEIVER: u64 = 0x44e8110;
-const STATE: u64 = 0x43979e8;
-const STATE_TEMPLATE: u64 = 0x4397fb8;
+const TEXT_RECEIVER: u64 = 0x4716330;
+const STATE: u64 = 0x45c4678;
+const STATE_TEMPLATE: u64 = 0x45c4c48;
 const STATE_KIND: i32 = 2;
 /// Reviewed camera setter writes this look-at height for every centring.
 const LOOK_AT_HEIGHT: f32 = 9.5;
@@ -276,7 +276,7 @@ pub fn snapshot_with_options(
     let [gs, idler, _] = campaign.anchors;
     witnesses.section("interface");
     let registry = r.u64(idler + 0x4f8)?;
-    typed(&r, base, registry, 0x4411218, "registry")?;
+    typed(&r, base, registry, 0x463df08, "registry")?;
     let manager = r.u64(idler + 0x6b8)?;
     pointer(manager)?;
     if r.u64(manager + 0x180)? != idler {

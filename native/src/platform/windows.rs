@@ -1,5 +1,5 @@
-//! Dormant Windows ownership/read foundation. Intentionally implements neither
-//! Process nor ReadMemory: there is no reviewed Windows game ABI/layout here.
+//! Windows ownership and read foundation: who the game is and that it stays the same process. The build gate
+//! accepts the one executable the layouts are for (`game::WINDOWS_SHA256`), by its whole file.
 //! All policies below are observer bounds, not engine or Windows maxima.
 use crate::error::{Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -190,20 +190,29 @@ enum ExpectedBuild {
     #[cfg(test)]
     Generated(Profile),
 }
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 fn validate_profile(
-    _image: &Image,
-    _pe: &PeIdentity,
-    _size: u32,
+    image: &Image,
+    pe: &PeIdentity,
+    size: u32,
     expected: ExpectedBuild,
 ) -> Result<()> {
     match expected {
-        ExpectedBuild::Production => Err(error(
-            "unsupported_build",
-            "No Windows game profile/ABI/layout is reviewed",
-        )),
+        // Only the executable whose layouts this binary holds (crate::game::WINDOWS), by its whole file.
+        ExpectedBuild::Production => {
+            if hex(&image.sha256) != crate::game::WINDOWS_SHA256 || size != pe.image_size {
+                return Err(error(
+                    "unsupported_build",
+                    &crate::builds::refusal(&format!("SHA-256 {}", hex(&image.sha256))),
+                ));
+            }
+            Ok(())
+        }
         #[cfg(feature = "dev-table")]
         ExpectedBuild::Development(sha256) => {
-            if _image.sha256 != sha256 || _size != _pe.image_size {
+            if image.sha256 != sha256 || size != pe.image_size {
                 return Err(error(
                     "unsupported_build",
                     "Windows executable differs from the development SHA-256",
@@ -213,7 +222,7 @@ fn validate_profile(
         }
         #[cfg(test)]
         ExpectedBuild::Generated(profile) => {
-            if _image.sha256 != profile.sha256 || *_pe != profile.pe || _size != _pe.image_size {
+            if image.sha256 != profile.sha256 || *pe != profile.pe || size != pe.image_size {
                 return Err(error(
                     "unsupported_build",
                     "Windows executable does not match exact generated PE/SHA identity",
@@ -301,7 +310,7 @@ impl<A: Api> OwnedReader<A> {
             poisoned: AtomicBool::new(false),
         };
         reader.check()?;
-        // Only a cfg(test) approved profile can currently reach any VM read.
+        // Only a listed executable reaches this first read of the game's memory.
         let loaded = reader.read(reader.original.image_base, pe.header_size as usize)?;
         let pinned = image
             .header

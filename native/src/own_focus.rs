@@ -1,6 +1,5 @@
 //! Bounded read-only own focus model for the verified Linux build.
 //! UI/catalog layouts independently recovered; see native/PROVENANCE.md.
-use crate::xlayout::UNMAPPED;
 use crate::{
     error::{Error, Result},
     game,
@@ -40,11 +39,11 @@ pub(crate) struct Layout {
 }
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
-    progress_vtable: 0x439e600,
-    tree_vtable: 0x439e3d8,
-    database_global: 0x453da30,
-    database_vtable: 0x439e558,
-    focus_vtable: 0x439e498,
+    progress_vtable: 0x45cb298,
+    tree_vtable: 0x45cb070,
+    database_global: 0x477a3e0,
+    database_vtable: 0x45cb1f0,
+    focus_vtable: 0x45cb130,
     tree_focuses: 0x30,
     focus_tree: 0x160,
 };
@@ -61,16 +60,15 @@ const MACOS: Layout = Layout {
     tree_focuses: 0x28,
     focus_tree: 0x130,
 };
-/// Windows: no reviewed layout yet. Every offset and address is past the readable range, so
-/// each read through it fails with `read_bound` instead of reading a guessed place.
+/// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
-    progress_vtable: UNMAPPED,
-    tree_vtable: UNMAPPED,
-    database_global: UNMAPPED,
-    database_vtable: UNMAPPED,
-    focus_vtable: UNMAPPED,
-    tree_focuses: UNMAPPED,
-    focus_tree: UNMAPPED,
+    progress_vtable: 0x28de588,
+    tree_vtable: 0x28de3f0,
+    database_global: 0x356dbb0,
+    database_vtable: 0x28de508,
+    focus_vtable: 0x28de440,
+    tree_focuses: 0x30,
+    focus_tree: 0x160,
 };
 pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {
@@ -227,7 +225,7 @@ fn named_start(
                     "Duplicate start control",
                 ));
             }
-            exact(r, *child, base + 0x44e54f0)?;
+            exact(r, *child, base + 0x4713700)?;
             witnesses.region(*child, 0xb0, "start_control");
             if r.u64(child + 0x68)? != registry {
                 return Err(Error::new(
@@ -314,10 +312,10 @@ fn snapshot_model(
     };
     let r = Reader::new(&w);
     let base = process.image_base();
-    let gs = r.u64(base + 0x45a6a00)?;
-    let idler = r.u64(base + 0x45a6918)?;
-    exact(&r, gs, base + 0x4465768)?;
-    exact(&r, idler, base + 0x4467770)?;
+    let gs = r.u64(base + 0x47e3ac0)?;
+    let idler = r.u64(base + 0x47e39c8)?;
+    exact(&r, gs, base + 0x4692a38)?;
+    exact(&r, idler, base + 0x4694a68)?;
     w.region(gs, 0x520, "game_state");
     w.region(idler, 0x6c0, "idler");
     let tag = r.i32(gs + 0x518)?;
@@ -350,7 +348,7 @@ fn snapshot_model(
     }
     let registry = r.u64(idler + 0x4f8)?;
     // Match current native research reader's exact current-game GUI primary.
-    exact(&r, registry, base + 0x4411218)?;
+    exact(&r, registry, base + 0x463df08)?;
     let manager = r.u64(idler + 0x6b8)?;
     w.region(manager, 0x188, "manager");
     if r.u64(manager + 0x180)? != idler {
@@ -360,7 +358,7 @@ fn snapshot_model(
         ));
     }
     let view = r.u64(manager + 0x130)?;
-    exact(&r, view, base + 0x43e69f8)?;
+    exact(&r, view, base + 0x46137b8)?;
     w.region(view, 0x11e0, "focus_view");
     let displayed = r.u64(view + 0x11d8)?;
     if r.u64(view + 0x2f0)? != idler || (displayed != 0 && displayed != country) {
@@ -370,10 +368,10 @@ fn snapshot_model(
         ));
     }
     let tree = r.u64(country + 0x1338)?;
-    exact(&r, tree, base + 0x439e3d8)?;
+    exact(&r, tree, base + 0x45cb070)?;
     w.region(tree, 0x40, "own_tree");
-    let db = r.u64(base + 0x453da30)?;
-    exact(&r, db, base + 0x439e558)?;
+    let db = r.u64(base + 0x477a3e0)?;
+    exact(&r, db, base + 0x45cb1f0)?;
     w.region(db, 0x68, "catalog");
     w.section.set("catalog");
     let db_ptrs = pointers(&r, db + 0x58, 20000)?;
@@ -392,7 +390,7 @@ fn snapshot_model(
                 "Own focus absent from canonical database",
             ));
         }
-        exact(&r, focus, base + 0x439e498)?;
+        exact(&r, focus, base + 0x45cb130)?;
         if r.u64(focus + 0x160)? != tree {
             return Err(Error::new(
                 "invalid_focus_owner",
@@ -457,7 +455,7 @@ fn snapshot_model(
     let mut context = if command_context {
         w.section.set("own_context");
         let progress = r.u64(country + 0x1348)?;
-        exact(&r, progress, base + 0x439e600)?;
+        exact(&r, progress, base + 0x45cb298)?;
         w.region(progress, 0x18, "own_progress");
         if r.u64(progress + 8)? != country {
             return Err(Error::new(
@@ -477,7 +475,7 @@ fn snapshot_model(
             })?)
         };
         let status = r.u64(country + 0xf38)?;
-        exact(&r, status, base + 0x43ac898)?;
+        exact(&r, status, base + 0x45d9580)?;
         w.region(status, 0x13c, "own_status");
         if r.u64(status + 0x130)? != country || r.i32(status + 0x138)? != tag {
             return Err(Error::new(
@@ -495,7 +493,7 @@ fn snapshot_model(
             ));
         }
         for slot in &slots {
-            exact(&r, *slot, base + 0x43ac838)?;
+            exact(&r, *slot, base + 0x45d9520)?;
             if r.u64(slot + 0x10)? != status {
                 return Err(Error::new(
                     "invalid_focus_owner",
@@ -574,7 +572,7 @@ fn snapshot_model(
         let observed = if window == 0 {
             json!({"materialized":false,"detail_visibility_flag":null,"conservative_container_visibility":null,"start":{"materialized":false}})
         } else {
-            exact(&r, window, base + 0x44e62b0)?;
+            exact(&r, window, base + 0x47144c0)?;
             w.region(window, 0xefc, "detail_window");
             if r.u64(window + 0x98)? != registry {
                 return Err(Error::new(

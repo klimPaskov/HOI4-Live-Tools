@@ -1,4 +1,3 @@
-use crate::xlayout::UNMAPPED;
 // Primary types, canonical joins and raw field widths are independently recovered.
 use crate::{
     error::{Error, Result},
@@ -17,6 +16,8 @@ use std::{
 /// relative to the verified image base, the rest are object field offsets.
 #[derive(Debug)]
 pub(crate) struct Layout {
+    /// The template's key string: after the base class, which MSVC does not pack.
+    pub(crate) template_key: u64,
     pub(crate) database_vtable: u64,
     pub(crate) template_vtable: u64,
     pub(crate) database_templates: u64,
@@ -24,23 +25,25 @@ pub(crate) struct Layout {
     template_threshold: u64,
     technology_vtable: u64,
     pub(crate) status_vtable: u64,
-    slot_vtable: u64,
+    pub(crate) slot_vtable: u64,
 }
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
-    database_vtable: 0x43ad108,
-    template_vtable: 0x43ad078,
+    template_key: 8,
+    database_vtable: 0x45d9df0,
+    template_vtable: 0x45d9d60,
     database_templates: 0x48,
     template_index: 0x30,
     template_threshold: 0x3cc,
-    technology_vtable: 0x43ac798,
-    status_vtable: 0x43ac898,
-    slot_vtable: 0x43ac838,
+    technology_vtable: 0x45d9480,
+    status_vtable: 0x45d9580,
+    slot_vtable: 0x45d9520,
 };
 /// macOS Mach-O 089EA519 (libc++), mapped live on 18 October 2026: vtables by
 /// RTTI name, template index/array moved by the 24-byte key string, threshold
 /// from the level comparison shared by both builds' code.
 const MACOS: Layout = Layout {
+    template_key: 8,
     database_vtable: 0x35a7d10,
     template_vtable: 0x35a7c80,
     database_templates: 0x40,
@@ -50,17 +53,17 @@ const MACOS: Layout = Layout {
     status_vtable: 0x35a7258,
     slot_vtable: 0x35a71f8,
 };
-/// Windows: no reviewed layout yet. Every offset and address is past the readable range, so
-/// each read through it fails with `read_bound` instead of reading a guessed place.
+/// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
-    database_vtable: UNMAPPED,
-    template_vtable: UNMAPPED,
-    database_templates: UNMAPPED,
-    template_index: UNMAPPED,
-    template_threshold: UNMAPPED,
-    technology_vtable: UNMAPPED,
-    status_vtable: UNMAPPED,
-    slot_vtable: UNMAPPED,
+    template_key: 0x10,
+    database_vtable: 0x2ae9540,
+    template_vtable: 0x2ae1fa0,
+    database_templates: 0x48,
+    template_index: 0x38,
+    template_threshold: 0x3dc,
+    technology_vtable: 0x2b19b90,
+    status_vtable: 0x2b19c50,
+    slot_vtable: 0x2b19c00,
 };
 pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {
@@ -223,7 +226,9 @@ impl Model<'_, '_> {
         })
     }
     fn keyed(&self, head: Head) -> Result<Technology> {
-        let key = self.r.string_bounded(head.template + 8, 256)?;
+        let key = self
+            .r
+            .string_bounded(head.template + layout(self.r).template_key, 256)?;
         if key.is_empty() || key.chars().any(char::is_control) {
             return Err(Error::new(
                 "invalid_research_id",
@@ -316,7 +321,7 @@ pub(crate) fn template_address(r: &Reader<'_>, base: u64, key: &str) -> Result<u
         if r.i32(t + l.template_index).ok() != i32::try_from(index).ok() {
             continue;
         }
-        if r.string_bounded(t + 8, 256).ok().as_deref() == Some(key) {
+        if r.string_bounded(t + l.template_key, 256).ok().as_deref() == Some(key) {
             return Ok(t);
         }
     }

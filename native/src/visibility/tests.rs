@@ -309,3 +309,22 @@ fn a_failed_tag_read_keeps_the_same_process_tag() {
         "torn_read"
     );
 }
+
+#[test]
+fn factories_keep_only_the_players_row_outside_testing() {
+    let world = json!({"count": 2, "countries": [{"tag": "GER"}, {"tag": "POL"}]});
+    let mut out = world.clone();
+    reduce("hoi4_factories", &mut out, Some("GER")).unwrap();
+    assert_eq!(out["countries"], json!([{"tag": "GER"}]));
+    assert_eq!(
+        (&out["count"], &out["visibility"]["countries_hidden"]),
+        (&json!(1), &json!(1))
+    );
+    assert!(needs_player("hoi4_factories"));
+    assert_eq!(
+        reduce("hoi4_factories", &mut world.clone(), None)
+            .unwrap_err()
+            .code,
+        "torn_read"
+    );
+}

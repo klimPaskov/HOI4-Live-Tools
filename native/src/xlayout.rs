@@ -716,12 +716,12 @@ pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
     }
 }
 
-/// Table for the Linux build (HOI4 1.20.1.0, GNU build ID 8e7ff8b3): `scripts/game_migrate.py` against
+/// Table for the Linux build (HOI4 1.20.3.0, GNU build ID 937d4e0e): `scripts/game_migrate.py` against
 /// the macOS key build, joined with the 1.20.0.0 table moved by `scripts/linux_build_migrate.py --table`
 /// (the move wins where they differ: its values are the 1.20.0.0 ones, several confirmed live); entries
 /// neither could confirm are left out.
 const LINUX_TABLE: Option<&str> = Some(include_str!(
-    "../layouts/linux-8e7ff8b3de4402d28ada7f7c976e7464e1fbe458.json"
+    "../layouts/linux-937d4e0e60e4c9a60a87c01c5341313459286e38.json"
 ));
 
 /// Development builds only (`--features dev-table`, never in releases): the
@@ -764,18 +764,22 @@ fn linux() -> Result<&'static Table> {
         .map_err(|m| Error::new("layout_unmapped", m.clone()))
 }
 
-/// No Windows table ships yet: the vtables are mapped by RTTI
-/// (`scripts/pe_rtti_map.py`), globals and fields need live reads. A development build reads
-/// its working table from `HOI4_LIVE_DEV_TABLE` like on Linux.
+/// Table for the Windows build (HOI4 1.20.3.0, CodeView A78299FB): `scripts/pe_match.py` against the Linux
+/// executable of the same version. A key it could not place is left out and refuses.
+const WINDOWS_TABLE: &str =
+    include_str!("../layouts/windows-A78299FB51744BA292BBCFA02B3513211.json");
+
+/// The Windows table. A development build reads its working table from `HOI4_LIVE_DEV_TABLE` like on Linux.
 fn windows() -> Result<&'static Table> {
     #[cfg(feature = "dev-table")]
     if let Some(table) = dev_table() {
         return table;
     }
-    Err(Error::new(
-        "layout_unmapped",
-        "No verified Windows layout ships for the management tools",
-    ))
+    static TABLE: OnceLock<std::result::Result<Table, String>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| Table::parse(WINDOWS_TABLE).map_err(|e| e.message))
+        .as_ref()
+        .map_err(|m| Error::new("layout_unmapped", m.clone()))
 }
 
 /// The management tools may bind on Linux: a generated table ships and was

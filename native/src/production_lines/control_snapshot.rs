@@ -438,7 +438,7 @@ mod mac_canonical_tests {
             .reads
             .borrow()
             .iter()
-            .any(|(address, _)| *address == IMAGE + 0x45a6a00 || *address == IMAGE + 0x47166f8));
+            .any(|(address, _)| *address == IMAGE + 0x47e3ac0 || *address == IMAGE + 0x47166f8));
         assert!(observed.scope.is_empty() && observed.geometry.is_empty());
     }
     #[test]

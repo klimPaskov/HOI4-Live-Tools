@@ -13,12 +13,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn point_source(r: &Reader<'_>, base: u64, receiver: u64) -> Result<Value> {
     let unavailable = |reason| json!({"getter_source_layout_verified":false,"reason":reason});
-    if receiver == 0 || r.u64(receiver)? != base + 0x44faf38 {
+    if receiver == 0 || r.u64(receiver)? != base + 0x4729770 {
         return Ok(unavailable("receiver_layout_unavailable"));
     }
     // Constructor-proved CPdxMouse primary +c8 tail-calls the packed point
     // wrapper. Its incoming byte arguments are overwritten, not returned.
-    if r.u64(base + 0x44faf38 + 0xc8)? != base + 0x311f650 {
+    if r.u64(base + 0x4729770 + 0xc8)? != base + 0x311f650 {
         return Ok(unavailable("receiver_getter_unavailable"));
     }
     // SDL_DYNAMIC_API can replace this implementation. Never infer globals
@@ -193,9 +193,9 @@ fn input_geometry_from_reader_with_source(
             "Optional source-point observation requires the reviewed Mac layout",
         ));
     }
-    let gs = r.u64(base + 0x45a6a00)?;
-    let idler = r.u64(base + 0x45a6918)?;
-    if r.u64(gs)? != base + 0x4465768 || r.u64(idler)? != base + 0x4467770 {
+    let gs = r.u64(base + 0x47e3ac0)?;
+    let idler = r.u64(base + 0x47e39c8)?;
+    if r.u64(gs)? != base + 0x4692a38 || r.u64(idler)? != base + 0x4694a68 {
         return Err(Error::new("campaign_unavailable", "In-game GUI required"));
     }
     // CGameGui's constructor calls CGui at offset zero, then installs its own
@@ -204,13 +204,13 @@ fn input_geometry_from_reader_with_source(
     // installs CGameGraphics, also published by the graphics global setter.
     let gui = r.u64(idler + 0x4f8)?;
     let graphics = r.u64(base + 0x47166a8)?;
-    if r.u64(gui)? != base + 0x4411218 {
+    if r.u64(gui)? != base + 0x463df08 {
         return Err(Error::new(
             "gui_unavailable",
             "Exact primary CGameGui required",
         ));
     }
-    if r.u64(graphics)? != base + 0x43de4d0 {
+    if r.u64(graphics)? != base + 0x460b1f8 {
         return Err(Error::new(
             "gui_unavailable",
             "Exact primary CGameGraphics required",
@@ -292,15 +292,15 @@ fn input_geometry_from_reader_with_source(
         source_point["logical_cache_equivalent"] = json!(logical == point);
         source_point["window_association"] = source_window(r, base, &dims)?;
     }
-    if r.u64(base + 0x45a6a00)? != gs
-        || r.u64(base + 0x45a6918)? != idler
-        || r.u64(gs)? != base + 0x4465768
-        || r.u64(idler)? != base + 0x4467770
+    if r.u64(base + 0x47e3ac0)? != gs
+        || r.u64(base + 0x47e39c8)? != idler
+        || r.u64(gs)? != base + 0x4692a38
+        || r.u64(idler)? != base + 0x4694a68
         || r.u64(idler + 0x4f8)? != gui
         || r.u64(base + 0x47166a8)? != graphics
-        || r.u64(gui)? != base + 0x4411218
+        || r.u64(gui)? != base + 0x463df08
         || r.u64(gui + 0xb8)? != graphics
-        || r.u64(graphics)? != base + 0x43de4d0
+        || r.u64(graphics)? != base + 0x460b1f8
         || r.read(graphics + 0x40, 8)? != pointer
         || r.read(graphics + 0x178, 16)? != dimensions
         || r.read(graphics + 0x1d0, 16)? != scales
