@@ -564,19 +564,20 @@ class Matcher(xmap.Matcher):
 
 def disordered(pairs, sure=()):
     """The keys that do not fit the others: both compilers keep the members of a class in one order, so the places on
-    Windows rise with the places on Linux. The longest rising chain stays, a `sure` key counts for all found ones."""
-    rows = sorted((x, y, key) for key, (x, y) in pairs.items())
-    spots = sorted({(x, y) for x, y, _ in rows})
-    keys = {s: [k for x, y, k in rows if (x, y) == s] for s in spots}
-    best = []
-    for i, (x, y) in enumerate(spots):
-        before = max(((best[j][0], j) for j in range(i) if spots[j][0] < x and spots[j][1] < y), default=(0, None))
-        best.append((before[0] + sum(1000 if k in sure else 1 for k in keys[x, y]), before[1]))
-    keep, i = set(), max(range(len(spots)), key=lambda i: best[i][0], default=None)
-    while i is not None:
-        keep.update(keys[spots[i]])
-        i = best[i][1]
-    return set(pairs) - keep
+    Windows rise with the places on Linux. What lies on every longest rising chain stays, a `sure` key counts for all
+    found ones."""
+    spots = sorted(set(pairs.values()))
+    weight = {s: sum(1000 if k in sure else 1 for k, v in pairs.items() if v == s) for s in spots}
+    rises = lambda a, b: a[0] < b[0] and a[1] < b[1]
+    up, down = {}, {}
+    for s in spots:
+        up[s] = weight[s] + max((up[t] for t in up if rises(t, s)), default=0)
+    for s in reversed(spots):
+        down[s] = weight[s] + max((down[t] for t in down if rises(s, t)), default=0)
+    longest = max(up.values(), default=0)
+    on = [s for s in spots if up[s] + down[s] - weight[s] == longest]
+    keep = {s for s in on if all(s == t or rises(s, t) or rises(t, s) for t in on)}
+    return {k for k, v in pairs.items() if v not in keep}
 
 
 def move_table(m, table, scan, hints, extra, known=None):

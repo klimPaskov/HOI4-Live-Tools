@@ -25,7 +25,8 @@ def code(*lines, start=0x1000):
 class Order(unittest.TestCase):
     def test_a_member_out_of_order_is_dropped_and_a_reviewed_one_stays(self):
         found = {'a': (0x10, 0x18), 'b': (0x50, 0x58), 'c': (0x58, 0x30), 'd': (0x60, 0x68), 'same': (0x60, 0x68)}
-        self.assertEqual(pm.disordered(found), {'c'})
+        self.assertEqual(pm.disordered(found), {'b', 'c'})      # nothing says which of the two is wrong
+        self.assertEqual(pm.disordered(dict(found, e=(0x54, 0x5c))), {'c'})
         self.assertEqual(pm.disordered(found, {'c'}), {'b'})
         self.assertEqual(pm.disordered({}), set())
 
