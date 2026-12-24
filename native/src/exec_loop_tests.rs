@@ -692,14 +692,42 @@ fn the_cycle_is_the_cores_work_not_the_game_hour() {
 #[test]
 fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    // One picture per run. At the end of the first hour, stop only while the poster has
+    // the batch in hand. The waits bound a broken test, never advance the game clock.
+    struct OneHour<'a> {
+        started: std::cell::Cell<bool>,
+        stop: &'a AtomicBool,
+        handoff: Option<(mpsc::Receiver<()>, mpsc::Sender<()>)>,
+    }
+    impl HourSignal for OneHour<'_> {
+        fn wait(&self, _: Duration) -> Option<GameHour> {
+            if self.started.replace(true) {
+                if let Some((in_hand, release)) = &self.handoff {
+                    in_hand
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("poster took the order");
+                    self.stop.store(true, Ordering::Relaxed);
+                    release.send(()).unwrap();
+                } else {
+                    self.stop.store(true, Ordering::Relaxed);
+                }
+            }
+            None
+        }
+    }
+
     struct Slow {
         hour: AtomicUsize,
         posted: AtomicUsize,
+        in_hand: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
     }
     impl Tools for Slow {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
-            let h = self.hour.fetch_add(1, Ordering::Relaxed) as GameHour / 4 + 1_000;
+            let h = self.hour.load(Ordering::Relaxed) as GameHour;
             match name {
                 "hoi4_snapshot" => Ok(
                     json!({"date_raw": h, "image": {"generation": h}, "sections": {
@@ -708,7 +736,12 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
                 ),
                 "hoi4_orders" => {
                     // the old tick holds the game: the post answers only after the call's stop
-                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    self.in_hand.send(()).unwrap();
+                    self.release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("stop released the poster");
                     self.posted.fetch_add(1, Ordering::Relaxed);
                     let rows: Vec<Value> = args["orders"].as_array().unwrap().iter()
                         .map(|o| json!({"id": o["id"], "result": "refused", "code": "action_not_applied"})).collect();
@@ -759,9 +792,13 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
             }
         }
     }
+    let (in_hand, started) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
     let game = Slow {
-        hour: AtomicUsize::new(0),
+        hour: AtomicUsize::new(1_000),
         posted: AtomicUsize::new(0),
+        in_hand,
+        release: Mutex::new(resume),
     };
     let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
     let key = std::path::PathBuf::from("/beside/stop.json");
@@ -772,18 +809,24 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
         seen: seen.clone(),
     }));
     cores.lock().unwrap().insert(key.clone(), core);
-    let stop = AtomicBool::new(false);
-    let plan = || Some(json!({}));
-    let poll = PollSignal {
-        every: std::time::Duration::from_millis(20),
+    let run = |handoff| {
+        let stop = AtomicBool::new(false);
+        let signal = OneHour {
+            started: std::cell::Cell::new(false),
+            stop: &stop,
+            handoff,
+        };
+        run_beside(
+            &cores,
+            &key,
+            &game,
+            &|| Some(json!({})),
+            "L",
+            &signal,
+            &stop,
+        )
     };
-    std::thread::scope(|sc| {
-        let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
-        // the call ends while the post is in the poster's hands
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        stop.store(true, Ordering::Relaxed);
-        t.join().unwrap();
-    });
+    assert_eq!(run(Some((started, release))), 1);
     assert_eq!(
         game.posted.load(Ordering::Relaxed),
         1,
@@ -797,17 +840,25 @@ fn orders_in_flight_when_the_run_call_ends_get_an_outcome() {
     );
     // the next call's first hour hands the lane the post's answer
     drop(guard);
-    let stop = AtomicBool::new(false);
-    std::thread::scope(|sc| {
-        let t = sc.spawn(|| run_beside(&cores, &key, &game, &plan, "L", &poll, &stop));
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        stop.store(true, Ordering::Relaxed);
-        t.join().unwrap();
-    });
+    // A reconnect in the same game hour has no decision to take. The answer must
+    // survive it and reach the first decision of the next hour, exactly once.
+    assert_eq!(run(None), 0);
+    assert!(seen.lock().unwrap().is_empty());
+    game.hour.store(1_001, Ordering::Relaxed);
+    assert_eq!(run(None), 1);
+    game.hour.store(1_002, Ordering::Relaxed);
+    assert_eq!(run(None), 1);
     let seen = seen.lock().unwrap();
+    // Pending acknowledges the post. Only the original refusal is a final result.
+    let [pending, answer] = seen.as_slice() else {
+        panic!("unexpected handoff: {seen:?}");
+    };
+    assert!(matches!(pending.result, Result_::Pending));
+    assert_eq!(pending.id, answer.id);
+    assert_eq!(answer.id, "r1000");
+    assert_eq!(answer.tool, "hoi4_probe_order");
     assert!(
-        seen.iter().any(|o| o.tool == "hoi4_probe_order"
-            && matches!(o.result, Result_::Refused(_) | Result_::Diverged(_))),
+        matches!(&answer.result, Result_::Refused(code) if code == "action_not_applied"),
         "{seen:?}"
     );
 }
