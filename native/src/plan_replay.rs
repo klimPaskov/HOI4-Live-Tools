@@ -8283,6 +8283,8 @@ mod gate {
             .into_iter()
             .flatten()
             .filter_map(|t| t["name"].as_str().map(str::to_string))
+            // for checking mods in test mode only (Linux and Windows): never a tool of the player
+            .filter(|t| !crate::session_mode::HIDDEN_READS.contains(&t.as_str()))
             .collect();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../skills/hoi4-campaign-playbook/tools.schema.json");
