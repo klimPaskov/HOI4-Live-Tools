@@ -1186,6 +1186,12 @@ fn clock_answer(mut receipts: Vec<Value>, route: &str) -> Value {
 /// The request id, the lease token and the steps of one clock write.
 pub(crate) type ClockRequest<'a> = (String, &'a str, Vec<(String, Action)>);
 
+/// Stability and war support from the top bar, for the core economy answer of Linux and Windows.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn topbar_shares(process: &dyn Process) -> Result<[Option<f64>; 2]> {
+    country_status::shares(process)
+}
+
 /// A clock write's pause target (its last SetPaused step; None: a speed only), noted before it runs on every route
 /// (`Control` and the clock lane) so the pause watch knows a pause asked from one an order left.
 pub(crate) fn clock_pause_target(steps: &[(String, Action)]) -> Option<bool> {

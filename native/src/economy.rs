@@ -215,7 +215,15 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let pp = raw(&r, politics + 0xe0, true)?;
     let (end_calls, end_bytes) = w.finish()?;
     process.check()?;
-    Ok(
-        json!({"source":"native own economy trigger counts","build_id":g.build_id,"owned":true,"player":context.player,"factory_trigger_count":{"military":military,"naval":naval,"civilian":civilian},"civilian_factories_available_for_projects":project,"civilian_factories_on_construction":on_construction,"civilian_factories_idle":idle,"construction_projects_queued":projects_queued,"political_power":{"raw_signed":pp,"raw_units_per_point":FIXED,"exact_rational":{"numerator":pp,"denominator":FIXED},"integer_trigger_count":pp/FIXED},"unavailable":{"ui_factory_totals":true,"idle_builders":true,"stability":true,"war_support":true,"shortages":true},"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes},"observation_paused_game":false,"input_authorized":false}),
-    )
+    let mut value = json!({"source":"native own economy trigger counts","build_id":g.build_id,"owned":true,"player":context.player,"factory_trigger_count":{"military":military,"naval":naval,"civilian":civilian},"civilian_factories_available_for_projects":project,"civilian_factories_on_construction":on_construction,"civilian_factories_idle":idle,"construction_projects_queued":projects_queued,"political_power":{"raw_signed":pp,"raw_units_per_point":FIXED,"exact_rational":{"numerator":pp,"denominator":FIXED},"integer_trigger_count":pp/FIXED},"unavailable":{"ui_factory_totals":true,"idle_builders":true,"stability":true,"war_support":true,"shortages":true},"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes},"observation_paused_game":false,"input_authorized":false});
+    // The game computes both shares on every query and keeps them only as the top bar's text. On macOS
+    // hoi4_country_status serves them.
+    #[cfg(not(target_os = "macos"))]
+    if let Ok([stability, war_support]) = crate::launch::macos::topbar_shares(process) {
+        for (name, share) in [("stability", stability), ("war_support", war_support)] {
+            value[name] = json!(share);
+            value["unavailable"][name] = json!(share.is_none());
+        }
+    }
+    Ok(value)
 }

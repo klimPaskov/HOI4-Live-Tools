@@ -22,6 +22,7 @@ that, so this script compares what a function touches instead of how:
   high: distance >= 2.5 and 2 functions show it. medium: distance >= 1 and 1 function shows it.
   filled: no function shows it, both neighbours have the same shift. Anything else is left out.
 --links adds every function that touches a linked class (pe_flow.py), not only its virtual ones.
+Its `known` values, read by hand in both executables, go into the table as they are (confidence `reviewed`).
 --truth compares the result with offsets known from the running game: {"fields": {"Class": {"0xelf": "0xpe"}},
 "image": {"0xelf": "0xrva"}}.
 """
@@ -561,7 +562,7 @@ class Matcher(xmap.Matcher):
         return out, len(pairs)
 
 
-def move_table(m, table, scan, hints, extra):
+def move_table(m, table, scan, hints, extra, known=None):
     """The Windows table for a Linux one: the same keys, every value that is found."""
     image, fields, report = {}, {}, dict(image={}, classes={})
     conf = dict(image={}, fields={})
@@ -607,6 +608,9 @@ def move_table(m, table, scan, hints, extra):
                                           notes={k: r['notes'][0] for k, r in got.items()})
         done |= set(ready)
         waiting = [n for n in waiting if n not in done]
+    for cls, values in (known or {}).items():
+        fields.setdefault(cls, {}).update(values)
+        conf['fields'].setdefault(cls, {}).update(dict.fromkeys(values, 'reviewed'))
     return dict(image=image, fields=fields, confidence=conf), report
 
 
@@ -658,7 +662,7 @@ def main(argv=None):
             print(f'{verdict:5} {conf or "-":6} {cls}+{x} known {y} found {found} ({note})')
         print(dict(count))
     if a.out_table:
-        out, report = move_table(m, table, scan, hints, extra)
+        out, report = move_table(m, table, scan, hints, extra, read(a.links).get('known'))
         migrator = _load('game_migrate')
         ident = migrator.identify(a.pe)
         out.update(build_id=ident['build_id'], sha256=ident['sha256'], game_version=table.get('game_version'),
