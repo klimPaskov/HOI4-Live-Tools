@@ -318,10 +318,12 @@ class CapitalWithoutSaveTests(unittest.TestCase):
         self.assertEqual(capital.of_player(session), 72)
         moved = folder / "autosave.hoi4"
         moved.write_text(text.replace("72", "73"))
-        # Later than the load even on a filesystem with coarse timestamps.
-        signature, bound = session._game_mode_save
-        session._game_mode_save = signature, bound - 1
-        self.assertEqual(capital.of_player(session), 73)
+        # Give the autosave a distinct time after the actual verified load.
+        # This also avoids a tie with other.hoi4 on coarse filesystems.
+        _, bound = session._game_mode_save
+        os.utime(moved, (bound + 2, bound + 2))
+        with mock.patch("hoi4_live.game.gamemode._wall_time", return_value=bound + 4):
+            self.assertEqual(capital.of_player(session), 73)
         self.assertFalse(self.load(session, "1936.1.8.12")["date_matches"])
         with self.assertRaisesRegex(ToolError, "player's country is not known"):
             capital.of_player(session)

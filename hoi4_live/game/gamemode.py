@@ -11,11 +11,34 @@ import copy
 import math
 import os
 import re
+import sys
 import time
 
 from ..errors import ToolError
 
 HEAD_BYTES = 400_000
+
+
+def _wall_time():
+    """Compare Windows file times with an equally precise UTC clock.
+
+    Python before 3.13 uses a coarser clock on Windows. The autosave from
+    this tick can already be visible but appear newer than time.time().
+    Keep the strict load boundary and the rejection of future timestamps.
+    """
+    if sys.platform == "win32" and sys.version_info < (3, 13):
+        import ctypes
+        try:
+            precise = ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime
+        except AttributeError:
+            return time.time()
+        ticks = ctypes.c_uint64()
+        precise.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+        precise.restype = None
+        precise(ctypes.byref(ticks))
+        # FILETIME counts 100 ns units from 1601. Convert to the Unix epoch.
+        return (ticks.value - 116_444_736_000_000_000) / 10_000_000
+    return time.time()
 
 
 def read_header(path):
@@ -67,7 +90,7 @@ def begin_run(session, started_wall=None):
     session.country_via = {}
     if hasattr(session, "begin_telemetry"):
         session.begin_telemetry()
-    session._game_mode_started_wall = time.time() if started_wall is None else started_wall
+    session._game_mode_started_wall = _wall_time() if started_wall is None else started_wall
     session._game_mode_save = None
     session._mode_cache = None
     session._game_mode_baseline = _baseline_saves(session)
@@ -102,7 +125,7 @@ def _signature(path):
 def bind_save(session, path):
     """Called ONLY after a verified ordinary save/load, never for a guessed newest save."""
     signature = _signature(path)
-    session._game_mode_save = (signature, time.time())
+    session._game_mode_save = (signature, _wall_time())
     session._mode_cache = None
 
 
@@ -112,7 +135,7 @@ def current(session, *, prefer_newer=False):
     A recent save from another campaign is not the current game at the menu.
     No run anchor means unknown; file timestamps alone cannot establish a run.
     """
-    now = time.time()
+    now = _wall_time()
     started = getattr(session, "_game_mode_started_wall", None)
     bound = getattr(session, "_game_mode_save", None)
     p = None
@@ -129,7 +152,7 @@ def current(session, *, prefer_newer=False):
         newer = newest_save(session)
         baseline = getattr(session, "_game_mode_baseline", None)
         try:
-            if (newer and isinstance(baseline, set) and observed < os.path.getmtime(newer) <= now
+            if (newer and isinstance(baseline, set) and observed < os.path.getmtime(newer) <= _wall_time()
                     and _signature(newer) not in baseline):
                 p, source = newer, "save_written_during_current_run"
         except OSError:
@@ -147,7 +170,7 @@ def current(session, *, prefer_newer=False):
             written = os.path.getmtime(p) if p else None
         except OSError:
             written = None
-        if written is None or written < started or not 0 <= now - written <= FRESH_SECONDS:
+        if written is None or written < started or not 0 <= _wall_time() - written <= FRESH_SECONDS:
             return {"known": False, "reason": "no_fresh_save_from_current_run"}
         source = "save_written_during_current_run"
     try:
