@@ -1778,19 +1778,19 @@ fn input_source_metadata_never_implies_receiver_payload_layout() {
     fixture.geometry();
     let base = 0x10000;
     fixture.word(0x32500, 0xe0000);
-    fixture.word(0xe0000, base + 0x4729770);
-    fixture.word(base + 0x4729770 - 16, 0);
-    fixture.word(base + 0x4729770 - 8, base + 0x47203c0);
+    fixture.word(0xe0000, base + 0x4729da8);
+    fixture.word(base + 0x4729da8 - 16, 0);
+    fixture.word(base + 0x4729da8 - 8, base + 0x47203c0);
     fixture.word(base + 0x47203c8, base + 0x3843000);
     fixture.region(base + 0x3843000, 128);
     fixture.put(base + 0x3843000, b"9CPdxMouse");
-    fixture.word(base + 0x4729770 + 0xc8, 0); // explicitly unsupported getter
+    fixture.word(base + 0x4729da8 + 0xc8, 0); // explicitly unsupported getter
     let value = gui::input_geometry(&fixture).unwrap();
     assert_eq!(value["input_source"]["type_encoding"], "9CPdxMouse");
     assert_eq!(value["input_source"]["field_layout_verified"], false);
     assert_eq!(value["input_source"]["client_origin_verified"], false);
     fixture.assert_not_read(&[0xe0008, 0xe00c8, 0xe014a]);
-    fixture.word(base + 0x4729770 - 16, 8); // secondary primary is not accepted
+    fixture.word(base + 0x4729da8 - 16, 8); // secondary primary is not accepted
     let value = gui::input_geometry(&fixture).unwrap();
     assert_eq!(value["input_source"]["type_metadata_available"], false);
     assert_eq!(
@@ -1807,13 +1807,13 @@ fn input_source_identity_and_metadata_are_final_snapshot_witnesses() {
         fixture.geometry();
         let base = 0x10000;
         fixture.word(0x32500, 0xe0000);
-        fixture.word(0xe0000, base + 0x4729770);
-        fixture.word(base + 0x4729770 - 16, 0);
-        fixture.word(base + 0x4729770 - 8, base + 0x47203c0);
+        fixture.word(0xe0000, base + 0x4729da8);
+        fixture.word(base + 0x4729da8 - 16, 0);
+        fixture.word(base + 0x4729da8 - 8, base + 0x47203c0);
         fixture.word(base + 0x47203c8, base + 0x3843000);
         fixture.region(base + 0x3843000, 128);
         fixture.put(base + 0x3843000, b"9CPdxMouse");
-        fixture.word(base + 0x4729770 + 0xc8, 0); // explicitly unsupported getter
+        fixture.word(base + 0x4729da8 + 0xc8, 0); // explicitly unsupported getter
         let mut bytes: Vec<_> = (0..if address == base + 0x3843000 { 128 } else { 8 })
             .map(|i| fixture.data[&(address + i)])
             .collect();
@@ -1828,16 +1828,16 @@ impl Fixture {
         self.geometry();
         let base = 0x10000;
         self.word(0x32500, 0xe0000);
-        self.word(0xe0000, base + 0x4729770);
-        self.word(base + 0x4729770 - 16, 0);
-        self.word(base + 0x4729770 - 8, base + 0x47203c0);
+        self.word(0xe0000, base + 0x4729da8);
+        self.word(base + 0x4729da8 - 16, 0);
+        self.word(base + 0x4729da8 - 8, base + 0x47203c0);
         self.word(base + 0x47203c8, base + 0x3843000);
         self.region(base + 0x3843000, 128);
         self.put(base + 0x3843000, b"9CPdxMouse");
-        self.word(base + 0x4729770 + 0xc8, base + 0x311f650);
-        self.word(base + 0x452f008, base + 0x3186960);
-        self.number(base + 0x47da960, 256);
-        self.number(base + 0x47da964, 8);
+        self.word(base + 0x4729da8 + 0xc8, base + 0x315c940);
+        self.word(base + 0x4767f18, base + 0x31ca180);
+        self.number(base + 0x4a030a0, 256);
+        self.number(base + 0x4a030a4, 8);
         self.word(base + 0x4a03338, 0); // no inferred window association
     }
 
@@ -1847,10 +1847,10 @@ impl Fixture {
         // have no SDL display, list links or unrelated window payload.
         let base = 0x10000;
         self.word(base + 0x4a03338, MOUSE_VIDEO);
-        self.word(MOUSE_VIDEO + 0x48, base + 0x31ef620);
-        self.word(MOUSE_VIDEO + 0x58, base + 0x307e0d0);
-        self.word(MOUSE_VIDEO + 0x228, base + 0x3267f20);
-        self.word(base + 0x47da958, MOUSE_WINDOW);
+        self.word(MOUSE_VIDEO + 0x48, base + 0x322d210);
+        self.word(MOUSE_VIDEO + 0x58, base + 0x322deb0);
+        self.word(MOUSE_VIDEO + 0x228, base + 0x32a5b10);
+        self.word(base + 0x4a03098, MOUSE_WINDOW);
         self.word(MOUSE_WINDOW, MOUSE_VIDEO + 0x2d8);
         self.number(MOUSE_WINDOW + 0x28, 512);
         self.number(MOUSE_WINDOW + 0x2c, 288);
@@ -1865,8 +1865,8 @@ impl Fixture {
         self.word(MOUSE_ENTRIES, 0xdead0000);
         self.word(MOUSE_ENTRIES + 8, MOUSE_DATA);
         self.word(MOUSE_ENTRIES + 16, u64::MAX);
-        self.number(base + 0x47da984, 0);
-        self.number(base + 0x47da988, 0);
+        self.number(base + 0x4a030c4, 0);
+        self.number(base + 0x4a030c8, 0);
     }
 
     fn forbid_bytes(&mut self, address: u64, size: usize) {
@@ -1928,8 +1928,8 @@ fn builtin_mouse_window_preserves_raw_relative_flags_and_dimension_mismatch() {
     for flags in [[1, 0], [0, 1], [-7, i32::MAX]] {
         let mut f = Fixture::new();
         f.builtin_mouse_window();
-        f.number(0x10000 + 0x47da984, flags[0]);
-        f.number(0x10000 + 0x47da988, flags[1]);
+        f.number(0x10000 + 0x4a030c4, flags[0]);
+        f.number(0x10000 + 0x4a030c8, flags[1]);
         f.number(MOUSE_WINDOW + 0x28, 513);
         let v = gui::input_geometry(&f).unwrap();
         let window = &v["input_source"]["point_diagnostic"]["window_association"];
@@ -1944,7 +1944,7 @@ fn builtin_mouse_window_preserves_raw_relative_flags_and_dimension_mismatch() {
 
 #[test]
 fn builtin_mouse_window_is_not_read_for_an_unaccepted_point_getter() {
-    for address in [0x10000 + 0x4729770 + 0xc8, 0x10000 + 0x452f008] {
+    for address in [0x10000 + 0x4729da8 + 0xc8, 0x10000 + 0x4767f18] {
         let mut f = Fixture::new();
         f.builtin_mouse_window();
         f.word(address, 0xdead0000);
@@ -1955,7 +1955,7 @@ fn builtin_mouse_window_is_not_read_for_an_unaccepted_point_getter() {
         assert!(point.get("window_association").is_none());
         f.assert_not_read(&[
             0x10000 + 0x4a03338,
-            0x10000 + 0x47da958,
+            0x10000 + 0x4a03098,
             MOUSE_VIDEO + 0x48,
             MOUSE_WINDOW,
             MOUSE_DRIVER + 0x2c,
@@ -1971,7 +1971,7 @@ fn unsupported_mouse_window_driver_does_not_read_window_or_driver_payload() {
         let mut f = Fixture::new();
         f.builtin_mouse_window();
         f.word(MOUSE_VIDEO + offset, 0xdead0000);
-        f.forbid_bytes(0x10000 + 0x47da958, 8);
+        f.forbid_bytes(0x10000 + 0x4a03098, 8);
         f.forbid_bytes(MOUSE_VIDEO + 0x5a8, 8);
         let v = gui::input_geometry(&f).unwrap();
         let window = &v["input_source"]["point_diagnostic"]["window_association"];
@@ -1980,7 +1980,7 @@ fn unsupported_mouse_window_driver_does_not_read_window_or_driver_payload() {
         assert_eq!(window["owned_os_window_verified"], false);
         assert!(window.get("native_window_id").is_none());
         f.assert_not_read(&[
-            0x10000 + 0x47da958,
+            0x10000 + 0x4a03098,
             MOUSE_VIDEO + 0x5a8,
             MOUSE_WINDOW,
             MOUSE_DATA,
@@ -1993,7 +1993,7 @@ fn unsupported_mouse_window_driver_does_not_read_window_or_driver_payload() {
 fn absent_mouse_window_focus_or_video_is_unavailable_without_payload_reads() {
     for (address, reason) in [
         (0x10000 + 0x4a03338, "active_video_unavailable"),
-        (0x10000 + 0x47da958, "input_window_focus_unavailable"),
+        (0x10000 + 0x4a03098, "input_window_focus_unavailable"),
     ] {
         let mut f = Fixture::new();
         f.builtin_mouse_window();
@@ -2005,7 +2005,7 @@ fn absent_mouse_window_focus_or_video_is_unavailable_without_payload_reads() {
         assert_eq!(window["reason"], reason);
         f.assert_not_read(&[MOUSE_WINDOW, MOUSE_DATA, MOUSE_ENTRIES]);
         if address == 0x10000 + 0x4a03338 {
-            f.assert_not_read(&[MOUSE_VIDEO + 0x48, 0x10000 + 0x47da958]);
+            f.assert_not_read(&[MOUSE_VIDEO + 0x48, 0x10000 + 0x4a03098]);
         }
     }
 }
@@ -2070,8 +2070,8 @@ fn mouse_window_registry_oversize_is_unavailable_without_array_or_id_reads() {
         f.assert_not_read(&[
             MOUSE_ENTRIES,
             MOUSE_DATA + 8,
-            0x10000 + 0x47da984,
-            0x10000 + 0x47da988,
+            0x10000 + 0x4a030c4,
+            0x10000 + 0x4a030c8,
         ]);
     }
 }
@@ -2151,12 +2151,12 @@ fn mouse_window_dimensions_and_native_xid_enforce_their_observation_bounds() {
         let mut f = Fixture::new();
         f.builtin_mouse_window();
         f.word(MOUSE_DATA + 8, xid);
-        f.forbid_bytes(0x10000 + 0x47da984, 4);
+        f.forbid_bytes(0x10000 + 0x4a030c4, 4);
         assert_eq!(
             gui::input_geometry(&f).unwrap_err().code,
             "invalid_input_source"
         );
-        f.assert_not_read(&[0x10000 + 0x47da984, 0x10000 + 0x47da988]);
+        f.assert_not_read(&[0x10000 + 0x4a030c4, 0x10000 + 0x4a030c8]);
     }
     for dimension in [1, 16384] {
         let mut f = Fixture::new();
@@ -2177,7 +2177,7 @@ fn mouse_window_dimensions_and_native_xid_enforce_their_observation_bounds() {
 fn mouse_window_pointers_refuse_noncanonical_and_overflowing_dereferences() {
     for address in [
         0x10000 + 0x4a03338,
-        0x10000 + 0x47da958,
+        0x10000 + 0x4a03098,
         MOUSE_VIDEO + 0x5a8,
         MOUSE_WINDOW + 0xd8,
         MOUSE_DRIVER + 0x30,
@@ -2203,7 +2203,7 @@ fn mouse_window_revalidates_every_required_association_field_and_array_byte() {
         (MOUSE_VIDEO + 0x48, 8),
         (MOUSE_VIDEO + 0x58, 8),
         (MOUSE_VIDEO + 0x228, 8),
-        (0x10000 + 0x47da958, 8),
+        (0x10000 + 0x4a03098, 8),
         (MOUSE_WINDOW, 8),
         (MOUSE_WINDOW + 0x28, 4),
         (MOUSE_WINDOW + 0x2c, 4),
@@ -2215,8 +2215,8 @@ fn mouse_window_revalidates_every_required_association_field_and_array_byte() {
         (MOUSE_DRIVER + 0x30, 8),
         (MOUSE_DRIVER + 0x38, 4),
         (MOUSE_DATA + 8, 8),
-        (0x10000 + 0x47da984, 4),
-        (0x10000 + 0x47da988, 4),
+        (0x10000 + 0x4a030c4, 4),
+        (0x10000 + 0x4a030c8, 4),
     ] {
         let mut f = Fixture::new();
         f.builtin_mouse_window();
@@ -2267,11 +2267,11 @@ fn builtin_point_source_proves_arithmetic_but_never_origin_or_fresh_event() {
     assert_eq!(p["fresh_event_verified"], false);
     assert_eq!(v["input_source"]["client_origin_verified"], false);
     assert_eq!(v["input_mapping_verified"], false);
-    f.assert_not_read(&[0xe014a, 0xe00c8, 0x10000 + 0x47da958]);
+    f.assert_not_read(&[0xe014a, 0xe00c8, 0x10000 + 0x4a03098]);
     // Signed source coordinates and float32 truncation, rather than integer
     // products or config-only scale, follow the independently decoded consumer.
-    f.number(0x10000 + 0x47da960, -3);
-    f.number(0x10000 + 0x47da964, 7);
+    f.number(0x10000 + 0x4a030a0, -3);
+    f.number(0x10000 + 0x4a030a4, 7);
     let v = gui::input_geometry(&f).unwrap();
     assert_eq!(
         v["input_source"]["point_diagnostic"]["source_logical_point"],
@@ -2286,8 +2286,8 @@ fn builtin_point_source_proves_arithmetic_but_never_origin_or_fresh_event() {
 fn unsupported_point_getter_or_dynamic_replacement_never_reads_global_payload() {
     let base = 0x10000;
     for (address, reason) in [
-        (base + 0x4729770 + 0xc8, "receiver_getter_unavailable"),
-        (base + 0x452f008, "builtin_point_source_unavailable"),
+        (base + 0x4729da8 + 0xc8, "receiver_getter_unavailable"),
+        (base + 0x4767f18, "builtin_point_source_unavailable"),
     ] {
         let mut f = Fixture::new();
         f.builtin_mouse_point();
@@ -2298,15 +2298,15 @@ fn unsupported_point_getter_or_dynamic_replacement_never_reads_global_payload() 
             false
         );
         assert_eq!(v["input_source"]["point_diagnostic"]["reason"], reason);
-        f.assert_not_read(&[base + 0x47da960, base + 0x47da964]);
+        f.assert_not_read(&[base + 0x4a030a0, base + 0x4a030a4]);
     }
 }
 #[test]
 fn builtin_point_source_witnesses_slot_and_both_coordinates() {
     for (address, length) in [
-        (0x10000 + 0x452f008, 8),
-        (0x10000 + 0x47da960, 4),
-        (0x10000 + 0x47da964, 4),
+        (0x10000 + 0x4767f18, 8),
+        (0x10000 + 0x4a030a0, 4),
+        (0x10000 + 0x4a030a4, 4),
     ] {
         let mut f = Fixture::new();
         f.builtin_mouse_point();
@@ -2317,7 +2317,7 @@ fn builtin_point_source_witnesses_slot_and_both_coordinates() {
     }
     let mut f = Fixture::new();
     f.builtin_mouse_point();
-    f.number(0x10000 + 0x47da960, i32::MIN);
+    f.number(0x10000 + 0x4a030a0, i32::MIN);
     assert_eq!(
         gui::input_geometry(&f).unwrap_err().code,
         "invalid_gui_geometry"

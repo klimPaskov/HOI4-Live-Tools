@@ -13,20 +13,20 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 fn point_source(r: &Reader<'_>, base: u64, receiver: u64) -> Result<Value> {
     let unavailable = |reason| json!({"getter_source_layout_verified":false,"reason":reason});
-    if receiver == 0 || r.u64(receiver)? != base + 0x4729770 {
+    if receiver == 0 || r.u64(receiver)? != base + 0x4729da8 {
         return Ok(unavailable("receiver_layout_unavailable"));
     }
     // Constructor-proved CPdxMouse primary +c8 tail-calls the packed point
     // wrapper. Its incoming byte arguments are overwritten, not returned.
-    if r.u64(base + 0x4729770 + 0xc8)? != base + 0x311f650 {
+    if r.u64(base + 0x4729da8 + 0xc8)? != base + 0x315c940 {
         return Ok(unavailable("receiver_getter_unavailable"));
     }
     // SDL_DYNAMIC_API can replace this implementation. Never infer globals
     // from the initial ELF relocation or invoke its lazy initializer.
-    if r.u64(base + 0x452f008)? != base + 0x3186960 {
+    if r.u64(base + 0x4767f18)? != base + 0x31ca180 {
         return Ok(unavailable("builtin_point_source_unavailable"));
     }
-    let point = [r.i32(base + 0x47da960)?, r.i32(base + 0x47da964)?];
+    let point = [r.i32(base + 0x4a030a0)?, r.i32(base + 0x4a030a4)?];
     if point.iter().any(|v| v.unsigned_abs() > 1_000_000) {
         return Err(Error::new(
             "invalid_gui_geometry",
@@ -49,19 +49,19 @@ fn source_pointer(pointer: u64) -> Result<u64> {
 }
 fn source_window(r: &Reader<'_>, base: u64, dimensions: &[i32]) -> Result<Value> {
     let unavailable = |reason| json!({"association_available":false,"reason":reason,"owned_os_window_verified":false});
-    let video = r.u64(base + 0x47dabf8)?;
+    let video = r.u64(base + 0x4a03338)?;
     if video == 0 {
         return Ok(unavailable("active_video_unavailable"));
     }
     source_pointer(video)?;
     // Nonpolymorphic SDL objects: independently recovered constructor callback
     // fingerprint, not an RTTI name or a guessed layout for another driver.
-    for (offset, function) in [(0x48, 0x31ef620), (0x58, 0x307e0d0), (0x228, 0x3267f20)] {
+    for (offset, function) in [(0x48, 0x322d210), (0x58, 0x322deb0), (0x228, 0x32a5b10)] {
         if r.u64(video + offset)? != base + function {
             return Ok(unavailable("x11_driver_layout_unavailable"));
         }
     }
-    let window = r.u64(base + 0x47da958)?;
+    let window = r.u64(base + 0x4a03098)?;
     if window == 0 {
         return Ok(unavailable("input_window_focus_unavailable"));
     }
@@ -123,7 +123,7 @@ fn source_window(r: &Reader<'_>, base: u64, dimensions: &[i32]) -> Result<Value>
             "Bounded native input window ID required",
         ));
     }
-    let relative = [r.i32(base + 0x47da984)?, r.i32(base + 0x47da988)?];
+    let relative = [r.i32(base + 0x4a030c4)?, r.i32(base + 0x4a030c8)?];
     Ok(
         json!({"association_available":true,"association_scope":"builtin input focus and reciprocal X11 driver registry","native_window_id":xid,"window_dimensions":size,"graphics_dimensions_match":size==dimensions[..2],"relative_mode_raw":relative,"normal_absolute_mode":relative==[0,0],"owned_os_window_verified":false,"client_origin_verified":false,"fresh_event_verified":false}),
     )

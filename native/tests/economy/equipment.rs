@@ -194,8 +194,8 @@ fn malformed_names_and_duplicate_selected_keys_never_become_equipment_identity()
     f.word(OTHER, BASE + 0x45c13f0);
     f.put(OTHER + 8, &(INTERN + 1).to_le_bytes());
     f.string(OTHER + 0x10, "infantry_eq_1");
-    f.word(0xf03f0, OTHER);
-    f.put(0xf0014, &(INTERN + 1).to_le_bytes());
+    f.word(0xf0408, OTHER);
+    f.put(0xf001c, &(INTERN + 1).to_le_bytes());
     assert_eq!(
         hoi4_live_native::production_lines::page(&f, 0, 1)
             .unwrap_err()
@@ -217,8 +217,8 @@ fn every_join_catalog_and_key_byte_is_witnessed_before_any_page_returns() {
         (TYPE, 8),
         (TYPE + 8, 4),
         (TYPE + 0x10, 32),
-        (0xf03f0, 8),
-        (0xf0014, 4),
+        (0xf0408, 8),
+        (0xf001c, 4),
     ] {
         let mut f = fixture();
         let mut changed: Vec<_> = (0..width).map(|i| f.data[&(address + i)]).collect();
