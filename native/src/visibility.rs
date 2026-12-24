@@ -173,6 +173,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         "a marked COPY of a text save for test setups: refused in PLAY, in a campaign and to automation (session_mode.rs COPY_TOOLS)",
     ),
     (
+        "hoi4_flags",
+        Class::Test,
+        "test mode only (session_mode.rs HIDDEN_READS): script flags and variables, which no screen shows",
+    ),
+    (
         "hoi4_plan_probe",
         Class::Test,
         "test mode only (session_mode.rs): the player's own battle-plan orders' engine fields",

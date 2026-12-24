@@ -48,6 +48,9 @@ pub const RUNNING_TOOLS: &[&str] = &["hoi4_test"];
 /// Test tools that write a marked COPY of a game file (`hoi4_save_edit`, LT-3): refused in PLAY, to automation and in
 /// a CAMPAIGN (never in a fair campaign); only a testing session may call them.
 pub const COPY_TOOLS: &[&str] = &["hoi4_save_edit"];
+/// Test tools that read what no screen of the game shows (`hoi4_flags`): refused in PLAY, to automation and in a
+/// CAMPAIGN like a copying tool; they change nothing and mark nothing.
+pub const HIDDEN_READS: &[&str] = &["hoi4_flags"];
 /// Test tools that only read (logs, screenshots): allowed in every session, never a mark.
 pub const READING_TOOLS: &[&str] = &["hoi4_logs", "hoi4_screenshot"];
 /// The mark file in the run directory.
@@ -452,7 +455,9 @@ pub fn in_automation() -> bool {
 
 /// Whether `name` is a test tool the session guard refuses outside TESTING (marking, running and copying tools).
 pub fn is_guarded_test_tool(name: &str) -> bool {
-    MARKING_TOOLS.contains(&name) || RUNNING_TOOLS.contains(&name) || COPY_TOOLS.contains(&name)
+    [MARKING_TOOLS, RUNNING_TOOLS, COPY_TOOLS, HIDDEN_READS]
+        .iter()
+        .any(|list| list.contains(&name))
 }
 
 /// The server-level line (F80, live zs c5): a guarded test tool in a campaign is refused at the server's own entry,
@@ -493,7 +498,7 @@ pub fn guard_test_tool(
     }
     let runner = RUNNING_TOOLS.contains(&name);
     let copier = COPY_TOOLS.contains(&name);
-    if !MARKING_TOOLS.contains(&name) && !runner && !copier {
+    if !is_guarded_test_tool(name) {
         return Ok(None);
     }
     let session = of(plan_path);
@@ -583,7 +588,7 @@ pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
         },
         "test_mode": {"on": session.kind == Kind::Testing, "source": session.test_source,
             "switch": {"env": TEST_MODE_ENV, "config": format!("<run dir>/{SESSION_CONFIG} {{\"{TEST_MODE_KEY}\": true}}"), "plan": "mode \"test\""}},
-        "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS, "copying": COPY_TOOLS},
+        "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS, "copying": COPY_TOOLS, "hidden_reads": HIDDEN_READS},
         // a clean FAIR/META run is a campaign's property: null (not applicable) in testing
         "clean_run": (session.kind == Kind::Campaign).then_some(marks.is_empty()),
         "marked": !marks.is_empty(),

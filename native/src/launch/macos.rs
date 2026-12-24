@@ -25,6 +25,10 @@ mod construction;
 mod construction_find;
 mod defines_read;
 mod fair_facts;
+// Linux and Windows only: beside this folder, whose files are all read at macOS addresses.
+#[cfg(not(target_os = "macos"))]
+#[path = "script_flags.rs"]
+mod flags;
 pub mod hour_ring;
 mod inproc;
 mod inproc_armies;

@@ -1,6 +1,6 @@
 //! The reviewed memory reads of this folder without an input adapter: what the Windows server and a Linux
 //! session without a bound window can answer. Reading only; on macOS the controller serves the same tools.
-use super::{allowed, armies, commanders, country_status, events, mapdata, states, string};
+use super::{allowed, armies, commanders, country_status, events, flags, mapdata, states, string};
 use super::{research_extras, state_table, template_get, wars};
 use crate::{
     error::{Error, Result},
@@ -17,6 +17,7 @@ const TOOLS: &[&str] = &[
     "hoi4_commanders",
     "hoi4_research_extras",
     "hoi4_wars",
+    flags::NAME,
 ];
 
 /// The descriptors of the tools `call` answers, as the macOS catalogue has them.
@@ -24,6 +25,7 @@ pub(crate) fn tools() -> Vec<Value> {
     super::mac_tool_list()
         .into_iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| TOOLS.contains(&n)))
+        .chain([flags::tool()])
         .collect()
 }
 
@@ -109,6 +111,7 @@ fn answer(process: &dyn Process, name: &str, args: &Map<String, Value>) -> Resul
             allowed(args, &["enemies", "max_states", "states"])?;
             wars::wars(process, &dir()?, args)
         }
+        flags::NAME => flags::read(process, args),
         _ => Err(Error::new("capability_unavailable", "Not a read tool")),
     }
 }

@@ -313,6 +313,9 @@ class CapitalWithoutSaveTests(unittest.TestCase):
         text = 'HOI4txt\nplayer="EXA"\ndate="1936.1.2.12"\ncountries={\n EXA={ capital=72 }\n}\n'
         chosen.write_text(text)
         (folder / "other.hoi4").write_text(text.replace("72", "91"))
+        # The next save has to be the newest one even when the clock stands still between two writes.
+        for save in (chosen, folder / "other.hoi4"):
+            os.utime(save, (save.stat().st_mtime - 10,) * 2)
         self.assertTrue(self.load(session)["date_matches"])
         self.assertFalse(session.country_via)
         self.assertEqual(capital.of_player(session), 72)
