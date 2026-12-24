@@ -173,12 +173,13 @@ def load(session, name, timeout=None):
 def _same_date(save_date, screen_date):
     """Save header date '1936.1.1.12' vs the OCR'd map date, within one day (the clock may tick before the
     screenshot, and HOI4 shows midnight as 24:00 of the previous day)."""
-    import datetime
+    from .. import game_calendar
     try:
-        y, m, d = [int(x) for x in save_date.split(".")[:3]]
-        h = int(save_date.split(".")[3]) if save_date.count(".") >= 3 else 0
-    except ValueError:
+        parts = [int(x) for x in save_date.split(".")[:4]]
+        if len(parts) < 3:
+            return None
+        saved = game_calendar.hours(*parts)
+        shown = topbar.hours(screen_date)
+    except (ValueError, KeyError, TypeError):
         return None
-    saved = datetime.datetime(y, m, d) + datetime.timedelta(hours=h)
-    shown = topbar.to_datetime(screen_date)
-    return abs((shown - saved).total_seconds()) <= 24 * 3600
+    return abs(shown - saved) <= 24
