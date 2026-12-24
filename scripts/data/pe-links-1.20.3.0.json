@@ -31,7 +31,7 @@
   ["CCountry", "0x290", "0x290", "CArmy", "array"],
   ["CProvince", "0xe0", "0xc0", "CState", "pointer"],
   ["CState", "0x158", "0x158", "CBuilding", "array"],
-  ["CBuilding", "0x1c0", "0x1c0", "CBuildingTemplate", "pointer"],
+  ["CBuilding", "0x1c0", "0x1e0", "CBuildingTemplate", "pointer"],
   ["CBuildingDatabase", "0x48", "0x48", "CBuildingTemplate", "array"],
   ["CTechnologyDatabase", "0x48", "0x48", "CTechnologyTemplate", "array"],
   ["CTechnologyStatus", "0xa0", "0xa0", "CResearchSlot", "array"],

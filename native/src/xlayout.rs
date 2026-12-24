@@ -205,7 +205,31 @@ impl Table {
         }
         guess
     }
+    /// Development builds only: every field key asked for, once, into `HOI4_LIVE_DEV_USED`.
+    #[cfg(feature = "dev-table")]
+    fn dev_used(class: &Class, mac: u64) {
+        use std::{io::Write, sync::Mutex};
+        static SEEN: Mutex<BTreeSet<(&'static str, u64)>> = Mutex::new(BTreeSet::new());
+        let Some(log) = std::env::var_os("HOI4_LIVE_DEV_USED") else {
+            return;
+        };
+        if !SEEN
+            .lock()
+            .is_ok_and(|mut seen| seen.insert((class.name, mac)))
+        {
+            return;
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = writeln!(f, "{} 0x{mac:x}", class.name);
+        }
+    }
     fn field(&self, class: &Class, mac: u64) -> Result<u64> {
+        #[cfg(feature = "dev-table")]
+        Self::dev_used(class, mac);
         #[cfg(feature = "dev-table")]
         if !self.fields.contains_key(&(class.name.to_string(), mac)) {
             if let Some(guess) = self.dev_missing(class, mac) {

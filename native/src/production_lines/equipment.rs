@@ -106,7 +106,7 @@ pub(super) fn observe(
     if r.u64(equipment_type)? != base + l.equipment_type_vtable {
         return Ok(Equipment::unavailable("unsupported_equipment_type"));
     }
-    let intern = word(r, variant + 0x14)?;
+    let intern = word(r, variant + l.variant_intern)?;
     let (type_intern, key) = if let Some(value) = catalog.selected.get(&equipment_type) {
         value.clone()
     } else {
@@ -115,7 +115,7 @@ pub(super) fn observe(
         if intern != type_intern {
             return Err(invalid("Variant and base-type intern keys differ"));
         }
-        let key = r.string_bounded(equipment_type + 0x10, 128)?;
+        let key = r.string_bounded(equipment_type + l.type_key, 128)?;
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(invalid("Bounded canonical base-equipment key required"));
         }

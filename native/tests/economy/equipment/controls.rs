@@ -264,5 +264,5 @@ fn replaced_variant_is_rejected_without_following_the_unvalidated_pointer() {
         controls(&f, HANDLE, KEY, false).unwrap_err().code,
         "torn_read"
     );
-    production_not_read(&f, &[0xdead0000, 0xdead03f0]);
+    production_not_read(&f, &[0xdead0000, 0xdead0408]);
 }
