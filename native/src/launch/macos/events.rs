@@ -14,7 +14,7 @@ use crate::{
         game_input::{Capture, GameInput},
         Process,
     },
-    xlayout::{fld, fld_or_unmapped, img, Class},
+    xlayout::{fld, img, optional, Class},
 };
 use serde_json::{json, Value};
 
@@ -102,14 +102,14 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         container_base: fld(abi, &CONTAINER, m.container_base)?,
         grid_items: fld(abi, &GRID, m.grid_items)?,
         item_container: fld(abi, &GRID_ITEM, m.item_container)?,
-        grid_position: fld_or_unmapped(abi, &GRID, m.grid_position)?,
-        grid_slot: fld_or_unmapped(abi, &GRID, m.grid_slot)?,
-        grid_screen: fld_or_unmapped(abi, &GRID, m.grid_screen)?,
-        icon_position: fld_or_unmapped(abi, &ICON, m.icon_position)?,
+        grid_position: optional(abi, fld(abi, &GRID, m.grid_position))?,
+        grid_slot: optional(abi, fld(abi, &GRID, m.grid_slot))?,
+        grid_screen: optional(abi, fld(abi, &GRID, m.grid_screen))?,
+        icon_position: optional(abi, fld(abi, &ICON, m.icon_position))?,
         text: fld(abi, &TEXT_BOX, m.text)?,
         manager: fld(abi, &IDLER, m.manager)?,
-        peace_view: fld_or_unmapped(abi, &MANAGER, m.peace_view)?,
-        peace_window: fld_or_unmapped(abi, &PEACE, m.peace_window)?,
+        peace_view: optional(abi, fld(abi, &MANAGER, m.peace_view))?,
+        peace_window: optional(abi, fld(abi, &PEACE, m.peace_window))?,
     })
 }
 /// The peace conference window object (null while none was opened).

@@ -841,10 +841,10 @@ pub(crate) fn fld(abi: StringAbi, class: &Class, mac: u64) -> Result<u64> {
     }
 }
 
-/// Like `fld`, for a part one answer can do without. Linux and Windows only: a field their table does not place becomes
-/// `UNMAPPED`, so the read that needs it fails with `read_bound` and the others go on.
-pub(crate) fn fld_or_unmapped(abi: StringAbi, class: &Class, mac: u64) -> Result<u64> {
-    match fld(abi, class, mac) {
+/// What `fld` found, for a part an answer can do without. Linux and Windows only: a field their table does not place
+/// becomes `UNMAPPED`, so the read that needs it fails with `read_bound` and the others go on.
+pub(crate) fn optional(abi: StringAbi, found: Result<u64>) -> Result<u64> {
+    match found {
         Err(e) if abi != StringAbi::LibCxx && e.code == "layout_unmapped" => Ok(UNMAPPED),
         found => found,
     }

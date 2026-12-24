@@ -146,7 +146,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
     let m = &MACOS;
     let f = |class: &xlayout::Class, mac: u64| fld(abi, class, mac);
     // the army bar, the commander list and drawn orders: only their own reads need them
-    let part = |class: &xlayout::Class, mac: u64| xlayout::fld_or_unmapped(abi, class, mac);
+    let part = |class: &xlayout::Class, mac: u64| xlayout::optional(abi, fld(abi, class, mac));
     Ok(Ui {
         country_divisions: f(&COUNTRY, m.country_divisions)?,
         division_vtable: img(abi, m.division_vtable)?,
