@@ -74,10 +74,10 @@ impl Fixture {
             fault_reads: Cell::new(0),
         };
         let base = 0x10000;
-        f.word(base + 0x45a6a00, 0x30000);
-        f.word(base + 0x45a6918, 0x32000);
-        f.word(base + 0x453d3b0, 0x36000);
-        f.word(base + 0x4592088, 0x37000);
+        f.word(base + 0x47e3ac0, 0x30000);
+        f.word(base + 0x47e39c8, 0x32000);
+        f.word(base + 0x4779d60, 0x36000);
+        f.word(base + 0x47cf0c8, 0x37000);
         for (a, n) in [
             (0x30000, 0x700),
             (0x32000, 0x700),
@@ -87,8 +87,8 @@ impl Fixture {
         ] {
             f.region(a, n);
         }
-        f.word(0x30000, base + 0x4465768);
-        f.word(0x32000, base + 0x4467770);
+        f.word(0x30000, base + 0x4692a38);
+        f.word(0x32000, base + 0x4694a68);
         f.number(0x30460, 60759371);
         f.number(0x304b4, 4);
         f.number(0x30518, 1);
@@ -99,7 +99,7 @@ impl Fixture {
         f.word(0x30718, 0x60000);
         f.word(0x30720, id.len() as u64);
         f.put(0x60000, id);
-        f.put(0x326c1, &[1]);
+        f.put(0x326d9, &[1]);
         f.array(0x30340, 0x39000, 3);
         f.region(0x39000, 12);
         f.number(0x39004, 2);
@@ -180,13 +180,13 @@ impl Process for Fixture {
 
 impl Fixture {
     fn army(&mut self) {
-        self.object(0x20000, "CCountry", 0x10000 + 0x4396f00);
+        self.object(0x20000, "CCountry", 0x10000 + 0x45c3b90);
         self.number(0x20008, 1);
         self.array(0x20290, 0x70000, 2);
         self.region(0x70000, 16);
         for (i, a) in [0x71000u64, 0x72000].into_iter().enumerate() {
             self.region(a, 0x430);
-            self.word(a, 0x10000 + 0x4415b30);
+            self.word(a, 0x10000 + 0x46427c0);
             self.number(a + 0x1d8, 1);
             self.number(a + 0x1dc, 999);
             self.put(a + 0x18, &u32::MAX.to_le_bytes());
@@ -197,7 +197,7 @@ impl Fixture {
         }
         self.word(0x711f0, 0x73000);
         self.region(0x73000, 0xa8);
-        self.word(0x73000, 0x10000 + 0x4397678);
+        self.word(0x73000, 0x10000 + 0x45c4308);
         self.number(0x730a4, 2);
         self.array(0x302b0, 0x74000, 3);
         self.region(0x74000, 24);
@@ -236,7 +236,7 @@ fn own_complete_handles_and_selected_location_are_pointer_free() {
 fn foreign_owner_alternate_controller_and_wrong_primary_never_expand_scope() {
     for (a, n, code, blocked) in [
         (0x20008, 2, "invalid_army_owner", 0x20290),
-        (0x71000, 0x10000 + 0x440eb08, "invalid_army_type", 0x711d8),
+        (0x71000, 0x10000 + 0x463b7f8, "invalid_army_type", 0x711d8),
         (0x711d8, 2, "invalid_army_owner", 0x71018),
     ] {
         let mut f = Fixture::new();

@@ -50,25 +50,25 @@ fn named(f: &mut Fixture, window: u64, children: bool, name: &str, value: u64) {
 }
 fn window(f: &mut Fixture, p: u64, shown: bool) {
     f.region(p, 0xf00);
-    f.word(p, BASE + 0x44e62b0);
+    f.word(p, BASE + 0x47144c0);
     f.word(p + 0x98, REG);
     f.put(p + 0xa5, &[if shown { 8 } else { 0 }]);
 }
 fn control(f: &mut Fixture, button: u64, owner: u64, choice: bool) {
     f.region(button, 0x208);
-    f.word(button, BASE + 0x44e54f0);
+    f.word(button, BASE + 0x4713700);
     f.word(button + 0x68, REG);
     f.number(button + 0x74, 0x800);
     f.number(button + 0xac, 2);
-    f.word(button + 0x80, BASE + 0x44e58d0);
+    f.word(button + 0x80, BASE + 0x4713ae0);
     let link = button + 0x3000;
     f.word(button + 0x88, link);
     f.word(button + 0x90, link);
     f.number(button + 0x98, 1);
     let (off, primary, manager, invoker, member) = if choice {
-        (0x28, 0x44ae0d0, 0x297df40, 0x297df10, 0x2ac88c0)
+        (0x28, 0x46dc0b0, 0x297df40, 0x297df10, 0x2ac88c0)
     } else {
-        (0x21f0, 0x4409fc8, 0x1886560, 0x1886530, 0x186d470)
+        (0x21f0, 0x4636cb8, 0x1886560, 0x1886530, 0x186d470)
     };
     let glue = owner + off;
     f.region(glue, 0x288);
@@ -90,7 +90,7 @@ fn control(f: &mut Fixture, button: u64, owner: u64, choice: bool) {
 fn controls_fixture() -> Fixture {
     let mut f = fixture();
     f.region(REG, 0x240);
-    f.word(REG, BASE + 0x4411218);
+    f.word(REG, BASE + 0x463df08);
     f.word(BASE + 0x47166f8, REG);
     f.word(0x324f8, REG);
     f.region(MAN, 0x500);
@@ -100,11 +100,11 @@ fn controls_fixture() -> Fixture {
     f.word(MAN + 0x150, PANEL);
     f.word(MAN + 0x188, TOP);
     f.region(PANEL, 0x340);
-    f.word(PANEL, BASE + 0x44addc0);
+    f.word(PANEL, BASE + 0x46dbda0);
     f.word(PANEL + 0x2f0, 0x32000);
     f.word(PANEL + 0x2f8, CONSTRUCTION_ROOT);
     f.region(TOP, 0x5000);
-    f.word(TOP, BASE + 0x4409e70);
+    f.word(TOP, BASE + 0x4636b60);
     f.word(TOP + 0x68, 0x32000);
     f.word(TOP + 0x70, MAN);
     f.word(TOP + 0x78, ROOT);
@@ -127,7 +127,7 @@ fn controls_fixture() -> Fixture {
     f.array(PANEL + 0x320, ITEMS, 1);
     f.word(ITEMS, ITEM);
     f.region(ITEM, 0x300);
-    f.word(ITEM, BASE + 0x44adce0);
+    f.word(ITEM, BASE + 0x46dbcc0);
     f.word(ITEM + 0x20, TEMPLATE);
     f.word(ITEM + 0x10, CW);
     f.number(TEMPLATE + 0x2b8, 1);
@@ -137,23 +137,23 @@ fn controls_fixture() -> Fixture {
     f.word(MAN + 0x128, POLITICS);
     f.word(MAN + 0x130, FOCUS);
     f.region(FOCUS, 0x1200);
-    f.word(FOCUS, BASE + 0x43e69f8);
+    f.word(FOCUS, BASE + 0x46137b8);
     f.word(FOCUS + 0x2f0, 0x32000);
     f.word(FOCUS + 0x2f8, FROOT);
     f.word(FOCUS + 0x11d8, 0x20000);
     f.region(POLITICS, 0x300);
-    f.word(POLITICS, BASE + 0x43f17a8);
+    f.word(POLITICS, BASE + 0x461e4a0);
     f.word(POLITICS + 0x2f0, 0x32000);
     f.word(POLITICS + 0x38, MAN);
     f.word(POLITICS + 0x2f8, PROOT);
     f.word(MAN + 0xf0, RESEARCH);
     f.region(RESEARCH, 0x300);
-    f.word(RESEARCH, BASE + 0x43eac28);
+    f.word(RESEARCH, BASE + 0x4617920);
     f.word(RESEARCH + 0x2f0, 0x32000);
     f.word(RESEARCH + 0x2f8, RROOT);
     f.word(MAN + 0xf8, TREE);
     f.region(TREE, 0xe28);
-    f.word(TREE, BASE + 0x43eae38);
+    f.word(TREE, BASE + 0x4617b30);
     f.word(TREE + 0x2f0, 0x32000);
     f.word(TREE + 0x2f8, TROOT);
     f.number(TREE + 0xe20, 1);
@@ -170,7 +170,7 @@ fn observe(f: &Fixture) -> Result<serde_json::Value> {
 fn geometry_fixture() -> Fixture {
     let mut f = controls_fixture();
     f.region(GRAPHICS, 0x200);
-    f.word(GRAPHICS, BASE + 0x43de4d0);
+    f.word(GRAPHICS, BASE + 0x460b1f8);
     f.word(BASE + 0x47166a8, GRAPHICS);
     f.word(REG + 0xb8, GRAPHICS);
     for (i, n) in [512, 288, 2560, 1440].into_iter().enumerate() {
@@ -184,8 +184,8 @@ fn geometry_fixture() -> Fixture {
 
 fn metadata(f: &mut Fixture, object: u64, primary: u64, name: &str) {
     let primary = BASE + primary;
-    let info = BASE + 0x44f8c40;
-    let string = BASE + 0x368e000;
+    let info = BASE + 0x47274a8;
+    let string = BASE + 0x384e000;
     f.word(object, primary);
     f.word(primary - 16, 0);
     f.word(primary - 8, info);
@@ -228,14 +228,14 @@ fn combined_optional_geometry_uses_one_process_bracket_and_final_witness_set() {
 #[test]
 fn unreviewed_control_and_renderer_types_never_reach_typed_payload() {
     let mut f = controls_fixture();
-    metadata(&mut f, OPEN, 0x44dc5d8, "7CButton");
+    metadata(&mut f, OPEN, 0x470a7f0, "7CButton");
     let v = observe(&f).unwrap();
     assert_eq!(v["opener"]["control_type_encoding"], "7CButton");
     assert_eq!(v["opener"]["available"], false);
     production_not_read(&f, &[OPEN + 0x68, OPEN + 0x74, OPEN + 0x80, OPEN + 0x1a8]);
     let mut f = geometry_fixture();
     f.word(OPEN + 0xe8, 0x370000);
-    metadata(&mut f, 0x370000, 0x44ea820, "22CUnsupportedTestSprite");
+    metadata(&mut f, 0x370000, 0x4718a38, "22CUnsupportedTestSprite");
     let v = observe_controls(&f, "infrastructure", true).unwrap();
     assert_eq!(
         v["opener"]["render_diagnostic"]["reason"],
@@ -244,7 +244,7 @@ fn unreviewed_control_and_renderer_types_never_reach_typed_payload() {
     production_not_read(&f, &[0x370138, 0x370160]);
     let mut f = geometry_fixture();
     f.word(OPEN + 0xe8, 0x370000);
-    metadata(&mut f, 0x370000, 0x44f51d8, "7CSprite");
+    metadata(&mut f, 0x370000, 0x4723440, "7CSprite");
     f.word(0x370138, CHOOSE);
     assert_eq!(
         observe_controls(&f, "infrastructure", true)
@@ -260,7 +260,7 @@ fn choice_coverage_duplicates_and_catalog_corruption_are_not_hidden_by_requested
     let mut f = controls_fixture();
     f.array(PANEL + 0x320, ITEMS, 2);
     f.word(ITEMS + 8, ITEM + 0x1000);
-    f.word(ITEM + 0x1000, BASE + 0x44adce1);
+    f.word(ITEM + 0x1000, BASE + 0x46dbcc1);
     let v = observe(&f).unwrap();
     assert_eq!(v["choice"]["available"], true);
     assert_eq!(v["choice"]["complete_choice_coverage"], false);
@@ -274,7 +274,7 @@ fn choice_coverage_duplicates_and_catalog_corruption_are_not_hidden_by_requested
             ITEM + 0x1000
         };
         f.word(ITEMS + 8, second);
-        f.word(second, BASE + 0x44adce0);
+        f.word(second, BASE + 0x46dbcc0);
         f.word(second + 0x20, TEMPLATE);
         assert_eq!(observe(&f).unwrap_err().code, "invalid_construction");
     }
@@ -377,7 +377,7 @@ fn listeners_require_exact_singleton_full_tuple_and_receiver() {
         for (a, v) in [
             (button + 0xa0, 0xdead0000),
             (button + 0x3000, 0xdead0000),
-            (button + 0x80, BASE + 0x44e58d1),
+            (button + 0x80, BASE + 0x4713ae1),
         ] {
             let mut f = controls_fixture();
             f.word(a, v);
