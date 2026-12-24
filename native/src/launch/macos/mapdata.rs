@@ -14,10 +14,10 @@ pub(super) type Positions = HashMap<i32, (f64, f64)>;
 /// Game install directory of an executable at `<dir>/hoi4.app/Contents/MacOS/hoi4`
 /// (macOS) or `<dir>/hoi4` (Linux).
 pub(super) fn install_dir(exe: &str) -> Result<PathBuf> {
-    let levels: &[usize] = if cfg!(target_os = "linux") {
-        &[1]
-    } else {
+    let levels: &[usize] = if cfg!(target_os = "macos") {
         &[4]
+    } else {
+        &[1]
     };
     let ancestors: Vec<&Path> = Path::new(exe).ancestors().collect();
     levels

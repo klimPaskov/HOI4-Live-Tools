@@ -441,7 +441,9 @@ fn resolve_game_calendar(process: Option<&dyn Process>) {
 pub fn list_tools_offline() -> Value {
     let mut value = tools(None);
     if let Some(list) = value["tools"].as_array_mut() {
-        list.extend(crate::launch::macos::mac_tool_list());
+        let more = crate::launch::macos::mac_tool_list();
+        list.retain(|t| more.iter().all(|m| m["name"] != t["name"]));
+        list.extend(more);
         list.extend(crate::test_tools::tools());
     }
     value
@@ -535,6 +537,11 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
             .as_array_mut()
             .unwrap()
             .extend(commands.tools());
+        return value;
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Some(list) = value["tools"].as_array_mut() {
+        list.extend(crate::launch::macos::reads::tools());
     }
     value
 }
@@ -2436,10 +2443,17 @@ impl Server {
                 crate::image_route::note_call(name);
                 commands.call(process.as_ref(), name, args)
             }
-            _ => Err(Error::new(
-                "capability_unavailable",
-                "Unknown tool or unsupported arguments; no raw/debug/action fallback",
-            )),
+            _ => {
+                #[cfg(not(target_os = "macos"))]
+                if let Some(answer) = crate::launch::macos::reads::call(self.process()?, name, args)
+                {
+                    return answer;
+                }
+                Err(Error::new(
+                    "capability_unavailable",
+                    "Unknown tool or unsupported arguments; no raw/debug/action fallback",
+                ))
+            }
         }
     }
     /// `hoi4_state_snapshot`: every recorder read (STATE_READS) through this server, each body

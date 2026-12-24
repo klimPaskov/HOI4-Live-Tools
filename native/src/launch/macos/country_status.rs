@@ -447,6 +447,7 @@ pub(super) fn command_power(r: &Reader<'_>, image: u64) -> Result<Option<f64>> {
 }
 
 /// Stability and war support as the top bar shows them (0..1); None for a value it does not show.
+#[cfg(not(target_os = "macos"))]
 pub(super) fn shares(process: &dyn Process) -> Result<[Option<f64>; 2]> {
     const WANTED: [&str; 2] = ["stability", "war_support"];
     read(process, |r, image| {

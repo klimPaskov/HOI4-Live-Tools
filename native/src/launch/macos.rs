@@ -63,6 +63,8 @@ mod popup;
 mod railway;
 mod reach;
 mod readback;
+#[cfg(not(target_os = "macos"))]
+pub(crate) mod reads;
 mod straits;
 pub use answer_samples::{answer_sample, ANSWER_SAMPLES};
 mod volunteers;
