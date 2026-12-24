@@ -581,6 +581,17 @@ impl crate::testplan::Host for TestHost<'_> {
         })
     }
 }
+/// A read of one moment: when the running clock moves in the middle of it (`torn_read`), read again, at most
+/// four times. At speed 5 one overview in five is torn.
+fn one_moment<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 0..3 {
+        match read() {
+            Err(e) if e.code == "torn_read" => {}
+            answer => return answer,
+        }
+    }
+    read()
+}
 /// Bounded whole-snapshot replacement for read-only construction tools, the same
 /// policy as action pre-input reads: only torn_read, at most four reads.
 fn read_only_recovered(producer: impl FnMut() -> Result<Value>) -> Result<Value> {
@@ -877,7 +888,8 @@ impl Server {
             })
     }
     fn overview(&self) -> Result<Value> {
-        game::snapshot(self.process()?)
+        let process = self.process()?;
+        one_moment(|| game::snapshot(process))
     }
     fn wait_ui(&self, target: UiTarget, timeout: Duration) -> Result<Value> {
         let start = Instant::now();
@@ -1520,7 +1532,8 @@ impl Server {
                 if !object.is_empty() {
                     return Err(Error::new("invalid_arguments", "Army accepts no arguments"));
                 }
-                army::snapshot(self.process()?)
+                let process = self.process()?;
+                one_moment(|| army::snapshot(process))
             }
             "hoi4_factories" => {
                 if !object.is_empty() {
@@ -1529,7 +1542,8 @@ impl Server {
                         "Factories accepts no arguments",
                     ));
                 }
-                crate::factories::snapshot(self.process()?)
+                let process = self.process()?;
+                one_moment(|| crate::factories::snapshot(process))
             }
             "hoi4_economy" => {
                 if !object.is_empty() {
@@ -1538,7 +1552,8 @@ impl Server {
                         "Economy accepts no arguments",
                     ));
                 }
-                economy::snapshot(self.process()?)
+                let process = self.process()?;
+                one_moment(|| economy::snapshot(process))
             }
             "hoi4_production_controls" => {
                 if object.keys().any(|k| {
@@ -2445,9 +2460,9 @@ impl Server {
             }
             _ => {
                 #[cfg(not(target_os = "macos"))]
-                if let Some(answer) = crate::launch::macos::reads::call(self.process()?, name, args)
-                {
-                    return answer;
+                if crate::launch::macos::reads::serves(name) {
+                    let process = self.process()?;
+                    return one_moment(|| crate::launch::macos::reads::call(process, name, args));
                 }
                 Err(Error::new(
                     "capability_unavailable",
@@ -3060,6 +3075,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_torn_moment_is_read_again_four_times_and_any_other_error_is_final() {
+        let run = |torn: usize, code: &'static str| {
+            let mut reads = 0;
+            let answer = one_moment(|| {
+                reads += 1;
+                if reads <= torn {
+                    Err(Error::new(code, "x"))
+                } else {
+                    Ok(reads)
+                }
+            });
+            (answer.map_err(|e| e.code), reads)
+        };
+        assert_eq!(run(2, "torn_read"), (Ok(3), 3));
+        assert_eq!(run(9, "torn_read"), (Err("torn_read"), 4));
+        assert_eq!(run(1, "invalid_array"), (Err("invalid_array"), 1));
+    }
     #[test]
     fn wait_torn_retry_retains_original_budget_and_caps_its_sleep() {
         let start = Instant::now();

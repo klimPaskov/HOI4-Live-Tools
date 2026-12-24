@@ -166,6 +166,13 @@ pub(crate) trait Api {
     fn current_owner(&self) -> Result<(Sid, bool)>;
     fn open_process(&self, pid: u32, rights: u32) -> Result<Self::Process>;
     fn inspect(&self, process: &Self::Process) -> Result<Metadata>;
+    /// The census of a process already inspected through this same held handle: everything that can be asked
+    /// of the handle again. Its parent PID and its mapped executable are fixed for the life of the process,
+    /// and the lists that name them cover every process of the PC (some 10 ms each), so `known` answers them.
+    fn reinspect(&self, process: &Self::Process, known: &Metadata) -> Result<Metadata> {
+        let _ = known;
+        self.inspect(process)
+    }
     /// Cheap original-handle liveness/PID/creation check; no census/file reopen.
     fn check_handle(&self, process: &Self::Process, expected: &Identity) -> Result<()>;
     fn open_image(&self, path: &str) -> Result<Self::Image>;
@@ -241,6 +248,7 @@ pub(crate) struct OwnedReader<A: Api> {
     game_image: A::Image,
     supervisor_image: A::Image,
     original: Metadata,
+    supervisor_original: Metadata,
     poisoned: AtomicBool,
 }
 impl<A: Api> OwnedReader<A> {
@@ -307,6 +315,7 @@ impl<A: Api> OwnedReader<A> {
             game_image,
             supervisor_image,
             original: gm,
+            supervisor_original: sm,
             poisoned: AtomicBool::new(false),
         };
         reader.check()?;
@@ -343,8 +352,10 @@ impl<A: Api> OwnedReader<A> {
             if elevated || owner != self.session.game.owner {
                 return Err(changed());
             }
-            let s = self.api.inspect(&self.supervisor)?;
-            let g = self.api.inspect(&self.game)?;
+            let s = self
+                .api
+                .reinspect(&self.supervisor, &self.supervisor_original)?;
+            let g = self.api.reinspect(&self.game, &self.original)?;
             if s.identity != self.session.supervisor
                 || g != self.original
                 || g.identity != self.session.game

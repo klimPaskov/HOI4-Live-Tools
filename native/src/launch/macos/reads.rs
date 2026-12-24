@@ -27,14 +27,16 @@ pub(crate) fn tools() -> Vec<Value> {
         .collect()
 }
 
-/// None: not one of these reads.
-pub(crate) fn call(process: &dyn Process, name: &str, args: &Value) -> Option<Result<Value>> {
-    TOOLS.contains(&name).then(|| {
-        let args = args
-            .as_object()
-            .ok_or_else(|| Error::new("invalid_arguments", "Arguments must be an object"))?;
-        answer(process, name, args)
-    })
+/// Whether `call` answers this tool.
+pub(crate) fn serves(name: &str) -> bool {
+    TOOLS.contains(&name)
+}
+
+pub(crate) fn call(process: &dyn Process, name: &str, args: &Value) -> Result<Value> {
+    let args = args
+        .as_object()
+        .ok_or_else(|| Error::new("invalid_arguments", "Arguments must be an object"))?;
+    answer(process, name, args)
 }
 
 fn answer(process: &dyn Process, name: &str, args: &Map<String, Value>) -> Result<Value> {

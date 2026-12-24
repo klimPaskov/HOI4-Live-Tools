@@ -444,25 +444,8 @@ impl Native {
             "Module census exceeds observer bound",
         )))
     }
-}
-impl Api for Native {
-    type Process = OwnedHandle;
-    type Image = NativeImage;
-    fn current_owner(&self) -> Result<(Sid, bool)> {
-        // SAFETY: borrowed pseudo-handle, never closed or retained as OwnedHandle.
-        owner(unsafe { GetCurrentProcess() })
-    }
-    fn open_process(&self, pid: u32, rights: u32) -> Result<OwnedHandle> {
-        if pid == 0 || !matches!(rights, QUERY | QUERY_READ) {
-            return Err(error(
-                "invalid_access",
-                "Only query/read/synchronize rights allowed",
-            ));
-        }
-        // SAFETY: documented API; handle is non-inheritable and read/query only.
-        owned(unsafe { OpenProcess(rights, 0, pid) })
-    }
-    fn inspect(&self, process: &OwnedHandle) -> Result<Metadata> {
+    /// `known`: what the first census of this same handle said about the parent and the mapped executable.
+    fn census(process: &OwnedHandle, known: Option<&Metadata>) -> Result<Metadata> {
         let h = process.as_raw_handle();
         let (pid, creation_filetime) = handle_identity(process)?;
         let mut pm = 0;
@@ -497,8 +480,13 @@ impl Api for Native {
                 "Elevated process not supported by ordinary-user reader",
             ));
         }
-        let parent_pid = Self::parent(pid)?;
-        let (image_base, image_size) = Self::module(pid, &executable)?;
+        let (parent_pid, image_base, image_size) = match known {
+            Some(k) => (k.parent_pid, k.image_base, k.image_size),
+            None => {
+                let (base, size) = Self::module(pid, &executable)?;
+                (Self::parent(pid)?, base, size)
+            }
+        };
         // SAFETY: recheck borrowed live handle after the metadata census.
         if unsafe { WaitForSingleObject(h, 0) } != 0x102 {
             return Err(changed());
@@ -515,6 +503,30 @@ impl Api for Native {
             image_base,
             image_size,
         })
+    }
+}
+impl Api for Native {
+    type Process = OwnedHandle;
+    type Image = NativeImage;
+    fn current_owner(&self) -> Result<(Sid, bool)> {
+        // SAFETY: borrowed pseudo-handle, never closed or retained as OwnedHandle.
+        owner(unsafe { GetCurrentProcess() })
+    }
+    fn open_process(&self, pid: u32, rights: u32) -> Result<OwnedHandle> {
+        if pid == 0 || !matches!(rights, QUERY | QUERY_READ) {
+            return Err(error(
+                "invalid_access",
+                "Only query/read/synchronize rights allowed",
+            ));
+        }
+        // SAFETY: documented API; handle is non-inheritable and read/query only.
+        owned(unsafe { OpenProcess(rights, 0, pid) })
+    }
+    fn inspect(&self, process: &OwnedHandle) -> Result<Metadata> {
+        Self::census(process, None)
+    }
+    fn reinspect(&self, process: &OwnedHandle, known: &Metadata) -> Result<Metadata> {
+        Self::census(process, Some(known))
     }
     fn check_handle(&self, process: &OwnedHandle, expected: &Identity) -> Result<()> {
         if handle_identity(process)? != (expected.pid, expected.creation_filetime) {
