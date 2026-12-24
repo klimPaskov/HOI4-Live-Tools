@@ -25,7 +25,7 @@ a table keyed otherwise). The tool catalogue has 189 `hoi4_*` names (about
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
 | Memory layout | 1.19.4.1, native (the canonical values) | 1.20.1.0: 96 of 97 image keys, 558 of 620 field keys the sources use (the generated table joined with the 1.20.0.0 table moved by matched code, with its live entries) | 1.20.0.0: vtables by RTTI (181 of 182); core game and army layouts read live; no other globals or fields |
 | Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested; a file-driven probe (development builds only, `dev-table`) bound, activated, clicked, typed and scrolled in the live game, left drag partly, right drag not shown; not wired into the product tools |
-| Last proven live | continuously | 5 November 2026: 104 tools verified, 11 refusal-only, 8 not reached | native: never; the separate Python runtime: November 2026 on 1.19.4.2 |
+| Last proven live | continuously | 5 November 2026: 104 tools verified, 11 refusal-only, 8 not reached | native: never; the separate Python runtime ran on 1.20.3.0 on 23 December 2026 |
 
 ## Linux
 
@@ -91,9 +91,9 @@ rule) and prints the rest by source file; `--write` stores the fills, `--unmappe
 ## Windows
 
 Two runtimes exist:
-- The Python runtime (`hoi4_live/`, 56 tools) reads the screen with Windows OCR and drives the game
+- The Python runtime (`hoi4_live/`, 57 tools) reads the screen with Windows OCR and drives the game
   with ordinary input. It is the supported Windows path for mod testing and was last run on
-  Windows HOI4 1.19.4.2. It has no memory reads and is not a campaign runtime.
+  Windows HOI4 1.20.3.0. It has no memory reads and is not a campaign runtime.
 - The native runtime has a read-only Windows process reader (`native/src/platform/windows/`) with
   an empty build allowlist, a `Process` for a game it started itself (`WindowsProcess`: the game's
   parent must be the running server, identities by creation time, SID and file ID) and a launcher

@@ -166,7 +166,7 @@ def load_agents(path=None, env=None):
     data = copy.deepcopy(DEFAULTS["agents"])
     path = path or env.get("HOI4_LIVE_CONFIG") or os.path.join(ROOT, "config.json")
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:              # PowerShell writes a byte order mark
             _merge(data, json.load(f).get("agents") or {})
     return agents_settings(data, env)
 
@@ -243,7 +243,7 @@ def load(path=None, overrides=None):
     path = path or os.environ.get("HOI4_LIVE_CONFIG") or os.path.join(ROOT, "config.json")
     source = None
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:              # PowerShell writes a byte order mark
             _merge(data, json.load(f))
         source = os.path.abspath(path)
     _merge(data, overrides or {})

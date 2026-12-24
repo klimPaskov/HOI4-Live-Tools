@@ -4,10 +4,13 @@ Client coordinates are pixels in the selected capture space (logical for
 session tools, backing pixels for recordings). Quartz event coordinates are global
 logical points (including negative origins on secondary displays). Never reuse
 Windows DPI arithmetic here. Window content geometry is fail-closed: a fullscreen
-window, or an Accessibility content element with bounds, must establish it.
+window, a bounded Accessibility content element, or a fresh game resolution
+corroborated by the standard title bar must establish it.
 """
 
 import math
+import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -210,6 +213,50 @@ class Native:
         _, display = containing[0]
         return Geometry(x, y, w, h, display.scale)
 
+    def _sdl_content(self, info, window, frame):
+        """SDL exposes the standard title bar but no AXContents. Require two independent measurements."""
+        if (not info.get("system_log") or not info.get("onscreen") or
+                not info["title"].startswith("Hearts of Iron IV") or
+                self._attr(window, "AXTitle") != info["title"] or self._attr(window, "AXRole") != "AXWindow" or
+                self._attr(window, "AXSubrole") != "AXStandardWindow" or self._attr(window, "AXToolbar") is not None):
+            return None
+        # The launched game reports its actual resolution in system.log. A saved preference may be stale.
+        try:
+            with open(info["system_log"], "rb") as f:
+                stat = os.fstat(f.fileno())
+                if stat.st_mtime_ns < info["game_start_us"] * 1000 or stat.st_size > 256 * 1024:
+                    return None
+                sizes = re.findall(rb"(?m)^[ \t]*Resolution=(\d{1,5})x(\d{1,5})[ \t\r]*$", f.read(256 * 1024))
+        except OSError:
+            return None
+        if len(sizes) != 1:
+            return None
+        width, height = map(int, sizes[0])
+        x, y, w, h = info["bounds"]
+        bar = h - height
+        if width != w or height <= 0 or not 0 < bar <= 40:
+            return None
+        # All three title controls must be centred in the exact strip above the reported game area.
+        # Reject custom chrome, extra views, ambiguous controls and partial or resized windows.
+        required = {"AXCloseButton", "AXZoomButton", "AXMinimizeButton"}
+        for child in self._attr(window, "AXChildren") or ():
+            rect = self._ax_rect(child)
+            if not rect:
+                return None
+            left, top, cw, ch = rect
+            if not (x <= left < left + cw <= x + w and y <= top < top + ch <= y + bar):
+                return None
+            role = self._attr(child, "AXRole")
+            if role == "AXStaticText":
+                continue
+            kind = self._attr(child, "AXSubrole")
+            if role != "AXButton" or kind not in required or abs(top + ch / 2 - y - bar / 2) > 0.5:
+                return None
+            required.remove(kind)
+        if not required:
+            return Geometry(x, y + bar, width, height, frame.scale)
+        return None
+
     def geometry(self, info):
         frame = self.frame_geometry(info)
         x, y, w, h = info["bounds"]
@@ -231,6 +278,10 @@ class Native:
                          r[0] + r[2] <= x + w and r[1] + r[3] <= y + h]
                 if len(rects) == 1:
                     return Geometry(*rects[0], frame.scale)
+            else:
+                verified = self._sdl_content(info, element, frame)
+                if verified:
+                    return verified
         raise unavailable("window geometry", "the game does not expose a verified client-content rectangle",
                           "Use fullscreen on a single display; decorated window geometry must be verified first")
 
@@ -444,6 +495,7 @@ class GameWindow:
         if coordinate_space not in ("pixels", "logical"):
             raise ValueError("coordinate_space must be pixels or logical")
         self.coordinate_space = coordinate_space
+        self.system_log = None
         self.native = native or Native()
         self.process_backend = process_backend or current()
         self.process_name = process_name.lower()
@@ -516,7 +568,10 @@ class GameWindow:
 
     def geometry(self):
         self.require()
-        return self.native.geometry(self._info)
+        info = self._info
+        if self.system_log:
+            info = dict(info, system_log=self.system_log, game_start_us=self._identity.creation_time)
+        return self.native.geometry(info)
 
     def client(self):
         """Global origin in Quartz points, width/height in client capture pixels.

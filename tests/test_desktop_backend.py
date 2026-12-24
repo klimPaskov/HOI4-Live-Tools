@@ -372,6 +372,40 @@ class NativeAXWindowTests(unittest.TestCase):
         self.native._ax_rect = lambda element: self.rects.get(element)
         self.native._same_ax_element = lambda left, right: left == right
 
+    def test_sdl_client_requires_fresh_game_resolution_and_matching_controls(self):
+        import os
+        import tempfile
+        self.info.update(id=7, title="Hearts of Iron IV (open beta)", onscreen=True, bounds=(-1920, 53, 1920, 1108))
+        self.attrs["window"].update(AXTitle=self.info["title"], AXFullScreen=False, AXSubrole="AXStandardWindow",
+                                    AXChildren=["close", "minimize", "zoom", "title"])
+        self.rects["window"] = self.info["bounds"]
+        for n, name in enumerate(("close", "minimize", "zoom")):
+            self.attrs[name] = {"AXRole": "AXButton", "AXSubrole": "AX%sButton" % name.capitalize()}
+            self.rects[name] = (-1912 + 20*n, 60, 12, 14)
+        self.attrs["title"] = {"AXRole": "AXStaticText"}
+        self.rects["title"] = (-1050, 57, 180, 16)
+        self.native.displays = lambda: [(1, Geometry(-1920, 0, 1920, 1243, 2))]
+        self.native.permission = lambda feature: None
+        self.native.windows = lambda: [dict(self.info)]
+        window = GameWindow(native=self.native, process_backend=Processes(), coordinate_space="logical")
+        with tempfile.TemporaryDirectory() as logs:
+            window.system_log = os.path.join(logs, "system.log")
+            with open(window.system_log, "wb") as stream:
+                stream.write(b"\tResolution=1920x1080\r\n")
+            self.assertEqual(window.client(), (-1920, 81, 1920, 1080))
+            self.assertEqual(window.geometry().pixels, (3840, 2160))
+            self.rects["zoom"] = (-1872, 63, 12, 14)
+            with self.assertRaises(CapabilityUnavailable):
+                window.client()
+            self.rects["zoom"] = (-1872, 60, 12, 14)
+            os.utime(window.system_log, (1, 1))
+            with self.assertRaises(CapabilityUnavailable):
+                window.client()
+            with open(window.system_log, "wb") as stream:
+                stream.write(b"Resolution=1920x1076\n")
+            with self.assertRaises(CapabilityUnavailable):
+                window.client()
+
     def test_background_focused_window_supplies_verified_fullscreen_geometry(self):
         self.native.displays = lambda: [(1, Geometry(0, 0, 200, 200, 2))]
         self.native.permission = lambda feature: None

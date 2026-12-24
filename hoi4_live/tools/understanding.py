@@ -6,9 +6,11 @@ import re
 import os
 import time
 
+from .. import logprefix
 from ..errors import ToolError
+from ..game.trigger_check import RESULT_RX
 from ..perception import popups as popups_mod
-from ..state import assemble, briefing as briefing_mod
+from ..state import assemble, briefing as briefing_mod, capital
 from .common import attach, result
 from .registry import ToolResult, tool
 
@@ -61,20 +63,24 @@ def hoi4_state(session, args):
 
 
 def _log_notes(session, since_mark=None, limit=8):
-    """Recent mod messages from game.log (script `log` output other than telemetry), deduplicated."""
+    """The last `limit` mod messages from game.log (script `log` output other than telemetry and the answers of
+    hoi4_check_trigger), deduplicated. Stop once we have enough distinct messages, newest first."""
+    if limit <= 0:
+        return []
     try:
-        lines = session.logs.tail("game", 400)
+        lines = session.logs.tail("game", None)
     except OSError:
         return []
-    out = []
-    for l in lines:
-        # script `log` output (mods' messages) comes from effectbase.cpp; engine lines are noise here
-        if "HOI4LIVE" in l or "effectbase.cpp" not in l:
+    out = {}
+    for line in reversed(lines):
+        if "HOI4LIVE" in line or not logprefix.is_script_log(line) or RESULT_RX.search(line):
             continue
-        body = l.split("]: ", 1)[-1].strip()
-        if body and body not in out:
-            out.append(body)
-    return out[-limit:]
+        body = logprefix.text(line)
+        if body:
+            out[body] = None
+            if len(out) == limit:
+                break
+    return list(reversed(out))  # show the last occurrence of each message in chronological order
 
 
 @tool("hoi4_briefing",
@@ -303,10 +309,7 @@ def hoi4_map(session, args):
     if target:
         name = target
         if target == "capital":
-            st = assemble.collect(session, None, ["overview"], "latest", False)
-            cap = ((st.get("_raw") or {}).get("save") or {}).get("overview", {}).get("capital")
-            if not cap:
-                raise ToolError("capital unknown (no save of the player)")
+            cap = capital.of_player(session)
             name = _state_name(session, cap) or str(cap)
         if re.match(r"^(sea|region|point):", str(target)):
             from ..gamedata import mapdata

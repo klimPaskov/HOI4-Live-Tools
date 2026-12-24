@@ -64,6 +64,8 @@ def main(argv=None):
             with open(raw[1:], encoding="utf-8") as f:
                 raw = f.read()
         args = json.loads(raw)
+        from .analytics.saves_economy import start_recorder
+        start_recorder(session)                      # test mode: autosaves written while this call runs
         try:
             out = dispatch.call(session, argv[1], args, progress=lambda m, *a: print("..", m, file=sys.stderr))
         finally:

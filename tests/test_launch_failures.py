@@ -107,6 +107,40 @@ class MapErrorTests(unittest.TestCase):
                 session_tools.hoi4_launch.__wrapped__(session, args)
         self.assertEqual(cm.exception.details["error"], "map_error_on_launch")
 
+    def launch_over_an_old_log(self, old, new):
+        """The game replaces error.log and writes ``new`` before its window exists."""
+        self.write(old)
+        session, args, patches = self.run_launch(debug=False, menu_visible=True)
+        session.sleep.side_effect = None
+
+        def start(*_a):
+            with open(os.path.join(self.tmp.name, "error.log"), "w", encoding="utf-8") as f:
+                f.write(new)
+            return 7
+        with patches[0], patches[1], patches[3], patches[4], \
+                mock.patch.object(session_tools.process, "launch", side_effect=start):
+            session_tools.hoi4_launch.__wrapped__(session, args)
+        return [r["line"] for r in self.logs.delta("error", "launch")[0]]
+
+    def test_errors_from_before_the_window_belong_to_the_launch(self):
+        first, long = "[10:00:01][a.cpp:1]: Error: same first line in every start\n" * 6, "x" * 300 + "\n"
+        for old in ("", first + "[10:09:00][b.cpp:2]: old\n", first + "old " + long * 40):
+            with self.subTest(old=len(old)):
+                with open(os.path.join(self.tmp.name, "error.log"), "w", encoding="utf-8"):
+                    pass
+                new = first + "[10:00:02][c.cpp:3]: Error: duplicate focus id\n" + "[10:00:03][d.cpp:4]: new " + long
+                shown = self.launch_over_an_old_log(old, new)
+                self.assertEqual(len(shown), 3, shown)
+                self.assertIn("duplicate focus id", shown[1])
+
+    def test_a_log_the_game_only_appends_to_shows_what_came_after_the_mark(self):
+        self.write("old line\n" * 100)
+        self.logs.mark("launch", ("error",))
+        self.assertEqual(self.logs.delta("error", "launch")[0], [])
+        self.write("new line\n")
+        rows, info = self.logs.delta("error", "launch")
+        self.assertEqual(([r["line"] for r in rows], info["restarted"]), (["new line"], False))
+
     def test_a_normal_launch_reaches_the_menu_and_lists_the_lines(self):
         session, args, patches = self.run_launch(debug=False, menu_visible=True)
         with patches[0], patches[1], patches[2], patches[3], patches[4]:

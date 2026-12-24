@@ -54,6 +54,8 @@ class Session:
         self.lock = DesktopLock(c.lock_path, c["lock"]["stale_seconds"], c["lock"]["wait_seconds"], backend=self.platform)
         w = c["window"]
         self.window = self.platform.make_window(w["process_name"], w["title_prefix"], w["pin_client_to_origin"])
+        if getattr(self.platform, "name", None) == "macos":
+            self.window.system_log = os.path.join(c.logs_dir, "system.log")
         cap = c["capture"]
         self.capturer = self.platform.make_capturer(self.window, cap["ffmpeg"], cap["method"], cap["output_idx"], cap["timeout_seconds"])
         i = c["input"]
@@ -128,8 +130,10 @@ class Session:
         if self.mode == "play":
             from .errors import ModeRefused
             if test_only:
-                raise ModeRefused(f"{name} is a test tool: switch test mode on (HOI4_TEST_MODE=1 or config mode "
-                                  f"\"test\") for mod testing", {"error": "test_mode_required"})
+                raise ModeRefused(f"{name} is a test tool and this server runs in play mode. Switch test mode on, then "
+                                  f"restart the client: HOI4_TEST_MODE=1 in the env block of the client's server entry, or "
+                                  f"HOI4_LIVE_MODE=test, or \"mode\": \"test\" in config.json (of an install: the file beside "
+                                  f"the app folder, not the one in it)", {"error": "test_mode_required"})
             if name in PLAY_LIMITED and arguments.get("query", "info") not in PLAY_LIMITED[name]:
                 raise ModeRefused(f"{name} {arguments.get('query')!r} reads values the player's interface does "
                                   f"not show; only {sorted(PLAY_LIMITED[name])} outside test mode",

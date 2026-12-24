@@ -65,6 +65,48 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(self.read("c.json"), before)
         self.assertEqual(install.unregister_json("claude", self.path("c.json"))["status"], "conflict")
 
+    def test_an_update_keeps_the_env_the_user_set(self):
+        path = self.path("c.json")
+        install.register_json("claude", path, CMD)
+        data = install.read_json_object(path)
+        data["mcpServers"]["hoi4-live"]["env"] = {"HOI4_TEST_MODE": "1"}
+        install.atomic_write(path, install.dump_json(data))
+        self.assertEqual(install.register_json("claude", path, CMD)["status"], "unchanged")
+        self.assertEqual(install.register_json("claude", path, CMD2)["status"], "updated")
+        entry = install.read_json_object(path)["mcpServers"]["hoi4-live"]
+        self.assertEqual((entry["command"], entry["env"]), (CMD2, {"HOI4_TEST_MODE": "1"}))
+        path, line = self.path("config.toml"), 'env = { HOI4_TEST_MODE = "1" }'
+        install.register_codex(path, CMD)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        install.atomic_write(path, text.replace("args = []", "args = []\n" + line))
+        self.assertEqual(install.register_codex(path, CMD)["status"], "unchanged")
+        self.assertEqual(install.register_codex(path, CMD2)["status"], "updated")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual((text.count(line), text.count(CMD2)), (1, 1))
+
+    def test_codex_update_keeps_user_lines_and_nested_env_in_place(self):
+        path = self.path("config.toml")
+        new = r"D:\startup_timeout_sec\app\hoi4-live-tools.cmd"
+        for settings in ('  env = { HOI4_TEST_MODE = "1" }  # test saves',
+                         'env.HOI4_TEST_MODE = "1"',
+                         '[mcp_servers.hoi4-live.env]\nHOI4_TEST_MODE = "1"\ncommand = "custom"'):
+            with self.subTest(settings=settings):
+                original = install.codex_block(CMD).replace(
+                    install.MARK_END, "enabled = false\n" + settings + "\n" + install.MARK_END)
+                install.atomic_write(path, original)
+                self.assertEqual(install.register_codex(path, new)["status"], "updated")
+                self.assertEqual(self.read("config.toml"), original.replace(CMD, new))
+                self.assertEqual(install.register_codex(path, new)["status"], "unchanged")
+
+    def test_codex_update_leaves_an_unrecognised_command_alone(self):
+        path = self.path("config.toml")
+        original = install.codex_block("another-program")
+        install.atomic_write(path, original)
+        self.assertEqual(install.register_codex(path, CMD)["status"], "conflict")
+        self.assertEqual(self.read("config.toml"), original)
+
     def test_unregister_removes_only_ours(self):
         install.register_json("cursor", self.path("m.json"), CMD)
         self.assertEqual(install.unregister_json("cursor", self.path("m.json"))["status"], "removed")

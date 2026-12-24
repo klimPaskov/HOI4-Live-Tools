@@ -1,7 +1,8 @@
 """Game log access: marks (byte offsets) and deltas for error.log, game.log and the other logs in logs/.
 
-HOI4 truncates its logs at launch, so a mark records (size, mtime, first bytes) and a delta read detects a restart
-(file shrank or its head changed) and then reads from the start. Repeated lines are folded with a count, which
+HOI4 replaces its logs at launch, so a mark records (size, mtime, the first bytes and the last ones before the mark) and
+a delta read detects a restart (the file shrank, or the bytes at one of the two places changed) and then reads from the
+start: a new log that is already longer than the old one was is seen too. Repeated lines are folded with a count, which
 keeps error.log deltas readable when one bad script line fires every day.
 """
 
@@ -15,11 +16,14 @@ from . import log_hints
 LOG_NAMES = ("error", "game", "system", "setup", "text", "exceptions", "messages", "ai", "graphics", "database")
 
 
-class LogMark:
-    __slots__ = ("size", "mtime", "head", "time")
+EDGE = 256          # bytes compared at the start of a log and just before a mark
 
-    def __init__(self, size, mtime, head, t):
-        self.size, self.mtime, self.head, self.time = size, mtime, head, t
+
+class LogMark:
+    __slots__ = ("size", "mtime", "head", "tail", "time")
+
+    def __init__(self, size, mtime, head, tail, t):
+        self.size, self.mtime, self.head, self.tail, self.time = size, mtime, head, tail, t
 
     def to_dict(self):
         return {"size": self.size, "mtime": self.mtime, "time": self.time}
@@ -39,10 +43,16 @@ class Logs:
         try:
             st = os.stat(p)
         except OSError:
-            return LogMark(0, 0.0, b"", time.time())
+            return LogMark(0, 0.0, b"", b"", time.time())
         with open(p, "rb") as f:
-            head = f.read(256)
-        return LogMark(st.st_size, st.st_mtime, head, time.time())
+            head = f.read(EDGE)
+        return LogMark(st.st_size, st.st_mtime, head, self._before(p, st.st_size), time.time())
+
+    @staticmethod
+    def _before(path, offset):
+        with open(path, "rb") as f:
+            f.seek(max(0, offset - EDGE))
+            return f.read(min(EDGE, offset))
 
     def mark(self, name, logs=("error", "game", "system")):
         self.marks[name] = {log: self._stat(log) for log in logs}
@@ -62,7 +72,8 @@ class Logs:
         restarted = False
         m = self.marks.get(mark_name, {}).get(log) if mark_name else None
         if m is not None:
-            if cur.size < m.size or (m.head and cur.head[:len(m.head)] != m.head[:len(cur.head)]):
+            if (cur.size < m.size or (m.head and cur.head[:len(m.head)] != m.head[:len(cur.head)])
+                    or self._before(p, m.size) != m.tail):
                 restarted = True
             else:
                 start = m.size
@@ -104,14 +115,15 @@ class Logs:
         return rows[-limit:] if len(rows) > limit else rows, info
 
     def tail(self, log, n=40):
+        """The last n lines of a log; n=None gives every line of its last 8 MB."""
         p = self.path(log)
         if not os.path.exists(p):
             return []
         size = os.path.getsize(p)
         with open(p, "rb") as f:
-            f.seek(max(0, size - 256 * 1024))
+            f.seek(max(0, size - (8 * 1024 * 1024 if n is None else 256 * 1024)))
             data = f.read().decode("utf-8", "replace")
-        return data.splitlines()[-n:]
+        return data.splitlines()[-(n or 0):]
 
     def idle_seconds(self, log="game"):
         p = self.path(log)
@@ -137,7 +149,7 @@ class Logs:
         return False
 
 
-_TS = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\[[^\]]*\]")
+_TS = re.compile(r"^(?:\[\d{2}:\d{2}:\d{2}\]\[[^\]]*\]:\s*(?=\[\d{2}:\d{2}:\d{2}\]))*\[\d{2}:\d{2}:\d{2}\]\[[^\]]*\]")
 
 
 def _strip_time(line):

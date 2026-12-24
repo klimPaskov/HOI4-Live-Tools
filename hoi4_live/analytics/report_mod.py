@@ -83,6 +83,8 @@ def section(conn, session, gl, out_dir, svg_chart, values_table, palette):
             ("unknown kinds", ", ".join("%s %d" % kv for kv in sorted(gl["unknown_kinds"].items())) or "none"),
             ("undated / unparsed lines", "%d / %d" % (gl["undated"], sum(n for k, n in gl["events"].items()
                                                                           if k.endswith(".unparsed"))))]
+    if s.get("problem"):
+        parts.append("<p><b>no values read: %s</b></p>" % _esc(s["problem"]))
     parts.append("<h3>run</h3><table>%s</table>" % "".join(
         "<tr><td>%s</td><td>%s</td></tr>" % (_esc(k), _esc(v)) for k, v in rows))
     if gl.get("tests"):
