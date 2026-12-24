@@ -128,7 +128,7 @@ pub fn axis_wishes(
                         let k = d.supply_need.filter(|x| *x > 0.0).unwrap_or(1.0);
                         (s + d.supply * k, n + k, c + 1)
                     });
-                (ww > 0.0).then(|| (sw / ww, n))
+                (ww > 0.0).then_some((sw / ww, n))
             };
             let front = mean(&|d| d.in_combat || d.state.is_some_and(|s| attacked.contains(&s)));
             let (supply, of, n) = match front {
@@ -658,7 +658,7 @@ impl SupplyPicture {
                     let k = d.need.unwrap_or(1.0);
                     (s + d.ratio * k, n + k)
                 });
-            (n > 0.0).then(|| s / n)
+            (n > 0.0).then_some(s / n)
         };
         let (supply, of) = match weighted(&|d| d.in_combat) {
             Some(s) => (Some(s), "the attacking divisions"),

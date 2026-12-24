@@ -233,7 +233,7 @@ pub(super) fn read_many(
 /// A level of the reply (0..100000) as a fraction; None where the game has none (-1, or out of range).
 pub(super) fn fraction(v: &Value) -> Option<f64> {
     let n = v.as_i64()?;
-    (0..=100_000).contains(&n).then(|| n as f64 / 100_000.0)
+    (0..=100_000).contains(&n).then_some(n as f64 / 100_000.0)
 }
 
 /// The fields one war row gains from a reply (pure): own_intel {civilian, army, navy, air} as fractions,
