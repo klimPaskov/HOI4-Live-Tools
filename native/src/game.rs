@@ -479,7 +479,7 @@ fn snapshot_fields(r: &Reader<'_>, base: u64) -> Result<SnapshotFields> {
             }
             let template = pointer(r, technology + 0x160)?;
             r.object_type(template, "CTechnologyTemplate")?;
-            json!(r.string_bounded(template + crate::research::layout(&r).template_key, 256)?)
+            json!(r.string_bounded(template + crate::research::layout(r).template_key, 256)?)
         };
         research.push(json!({"slot":index,"researching":id,"progress":null,"days_remaining":null}));
     }
