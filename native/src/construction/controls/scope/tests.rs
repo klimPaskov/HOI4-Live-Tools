@@ -91,7 +91,7 @@ impl Fixture {
         f.word(0x30718, 0x60000);
         f.word(0x30720, id.len() as u64);
         f.put(0x60000, id);
-        f.put(0x326c1, &[1]);
+        f.put(0x326d9, &[1]);
         f.array(0x30340, 0x39000, 3);
         f.region(0x39000, 12);
         f.number(0x39004, 2);

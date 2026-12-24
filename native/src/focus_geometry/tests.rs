@@ -45,7 +45,7 @@ impl Fixture {
     }
     fn metadata(&mut self, table: u64, index: u64, name: &str) {
         let info = BASE + 0x4726ca8 + index * 0x100;
-        let text = BASE + 0x3688000 + index * 0x100;
+        let text = BASE + 0x3848000 + index * 0x100;
         self.word(BASE + table - 16, 0);
         self.word(BASE + table - 8, info);
         self.zero(info, 16);

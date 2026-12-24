@@ -48,7 +48,7 @@ impl Memory {
         let object = 0x29000000;
         let table = BASE + 0x4619d00;
         let info = BASE + 0x462a380;
-        let name = BASE + 0x3778000;
+        let name = BASE + 0x3938000;
         self.u64(object, table);
         self.u64(table - 16, 0);
         self.u64(table - 8, info);

@@ -218,7 +218,7 @@ impl Fixture {
         f.number(GS + 0x620, 2);
         f.number(GS + 0x628, 1);
         f.string(GS + 0x718, PLAYTHROUGH, 0x60000);
-        f.put(IDLER + 0x6c1, &[1]);
+        f.put(IDLER + 0x6d9, &[1]);
         f.word(GS + 0x340, 0x39000);
         f.number(GS + 0x348, 2);
         f.number(GS + 0x34c, 2);
