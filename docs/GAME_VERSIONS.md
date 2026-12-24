@@ -316,7 +316,7 @@ The Python runtime is the supported Windows path today. For the native runtime o
   the source because its strings have the size of MSVC's. `scripts/data/pe-links-1.20.3.0.json` names how the
   game reaches its main objects, so that every function that touches a country, a state or a production line
   counts, not only the virtual ones.
-- For 1.20.3.0 it places 215 of 218 addresses and 1,782 of 3,342 fields. Of 28 offsets known from other
+- For 1.20.3.0 it places 215 of 218 addresses and 1,795 of 3,342 fields, 13 of them read by hand in both executables (`known` in that file). Of 28 offsets known from other
   sources it finds 27 and leaves one open. A field it cannot place refuses with `layout_unmapped`.
 - MSVC keeps the tail padding of a base class, so the first members of a derived class can sit 4 or 8 bytes
   later than on Linux and macOS.

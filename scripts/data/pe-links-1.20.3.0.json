@@ -1,5 +1,5 @@
 {
- "about": "How the game reaches its objects, for scripts/pe_match.py --links. Linux 1.20.3.0 (937d4e0e) and Windows 1.20.3.0 (63fe9050) values. globals: class -> the variables that hold the one object. links: class, member on Linux, member on Windows, class it leads to, pointer or array of pointers. methods: classes derived from a linked one. known: Windows values under the macOS keys, read by hand: the chain from the in-game screen to the text of the top bar (the arrays of CContainerWindow from Linux +0xa18 on sit 0x840 later on Windows).",
+ "about": "How the game reaches its objects, for scripts/pe_match.py --links. Linux 1.20.3.0 (937d4e0e) and Windows 1.20.3.0 (63fe9050) values. globals: class -> the variables that hold the one object. links: class, member on Linux, member on Windows, class it leads to, pointer or array of pointers. methods: classes derived from a linked one. known: Windows values under the macOS keys, read by hand: the chain from the in-game screen to the text of the top bar (the arrays of CContainerWindow from Linux +0xa18 on sit 0x840 later on Windows, the members around +0xf70 0x8c0) and what a widget rectangle needs.",
  "globals": {
   "CCurrentGameState": ["0x47e3ac0", "0x356dea0"],
   "CInGameIdler": ["0x47e39d0", "0x356e320"],
@@ -12,7 +12,10 @@
   "gui.object": {"0x50": "0x60", "0x65": "0x75"},
   "gui.type": {"0x28": "0x28"},
   "gui.text": {"0x100": "0x110"},
-  "CContainerWindow": {"0xe50": "0x1270"},
+  "gui.sprite_type": {"0x78": "0x90", "0x8c": "0xa4"},
+  "gui.text_sprite": {"0x1b0": "0x1c8"},
+  "CSprite": {"0x8": "0x10"},
+  "CContainerWindow": {"0xe50": "0x1270", "0x1390": "0x1830", "0x13d8": "0x1878"},
   "idler.manager": {"0x188": "0x188"},
   "topbar.view": {"0x68": "0x78"}
  },

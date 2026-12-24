@@ -289,6 +289,8 @@
     "0x490": "high"
    },
    "CContainerWindow": {
+    "0x1390": "reviewed",
+    "0x13d8": "reviewed",
     "0x28": "medium",
     "0x30": "medium",
     "0x8": "high",
@@ -1428,6 +1430,7 @@
     "0x34": "high",
     "0x40": "medium",
     "0x70": "high",
+    "0x8": "reviewed",
     "0xb0": "medium"
    },
    "CStandardGridBox": {
@@ -2018,6 +2021,10 @@
     "0x50": "reviewed",
     "0x65": "reviewed"
    },
+   "gui.sprite_type": {
+    "0x78": "reviewed",
+    "0x8c": "reviewed"
+   },
    "gui.text": {
     "0x100": "reviewed",
     "0x18c": "medium",
@@ -2041,7 +2048,8 @@
     "0x120": "high",
     "0x124": "high",
     "0x12c": "medium",
-    "0x140": "high"
+    "0x140": "high",
+    "0x1b0": "reviewed"
    },
    "gui.type": {
     "0x28": "reviewed"
@@ -2694,6 +2702,8 @@
    "0x490": "0x5f0"
   },
   "CContainerWindow": {
+   "0x1390": "0x1830",
+   "0x13d8": "0x1878",
    "0x28": "0x28",
    "0x30": "0x30",
    "0x8": "0x8",
@@ -3833,6 +3843,7 @@
    "0x34": "0x44",
    "0x40": "0x50",
    "0x70": "0x80",
+   "0x8": "0x10",
    "0xb0": "0xc0"
   },
   "CStandardGridBox": {
@@ -4423,6 +4434,10 @@
    "0x50": "0x60",
    "0x65": "0x75"
   },
+  "gui.sprite_type": {
+   "0x78": "0x90",
+   "0x8c": "0xa4"
+  },
   "gui.text": {
    "0x100": "0x110",
    "0x18c": "0x17c",
@@ -4446,7 +4461,8 @@
    "0x120": "0x130",
    "0x124": "0x134",
    "0x12c": "0x13c",
-   "0x140": "0x150"
+   "0x140": "0x150",
+   "0x1b0": "0x1c8"
   },
   "gui.type": {
    "0x28": "0x28"
