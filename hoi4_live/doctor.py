@@ -477,7 +477,8 @@ def gather(prefix):
         "system": system, "version": record.get("version") or __version__, "prefix": prefix,
         "server": {"expected": system != "linux", "installed": os.path.isfile(launcher) and os.path.isfile(venv),
                    "reason": "the Python server does not drive the game on Linux" if system == "linux" else None},
-        "native": {"expected": system == "linux" or recorded.get("status") not in ("unavailable", "skipped"),
+        "native": {"expected": recorded.get("status") != "unavailable"
+                   and (system == "linux" or recorded.get("status") != "skipped"),
                    "installed": installed, "path": binary, "version": recorded.get("version"),
                    "reason": recorded.get("detail") if recorded.get("status") == "unavailable" else (
                        "skipped during installation" if recorded.get("status") == "skipped" else None)},

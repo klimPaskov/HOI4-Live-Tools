@@ -346,6 +346,7 @@ class FactTests(unittest.TestCase):
         self.assertEqual(found["native"]["reason"], "no build for this processor")
         items = doctor.evaluate(found)
         self.assertTrue(any("no build for this processor" in i["title"] for i in items))
+        self.assertFalse(doctor.ready(found, items))
         self.assertIn("doctor (", doctor.render(found, items))
 
 
