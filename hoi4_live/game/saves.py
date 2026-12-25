@@ -138,7 +138,7 @@ def load(session, name, timeout=None):
     t0 = time.time()
     from . import gamemode
     gamemode.begin_run(session)
-    menu.press_load_button(session)
+    start = menu.press_load_button(session)
     session.park_cursor()
     session.report("loading save")
     # The old map can stay visible for a moment; then a loading screen hides the date; then the loaded map
@@ -157,6 +157,8 @@ def load(session, name, timeout=None):
             if (saw_loading and time.time() - t0 > 3) or (matches and time.time() - t0 > 20):
                 got = d
                 break
+        if start:
+            start.retry_if_ignored(session)        # a front-end load whose START press was not taken
         session.report(f"loading ({int(time.time() - t0)} s)")
         session.sleep(2)
     if got is None:

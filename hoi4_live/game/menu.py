@@ -5,6 +5,8 @@ import difflib
 import re
 import time
 
+import numpy as np
+
 from ..errors import ToolError
 from ..perception import screen as screen_mod
 from ..perception import uiprofile
@@ -289,13 +291,84 @@ def _click_row(session, x, y, text, box, scrolls, by):
     return {"text": text, "box": box, "scrolls": scrolls, "by": by}
 
 
+def _crop(img, box):
+    x, y, w, h = [int(v) for v in box]
+    return img[max(0, y):y + h, max(0, x):x + w]
+
+
+def _lit(crop):
+    """Whether a button label is drawn at full brightness (its brightest pixels, so a mod's coloured text counts)."""
+    return crop.size > 0 and float(np.percentile(crop.max(axis=2), 98)) >= START_LIT_VALUE
+
+
+class StartPress:
+    """The lobby's START button, found lit. press() clicks it as a person does; retry_if_ignored() presses it again
+    while it stays up, START_PRESSES times in all."""
+
+    def __init__(self, line, picture):
+        self.line, self.picture = line, picture
+        self.presses, self.last = 0, 0.0
+
+    def press(self, session):
+        x, y = self.line.center
+        session.input.move(x, y)
+        session.sleep(START_HOVER_SECONDS)
+        session.input.click(x, y, hold=START_HOLD_SECONDS)
+        session.park_cursor()
+        self.presses += 1
+        self.last = time.time()
+        return {"text": self.line.text, "box": self.line.box}
+
+    def retry_if_ignored(self, session, ready=None):
+        """None until START_RETRY_SECONDS passed or once the button is gone. It is still there when its picture is
+        the one that was pressed, or ready() reads the ready screen; OCR need not read the label again."""
+        if time.time() - self.last <= START_RETRY_SECONDS:
+            return None
+        crop = _crop(session.grab(), self.line.box)
+        if not _lit(crop):
+            return None
+        unchanged = float(np.abs(crop.astype("int16") - self.picture.astype("int16")).mean()) < 20
+        if not unchanged and not (ready and ready()):
+            return None
+        if self.presses >= START_PRESSES:
+            raise ToolError(f"START was pressed {self.presses} times and the lobby is still up. Something on this "
+                            "screen blocks the game from starting (a custom game rule, or a mod dialog): take a "
+                            "screenshot, clear it and call the tool again.", {"error": "start_not_registered"})
+        session.report(f"START did not register, pressing again ({self.presses + 1} of {START_PRESSES})")
+        return self.press(session)
+
+
+def wait_start_lit(session):
+    """Wait until START is read and lit on two reads in a row. Returns its StartPress."""
+    rx = _rx("setup", "start", r"start")
+    t0 = time.time()
+    lit_before, seen, scale = False, [], 1.0
+    while time.time() - t0 < START_LIT_SECONDS:
+        session.check_cancel()
+        img, lines, res = ui.find_text(session, rx, exact=True, scale=scale)
+        line = max(lines, key=lambda l: l.box[1]) if lines else None
+        lit = line is not None and _lit(_crop(img, line.box))
+        if lit and lit_before:
+            return StartPress(line, _crop(img, line.box).copy())
+        lit_before = lit
+        seen = [l.text for l in res.lines][:25]
+        scale = 1.0 if line else 3.5 - scale       # not read: try the other of 1x and 2.5x
+        session.sleep(1.0)
+    raise ToolError(f"the START button did not light up within {START_LIT_SECONDS} s (greyed, covered by a dialog or "
+                    "not read): take a screenshot and look", {"error": "start_not_lit", "seen": seen})
+
+
 def press_load_button(session):
     """Confirm the picked save. On the front-end load screen the save becomes the scenario and START begins it
-    (the Load button there only toggles the list); the in-game dialog confirms with its Load button."""
+    (the Load button there only toggles the list); the in-game dialog confirms with its Load button. Returns the
+    StartPress when START was pressed, else None."""
     img, lines, res = ui.find_text(session, _rx("setup", "start", r"start"), exact=True)
     if lines:
-        return ui.click_text(session, _rx("setup", "start", r"start"), exact=True, prefer="bottom", retries=2)
-    return ui.click_text(session, r"load", exact=True, prefer="bottom", retries=3)
+        start = wait_start_lit(session)
+        start.press(session)
+        return start
+    ui.click_text(session, r"load", exact=True, prefer="bottom", retries=3)
+    return None
 
 
 def save_via_dialog(session, name):
@@ -354,8 +427,12 @@ def close_esc_menu_if_open(session):
 
 
 CONFIRM_RX = r"^\W*(yes|[o0]k|confirm|exit|quit|exit\s*game|exit\s*to\s*menu)\W*$"
-START_RETRY_SECONDS = 30   # new_game clicks START again when the ready screen is still up after this long
-START_MAX_RETRIES = 3      # ... at most this many more times, then it stops with an error (about 1 click in 5 is missed)
+START_RETRY_SECONDS = 30   # START is pressed again when the lobby is still up after this long
+START_PRESSES = 3          # ... this many presses in all, then an error (about 1 click in 5 is missed)
+START_LIT_SECONDS = 120    # how long START may take to light up
+START_LIT_VALUE = 190      # a lit label is near white (255); a greyed or still fading button is well below this
+START_HOVER_SECONDS = 0.4  # the cursor rests on the button first, as a person's does
+START_HOLD_SECONDS = 0.2
 
 # A mod can replace the Select Country screen. These are the cues of its heading and of the button that confirms it.
 # whole lines only, so a bookmark's description that says "pick a nation" is not taken for the heading
@@ -677,7 +754,7 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
     confirming button next to Back to menu: the country is clicked by name when it is asked for, then the
     confirming button. When that screen has neither, the call stops with `custom_country_screen` and the screen's
     text, and a later call continues from the ready screen once the country is chosen by hand.
-    START is clicked again up to START_MAX_RETRIES times when the ready screen stays up."""
+    START is pressed once it is lit, and again while the lobby stays up, START_PRESSES times in all."""
     from ..perception import topbar
     steps = []
 
@@ -733,25 +810,20 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
     if not start:
         return {"steps": steps, "prepared": True, "started": False, "stage": "ready"}
     from . import gamemode
+    start = wait_start_lit(session)
     gamemode.begin_run(session)
-    steps.append(ui.click_text(session, _rx("setup", "start", r"start"), exact=True, prefer="bottom"))
-    t0 = last_click = time.time()
-    retries = 0
+    steps.append(start.press(session))
+    t0 = time.time()
     while time.time() - t0 < timeout:
         session.check_cancel()
         d = topbar.read_date(session.grab(), session.ocr)
         if "error" not in d:
             session.started_country = selected
-            return {"steps": steps, "date": d["hoi4"], "seconds": round(time.time() - t0), "start_retries": retries}
-        if time.time() - last_click > START_RETRY_SECONDS and stage() == "ready":
-            # on 1.19.4.1 about one START click in five did not register and the ready screen stayed up
-            if retries >= START_MAX_RETRIES:
-                raise ToolError(f"START was clicked {retries + 1} times and the ready screen is still up. Something "
-                                "on this screen blocks the game from starting (a custom game rule, or a mod dialog); "
-                                "take a screenshot and look.", {"error": "start_not_registered", "steps": steps})
-            retries += 1
-            steps.append(ui.click_text(session, _rx("setup", "start", r"start"), exact=True, prefer="bottom"))
-            last_click = time.time()
+            return {"steps": steps, "date": d["hoi4"], "seconds": round(time.time() - t0),
+                    "start_retries": start.presses - 1}
+        again = start.retry_if_ignored(session, lambda: stage() == "ready")
+        if again:
+            steps.append(again)
         session.report(f"starting the game ({int(time.time() - t0)} s)")
         session.sleep(3)
     raise ToolError("the new game did not reach the map", {"steps": steps})

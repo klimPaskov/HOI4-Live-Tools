@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Repaired
+
+- **Starting from the lobby** (Windows Python server). START is pressed once it is lit, held like a person's click,
+  and pressed again while the lobby stays up, three times in all. Loading a save from the front end does the same.
+
 ## 1.5.2 - 2026-12-25
 
 The Windows Python server can now graph your test run. This release also fixes problems with loading saves,

@@ -346,7 +346,7 @@ class CapitalWithoutSaveTests(unittest.TestCase):
         lines = NS(lines=[NS(text="START"), NS(text="Back to menu")])
         with mock.patch.object(ui, "classify", return_value=({"screen": "unknown"}, None)), \
                 mock.patch.object(ui, "ocr_screen", return_value=(None, lines)), \
-                mock.patch.object(ui, "click_text"), \
+                mock.patch.object(ui, "click_text"), mock.patch.object(menu, "wait_start_lit"), \
                 mock.patch("hoi4_live.perception.topbar.read_date", return_value={"hoi4": "1936.1.2.12"}):
             menu.new_game(session, country="Example Realm")
         self.assertIsNone(capital.player_tag(session))
@@ -359,7 +359,7 @@ class CapitalWithoutSaveTests(unittest.TestCase):
         lines = NS(lines=[NS(text="Select Country"), NS(text="Other countries")])
         with mock.patch.object(ui, "classify", return_value=({"screen": "unknown"}, None)), \
                 mock.patch.object(ui, "ocr_screen", return_value=(None, lines)), \
-                mock.patch.object(ui, "click_text"), mock.patch.object(menu, "_wait_text"), \
+                mock.patch.object(ui, "click_text"), mock.patch.object(menu, "_wait_text"), mock.patch.object(menu, "wait_start_lit"), \
                 mock.patch("hoi4_live.perception.topbar.read_date", return_value={"hoi4": "1936.1.2.12"}):
             menu.new_game(session, country="Example Realm")
         self.assertEqual(capital.of_player(session), 64)

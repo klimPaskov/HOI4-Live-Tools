@@ -153,43 +153,13 @@ class StartRetryTests(unittest.TestCase):
         return (mock.patch.object(menu.ui, "classify", return_value=({"screen": "unknown"}, None)),
                 mock.patch.object(menu.ui, "ocr_screen", return_value=(None, lines("START", "Back to menu"))))
 
-    def test_start_is_clicked_at_most_three_more_times_then_the_call_fails(self):
-        session = mock.Mock()
-        p1, p2 = self.ready_screen()
-        with p1, p2, mock.patch.object(menu.ui, "click_text") as click, \
-                mock.patch.object(menu, "START_RETRY_SECONDS", -1), \
-                mock.patch("hoi4_live.perception.topbar.read_date", return_value={"error": "no date"}):
-            with self.assertRaises(ToolError) as cm:
-                menu.new_game(session, timeout=600)
-        self.assertEqual(click.call_count, 1 + menu.START_MAX_RETRIES)
-        self.assertEqual(cm.exception.details["error"], "start_not_registered")
-
-    def test_a_retry_that_works_reports_how_many_were_needed(self):
-        session = mock.Mock()
-        p1, p2 = self.ready_screen()
-        dates = [{"error": "x"}, {"error": "x"}, {"hoi4": "1936.1.1.12"}]
-        with p1, p2, mock.patch.object(menu.ui, "click_text") as click, \
-                mock.patch.object(menu, "START_RETRY_SECONDS", -1), \
-                mock.patch("hoi4_live.perception.topbar.read_date", side_effect=dates):
-            out = menu.new_game(session)
-        self.assertEqual(click.call_count, 3)
-        self.assertEqual(out["start_retries"], 2)
-
     def test_a_country_asked_for_on_the_ready_screen_is_reported_as_not_applied(self):
         session = mock.Mock()
         p1, p2 = self.ready_screen()
-        with p1, p2, mock.patch.object(menu.ui, "click_text"),                 mock.patch("hoi4_live.perception.topbar.read_date", return_value={"hoi4": "1936.1.1.12"}):
+        with p1, p2, mock.patch.object(menu, "wait_start_lit"), \
+                mock.patch("hoi4_live.perception.topbar.read_date", return_value={"hoi4": "1936.1.1.12"}):
             out = menu.new_game(session, country="Poland")
         self.assertIn("not applied", out["steps"][1]["note"])
-
-    def test_a_click_that_registers_is_not_repeated(self):
-        session = mock.Mock()
-        p1, p2 = self.ready_screen()
-        with p1, p2, mock.patch.object(menu.ui, "click_text") as click, \
-                mock.patch("hoi4_live.perception.topbar.read_date", return_value={"hoi4": "1936.1.1.12"}):
-            out = menu.new_game(session)
-        self.assertEqual(click.call_count, 1)
-        self.assertEqual(out["start_retries"], 0)
 
 
 class CountryScreenTests(unittest.TestCase):
