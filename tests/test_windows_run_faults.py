@@ -313,19 +313,17 @@ class CapitalWithoutSaveTests(unittest.TestCase):
         text = 'HOI4txt\nplayer="EXA"\ndate="1936.1.2.12"\ncountries={\n EXA={ capital=72 }\n}\n'
         chosen.write_text(text)
         (folder / "other.hoi4").write_text(text.replace("72", "91"))
-        # The next save has to be the newest one even when the clock stands still between two writes.
-        for save in (chosen, folder / "other.hoi4"):
-            os.utime(save, (save.stat().st_mtime - 10,) * 2)
         self.assertTrue(self.load(session)["date_matches"])
         self.assertFalse(session.country_via)
         self.assertEqual(capital.of_player(session), 72)
         moved = folder / "autosave.hoi4"
         moved.write_text(text.replace("72", "73"))
-        # Between the load and now, also where the wall clock moves in steps of 16 ms (Python 3.9 on Windows).
-        signature, bound = session._game_mode_save
-        session._game_mode_save = signature, bound - 2
-        os.utime(moved, (bound - 1,) * 2)
-        self.assertEqual(capital.of_player(session), 73)
+        # Give the autosave a distinct time after the actual verified load.
+        # This also avoids a tie with other.hoi4 on coarse filesystems.
+        _, bound = session._game_mode_save
+        os.utime(moved, (bound + 2, bound + 2))
+        with mock.patch("hoi4_live.game.gamemode._wall_time", return_value=bound + 4):
+            self.assertEqual(capital.of_player(session), 73)
         self.assertFalse(self.load(session, "1936.1.8.12")["date_matches"])
         with self.assertRaisesRegex(ToolError, "player's country is not known"):
             capital.of_player(session)

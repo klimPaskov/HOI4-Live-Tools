@@ -6,10 +6,11 @@ disappear. Positions are offsets from the right edge in UI pixels (gui_scale 1);
 resolution because HOI4 anchors the top bar to the corner without scaling it.
 """
 
-import datetime
 import re
 
 import numpy as np
+
+from .. import game_calendar as calendar
 
 MONTHS = {m: i + 1 for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
@@ -76,7 +77,7 @@ def _date_dict(hour, day, mon, year, matched, lenient):
     if mon is None or not (1 <= day <= 31 and MIN_YEAR <= year <= MAX_YEAR):
         return None
     try:
-        datetime.date(year, mon, day)
+        calendar.day_number(year, mon, day)
     except ValueError:
         return None
     out = {"year": year, "month": mon, "day": day, "hour": hour, "text": matched,
@@ -201,15 +202,12 @@ def date_key(d):
 
 def to_datetime(d):
     """24:00 becomes 00:00 of the next day."""
-    return datetime.datetime(d["year"], d["month"], d["day"]) + datetime.timedelta(hours=d["hour"])
-
-
-_EPOCH = datetime.datetime(1, 1, 1)
+    return calendar.moment(d["year"], d["month"], d["day"], d["hour"])
 
 
 def hours(d):
-    """In-game hours since year 1 (naive arithmetic: datetime.timestamp() fails before 1970 on Windows)."""
-    return int((to_datetime(d) - _EPOCH).total_seconds() // 3600)
+    """Elapsed game hours since year 1, including a displayed 24:00."""
+    return calendar.hours(d["year"], d["month"], d["day"], d["hour"])
 
 
 def stripe_score(img, scale=1.0):
