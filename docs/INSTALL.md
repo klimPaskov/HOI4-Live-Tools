@@ -5,10 +5,10 @@
 | Release | State | What it gives you |
 | --- | --- | --- |
 | **1.5.1** (23 December 2026) | **the latest release** | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
-| **1.5.0** (20 December 2026) | the previous release | testing mode by default with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen (unit-tested, not yet confirmed in a live check); the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
+| **1.5.0** (20 December 2026) | the previous release | testing mode by default with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen (first live run on 23 December 2026); the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
 | **1.4.2** (14 November 2026) | an older release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
 
-This documentation describes 1.5.1, whose native runtime reads HOI4 1.20.3.0 on macOS and 1.20.1.0 on Linux (on Windows the Python server reads 1.20.3.0: unit-tested, not yet confirmed in a live check) ([Game versions](GAME_VERSIONS.md)). Its install commands name the version. 1.4.2 is described at the
+This documentation describes 1.5.1, whose native runtime reads HOI4 1.20.3.0 on macOS and 1.20.1.0 on Linux (on Windows the Python server reads 1.20.3.0: first live run on 23 December 2026) ([Game versions](GAME_VERSIONS.md)). Its install commands name the version. 1.4.2 is described at the
 [end of this page](#the-older-release-142).
 
 ## Install 1.5.1
@@ -62,7 +62,7 @@ If you downloaded an archive with a browser instead of the installer, remove the
 
 ### Windows
 
-**You need:** Windows 10 or 11, Hearts of Iron IV from Steam (windowed or borderless, UI scale 1), Python 3.9+, and
+**You need:** Windows 10 or 11, Hearts of Iron IV from Steam (borderless, or a window smaller than the screen, UI scale 1), Python 3.9+, and
 the Windows OCR component for English (installed with an English display language). FFmpeg is optional.
 
 **Install** (PowerShell):

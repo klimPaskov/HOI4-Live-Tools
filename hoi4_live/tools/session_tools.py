@@ -10,6 +10,7 @@ from ..errors import ModeRefused, ToolError
 from ..game import console, dlc_prepare, launch_errors, menu, process, saves, timectl, ui
 from ..perception import popups as popups_mod
 from ..perception import topbar
+from ..platform import display_fit
 from .common import MODE, apply_mode, attach, result
 from .registry import PLANNED, ToolResult, all_tools, tool
 
@@ -296,6 +297,9 @@ def hoi4_launch(session, args):
             if restored and restored["conflicts"]:
                 raise ToolError("configuration changed outside recorded writes; resolve preserved backup conflicts before relaunch",
                                 {"config_restore": restored})
+    display_warning = display_fit.warning(cfg.user_dir)
+    if display_warning:
+        session.report(display_warning)
     crashes_before = process.crash_dirs(cfg.user_dir)
     t0 = time.time()
     if session.mode == "campaign":
@@ -309,7 +313,8 @@ def hoi4_launch(session, args):
         backup.mark_game_starting(session.config_owner_id)
     from ..game import gamemode
     gamemode.begin_run(session, t0)
-    session.logs.mark("launch_start", ("error", "game", "system", "setup"))
+    for mark in ("launch_start", "launch"):                # before the process starts: a mod's load errors belong to it
+        session.logs.mark(mark, ("error", "game", "system", "setup"))
     try:
         pid = process.launch(cfg.game_dir, launch_args)
     except (OSError, ToolError):
@@ -337,6 +342,8 @@ def hoi4_launch(session, args):
             "user_dir_check": mismatch,
             "owned_launch": {"pid": pid, "creation_time": session.launched_identity.creation_time,
                              "executable_path": session.launched_identity.executable_path}}
+    if display_warning:
+        data["display_warning"] = display_warning
     # window
     deadline = t0 + args["timeout_s"]
     while time.time() < deadline and not session.window.find():
@@ -348,7 +355,6 @@ def hoi4_launch(session, args):
             raise ToolError("the game crashed during startup", {"crash": sorted(process.crash_dirs(cfg.user_dir) - crashes_before)})
     if not session.window.find():
         raise ToolError("no game window appeared", data)
-    session.logs.mark("launch", ("error", "game", "system", "setup"))
     data["window_after_s"] = round(time.time() - t0, 1)
     if args["wait_menu"]:
         # loading: logs move; the menu is up when they settle and OCR finds the main-menu buttons
@@ -441,6 +447,7 @@ def hoi4_new_game(session, args):
         if session.mode != "test":
             raise ToolError("tag switching is a console command; use test mode")
         rep["tag"] = console.run(session, [f"tag {args['tag']}"])
+    session.started_as, session.started_country = args.get("tag"), args.get("country")
     d, img = timectl.read_date(session)
     rep["date"] = d.get("hoi4")
     if d.get("hoi4"):

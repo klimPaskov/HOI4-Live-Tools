@@ -408,7 +408,7 @@ def build(m, prev=None, popups=None, log_notes=None):
         for p in pops[-6:]:
             L.append(f"- {fmt_date(p.get('date'), False) if p.get('date') else 'popup'}: {p.get('kind')} "
                      f"'{p.get('title')}' -> {p.get('chosen_text')}")
-        for n in (log_notes or [])[-5:]:
+        for n in log_notes or []:
             L.append(f"- log: {n}")
     if D:
         L.append("")

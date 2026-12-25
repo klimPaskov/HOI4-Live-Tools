@@ -1,6 +1,7 @@
 """Menus: the in-game pause menu, the Load/Save dialogs, the main menu and quitting. OCR finds every button by
 its label, so the code does not depend on resolution or on where a mod moves the buttons."""
 
+import difflib
 import re
 import time
 
@@ -108,42 +109,97 @@ def _row_filename(session, x, y):
     return m.group(1).strip() if m else None, text
 
 
-def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60):
+TOOLTIP_DATE_RX = re.compile(r"^\W*date\b", re.I)          # "Date: 12:00, 1 Jan, 1936" in a save row's tooltip
+_FOLD = str.maketrans({"o": "0", "i": "1", "l": "1", "|": "1"})
+
+
+_CLOCK_RX = re.compile(r"[\dSOIlB]{1,2}:[\dSOIlB]{2},?\s*[\dSOIlB]{1,2}(?=\s)")
+
+
+def _date_text(text):
+    """A row's date line with letters read for digits in its hour and day put right ("S:OO, 6 March" -> "5:00, ...")."""
+    return _CLOCK_RX.sub(lambda m: m.group(0).translate(str.maketrans("SOIlB", "50118")), text, count=1)
+
+
+def _fold_name(text):
+    """A save name as OCR can be compared by: lower case, letters and digits only, look-alikes folded."""
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower().replace("|", "l")).translate(_FOLD)
+
+
+def _is_save(read, target, others):
+    """Whether the name read in a row is the save `target`: exact, or nearer to it than to every other save's name."""
+    read, target = _fold_name(read), _fold_name(target)
+    if not read:
+        return False
+    if read == target:
+        return True
+    if read in others:
+        return False
+    near = lambda name: difflib.SequenceMatcher(None, read, name).ratio()
+    mine = near(target)
+    return mine >= 0.75 and all(near(o) < mine for o in others)
+
+
+def _missed(lines, more, region):
+    """The lines of a second reading inside `region` that stand where the first one has none."""
+    x0, y0, w, h = region
+    return [m for m in more if x0 <= m.box[0] < x0 + w and y0 <= m.center[1] < y0 + h
+            and not any(abs(m.center[1] - l.center[1]) < 8 and l.box[0] < m.box[0] + m.box[2]
+                        and m.box[0] < l.box[0] + l.box[2] for l in lines)]
+
+
+def _off_the_rows(session, local):
+    """Move the cursor above the Local tab: over a row it opens a tooltip that covers the rows beside it."""
+    if local:
+        session.input.move(local.center[0], max(0, local.box[1] - 30))
+        session.sleep(0.5)
+
+
+def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60, others=()):
     """Select the row of save `base` in the save list, scrolling when needed. Returns the clicked row.
 
     Windows OCR drops many save names (thin lowercase with underscores) but reads the dates well, so rows are
-    found by the save's date (from its header) and confirmed by the row's tooltip, which names the file; an OCR'd
-    name that matches exactly is clicked directly. The in-game dialog keeps its scroll position and may list
-    hundreds of saves, so its scrollbar knob is dragged to the top first. Clicks go to the name, never to the
-    row's right side (delete button)."""
-    fold = str.maketrans({"o": "0", "i": "1", "l": "1", "|": "1"})
-    norm = lambda t: re.sub(r"[^a-z0-9]", "", (t or "").lower()).translate(fold)
-    target = norm(base)
+    found by the save's date (from its header) and told apart by the name line above the date, read again enlarged and
+    compared with the names of the `others` in the folder; the row's tooltip, which can name the file, is the last
+    resort. An OCR'd name that matches exactly is clicked directly. The cursor leaves the list before every reading.
+    The in-game dialog keeps its scroll position and may list hundreds of saves, so its scrollbar knob is dragged to
+    the top first. Clicks go to the name, never to the row's right side (delete button)."""
+    target = _fold_name(base)
+    others = {_fold_name(o) for o in others} - {target}
     want = _date_rx(save_date) if save_date else None
-    seen_pages = []
-    checked = set()
+    seen_pages, seen_names = [], []
+    local = None
     for i in range(max_scrolls + 1):
         session.check_cancel()
-        session.park_cursor()                              # a row's tooltip covers the names under it
+        _off_the_rows(session, local)
         session.sleep(0.5)
         img = session.grab()
         res = session.ocr.recognize(img, scale=1.5)
-        local = next((l for l in res.lines if re.fullmatch(r"\W*local\W*", l.text, re.I)), None)
-        back = next((l for l in res.lines if re.fullmatch(r"\W*back\W*", l.text, re.I)), None)
-        if local and back and back.box[1] > local.box[1] + 100:
-            # the in-game dialog: read the list between its Local/Cloud tabs and its Back/Load buttons, closer
+        tab = next((l for l in res.lines if re.fullmatch(r"\W*local\W*", l.text, re.I)), None)
+        if tab and local is None:
+            local = tab
+            _off_the_rows(session, local)                   # the click that opened the list can rest on a row
+            img = session.grab()
+            res = session.ocr.recognize(img, scale=1.5)
+        back = next((l for l in res.lines if re.fullmatch(r"\W*back(\s*to\s*menu)?\W*", l.text, re.I)), None)
+        framed = bool(local and back and back.box[1] > local.box[1] + 100)
+        in_game = framed and "menu" not in back.text.lower()
+        if framed:
+            # read the list between its Local/Cloud tabs and the Back button below it, closer
             x0 = max(0, local.box[0] - 60)
             y0 = local.box[1] + local.box[3] + 8
-            res = session.ocr.recognize(img, region=[x0, y0, 330, back.box[1] - y0 - 8], scale=2.5)
+            region = [x0, y0, 330, back.box[1] - y0 - 8]
+            wide, res = res, session.ocr.recognize(img, region=region, scale=2.5)
+            res.lines = res.lines + _missed(res.lines, wide.lines, region)     # each scale drops other lines
         date_rx = SAVE_DATE_RX if uiprofile.active().month_table() is None else SAVE_DATE_ANY_RX
-        dates = [l for l in res.lines if date_rx.search(l.text)]
-        if i == 0 and local and back:
+        dates = [l for l in res.lines if date_rx.search(_date_text(l.text)) and not TOOLTIP_DATE_RX.search(l.text)
+                 and not (local and l.box[1] < local.box[1])]           # the scenario's own date stands above the list
+        if i == 0 and in_game:
             bx = local.box[0] + 262
             t0, t1 = local.box[1] + 45, back.box[1] - 35
             col = img[t0:t1, bx - 6:bx + 7].max(2).mean(1)
             if col.size and float(col.max()) > 80 and int(col.argmax()) > 6:
                 session.input.drag(bx, t0 + int(col.argmax()), bx, t0 - 10, seconds=0.5)
-                session.park_cursor()
                 session.sleep(0.6)
                 continue
         if not dates:
@@ -155,29 +211,27 @@ def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60):
         for l in res.lines:
             if l in dates:
                 continue
-            t = norm(l.text)
+            t = _fold_name(l.text)
             below = [d for d in dates if 0 < d.box[1] - l.box[1] < 40 and abs(d.box[0] - l.box[0]) < 40]
-            if below and (t == target or (t.startswith(target) and len(t) - len(target) <= 2)):
-                session.input.click(*l.center)
-                session.park_cursor()
-                session.sleep(0.8)
-                return {"text": l.text, "box": l.box, "scrolls": i, "by": "name"}
-        # rows with the save's date: confirm by the tooltip's file name
-        for d in dates:
-            if want and not want.search(d.text):
-                continue
-            key = (i, d.box[1])
-            if key in checked:
-                continue
-            checked.add(key)
+            if below and (t == target or (t.startswith(target) and len(t) - len(target) <= 2 and t not in others)):
+                return _click_row(session, l.center[0], l.center[1], l.text, l.box, i, "name")
+        # rows with the save's date: read the name line above the date enlarged, then ask the tooltip
+        rows = [d for d in dates if not want or want.search(_date_text(d.text))]
+        for d in rows:
+            x, y, _, h = d.box
+            top = max(0, y - int(1.6 * h) - 4)
+            line = session.ocr.recognize(img, region=[max(0, x - 6), top, 230, y - top], scale=3)
+            name = " ".join(l.text for l in line.lines)
+            seen_names.append(name)
+            if _is_save(name, base, others) and (want or _fold_name(name) == target):
+                return _click_row(session, x + 40, y - 14, name, [x, y - 22, 160, 16], i, "date and name")
+        for d in rows:
             x, y = d.box[0] + 40, d.box[1] - 14
             fname, _ = _row_filename(session, x, y)
-            if fname and norm(fname) == target:
-                session.input.click(x, y)
-                session.park_cursor()
-                session.sleep(0.8)
-                return {"text": fname, "box": [x - 40, y - 8, 160, 16], "scrolls": i, "by": "date and tooltip"}
-        page = tuple(norm(d.text) for d in dates)
+            _off_the_rows(session, local)                   # its tooltip must be gone before the next row's appears
+            if fname and _fold_name(fname) == target:
+                return _click_row(session, x, y, fname, [x - 40, y - 8, 160, 16], i, "date and tooltip")
+        page = tuple(_fold_name(d.text) for d in dates)
         if seen_pages and page == seen_pages[-1]:
             break                                           # the list stopped moving: end reached
         seen_pages.append(page)
@@ -186,7 +240,13 @@ def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60):
         session.input.scroll(x, y, -3)
         session.sleep(0.5)
     raise ToolError(f"save '{base}' not found in the save list",
-                    {"last_page": list(seen_pages[-1]) if seen_pages else []})
+                    {"last_page": list(seen_pages[-1]) if seen_pages else [], "names_read": seen_names[-20:]})
+
+
+def _click_row(session, x, y, text, box, scrolls, by):
+    session.input.click(x, y)
+    session.sleep(0.8)
+    return {"text": text, "box": box, "scrolls": scrolls, "by": by}
 
 
 def press_load_button(session):

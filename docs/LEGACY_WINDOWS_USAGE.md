@@ -21,7 +21,7 @@ recorded campaign attempts with this server did not reach their goals. See [Stat
 
 ## Requirements
 
-- Windows 10 or 11, Hearts of Iron IV (Steam), run windowed or borderless at any resolution with the UI scale at 1.
+- Windows 10 or 11, Hearts of Iron IV (Steam), run borderless, or in a window smaller than the screen, with the UI scale at 1.
 - Python 3.9 or newer. The installer creates a private environment with `numpy`, `Pillow` and
   `opencv-python-headless` (downloaded from PyPI once, about 100 MB); the MCP protocol is implemented in the
   standard library.
