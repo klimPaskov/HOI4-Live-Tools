@@ -10,7 +10,7 @@ How HOI4 Live Tools is installed, registered and used by the other two projects 
 ## The installer contract
 
 `install.py` in the release archive is the only thing the other projects run. It needs Python 3.9 or newer on
-Windows, macOS or Linux. The Windows desktop server also needs access to PyPI for its first install.
+Windows, macOS or Linux. The Windows and macOS desktop servers also need access to PyPI for the first install.
 
 ```
 python install.py [install] [--prefix DIR] [--register auto|all|none|claude,codex,cursor,opencode] [--quiet] [--json]

@@ -6,7 +6,8 @@
 
 On Windows the desktop server can read an existing single-player game of Hearts of Iron IV 1.20.3.0.
 The installer puts the reader beside the server. The server still uses the keyboard and mouse for actions.
-On Linux, start the game with the native supervisor and connect to its run directory.
+On Linux, `hoi4-live start` launches a private game with your enabled mods. Your registered client
+connects to it automatically. Use `hoi4-live start --test` for script checks.
 
 - Ask for the player, date, pause state, speed, factory counts, political power, stability, war support,
   division count or number of research slots. The server labels the source of each observation.

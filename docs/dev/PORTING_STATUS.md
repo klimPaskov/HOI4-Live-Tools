@@ -5,16 +5,13 @@ platform, which of its tools exist, compile, have a memory layout for the curren
 and were last proven against the running game, and what is left to finish each port. It is kept
 current by hand; the check in `tests/test_xlayout_coverage.py` keeps the Linux layout list honest.
 
-Game version: HOI4 1.19.4.1 on macOS (1.20.0.0 through the generated variant below), 1.20.3.0 on Linux and Windows.
-A newer build needs its own layout table, made with
-`scripts/game_migrate.py` ([Game versions](../GAME_VERSIONS.md) has the steps, the measured accuracy and
-what a user gets on an unsupported build). Every port must be on the same game version as the macOS
-keys' build or have its own table for its build. The keys stay the macOS 1.19.4.1 values for good: macOS
-1.20.0.0 runs on a runtime generated from the migration map (`scripts/macos_build_variant.py`), so the
-macOS sources do not move and Linux and Windows tables are never re-keyed; a 1.20 table for Linux or
-Windows is keyed by the same 1.19.4.1 values. The old-to-new map stays committed for reference
-(`native/layouts/migrations/macos-DFA875A5-to-ED135FE5.json`; `scripts/game_migrate.py rekey` applies it to
-a table keyed otherwise). Run `hoi4-live-native --list-tools` on the target system for its public catalogue.
+The release targets HOI4 1.20.3.0 on all three platforms. The source keys still refer to the canonical
+macOS 1.19.4.1 build. The release workflow generates the macOS variant with
+`scripts/macos_build_variant.py` and `native/layouts/migrations/macos-DFA875A5-to-A7252CC4.json`.
+Linux and Windows each use a separate table for the exact executable. All three builds keep the same
+source keys. [Game versions](../GAME_VERSIONS.md) explains how to migrate and verify a new build.
+
+Run `hoi4-live-native --list-tools` on the target system for its public catalogue.
 The [full reference](../TOOL_REFERENCE.md) includes the macOS command tools.
 
 ## Summary

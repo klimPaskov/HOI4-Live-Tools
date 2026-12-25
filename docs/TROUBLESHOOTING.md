@@ -34,6 +34,23 @@ started. Run it in a terminal first; it prints what to give the agent.
 **Codex stops long calls.** Keep `tool_timeout_sec = 1800` in the server's block of `~/.codex/config.toml` (the
 installer writes it): a wait for a game date can take minutes.
 
+## Native reads
+
+**`unsupported_build`** means the reader could not match the game to a supported executable.
+This release targets HOI4 1.20.3.0 on all three platforms. Each platform has its own build check.
+See [Game versions](GAME_VERSIONS.md) before changing the game or the installation.
+
+**`no_session`** can appear before a single-player game has loaded. Once you reach the map,
+repeat the read. On Windows, run one game and the client under the same ordinary account. On
+Linux, close Steam and use [`hoi4-live start`](OWNED_LINUX_LAUNCHER.md) on the local X display.
+The Linux reader connects only to the game started by that supervisor.
+
+**`single_player_required`** means the Windows reader could not confirm single player.
+Let the game finish loading and try again. Test mode keeps this check in place.
+
+**`capability_unavailable`** means this reader cannot verify the requested observation.
+See [Status](STATUS.md#platforms) for the fields available on your platform.
+
 ## macOS
 
 **Memory access is not ready.** Turn on Developer mode and add your user to the `_developer` group, then log out and
@@ -48,11 +65,6 @@ A runtime you built yourself must also be signed with the debugger entitlement: 
 
 **Input or screenshots are refused.** Give the app that starts the tools (your terminal or MCP client) Accessibility
 and Screen Recording in System Settings > Privacy & Security, then restart that app.
-
-**"unsupported_build".** The macOS runtime reads exactly one game build (1.20.3.0, build A7252CC4, for this release; the Linux runtime reads 1.20.1.0). When Steam updates the
-game, the runtime refuses until a release for the new build ships. [Game versions](GAME_VERSIONS.md) explains the
-options meanwhile (an earlier version through Steam's betas when Paradox offers it, or a copy of the supported game
-outside Steam's folder).
 
 **Clicks land in the wrong place.** The input profile is a windowed 1920x1080 game at UI scaling 1.0, on a display
 that can show the whole window. Check the game's Options > Graphics and your display settings; the doctor reads both.
@@ -80,7 +92,7 @@ families it enabled. A family that is not live-tested is used only with `HOI4_BA
 uses what the launcher enabled last time. Start the game once from the launcher with the playset you want, quit, and
 start it from the terminal again.
 
-## Windows (Python server)
+## Windows
 
 **The console, events or `hoi4_prepare` are refused.** The server starts in play mode (no test tools, no hidden save
 reads) or campaign mode. For mod testing set `HOI4_TEST_MODE=1` or `HOI4_LIVE_MODE=test` (or `"mode": "test"` in
