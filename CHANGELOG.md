@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.2 - 2026-12-24
+## 1.5.2 - 2026-12-25
 
 The Windows Python server can now graph your test run. This release also fixes problems with loading saves,
 reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS and Linux only change version number.
@@ -37,6 +37,10 @@ reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS an
   `python -m hoi4_live.analytics` take `--omni`, so what `icg-import` stored can be shown.
 - **Focus and advisor choices.** The Python planner counted some army experience, training and combat
   bonuses twice. It now uses the general weights only when the specific model cannot price a bonus.
+- **Game time.** The Python server now uses the game's 365-day year for time steps, save dates and campaign
+  deadlines. A step from 2 February to 2 March 1936 takes 672 hours. The old report added a day.
+- **Mac keyboards.** On an ISO keyboard the Python server now opens the console with the key to the left of 1.
+  This fixes a failed `hoi4_save` in test mode.
 - **Windowed play on macOS.** The Python server can read the game when the window exposes only its title bar.
   It checks the current game resolution against the window controls before capturing the screen.
   A process-only status check still works if the server cannot verify the window bounds.

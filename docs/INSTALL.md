@@ -4,7 +4,7 @@
 
 | Release | State | What it gives you |
 | --- | --- | --- |
-| **1.5.2** (24 December 2026) | **this version** | The Python server plots industry over a test run with `hoi4_economy_graph`. It also fixes Windows display detection, log reading and updates. The native runtime is unchanged. |
+| **1.5.2** (25 December 2026) | **this version** | The Python server plots industry over a test run with `hoi4_economy_graph`. It also fixes Windows display detection, log reading and updates. The native runtime is unchanged. |
 | **1.5.1** (23 December 2026) | the previous release | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
 | **1.5.0** (20 December 2026) | an older release | play mode by default, and test mode with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen; the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
 | **1.4.2** (14 November 2026) | an older release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |

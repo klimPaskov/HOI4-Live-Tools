@@ -27,6 +27,11 @@ is the only part the game exposes to Accessibility, the server checks its contro
 wrote in the current `system.log`. Unverified bounds still prevent input and screen reads. For a process check
 without a screen read, use `hoi4_status` with `look=false`.
 
+In a 1.5.2 test on a Mac with an ISO keyboard, the Python server started Germany in 1936, saved on 1 January
+and graphed six countries through March. After loading January and playing to February again, the graph used
+the new February save and left March out. An independent count of buildings and production lines matched
+all 30 country rows in the two CSV files.
+
 ## Windows mod testing on 1.20.3.0
 
 On 23 December 2026 a mod test passed 59 of 60 steps, including launch, starting a game, an event, a mod window,
