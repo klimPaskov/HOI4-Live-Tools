@@ -61,16 +61,35 @@ class UserDirCheckTests(unittest.TestCase):
         self.assertIsNone(process.user_dir_check(game_with(None), "x"))
         self.assertIsNone(process.user_dir_check(None, "x"))          # no install found
 
+
+def on(name):
+    system = mock.Mock()
+    system.name = name
+    return mock.patch.object(process.platform, "current", return_value=system)
+
+
 class UserDirArgumentTests(unittest.TestCase):
     def test_a_userdir_argument_that_matches_wins_over_the_setting(self):
         user, other = tempfile.mkdtemp(prefix="hoi4live_ud_"), tempfile.mkdtemp(prefix="hoi4live_other_")
         game = game_with(other.replace("\\", "/"))
-        self.assertIsNone(process.user_dir_check(game, user, ["-nolog", "-userdir=" + user]))
+        for name in ("macos", "linux"):
+            with on(name):
+                self.assertIsNone(process.user_dir_check(game, user, ["-nolog", "-userdir=" + user]))
+
+    def test_the_windows_game_goes_by_the_setting_whatever_the_argument_says(self):
+        user, other = tempfile.mkdtemp(prefix="hoi4live_ud_"), tempfile.mkdtemp(prefix="hoi4live_other_")
+        with on("windows"):
+            out = process.user_dir_check(game_with(other.replace("\\", "/")), user, ["-userdir=" + user])
+            self.assertEqual(out["game_reads"], os.path.normpath(other))
+            self.assertIn("Set gameDataPath", out["warning"])
+            self.assertIn("ignored", out["warning"])
+            self.assertIsNone(process.user_dir_check(game_with(user.replace("\\", "/")), user, ["-userdir=" + other]))
 
     def test_a_userdir_argument_that_differs_is_reported_even_when_the_setting_matches(self):
         user, other = tempfile.mkdtemp(prefix="hoi4live_ud_"), tempfile.mkdtemp(prefix="hoi4live_other_")
         game = game_with(user.replace("\\", "/"))
-        out = process.user_dir_check(game, user, ['-userdir="%s"' % other])
+        with on("macos"):
+            out = process.user_dir_check(game, user, ['-userdir="%s"' % other])
         self.assertEqual(out["game_reads"], os.path.normpath(other))
 
 

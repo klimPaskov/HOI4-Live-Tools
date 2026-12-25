@@ -137,6 +137,8 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
     reg = registry if registry is not None else registry_mod.load()
     if session is None:
         session = conn.execute("SELECT max(id) FROM session").fetchone()[0]
+        if session is None:
+            raise KeyError("the store has no session")
     s = conn.execute(
         "SELECT s.run_name, s.status, s.clean, s.first_hour, s.last_hour, s.importer, c.player_tag, c.mode, "
         "c.difficulty, c.ai, c.start_date, c.playthrough_id, b.platform, b.build_id, b.exe_sha256, c.goal "

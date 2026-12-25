@@ -160,6 +160,45 @@ class Formats(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
         self.assertEqual((p.returncode, json.loads(p.stdout)["rows"]), (0, 40 * 6 * 3))
 
+    def cli(self, *args, role="analyst"):
+        p = subprocess.run([sys.executable, "-m", "hoi4_live.analytics", *args], cwd=ROOT, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True, timeout=60,
+                           env=dict(os.environ, HOI4_ANALYTICS_ROLE=role))
+        return p.returncode, json.loads(p.stdout)
+
+    def test_every_reader_opens_what_icg_import_wrote(self):
+        db, out = os.path.join(self.dir, "own", "library.sqlite"), os.path.join(self.dir, "rep")
+        os.makedirs(os.path.dirname(db))
+        code, doc = self.cli("icg-import", "--file", self._file(days=40), "--store", db)
+        self.assertEqual(code, 0, doc)
+        for args in (("report", "--out", out), ("metrics",)):           # without the option: named, no empty store made
+            for store in (db, doc["store"]):
+                code, err = self.cli(*args, "--store", store)
+                self.assertEqual((code, "add --omni" in err["message"]), (1, True), err)
+        self.assertFalse(os.path.exists(db))
+        code, res = self.cli("report", "--store", db, "--omni", "--out", out)
+        self.assertEqual(code, 0, res)
+        with open(res["html"], encoding="utf-8") as f:
+            self.assertIn("IC by country (IC Graphs views)", f.read())
+        code, res = self.cli("metrics", "--store", db, "--omni")
+        metric = next(m["id"] for m in res["metrics"] if m["points"])
+        session = "session:%d" % doc["session_id"]
+        for args in (("series", "--metric", metric, "--entity", "country:ITA"), ("events",), ("anomalies",),
+                     ("compare", "--metric", metric, "--entity", "country:ITA", "--a", session, "--b", session),
+                     ("export-csv", "--metric", metric, "--out", os.path.join(self.dir, "all.csv"))):
+            code, res = self.cli(*args, "--store", db, "--omni")
+            self.assertEqual(code, 0, (args, res))
+        # a library with sessions of its own: only what is not in it points to the other partition
+        open_store(db, role="analyst").close()
+        self.assertEqual(self.cli("metrics", "--store", db)[0], 0)
+        self.assertIn("add --omni", self.cli("report", "--store", db, "--out", out)[1]["message"])
+
+    def test_a_player_never_opens_it_and_is_not_pointed_to_it(self):
+        self._file()
+        for args in (("report", "--out", self.dir, "--omni"), ("metrics", "--omni"), ("report", "--out", self.dir)):
+            code, err = self.cli(*args, "--store", self.db, role="player")
+            self.assertEqual((code, "--omni" in err["message"]), (1, False), err)
+
 
 if __name__ == "__main__":
     unittest.main()

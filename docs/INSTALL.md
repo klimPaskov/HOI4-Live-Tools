@@ -1,17 +1,20 @@
 # Install
 
-## Which release
+## What changes in 1.5.2
 
 | Release | State | What it gives you |
 | --- | --- | --- |
-| **1.5.1** (23 December 2026) | **the latest release** | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
-| **1.5.0** (20 December 2026) | the previous release | testing mode by default with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen (unit-tested, not yet confirmed in a live check); the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
+| **1.5.2** (25 December 2026) | **this version** | The Python server plots industry over a test run with `hoi4_economy_graph`. It also fixes Windows display detection, log reading and updates. The native runtime is unchanged. |
+| **1.5.1** (23 December 2026) | the previous release | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
+| **1.5.0** (20 December 2026) | an older release | play mode by default, and test mode with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen; the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
 | **1.4.2** (14 November 2026) | an older release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
 
-This documentation describes 1.5.1, whose native runtime reads HOI4 1.20.3.0 on macOS and 1.20.1.0 on Linux (on Windows the Python server reads 1.20.3.0: unit-tested, not yet confirmed in a live check) ([Game versions](GAME_VERSIONS.md)). Its install commands name the version. 1.4.2 is described at the
+Version 1.5.2 supports HOI4 1.20.3.0 on macOS and Windows and 1.20.1.0 on Linux. See
+[Game versions](GAME_VERSIONS.md) for the exact builds and the Windows mod test of 23 December.
+The commands below install the latest published release. Instructions for 1.4.2 are at the
 [end of this page](#the-older-release-142).
 
-## Install 1.5.1
+## Install the latest release
 
 HOI4 Live Tools installs per user, without administrator rights, into one folder. The same installer runs on every
 system; what it installs depends on the system (see [Status](STATUS.md)).
@@ -25,8 +28,9 @@ system; what it installs depends on the system (see [Status](STATUS.md)).
 Every system needs **Python 3.9 or newer** and an internet connection for the first install (the release from GitHub,
 and on Windows and macOS the Python server's packages from PyPI: numpy, Pillow, OpenCV, and PyObjC on macOS).
 
-Every session starts in **testing mode**, the default for testing mods: no setting or argument is needed. After the
-install, [Testing a mod or scenario](MOD_TESTING.md) is the place to start; campaigns are in
+The server starts in **play mode**, which refuses the console, effects, events and the other test tools. To test a mod,
+[switch test mode on](MOD_TESTING.md#switch-test-mode-on) before the client starts the server; then
+[Testing a mod or scenario](MOD_TESTING.md) is the place to start. Campaigns are in
 [Play a campaign](CAMPAIGN_GUIDE.md).
 
 ### macOS
@@ -38,7 +42,7 @@ show a 1920x1080 window (an external monitor, or a "More Space" display setting 
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.1/install.sh | sh
+curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
 ```
 
 Then, once:
@@ -62,17 +66,25 @@ If you downloaded an archive with a browser instead of the installer, remove the
 
 ### Windows
 
-**You need:** Windows 10 or 11, Hearts of Iron IV from Steam (windowed or borderless, UI scale 1), Python 3.9+, and
+**You need:** Windows 10 or 11, Hearts of Iron IV from Steam (borderless, or a window smaller than the screen, UI scale 1), Python 3.9+, and
 the Windows OCR component for English (installed with an English display language). FFmpeg is optional.
 
 **Install** (PowerShell):
 
 ```powershell
-irm https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.1/install.ps1 | iex
+irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.ps1 | iex
 ```
 
-The Python server starts in testing mode; a client passes nothing for it (`HOI4_LIVE_MODE=campaign` starts a
-campaign session instead).
+The Python server starts in play mode. For mod testing, the main use on Windows, write this into
+`%LOCALAPPDATA%\hoi4-live-tools\config.json` (create the file when it is missing; an update keeps it) and restart your
+client:
+
+```json
+{"mode": "test"}
+```
+
+The other two ways, with the entries for Claude Code and Codex, are under
+[Switch test mode on](MOD_TESTING.md#switch-test-mode-on). `HOI4_LIVE_MODE=campaign` starts a campaign session.
 
 Then run `hoi4-live doctor`. Windows uses the Python server; its usage, configuration and the overhaul-mod profiles
 are in [Windows: the Python server](LEGACY_WINDOWS_USAGE.md).
@@ -85,21 +97,22 @@ by its own launcher under its own X display, and no MCP client is registered for
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.1/install.sh | sh
+curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
 ```
 
 The launcher and its requirements: [The owned Linux launcher](OWNED_LINUX_LAUNCHER.md).
 
 ### Manual install from the release files
 
-From the [1.5.1 release page](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/tag/v1.5.1):
+Open the [latest release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest) and match `<version>` to its version number.
 
-- `hoi4-live-tools-1.5.1.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
+- `hoi4-live-tools-<version>.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
   install.py`) in that folder. On macOS and Linux it also downloads the native archive of the same release.
-- `hoi4-live-native-1.5.1-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
+- `hoi4-live-native-<version>-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
   macOS archive also holds `libhoi4live_inproc.dylib`, the in-game command module, and its `MODULE.md`).
 - `SHA256SUMS.txt`: check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`),
-  and its build provenance with `gh attestation verify <file> --repo hoops-mccann-dev/HOI4-Live-Tools`.
+  and its build provenance with `gh attestation verify <file> --repo hoopsmc/HOI4-Live-Tools`. For a file of 1.5.1 use
+  `--repo hoops-mccann-dev/HOI4-Live-Tools`: it was built under this earlier name of the account.
 
 ### MCP clients
 
@@ -134,6 +147,10 @@ OpenCode takes `{"mcp": {"hoi4-live-play": {"type": "local", "command": ["...", 
 
 ### Update and uninstall
 
+**Upgrading from 1.5.1 with test mode enabled in a client?** Run the install command above again.
+The 1.5.2 installer keeps the client's environment settings. The older `hoi4-live update` command
+runs the 1.5.1 installer once and can clear those settings. Test mode in `config.json` is unaffected.
+
 - `hoi4-live update` installs the newest release. On a pre-release it keeps your version when the latest stable
   release is older; pass `--version X.Y.Z` (for example `--version 1.4.2`) to move to another release.
 - `hoi4-live uninstall` removes the program, the native runtime, the command and the client registrations it wrote;
@@ -146,31 +163,31 @@ folder>/hoi4-live`), or add `~/.local/bin` to your `PATH`.
 
 ## The older release 1.4.2
 
-Download from the [1.4.2 release](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/tag/v1.4.2). 1.4.2 has no one-line installer; its installer is
-`install.py` inside the ZIP. Its own instructions: the [1.4.2 README](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/README.md).
+Download from the [1.4.2 release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.4.2). 1.4.2 has no one-line installer; its installer is
+`install.py` inside the ZIP. Its own instructions: the [1.4.2 README](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/README.md).
 
 - **Windows** (10 or 11, HOI4 from Steam windowed or borderless at UI scale 1, Python 3.9+, the English Windows OCR
-  component): download [`hoi4-live-tools-1.4.2.zip`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-tools-1.4.2.zip), unpack
+  component): download [`hoi4-live-tools-1.4.2.zip`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-tools-1.4.2.zip), unpack
   it, run `python install.py` in that folder, restart your coding client, then run
   `%LOCALAPPDATA%\hoi4-live-tools\app\hoi4-live-tools.cmd selftest`. In 1.4.2 the server starts in campaign mode;
   for mod testing (console, events, effects) set `HOI4_LIVE_MODE=test` before starting it. Usage:
-  [Windows setup and usage (1.4.2)](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/docs/LEGACY_WINDOWS_USAGE.md).
+  [Windows setup and usage (1.4.2)](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/docs/LEGACY_WINDOWS_USAGE.md).
 - **macOS**: the same ZIP and `python3 install.py` install the Python server, which is not live-tested on macOS. The
-  native runtime, [`hoi4-live-native-1.4.2-macos-arm64.tar.gz`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-macos-arm64.tar.gz),
+  native runtime, [`hoi4-live-native-1.4.2-macos-arm64.tar.gz`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-macos-arm64.tar.gz),
   reads only HOI4 1.19.4.1 (checksum f584, under Rosetta) and refuses 1.20.1. Setup:
-  [native setup (1.4.2)](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/native/README.md).
+  [native setup (1.4.2)](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/native/README.md).
 - **Linux**: the 1.4.2 `install.py` refuses Linux. The native runtime,
-  [`hoi4-live-native-1.4.2-linux-x86_64.tar.gz`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-linux-x86_64.tar.gz),
+  [`hoi4-live-native-1.4.2-linux-x86_64.tar.gz`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-linux-x86_64.tar.gz),
   reads only HOI4 1.19.4.1 and refuses 1.20.1. Its launcher:
-  [the owned Linux launcher (1.4.2)](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.4.2/docs/OWNED_LINUX_LAUNCHER.md).
+  [the owned Linux launcher (1.4.2)](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/docs/OWNED_LINUX_LAUNCHER.md).
 
-Check a download against [`SHA256SUMS.txt`](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.4.2/SHA256SUMS.txt):
+Check a download against [`SHA256SUMS.txt`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/SHA256SUMS.txt):
 `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`).
 
 ## From a checkout (contributors)
 
 ```sh
-git clone https://github.com/hoops-mccann-dev/HOI4-Live-Tools.git
+git clone https://github.com/hoopsmc/HOI4-Live-Tools.git
 cd HOI4-Live-Tools
 python3 install.py                     # installs this checkout, same layout as a release
 ```

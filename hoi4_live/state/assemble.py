@@ -14,6 +14,7 @@ import datetime
 import os
 import time
 
+from .. import game_calendar as calendar
 from ..errors import ToolError
 from ..gamedata import loc as loc_mod
 from ..gamedata import scripts
@@ -39,7 +40,7 @@ def days_between(a, b):
     da, db = hoi4_date(a), hoi4_date(b)
     if not da or not db:
         return None
-    return round((db - da).total_seconds() / 86400.0, 2)
+    return round(calendar.elapsed(da, db) / 24.0, 2)
 
 
 # ---------------------------------------------------------------------------------------------- saves
@@ -82,7 +83,7 @@ def find_save(session, tag=None, which="latest", now=None, max_files=20):
             other = other or p
             continue
         dt = hoi4_date(h.get("date"))
-        if now_dt and dt and dt > now_dt + datetime.timedelta(hours=slack_h):
+        if now_dt and dt and calendar.elapsed(now_dt, dt) > slack_h:
             later = later or p
             continue
         if best is None or (dt and dt > best[0]):

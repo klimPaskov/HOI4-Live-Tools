@@ -106,6 +106,14 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(dict((l, s) for l, s, _ in doctor.runtimes(f, items)),
                          {"Python server": 0, "native runtime": 1})
 
+    def test_12030_screen_layouts_were_tried_on_windows(self):
+        def notices(system, version):
+            return [i["title"] for i in doctor.check_build(facts(system, game={"version": version}))
+                    if i["needs"] == doctor.SERVER]
+        self.assertEqual(notices("windows", "1.20.3.0"), [])
+        self.assertIn("1.20.3.0", notices("windows", "1.20.3.1")[0])
+        self.assertTrue(notices("macos", "1.20.3.0"))
+
     def test_a_runtime_for_one_of_two_macos_builds_is_matched_on_the_build_it_reads(self):
         two = copy.deepcopy(BUILDS)
         two["builds"].insert(1, {"system": "macos", "label": "macOS", "game_version": "1.20.0.0",

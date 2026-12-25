@@ -773,96 +773,6 @@ pub(super) fn resource_name(index: usize) -> &'static str {
     res().get(index).copied().unwrap_or("unknown")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn resource_keys_are_read_in_file_order_one_level_deep() {
-        let text = "resources = {\n\toil = {\n\t\ticon_frame = 1\n\t\tcic = 0.125\n\t}\n\taluminium = {\n\t}\n\tcoal = { icon_frame = 7 }\n}\n";
-        assert_eq!(parse_resource_keys(text), vec!["oil", "aluminium", "coal"]);
-    }
-    #[test]
-    fn budget_text_colour_tells_whether_auto_import_is_on() {
-        assert_eq!(enabled_from_budget_text("\u{11}g5\u{11}!"), Some(false));
-        assert_eq!(enabled_from_budget_text("5"), Some(true));
-        assert_eq!(enabled_from_budget_text(""), None);
-    }
-    #[test]
-    fn resources_are_named_by_index_or_name() {
-        assert_eq!(resource_index("oil").unwrap(), 0);
-        assert_eq!(resource_index("Aluminum").unwrap(), 1);
-        assert_eq!(resource_index("6").unwrap(), 6);
-        assert_eq!(resource_index("coal").unwrap(), 6);
-        assert_eq!(
-            resource_index("gold").unwrap_err().code,
-            "invalid_arguments"
-        );
-        assert_eq!(resource_index("7").unwrap_err().code, "invalid_arguments");
-    }
-    #[test]
-    fn a_row_outside_the_band_is_scrolled_toward() {
-        let band = (560, 1080);
-        let row = |y| Rect {
-            x: 40,
-            y,
-            w: 30,
-            h: 30,
-        };
-        assert_eq!(row_side(&row(600), band), 0);
-        assert_eq!(row_side(&row(1060), band), 1);
-        assert_eq!(row_side(&row(1100), band), 1);
-        assert_eq!(row_side(&row(540), band), -1);
-    }
-    #[test]
-    fn s2aw_replayed_the_wheel_goes_to_the_list_window_not_the_screen() {
-        // s2aw: 'Tibet's row stays outside the partner list's visible part (y 2117 against
-        // 0..1080) after a wheel step' (19 such refusals): no header read, the band was the screen
-        let list = Rect {
-            x: 9,
-            y: 580,
-            w: 674,
-            h: 500,
-        };
-        assert_eq!(band_of(None, None, 1080), (0, 1080));
-        let band = band_of(Some(list), None, 1080);
-        assert_eq!(band, (580, 1080));
-        // the wheel point (the band's middle) lies inside the list window, below its top
-        let mid = band.0 + (band.1 - band.0) / 2;
-        assert!(mid > 580 && mid < 1080, "{mid}");
-        // a list window taller than the screen is cut to it; a header alone still serves
-        let tall = Rect { h: 2000, ..list };
-        assert_eq!(band_of(Some(tall), None, 1080), (580, 1080));
-        assert_eq!(band_of(None, Some(560), 1080), (560, 1080));
-        // the row 1127 lies below the band, toward which the list is scrolled
-        let row = Rect {
-            x: 40,
-            y: 1127,
-            w: 30,
-            h: 30,
-        };
-        assert_eq!(row_side(&row, band), 1);
-    }
-    #[test]
-    fn the_delivered_column_gives_the_contracted_units() {
-        assert_eq!(contracted("16/16"), Some(16));
-        assert_eq!(contracted("0/16"), Some(16));
-        assert_eq!(contracted("0"), Some(0));
-        assert_eq!(contracted("-"), None);
-    }
-    #[test]
-    fn buy_amount_is_read_from_the_window_text() {
-        assert_eq!(
-            buy_amount("Buy amount: 0\nFor civilian factories: 0"),
-            Some(0)
-        );
-        assert_eq!(
-            buy_amount("Buy amount: 168 For civilian factories: 3"),
-            Some(168)
-        );
-        assert_eq!(buy_amount("nothing"), None);
-    }
-}
-
 // ---- 1.19.4 Automatic Importing -------------------------------------------------------------
 // The Trade view's `auto_import_checkbox` (CCheckBox, renderer sprite +0xa8), the budget
 // text `auto_import_budget_txt`, and the slider `auto_import_slider` (track 145 px wide, 85 px
@@ -1013,4 +923,94 @@ pub(super) fn auto_import_set(
         }
     }
     read(process, auto_state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn resource_keys_are_read_in_file_order_one_level_deep() {
+        let text = "resources = {\n\toil = {\n\t\ticon_frame = 1\n\t\tcic = 0.125\n\t}\n\taluminium = {\n\t}\n\tcoal = { icon_frame = 7 }\n}\n";
+        assert_eq!(parse_resource_keys(text), vec!["oil", "aluminium", "coal"]);
+    }
+    #[test]
+    fn budget_text_colour_tells_whether_auto_import_is_on() {
+        assert_eq!(enabled_from_budget_text("\u{11}g5\u{11}!"), Some(false));
+        assert_eq!(enabled_from_budget_text("5"), Some(true));
+        assert_eq!(enabled_from_budget_text(""), None);
+    }
+    #[test]
+    fn resources_are_named_by_index_or_name() {
+        assert_eq!(resource_index("oil").unwrap(), 0);
+        assert_eq!(resource_index("Aluminum").unwrap(), 1);
+        assert_eq!(resource_index("6").unwrap(), 6);
+        assert_eq!(resource_index("coal").unwrap(), 6);
+        assert_eq!(
+            resource_index("gold").unwrap_err().code,
+            "invalid_arguments"
+        );
+        assert_eq!(resource_index("7").unwrap_err().code, "invalid_arguments");
+    }
+    #[test]
+    fn a_row_outside_the_band_is_scrolled_toward() {
+        let band = (560, 1080);
+        let row = |y| Rect {
+            x: 40,
+            y,
+            w: 30,
+            h: 30,
+        };
+        assert_eq!(row_side(&row(600), band), 0);
+        assert_eq!(row_side(&row(1060), band), 1);
+        assert_eq!(row_side(&row(1100), band), 1);
+        assert_eq!(row_side(&row(540), band), -1);
+    }
+    #[test]
+    fn s2aw_replayed_the_wheel_goes_to_the_list_window_not_the_screen() {
+        // s2aw: 'Tibet's row stays outside the partner list's visible part (y 2117 against
+        // 0..1080) after a wheel step' (19 such refusals): no header read, the band was the screen
+        let list = Rect {
+            x: 9,
+            y: 580,
+            w: 674,
+            h: 500,
+        };
+        assert_eq!(band_of(None, None, 1080), (0, 1080));
+        let band = band_of(Some(list), None, 1080);
+        assert_eq!(band, (580, 1080));
+        // the wheel point (the band's middle) lies inside the list window, below its top
+        let mid = band.0 + (band.1 - band.0) / 2;
+        assert!(mid > 580 && mid < 1080, "{mid}");
+        // a list window taller than the screen is cut to it; a header alone still serves
+        let tall = Rect { h: 2000, ..list };
+        assert_eq!(band_of(Some(tall), None, 1080), (580, 1080));
+        assert_eq!(band_of(None, Some(560), 1080), (560, 1080));
+        // the row 1127 lies below the band, toward which the list is scrolled
+        let row = Rect {
+            x: 40,
+            y: 1127,
+            w: 30,
+            h: 30,
+        };
+        assert_eq!(row_side(&row, band), 1);
+    }
+    #[test]
+    fn the_delivered_column_gives_the_contracted_units() {
+        assert_eq!(contracted("16/16"), Some(16));
+        assert_eq!(contracted("0/16"), Some(16));
+        assert_eq!(contracted("0"), Some(0));
+        assert_eq!(contracted("-"), None);
+    }
+    #[test]
+    fn buy_amount_is_read_from_the_window_text() {
+        assert_eq!(
+            buy_amount("Buy amount: 0\nFor civilian factories: 0"),
+            Some(0)
+        );
+        assert_eq!(
+            buy_amount("Buy amount: 168 For civilian factories: 3"),
+            Some(168)
+        );
+        assert_eq!(buy_amount("nothing"), None);
+    }
 }

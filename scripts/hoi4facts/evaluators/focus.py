@@ -50,6 +50,21 @@ def _num(v):
         return None
 
 
+def _take_army_xp(sit, mods, price):
+    """Remove only gains we can price directly, leaving other keys for the generic weights."""
+    if not price:
+        return 0.0
+    gain = mods.pop("experience_gain_army", 0.0)
+    if mods.get("experience_gain_army_factor"):
+        from . import experience
+        try:
+            income = experience.evaluate(sit, branch="army")["army"]["income"]
+        except Exception:  # noqa: BLE001 - keep the generic weight when income is unavailable
+            return gain
+        gain += mods.pop("experience_gain_army_factor") * income
+    return gain
+
+
 class Walker:
     def __init__(self, sit, horizon_years=4.0, research=None):
         self.sit = sit
@@ -73,15 +88,15 @@ class Walker:
 
     def mods_coef(self, mods):
         """(per year held, per year squared from construction compounding, unvalued keys)."""
+        mods = dict(mods)
+        gain = _take_army_xp(self.sit, mods, self.xp_price)
         lin, _, unvalued = value.held(mods, self.base, 1.0)
         quad = sum(v * value.weight(k, self.base) * self.rate / 2.0 for k, v in mods.items()
                    if value.WEIGHTS.get(k, ("",))[0] == "Civilian")
         if "political_power_gain" in unvalued and self.pp_price:
             unvalued = [u for u in unvalued if u != "political_power_gain"]
             quad += mods["political_power_gain"] * 365 * self.pp_price / 2.0
-        if "experience_gain_army" in unvalued and self.xp_price:
-            unvalued = [u for u in unvalued if u != "experience_gain_army"]
-            quad += mods["experience_gain_army"] * 365 * self.xp_price / 2.0
+        quad += gain * 365 * self.xp_price / 2.0
         return lin, quad, unvalued
 
     @staticmethod
@@ -391,8 +406,8 @@ class SinkContext:
                          the research days (research_cost) of the technologies in that category among those open to
                          the horizon
                          experience_gain_army_factor: the factor x the army income held (experience.py), then as above
-    Everything else stays unvalued (navy and air keys and their experience, doctrine mastery gain, command power,
-    conscription, resources, ...)."""
+    The general weights apply only where a specific model cannot price the modifier.
+    A key with neither a specific model nor a general weight stays unvalued."""
 
     def __init__(self, sit, base, years=4.0, enemies=None):
         self.sit, self.base, self.years, self.enemies = sit, base, years, enemies
@@ -494,40 +509,29 @@ class SinkContext:
     def value(self, mods):
         """(factory-years per year held, {key: value}, [unvalued keys])."""
         plain = {k: v for k, v in mods.items() if not k.startswith("research_bonus:")}
-        tot, parts, unvalued = value.held(plain, self.base, 1.0)
+        # Price each modifier once. The general weights are fallbacks for missing model data.
+        parts = {}
         extra, used = self.army_mods(plain)
         if used:
-            v = self.army_lift(extra)
-            parts["army"] = v
-            tot += v
-            unvalued = [u for u in unvalued if u not in used]
-        g = plain.get("experience_gain_army") or 0.0
-        gf = plain.get("experience_gain_army_factor")
-        if gf and self.xp()[0]:     # a factor on the income held (experience.py: exercises + advisors held)
-            try:
-                from . import experience
-                g += gf * experience.evaluate(self.sit, branch="army")["army"]["income"]
-                unvalued = [u for u in unvalued if u != "experience_gain_army_factor"]
-            except Exception:  # noqa: BLE001 - no income read: the factor stays unvalued
-                pass
-        if g and self.xp()[0]:
-            v = g * 365 * self.xp()[0] * self.years / 2.0
-            parts["experience_gain_army"] = v
-            tot += v
-            unvalued = [u for u in unvalued if u != "experience_gain_army"]
+            parts["army"] = self.army_lift(extra)
+            for k in used:
+                del plain[k]
+        if plain.get("experience_gain_army") or plain.get("experience_gain_army_factor"):
+            price = self.xp()[0]
+            gain = _take_army_xp(self.sit, plain, price)
+            if gain:
+                parts["experience_gain_army"] = gain * 365 * price * self.years / 2.0
         for k in ("training_time_factor", "training_time_army_factor"):
             if plain.get(k) and self.training_days():
-                v = -plain[k] * self.base["Military"] * self.training_days() / 365.0
-                parts[k] = v
-                tot += v
-                unvalued = [u for u in unvalued if u != k]
+                parts[k] = -plain.pop(k) * self.base["Military"] * self.training_days() / 365.0
+        _, generic, unvalued = value.held(plain, self.base, 1.0)
+        parts.update(generic)
         w = value.weight("research_speed_factor", self.base) or 0.0
         for k, x in mods.items():
             if k.startswith("research_bonus:"):
                 v = x * self.research_share(k.split(":", 1)[1]) * w
                 parts[k] = v
-                tot += v
-        return tot, parts, unvalued
+        return sum(parts.values()), parts, unvalued
 
 
 def xp_price(sit, pp, years=4.0):

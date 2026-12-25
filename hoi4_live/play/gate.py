@@ -18,10 +18,11 @@ Standard library only.
 """
 
 import collections
-import datetime
 import json
 import os
 import re
+
+from .. import game_calendar as calendar
 
 FILL_MEAN, FILL_ARMY = 0.9, 0.8
 ROLES = ("armour", "motorised/mechanised", "special forces", "line", "garrison")
@@ -32,7 +33,7 @@ def _key(d):
 
 
 def _days(a, b):
-    return (datetime.date(*b) - datetime.date(*a)).days
+    return calendar.day_number(*b) - calendar.day_number(*a)
 
 
 def baseline_row(path, date):

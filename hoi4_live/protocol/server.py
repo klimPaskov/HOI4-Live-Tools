@@ -199,6 +199,8 @@ def run(session):
     stdout = open(sys.stdout.fileno(), "w", encoding="utf-8", newline="\n", closefd=False)
     sys.stdout = sys.stderr          # stray prints from libraries must never corrupt the protocol stream
     server = StdioServer(session, stdin, stdout)
+    from ..analytics.saves_economy import start_recorder
+    start_recorder(session)          # test mode: the numbers of each autosave for hoi4_economy_graph
     try:
         server.serve_forever()
     finally:

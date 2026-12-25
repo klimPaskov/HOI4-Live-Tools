@@ -10,6 +10,7 @@ import time
 from ..errors import ToolError
 from ..gamedata import focus as focus_data
 from ..game import focusview, panels
+from ..state import capital
 from . import campaign_common as cc
 from .registry import ToolResult, tool
 
@@ -575,34 +576,6 @@ def hoi4_decisions(session, args):
 
 
 # ============================================================================================== hoi4_diplomacy
-def _country_capital(session, tag):
-    """Capital state id of a country: the newest save, else its history file."""
-    import os
-    from ..gamedata import scriptdb
-    from ..state import assemble, queries
-    try:
-        path, _ = assemble.find_save(session, None, "latest")
-        sf = queries.open_save(path)
-        try:
-            cap = sf.keys(f"countries/{tag}").get("scalars", {}).get("capital")
-        finally:
-            queries.close_all()
-        if cap:
-            return int(cap)
-    except (ToolError, KeyError, ValueError):
-        pass
-    for root in reversed(scriptdb.roots(session.cfg.game_dir, scriptdb.mods_for(session))):
-        d = os.path.join(root["path"], "history", "countries")
-        if not os.path.isdir(d):
-            continue
-        for n in os.listdir(d):
-            if n.upper().startswith(tag + " ") or n.upper().startswith(tag + "-"):
-                m = re.search(rb"^\s*capital\s*=\s*(\d+)", scriptdb.read_bytes(os.path.join(d, n)), re.M)
-                if m:
-                    return int(m.group(1))
-    return None
-
-
 ACTION_ALIASES = {"improve_relations": "Improve relations", "guarantee": "Guarantee independence",
                   "justify": "Justify War goal", "justify_war_goal": "Justify War goal",
                   "invite_to_faction": "Invite to Faction", "faction_invite": "Invite to Faction",
@@ -683,7 +656,7 @@ def hoi4_diplomacy(session, args):
     tag = args.get("country")
     if not tag:
         raise ToolError(f"{a} needs country (a tag)", {"field": "country"})
-    cap = _country_capital(session, tag)
+    cap = capital.of(session, tag)
     remembered = getattr(session, "country_via", {})
     candidates = []
     if args.get("via"):

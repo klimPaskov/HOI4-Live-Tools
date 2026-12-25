@@ -25,7 +25,7 @@ pub(super) fn recent_rates(prev: &Battle, now: &Battle) -> [Option<f64>; 2] {
     let hours = f64::from(now.hours - prev.hours);
     let rate = |k: usize| {
         let d = now.sides[k].org_taken - prev.sides[k].org_taken;
-        (hours > 0.0 && d >= 0.0).then(|| d / hours)
+        (hours > 0.0 && d >= 0.0).then_some(d / hours)
     };
     [rate(0), rate(1)]
 }

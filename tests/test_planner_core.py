@@ -73,7 +73,7 @@ class StateTests(unittest.TestCase):
 
     def test_dates(self):
         self.assertEqual(state.date_text(state.day_of("1936.1.1")), "1936.01.01")
-        self.assertEqual(state.day_of("1936.03.01.12") - state.day_of("1936.02.28"), 2)
+        self.assertEqual(state.day_of("1936.03.01.12") - state.day_of("1936.02.28"), 1)
         self.assertIsNone(state.day_of("soon"))
 
 

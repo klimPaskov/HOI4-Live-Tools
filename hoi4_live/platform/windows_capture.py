@@ -22,6 +22,7 @@ import numpy as np
 
 from ..errors import ToolError
 from . import win32
+from .display_fit import CURE
 
 PRINTWINDOW_RETRY_SECONDS = 15
 
@@ -93,15 +94,17 @@ class Capturer:
         return img
 
     # ------------------------------------------------------------------ ddagrab
-    def _ddagrab(self, hwnd):
+    def _ddagrab(self, hwnd, moved=False):
         cx, cy, w, h = win32.client_rect(hwnd)
         idx, (ml, mt, mr, mb) = win32.monitor_of(hwnd)
         if self.output_idx != "auto":
             idx = int(self.output_idx)
         ox, oy = cx - ml, cy - mt
         if ox < 0 or oy < 0 or ox + w > mr - ml or oy + h > mb - mt:
-            raise ToolError("the game client area is not fully on its monitor; cannot capture it with ddagrab",
-                            {"client": [cx, cy, w, h], "monitor": [ml, mt, mr, mb]})
+            if not moved and getattr(self.window, "pin", False) and self.window.pin_client():
+                return self._ddagrab(hwnd, moved=True)       # the title bar is now off-screen, the picture on it
+            raise ToolError("the game window hangs over the edge of its monitor, so it cannot be captured. Cure, "
+                            + CURE, {"client": [cx, cy, w, h], "monitor": [ml, mt, mr, mb]})
         w2, h2 = w - (w % 2), h - (h % 2)      # ddagrab wants even sizes
         src = (f"ddagrab=output_idx={idx}:framerate=10:draw_mouse=0:video_size={w2}x{h2}:"
                f"offset_x={ox}:offset_y={oy},hwdownload,format=bgra")

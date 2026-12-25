@@ -3,6 +3,7 @@
 A game.log line written by the `log` effect looks like
 
     [03:09:06][1936.01.11.23][effectbase.cpp:1783]: HOI4LIVE "k":"day","t":"USA","n":706650,...
+    [15:39:17][1936.01.01.12]: [15:39:41][1936.01.01.24]: HOI4LIVE "k":"day",...          (1.20.3.0)
 
 (the members of a flat JSON object: HOI4 localisation drops `{`, so the braces are added here; a body that does
 start with `{` is accepted too)
@@ -27,7 +28,10 @@ import time
 
 from .focus import FocusLedger, KINDS as FOCUS_KINDS
 
-LINE_RX = re.compile(r"^\[(\d\d):(\d\d):(\d\d)\]\[(\d{1,4})\.(\d{1,2})\.(\d{1,2})\.(\d{1,2})\]\[[^\]]*\]:\s*HOI4LIVE\s+(.+?)\s*$")
+# the source file in a third bracket is gone on 1.20.3.0, where the prefix can stand twice (logprefix): the last counts
+LINE_RX = re.compile(r"^(?:\[[^\]]*\]\[[^\]]*\](?:\[[^\]]*\])?:\s*)*?"
+                     r"\[(\d\d):(\d\d):(\d\d)\]\[(\d{1,4})\.(\d{1,2})\.(\d{1,2})\.(\d{1,2})\](?:\[[^\]]*\])?:\s*"
+                     r"HOI4LIVE\s+(.+?)\s*$")
 STRING_VALUE = re.compile(r'(?<=":")(.*?)(?="(?:,"[A-Za-z0-9_]+":|\}))')
 DAILY_GROUPS = ("war",)
 WEEKLY_GROUPS = ("wc", "we", "front", "lost", "st", "kt")

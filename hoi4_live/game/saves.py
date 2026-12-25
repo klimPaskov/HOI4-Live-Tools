@@ -131,11 +131,14 @@ def load(session, name, timeout=None):
         menu.main_menu_load(session)
     elif scr != "load_screen":
         raise ToolError(f"cannot load from the current screen ({scr})", {"evidence": state.get("evidence")})
-    picked = menu.pick_save_in_dialog(session, base, want)
+    others = [f[:-5] for f in os.listdir(os.path.dirname(path)) if f.lower().endswith(".hoi4")]
+    picked = menu.pick_save_in_dialog(session, base, want, others=others)
     steps.append({"picked": picked})
     session.logs.mark("load", ("error", "game", "system"))
     t0 = time.time()
-    menu.press_load_button(session)
+    from . import gamemode
+    gamemode.begin_run(session)
+    start = menu.press_load_button(session)
     session.park_cursor()
     session.report("loading save")
     # The old map can stay visible for a moment; then a loading screen hides the date; then the loaded map
@@ -154,6 +157,8 @@ def load(session, name, timeout=None):
             if (saw_loading and time.time() - t0 > 3) or (matches and time.time() - t0 > 20):
                 got = d
                 break
+        if start:
+            start.retry_if_ignored(session)        # a front-end load whose START press was not taken
         session.report(f"loading ({int(time.time() - t0)} s)")
         session.sleep(2)
     if got is None:
@@ -170,12 +175,13 @@ def load(session, name, timeout=None):
 def _same_date(save_date, screen_date):
     """Save header date '1936.1.1.12' vs the OCR'd map date, within one day (the clock may tick before the
     screenshot, and HOI4 shows midnight as 24:00 of the previous day)."""
-    import datetime
+    from .. import game_calendar
     try:
-        y, m, d = [int(x) for x in save_date.split(".")[:3]]
-        h = int(save_date.split(".")[3]) if save_date.count(".") >= 3 else 0
-    except ValueError:
+        parts = [int(x) for x in save_date.split(".")[:4]]
+        if len(parts) < 3:
+            return None
+        saved = game_calendar.hours(*parts)
+        shown = topbar.hours(screen_date)
+    except (ValueError, KeyError, TypeError):
         return None
-    saved = datetime.datetime(y, m, d) + datetime.timedelta(hours=h)
-    shown = topbar.to_datetime(screen_date)
-    return abs((shown - saved).total_seconds()) <= 24 * 3600
+    return abs(shown - saved) <= 24

@@ -1,8 +1,11 @@
 """Menus: the in-game pause menu, the Load/Save dialogs, the main menu and quitting. OCR finds every button by
 its label, so the code does not depend on resolution or on where a mod moves the buttons."""
 
+import difflib
 import re
 import time
+
+import numpy as np
 
 from ..errors import ToolError
 from ..perception import screen as screen_mod
@@ -108,42 +111,120 @@ def _row_filename(session, x, y):
     return m.group(1).strip() if m else None, text
 
 
-def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60):
+TOOLTIP_DATE_RX = re.compile(r"^\W*date\b", re.I)          # "Date: 12:00, 1 Jan, 1936" in a save row's tooltip
+_FOLD = str.maketrans({"o": "0", "i": "1", "l": "1", "|": "1"})
+
+
+_CLOCK_RX = re.compile(r"([\dSOIlB]{1,2})(:[\dSOIlB]{2},?\s*)([\dSOIlB]{1,2})(?=\s)")
+_DIGITS = str.maketrans("SOIlB", "50118")
+
+
+def _date_text(text):
+    """A row's date line with letters read for digits in its hour and day put right ("S:OO, 6 March" -> "5:00, ...")."""
+    def digits(m):
+        hour, minutes, day = (part.translate(_DIGITS) for part in m.groups())
+        return f"{int(hour)}{minutes}{int(day)}"  # the header date has no leading zeroes
+    return _CLOCK_RX.sub(digits, text, count=1)
+
+
+def _fold_name(text):
+    """A save name as OCR can be compared by: lower case, letters and digits only, look-alikes folded."""
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower().replace("|", "l")).translate(_FOLD)
+
+
+def _is_save(read, target, others, fuzzy=False):
+    """Compare with the other folded names. If two saves fold alike, require the actual spelling."""
+    if not read:
+        return False
+    if read.strip().casefold() == target.casefold():
+        return True
+    read, target = _fold_name(read), _fold_name(target)
+    if not read or not target or target in others:
+        return False
+    if read == target:
+        return True
+    if not fuzzy or read in others:
+        return False
+    if read.startswith(target) or target.startswith(read):
+        # A clipped or garbled suffix cannot distinguish saves such as A1 and A10.
+        prefix = min(read, target, key=len)
+        if any(o.startswith(prefix) for o in others):
+            return False
+    near = lambda name: difflib.SequenceMatcher(None, read, name).ratio()
+    mine = near(target)
+    return mine >= 0.75 and all(near(o) < mine for o in others)
+
+
+def _missed(lines, more, region):
+    """The lines of a second reading inside `region` that stand where the first one has none."""
+    x0, y0, w, h = region
+    return [m for m in more if x0 <= m.box[0] < x0 + w and y0 <= m.center[1] < y0 + h
+            and not any(abs(m.center[1] - l.center[1]) < 8 and l.box[0] < m.box[0] + m.box[2]
+                        and m.box[0] < l.box[0] + l.box[2] for l in lines)]
+
+
+def _off_the_rows(session, local):
+    """Move the cursor above the Local tab: over a row it opens a tooltip that covers the rows beside it."""
+    if local:
+        session.input.move(local.center[0], max(0, local.box[1] - 30))
+        session.sleep(0.5)
+
+
+def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60, others=()):
     """Select the row of save `base` in the save list, scrolling when needed. Returns the clicked row.
 
     Windows OCR drops many save names (thin lowercase with underscores) but reads the dates well, so rows are
-    found by the save's date (from its header) and confirmed by the row's tooltip, which names the file; an OCR'd
-    name that matches exactly is clicked directly. The in-game dialog keeps its scroll position and may list
-    hundreds of saves, so its scrollbar knob is dragged to the top first. Clicks go to the name, never to the
-    row's right side (delete button)."""
-    fold = str.maketrans({"o": "0", "i": "1", "l": "1", "|": "1"})
-    norm = lambda t: re.sub(r"[^a-z0-9]", "", (t or "").lower()).translate(fold)
-    target = norm(base)
+    found by the save's date (from its header) and told apart by the name line above the date, read again enlarged and
+    compared with the names of the `others` in the folder; the row's tooltip, which can name the file, is the last
+    resort. An exact name and matching date identify a row directly. The cursor leaves the list before every reading.
+    The in-game dialog keeps its scroll position and may list hundreds of saves, so its scrollbar knob is dragged to
+    the top first. Clicks go to the name, never to the row's right side (delete button)."""
+    others = {_fold_name(o) for o in others if o.casefold() != base.casefold()}
     want = _date_rx(save_date) if save_date else None
-    seen_pages = []
-    checked = set()
+
+    def matches_date(text):
+        if not want:
+            return True
+        match = want.search(_date_text(text))
+        if not match:
+            return False
+        # The year can wrap onto the next line. Check it when it is on this one.
+        year = re.match(r",?\s*(\d{4})\b", match.string[match.end():])
+        return not year or int(year[1]) == int(str(save_date).split(".")[0])
+
+    seen_pages, seen_names = [], []
+    local = None
     for i in range(max_scrolls + 1):
         session.check_cancel()
-        session.park_cursor()                              # a row's tooltip covers the names under it
+        _off_the_rows(session, local)
         session.sleep(0.5)
         img = session.grab()
         res = session.ocr.recognize(img, scale=1.5)
-        local = next((l for l in res.lines if re.fullmatch(r"\W*local\W*", l.text, re.I)), None)
-        back = next((l for l in res.lines if re.fullmatch(r"\W*back\W*", l.text, re.I)), None)
-        if local and back and back.box[1] > local.box[1] + 100:
-            # the in-game dialog: read the list between its Local/Cloud tabs and its Back/Load buttons, closer
+        tab = next((l for l in res.lines if re.fullmatch(r"\W*local\W*", l.text, re.I)), None)
+        if tab and local is None:
+            local = tab
+            _off_the_rows(session, local)                   # the click that opened the list can rest on a row
+            img = session.grab()
+            res = session.ocr.recognize(img, scale=1.5)
+        back = next((l for l in res.lines if re.fullmatch(r"\W*back(\s*to\s*menu)?\W*", l.text, re.I)), None)
+        framed = bool(local and back and back.box[1] > local.box[1] + 100)
+        in_game = framed and "menu" not in back.text.lower()
+        if framed:
+            # read the list between its Local/Cloud tabs and the Back button below it, closer
             x0 = max(0, local.box[0] - 60)
             y0 = local.box[1] + local.box[3] + 8
-            res = session.ocr.recognize(img, region=[x0, y0, 330, back.box[1] - y0 - 8], scale=2.5)
+            region = [x0, y0, 330, back.box[1] - y0 - 8]
+            wide, res = res, session.ocr.recognize(img, region=region, scale=2.5)
+            res.lines = res.lines + _missed(res.lines, wide.lines, region)     # each scale drops other lines
         date_rx = SAVE_DATE_RX if uiprofile.active().month_table() is None else SAVE_DATE_ANY_RX
-        dates = [l for l in res.lines if date_rx.search(l.text)]
-        if i == 0 and local and back:
+        dates = [l for l in res.lines if date_rx.search(_date_text(l.text)) and not TOOLTIP_DATE_RX.search(l.text)
+                 and not (local and l.box[1] < local.box[1])]           # the scenario's own date stands above the list
+        if i == 0 and in_game:
             bx = local.box[0] + 262
             t0, t1 = local.box[1] + 45, back.box[1] - 35
             col = img[t0:t1, bx - 6:bx + 7].max(2).mean(1)
             if col.size and float(col.max()) > 80 and int(col.argmax()) > 6:
                 session.input.drag(bx, t0 + int(col.argmax()), bx, t0 - 10, seconds=0.5)
-                session.park_cursor()
                 session.sleep(0.6)
                 continue
         if not dates:
@@ -151,33 +232,48 @@ def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60):
                 raise ToolError("no save list found on screen", {"seen": [l.text for l in res.lines][:30]})
             session.sleep(1.0)
             continue
-        # fast path: a name read exactly
+        # Even a plausible name must agree with the date. Check all names before accepting a fuzzy match.
+        rows = [d for d in dates if matches_date(d.text)]
+        page = [d.text for d in dates]
+        direct = []
         for l in res.lines:
             if l in dates:
                 continue
-            t = norm(l.text)
             below = [d for d in dates if 0 < d.box[1] - l.box[1] < 40 and abs(d.box[0] - l.box[0]) < 40]
-            if below and (t == target or (t.startswith(target) and len(t) - len(target) <= 2)):
-                session.input.click(*l.center)
-                session.park_cursor()
-                session.sleep(0.8)
-                return {"text": l.text, "box": l.box, "scrolls": i, "by": "name"}
-        # rows with the save's date: confirm by the tooltip's file name
-        for d in dates:
-            if want and not want.search(d.text):
-                continue
-            key = (i, d.box[1])
-            if key in checked:
-                continue
-            checked.add(key)
+            if below:
+                page.append(l.text)  # two pages can show different saves made at the same time
+                if _is_save(l.text, base, others) and any(d in rows for d in below):
+                    direct.append(l)
+        if len(direct) == 1:
+            line = direct[0]
+            return _click_row(session, *line.center, line.text, line.box, i, "name")
+        # Compare the enlarged readings across this page. A guess must never beat an exact match or break a tie.
+        exact, guesses = [], []
+        for d in rows:
+            x, y, _, h = d.box
+            top = max(0, y - int(1.6 * h) - 4)
+            line = session.ocr.recognize(img, region=[max(0, x - 6), top, 230, y - top], scale=3)
+            name = " ".join(l.text for l in line.lines)
+            seen_names.append(name)
+            page.append(name)
+            if _is_save(name, base, others):
+                exact.append((x, y, name))
+            elif want and not direct and _is_save(name, base, others, fuzzy=True):
+                guesses.append((x, y, name))
+        matches = exact or guesses
+        if len(matches) == 1:
+            x, y, name = matches[0]
+            return _click_row(session, x + 40, y - 14, name, [x, y - 22, 160, 16], i, "date and name")
+        tips = []
+        for d in rows:
             x, y = d.box[0] + 40, d.box[1] - 14
             fname, _ = _row_filename(session, x, y)
-            if fname and norm(fname) == target:
-                session.input.click(x, y)
-                session.park_cursor()
-                session.sleep(0.8)
-                return {"text": fname, "box": [x - 40, y - 8, 160, 16], "scrolls": i, "by": "date and tooltip"}
-        page = tuple(norm(d.text) for d in dates)
+            _off_the_rows(session, local)                   # its tooltip must be gone before the next row's appears
+            if fname and _is_save(fname, base, others):
+                tips.append((x, y, fname))
+        if len(tips) == 1:
+            x, y, fname = tips[0]
+            return _click_row(session, x, y, fname, [x - 40, y - 8, 160, 16], i, "date and tooltip")
         if seen_pages and page == seen_pages[-1]:
             break                                           # the list stopped moving: end reached
         seen_pages.append(page)
@@ -186,16 +282,93 @@ def pick_save_in_dialog(session, base, save_date=None, max_scrolls=60):
         session.input.scroll(x, y, -3)
         session.sleep(0.5)
     raise ToolError(f"save '{base}' not found in the save list",
-                    {"last_page": list(seen_pages[-1]) if seen_pages else []})
+                    {"last_page": list(seen_pages[-1]) if seen_pages else [], "names_read": seen_names[-20:]})
+
+
+def _click_row(session, x, y, text, box, scrolls, by):
+    session.input.click(x, y)
+    session.sleep(0.8)
+    return {"text": text, "box": box, "scrolls": scrolls, "by": by}
+
+
+def _crop(img, box):
+    x, y, w, h = [int(v) for v in box]
+    return img[max(0, y):y + h, max(0, x):x + w]
+
+
+def _lit(crop):
+    """Whether a button label is drawn at full brightness (its brightest pixels, so a mod's coloured text counts)."""
+    return crop.size > 0 and float(np.percentile(crop.max(axis=2), 98)) >= START_LIT_VALUE
+
+
+class StartPress:
+    """The lobby's START button, found lit. press() clicks it as a person does; retry_if_ignored() presses it again
+    while it stays up, START_PRESSES times in all."""
+
+    def __init__(self, line, picture):
+        self.line, self.picture = line, picture
+        self.presses, self.last = 0, 0.0
+
+    def press(self, session):
+        x, y = self.line.center
+        session.input.move(x, y)
+        session.sleep(START_HOVER_SECONDS)
+        session.input.click(x, y, hold=START_HOLD_SECONDS)
+        session.park_cursor()
+        self.presses += 1
+        self.last = time.time()
+        return {"text": self.line.text, "box": self.line.box}
+
+    def retry_if_ignored(self, session, ready=None):
+        """None until START_RETRY_SECONDS passed or once the button is gone. It is still there when its picture is
+        the one that was pressed, or ready() reads the ready screen; OCR need not read the label again."""
+        if time.time() - self.last <= START_RETRY_SECONDS:
+            return None
+        crop = _crop(session.grab(), self.line.box)
+        if not _lit(crop):
+            return None
+        unchanged = float(np.abs(crop.astype("int16") - self.picture.astype("int16")).mean()) < 20
+        if not unchanged and not (ready and ready()):
+            return None
+        if self.presses >= START_PRESSES:
+            raise ToolError(f"START was pressed {self.presses} times and the lobby is still up. Something on this "
+                            "screen blocks the game from starting (a custom game rule, or a mod dialog): take a "
+                            "screenshot, clear it and call the tool again.", {"error": "start_not_registered"})
+        session.report(f"START did not register, pressing again ({self.presses + 1} of {START_PRESSES})")
+        return self.press(session)
+
+
+def wait_start_lit(session):
+    """Wait until START is read and lit on two reads in a row. Returns its StartPress."""
+    rx = _rx("setup", "start", r"start")
+    t0 = time.time()
+    lit_before, seen, scale = False, [], 1.0
+    while time.time() - t0 < START_LIT_SECONDS:
+        session.check_cancel()
+        img, lines, res = ui.find_text(session, rx, exact=True, scale=scale)
+        line = max(lines, key=lambda l: l.box[1]) if lines else None
+        lit = line is not None and _lit(_crop(img, line.box))
+        if lit and lit_before:
+            return StartPress(line, _crop(img, line.box).copy())
+        lit_before = lit
+        seen = [l.text for l in res.lines][:25]
+        scale = 1.0 if line else 3.5 - scale       # not read: try the other of 1x and 2.5x
+        session.sleep(1.0)
+    raise ToolError(f"the START button did not light up within {START_LIT_SECONDS} s (greyed, covered by a dialog or "
+                    "not read): take a screenshot and look", {"error": "start_not_lit", "seen": seen})
 
 
 def press_load_button(session):
     """Confirm the picked save. On the front-end load screen the save becomes the scenario and START begins it
-    (the Load button there only toggles the list); the in-game dialog confirms with its Load button."""
+    (the Load button there only toggles the list); the in-game dialog confirms with its Load button. Returns the
+    StartPress when START was pressed, else None."""
     img, lines, res = ui.find_text(session, _rx("setup", "start", r"start"), exact=True)
     if lines:
-        return ui.click_text(session, _rx("setup", "start", r"start"), exact=True, prefer="bottom", retries=2)
-    return ui.click_text(session, r"load", exact=True, prefer="bottom", retries=3)
+        start = wait_start_lit(session)
+        start.press(session)
+        return start
+    ui.click_text(session, r"load", exact=True, prefer="bottom", retries=3)
+    return None
 
 
 def save_via_dialog(session, name):
@@ -254,8 +427,12 @@ def close_esc_menu_if_open(session):
 
 
 CONFIRM_RX = r"^\W*(yes|[o0]k|confirm|exit|quit|exit\s*game|exit\s*to\s*menu)\W*$"
-START_RETRY_SECONDS = 30   # new_game clicks START again when the ready screen is still up after this long
-START_MAX_RETRIES = 3      # ... at most this many more times, then it stops with an error (about 1 click in 5 is missed)
+START_RETRY_SECONDS = 30   # START is pressed again when the lobby is still up after this long
+START_PRESSES = 3          # ... this many presses in all, then an error (about 1 click in 5 is missed)
+START_LIT_SECONDS = 120    # how long START may take to light up
+START_LIT_VALUE = 190      # a lit label is near white (255); a greyed or still fading button is well below this
+START_HOVER_SECONDS = 0.4  # the cursor rests on the button first, as a person's does
+START_HOLD_SECONDS = 0.2
 
 # A mod can replace the Select Country screen. These are the cues of its heading and of the button that confirms it.
 # whole lines only, so a bookmark's description that says "pick a nation" is not taken for the heading
@@ -478,6 +655,8 @@ def quit_to_desktop(session):
 
 def main_menu_visible(session, img=None):
     img, res = ui.ocr_screen(session, img, scale=1.0)
+    if not res.lines:
+        _, res = ui.ocr_screen(session, img, scale=1.5)
     texts = [l.text for l in res.lines]
     if any(re.search(r"single\s*player", t, re.I) for t in texts):
         return True, texts
@@ -575,18 +754,16 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
     confirming button next to Back to menu: the country is clicked by name when it is asked for, then the
     confirming button. When that screen has neither, the call stops with `custom_country_screen` and the screen's
     text, and a later call continues from the ready screen once the country is chosen by hand.
-    START is clicked again up to START_MAX_RETRIES times when the ready screen stays up."""
+    START is pressed once it is lit, and again while the lobby stays up, START_PRESSES times in all."""
     from ..perception import topbar
     steps = []
 
     def stage():
         state, img = ui.classify(session)
-        texts = state.get("evidence", []) + [""]
-        img, res = ui.ocr_screen(session, img, scale=1.5)
-        all_text = [l.text for l in res.lines]
-        has = lambda rx: any(re.search(rx, t, re.I) for t in all_text)
         if state["screen"] in ("main_menu", "single_player_menu"):
             return state["screen"]
+        img, res = ui.ocr_screen(session, img, scale=1.5)
+        all_text = [l.text for l in res.lines]
         return pregame_stage(all_text) or state["screen"]
 
     st = stage()
@@ -611,16 +788,19 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
             session.sleep(1.0)
         steps.append(ui.click_text(session, _rx("setup", "select_scenario", r"select\s*scenario"), prefer="bottom"))
         st = _wait_country_stage(session, 120)
+    selected = None
     if st == "select_country":
         if country:
             rx = re.escape(country) if not any(c in country for c in r"\^$[]()|*+?") else country
             steps.append(ui.click_text(session, rx, retries=3))
+            selected = country
             session.sleep(1.0)
         steps.append(ui.click_text(session, _rx("setup", "select_country", r"select\s*country"), prefer="bottom"))
         _wait_text(session, _rx("setup", "start", r"start"), 120, exact=True)
         st = "ready"
     if st == "custom_country":
         steps.extend(_custom_country(session, country))
+        selected = country
         _wait_text(session, _rx("setup", "start", r"start"), 120, exact=True)
         st = "ready"
     if st != "ready":
@@ -630,24 +810,20 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
     if not start:
         return {"steps": steps, "prepared": True, "started": False, "stage": "ready"}
     from . import gamemode
+    start = wait_start_lit(session)
     gamemode.begin_run(session)
-    steps.append(ui.click_text(session, _rx("setup", "start", r"start"), exact=True, prefer="bottom"))
-    t0 = last_click = time.time()
-    retries = 0
+    steps.append(start.press(session))
+    t0 = time.time()
     while time.time() - t0 < timeout:
         session.check_cancel()
         d = topbar.read_date(session.grab(), session.ocr)
         if "error" not in d:
-            return {"steps": steps, "date": d["hoi4"], "seconds": round(time.time() - t0), "start_retries": retries}
-        if time.time() - last_click > START_RETRY_SECONDS and stage() == "ready":
-            # on 1.19.4.1 about one START click in five did not register and the ready screen stayed up
-            if retries >= START_MAX_RETRIES:
-                raise ToolError(f"START was clicked {retries + 1} times and the ready screen is still up. Something "
-                                "on this screen blocks the game from starting (a custom game rule, or a mod dialog); "
-                                "take a screenshot and look.", {"error": "start_not_registered", "steps": steps})
-            retries += 1
-            steps.append(ui.click_text(session, _rx("setup", "start", r"start"), exact=True, prefer="bottom"))
-            last_click = time.time()
+            session.started_country = selected
+            return {"steps": steps, "date": d["hoi4"], "seconds": round(time.time() - t0),
+                    "start_retries": start.presses - 1}
+        again = start.retry_if_ignored(session, lambda: stage() == "ready")
+        if again:
+            steps.append(again)
         session.report(f"starting the game ({int(time.time() - t0)} s)")
         session.sleep(3)
     raise ToolError("the new game did not reach the map", {"steps": steps})

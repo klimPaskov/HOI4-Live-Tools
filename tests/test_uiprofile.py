@@ -200,6 +200,35 @@ class ScreenTests(ProfileCase):
         self.assertTrue(rx.search("Exit Game"))
         self.assertTrue(re.search(menu._confirm_rx(menu.CONFIRM_RX), "So be it", re.I))
 
+    @mock.patch.object(screen, "dark_window_box", return_value=None)
+    @mock.patch.object(topbar, "read_date", return_value={"error": "no date"})
+    def test_empty_menu_read_retries_once_on_the_same_frame(self, _date, _window):
+        # With Subscribe highlighted, Windows OCR returned no lines at 1x on the main menu.
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        labels = ["Single Player", "Multiplayer"]
+        for first, retry, expected in (([], labels, True), ([], [], False),
+                                       (labels, None, True), (["Subscribe"], None, False)):
+            for reader in ("classify", "launch"):
+                with self.subTest(first=first, retry=retry, reader=reader):
+                    results = [ocr_result(*first)]
+                    if retry is not None:
+                        results.append(ocr_result(*retry))
+                    ocr = SimpleNamespace(recognize=mock.Mock(side_effect=results))
+                    if reader == "classify":
+                        got = screen.classify(frame, ocr)
+                        self.assertEqual(got["screen"], "main_menu" if expected else "unknown")
+                        texts = got["evidence"]
+                    else:
+                        session = SimpleNamespace(grab=mock.Mock(return_value=frame), ocr=ocr)
+                        visible, texts = menu.main_menu_visible(session)
+                        self.assertEqual(visible, expected)
+                        session.grab.assert_called_once_with()
+                    self.assertEqual(texts, first if retry is None else retry)
+                    calls = ocr.recognize.call_args_list
+                    self.assertTrue(all(call.args[0] is frame for call in calls))
+                    self.assertEqual([call.kwargs["scale"] for call in calls],
+                                     [1.0] if retry is None else [1.0, 1.5])
+
     def test_classify_sees_the_mods_main_menu(self):
         ocr = SimpleNamespace(recognize=lambda img, region=None, scale=None, pad=None:
                               ocr_result("Chronicle of Ages", "Begin the Saga", "Depart"))
