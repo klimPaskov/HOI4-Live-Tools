@@ -11,8 +11,10 @@ connects to it automatically. Use `hoi4-live start --test` for script checks.
 
 - Ask for the player, date, pause state, speed, factory counts, political power, stability, war support,
   division count or number of research slots. The server labels the source of each observation.
-- On Linux the reader also reports active and completed research and focuses, open events, division locations,
-  and factory levels in owned states. Test mode allows comparisons between countries and script checks.
+- Both readers report completed technology IDs, division locations and factory levels in owned states.
+  In test mode you can compare countries and read script flags and variables. On Windows, use
+  `hoi4_memory {"query":"events"}` while the event is open. On Linux, use `hoi4_events`.
+- Linux also reports the current research projects, technology levels, active focus and completed focuses.
 - An unknown executable or a change during a read can cause the reader to refuse a sample. The Windows
   clock and state tools can still use their regular sources. A direct native query explains a refusal.
 

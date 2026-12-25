@@ -93,7 +93,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
     let m = &MACOS;
     Ok(Ui {
         gui: fld(abi, &IDLER, m.gui)?,
-        popups: fld(abi, &GAME_GUI, m.popups)?,
+        popups: crate::xlayout::list_field(abi, &GAME_GUI, m.popups)?,
         event_window_vtable: img(abi, m.event_window_vtable)?,
         root: fld(abi, &EVENT_WINDOW, m.root)?,
         event: fld(abi, &EVENT_WINDOW, m.event)?,
@@ -171,9 +171,16 @@ struct Open {
 
 fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
     let u = ui(r)?;
+    let observing_windows = r.string_abi() == crate::memory::StringAbi::Msvc;
     let idler = r.u64(image + game::layout(r).idler_global)?;
     let gui = r.u64(idler + u.gui)?;
     let (_, data, count) = r.array_header(gui + u.popups)?;
+    if observing_windows && count > 32 {
+        return Err(Error::new(
+            "unsupported_field",
+            "Cannot inspect every open popup.",
+        ));
+    }
     let mut out = Vec::new();
     for index in 0..count.min(32) as u64 {
         let entry = r.u64(data + index * 8)?;
@@ -182,6 +189,12 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
         }
         let root = r.u64(entry + u.root)?;
         let Some(window) = gui_tree::container(r, base_of(r, image, root)?, image)? else {
+            if observing_windows {
+                return Err(Error::new(
+                    "invalid_gui",
+                    "The event window is unavailable.",
+                ));
+            }
             continue;
         };
         if !gui_tree::visible(r, window)? {
@@ -219,6 +232,12 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
         let grid = find(r, image, window, "options_grid", 0)?
             .ok_or_else(|| Error::new("gui_target_unavailable", "Event options not found"))?;
         let (_, items, n) = r.array_header(grid + u.grid_items)?;
+        if observing_windows && n > 8 {
+            return Err(Error::new(
+                "unsupported_field",
+                "Cannot inspect every event option.",
+            ));
+        }
         let mut options = Vec::new();
         for i in 0..n.min(8) as u64 {
             let item = r.u64(items + i * 8)?;
@@ -230,6 +249,24 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
                 None => String::new(),
             };
             options.push(text);
+        }
+        // The Windows observer needs only what the window says. Its input geometry
+        // is not mapped, so never follow those pointers to estimate click positions.
+        if observing_windows {
+            out.push(Open {
+                event,
+                window: object,
+                id,
+                title,
+                description,
+                leader,
+                options,
+                centres: None,
+                scan: None,
+                bottom: None,
+                layout: kind,
+            });
+            continue;
         }
         // where to click: a build whose table lacks a place on the grid still answers what the event says
         let (centres, scan) = match option_centres(r, image, window, grid, &kind, options.len()) {
@@ -590,6 +627,26 @@ fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
 static LISTED: std::sync::Mutex<Option<(String, PopupPrint, Value)>> = std::sync::Mutex::new(None);
 
 pub(super) fn list(process: &dyn Process) -> Result<Value> {
+    if process.string_abi() == crate::memory::StringAbi::Msvc {
+        // A popup can be reused for a different event. Read the actual text on both
+        // sides of the snapshot instead of caching by window address or loading scripts.
+        let open = read(process, open_events)?;
+        if read(process, open_events)? != open {
+            return Err(Error::new(
+                "torn_read",
+                "The event windows changed during the read.",
+            ));
+        }
+        let events: Vec<_> = open
+            .into_iter()
+            .map(|e| {
+                json!({
+                    "event":e.id, "title":e.title, "description":e.description, "options":e.options
+                })
+            })
+            .collect();
+        return Ok(json!({"events":events}));
+    }
     let who = format!("{:?}", process.identity());
     let print = read(process, popup_print)?;
     if let Some((w, p, v)) = LISTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {

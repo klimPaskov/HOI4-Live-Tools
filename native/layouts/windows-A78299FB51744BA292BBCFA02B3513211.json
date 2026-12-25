@@ -2204,7 +2204,7 @@
    "idler.gui": {
     "0x140": "filled",
     "0x98": "medium",
-    "0xa70": "filled",
+    "0xa70": "reviewed",
     "0xf8": "high"
    },
    "idler.manager": {
@@ -4818,7 +4818,7 @@
   "idler.gui": {
    "0x140": "0x168",
    "0x98": "0xb8",
-   "0xa70": "0x7c8",
+   "0xa70": "0xd48",
    "0xf8": "0x120"
   },
   "idler.manager": {

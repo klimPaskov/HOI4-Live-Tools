@@ -16,8 +16,10 @@ This page covers [HOI4 Live Tools 1.6.0](INSTALL.md) and the game records behind
 
 On Windows and Linux, the native reader checks the game build and returns only the fields verified for that
 system. Both platforms read the clock, player, national factory counts, political power, stability, war support,
-division count and research slot count. Linux also reads active and completed focuses and technologies,
-division locations, open events and the factory levels of owned states. Research time remaining, the full
+division IDs and locations, research slot counts, completed technology IDs, open events and the factory
+levels of owned states. Test mode lets you compare countries and check script flags and variables.
+Linux also reads active and completed focuses, current research projects and technology levels.
+Windows commander data is unavailable. Research time remaining, the full
 focus list, balance of power, convoy detail and division experience are outside the verified contract.
 See the [live verification record](dev/PORTING_STATUS.md) for what was compared.
 

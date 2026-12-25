@@ -22,7 +22,7 @@ The [full reference](../TOOL_REFERENCE.md) includes the macOS command tools.
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
 | Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0: 98 of 99 image keys, 572 of 654 field keys the sources use | 1.20.3.0: 215 of 218 image keys, 1,974 of 3,371 fields of the Linux table; the core layouts complete |
 | Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested; a file-driven probe (development builds only, `dev-table`) bound, activated, clicked, typed and scrolled in the live game, left drag partly, right drag not shown; not wired into the product tools |
-| Last proven live | continuously | 24 December 2026 on 1.20.3.0: the core reads ([below](#live-check-on-24-december-2026-12030)); 5 November 2026 on 1.19.4.1: 104 tools verified, 11 refusal-only, 8 not reached | native: 24 December 2026, first run on 1.20.3.0: date, speed, pause, player, own factories, projects, political power, stability, war support, division count and research slots right against the game; the separate Python runtime ran on 1.20.3.0 on 23 December 2026 |
+| Last proven live | continuously | 24 December 2026 on 1.20.3.0: the core reads ([below](#live-check-on-24-december-2026-12030)); 5 November 2026 on 1.19.4.1: 104 tools verified, 11 refusal-only, 8 not reached | [25 December 2026 on 1.20.3.0](#windows), including a second reader, state ownership, script flags and variables |
 
 ## Flags and variables
 
@@ -32,7 +32,8 @@ the functions that write a save, in both executables of 1.20.3.0. They stand in 
 because macOS has no reviewed values yet. A new game version needs that table read again. On Linux all flags and variables
 of the game, its countries and sixty states were compared with a text save of the same moment, twice (24 December 2026,
 1 January and 9 February 1936): 49 and 64 flags, 3,898 and 3,926 variables, no difference. The reserve tags D01 to D03
-refused in that run and were repaired after it. On Windows the comparison is still open.
+refused in that run and were repaired after it. On Windows, the 25 December comparison covered
+500 owners, 69 flags and 3,927 variables without a difference.
 
 ## Linux
 
@@ -124,6 +125,15 @@ fills the keys whose class has mapped neighbours with the same shift (the genera
 rule) and prints the rest by source file; `--write` stores the fills, `--unmapped FILE` the list.
 
 ## Windows
+
+On 25 December 2026 a second reader attached twice to an existing 1.20.3.0 test game. Its answers
+matched the launching reader across 15 tools on both passes, including refusals. The game kept
+running after the first reader closed. A different creation time was refused. National factory counts
+matched the game's log for 99 countries and later 98. All 98 owned-state totals matched the save.
+The 30 division locations and 55 completed technology IDs matched the starting data. A flag set by
+an event answer appeared immediately. The open event itself was missed by that build. A guessed list
+location can look empty, so the reader now requires a verified location before reporting any result.
+Commander reads failed on both dates and remain unavailable. This check used a development build.
 
 - The Python server (`hoi4_live/`, 59 tools) reads the screen with Windows OCR, handles ordinary
   input and starts the installed reader for the selected game window. The reader's

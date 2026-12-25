@@ -7,10 +7,11 @@ use serde_json::{json, Value};
 pub(super) fn available(os: &str, name: &str) -> bool {
     match name {
         "hoi4_session" | "hoi4_capabilities" => true,
-        "hoi4_overview" | "hoi4_economy" | "hoi4_army" | "hoi4_research" => {
+        "hoi4_overview" | "hoi4_economy" | "hoi4_army" | "hoi4_research" | "hoi4_factories"
+        | "hoi4_events" | "hoi4_flags" => {
             matches!(os, "windows" | "linux")
         }
-        "hoi4_factories" | "hoi4_focus_completed" | "hoi4_events" | "hoi4_flags" => os == "linux",
+        "hoi4_focus_completed" => os == "linux",
         _ => false,
     }
 }
@@ -23,13 +24,9 @@ pub(super) fn catalogue(os: &str, mut value: Value) -> Value {
                 "hoi4_session" => "Mode of this read-only session. Test mode permits the listed mod checks. It does not enable input.",
                 "hoi4_capabilities" => "Reader platform, game build and session availability. Use tools/list for the supported reads.",
                 "hoi4_focus_completed" => "Current national focus ID and a page of completed focus IDs for the player.",
-                "hoi4_army" if os == "linux" => "Own division count, division IDs and province locations.",
-                "hoi4_army" => "Number of divisions in the player's army.",
+                "hoi4_army" => "Own division count, division IDs and province locations.",
                 "hoi4_research" if os == "linux" => "Own research slots, active technology IDs and completed technologies by level.",
-                "hoi4_research" => {
-                    tool["inputSchema"]["properties"] = json!({});
-                    "Number of research slots and, where verified, their current technologies."
-                }
+                "hoi4_research" => "Number of research slots and completed technology IDs. Current projects and levels are unavailable on Windows.",
                 "hoi4_factories" => "Factory levels in owned states. Other countries require test mode.",
                 "hoi4_events" => "Open events with their text and options. Does not answer events.",
                 "hoi4_economy" => "Own factory counts, political power, stability and war support.",
@@ -43,6 +40,9 @@ pub(super) fn catalogue(os: &str, mut value: Value) -> Value {
 }
 
 pub(super) fn refusal(name: &str, os: &str) -> Error {
+    if name == "hoi4_commanders" && os == "windows" {
+        return Error::new("capability_unavailable", "Commander data could not be verified on Windows for HOI4 1.20.3.0. Use the army screen to inspect commanders.");
+    }
     Error::new(
         "capability_unavailable",
         format!(
@@ -76,7 +76,7 @@ pub(super) fn project(os: &str, name: &str, mut v: Value) -> Result<Value> {
                 v.as_object_mut().unwrap().remove(slots);
                 v.as_object_mut().unwrap().remove("focus");
             }
-            if name == "hoi4_research" && os == "linux" {
+            if name == "hoi4_research" {
                 keep(
                     &mut v,
                     &[
@@ -95,7 +95,11 @@ pub(super) fn project(os: &str, name: &str, mut v: Value) -> Result<Value> {
                 );
                 if let Some(rows) = v["researched"].as_array_mut() {
                     for row in rows {
-                        keep(row, &["id", "level_raw"]);
+                        if os == "windows" {
+                            keep(row, &["id"]);
+                        } else {
+                            keep(row, &["id", "level_raw"]);
+                        }
                     }
                 }
                 return Ok(v);
@@ -122,17 +126,13 @@ pub(super) fn project(os: &str, name: &str, mut v: Value) -> Result<Value> {
             );
         }
         "hoi4_army" => {
-            if os == "linux" {
-                if let Some(rows) = v["divisions"].as_array_mut() {
-                    for row in rows {
-                        keep(row, &["id", "location"]);
-                        if let Some(location) = row.get_mut("location") {
-                            keep(location, &["available", "province_id"]);
-                        }
+            if let Some(rows) = v["divisions"].as_array_mut() {
+                for row in rows {
+                    keep(row, &["id", "location"]);
+                    if let Some(location) = row.get_mut("location") {
+                        keep(location, &["available", "province_id"]);
                     }
                 }
-            } else {
-                v.as_object_mut().unwrap().remove("divisions");
             }
             keep(
                 &mut v,
@@ -237,7 +237,16 @@ mod tests {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap())
                 .collect();
-            assert!(names.contains(&"hoi4_overview"));
+            for name in [
+                "hoi4_overview",
+                "hoi4_factories",
+                "hoi4_flags",
+                "hoi4_events",
+            ] {
+                assert!(names.contains(&name));
+            }
+            assert!(!names.contains(&"hoi4_commanders"));
+            assert_eq!(names.contains(&"hoi4_focus_completed"), os == "linux");
             assert!(!names.contains(&"hoi4_focus_list"));
             assert!(!names.contains(&"hoi4_state_snapshot"));
             assert!(!names.contains(&"hoi4_orders"));
@@ -245,19 +254,28 @@ mod tests {
             let army = project(
                 os,
                 "hoi4_army",
-                json!({"count":1,"divisions":[{"experience":7}]}),
+                json!({"count":1,"divisions":[{"id":"test","experience":7,"location":{"province_id":123,"join":"extra"}}]}),
             )
             .unwrap();
             assert_eq!(army["count"], 1);
             assert!(!army.to_string().contains("experience"));
-            assert_eq!(army.get("divisions").is_some(), os == "linux");
+            assert_eq!(
+                army["divisions"],
+                json!([{"id":"test","location":{"province_id":123}}])
+            );
             let slots = project(
                 os,
                 "hoi4_research",
-                json!({"slots":[{"slot":0,"researching":"x","progress_raw":99}]}),
+                json!({"slots":[{"slot":0,"researching":"x","progress_raw":99}],"researched":[{"id":"done","level_raw":2}]}),
             )
             .unwrap();
             assert_eq!(slots["research_slots"], 1);
+            assert_eq!(slots["researched"][0]["id"], "done");
+            assert_eq!(
+                slots["researched"][0].get("level_raw").is_some(),
+                os == "linux"
+            );
+            assert_eq!(slots.get("slots").is_some(), os == "linux");
             assert!(!slots.to_string().contains("progress_raw"));
         }
         let world = project(
@@ -270,8 +288,8 @@ mod tests {
             world["countries"][0],
             json!({"tag":"ABC","owned":{"military":2}})
         );
-        let event = project("linux", "hoi4_events",
-            json!({"events":[{"event":"survey.1","title":"Survey","options":["File"],"answerable":true}],"peace_conference_open":true})).unwrap();
+        let event = project("windows", "hoi4_events",
+            json!({"events":[{"event":"survey.1","title":"Survey","options":["File"],"option_points":[[2,3]],"answerable":true}],"peace_conference_open":true})).unwrap();
         assert_eq!(
             event,
             json!({"events":[{"event":"survey.1","title":"Survey","options":["File"]}],"source":"native"})

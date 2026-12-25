@@ -226,6 +226,8 @@ Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage
 On **Windows**, start a single-player game normally and ask the agent for the date or your factory counts.
 The installed server reads them directly when it recognizes the game. It still uses the window to click buttons,
 and can read the clock from the screen if an update changes the executable.
+For a mod test, [turn on test mode](docs/MOD_TESTING.md#switch-test-mode-on) and ask for the new country's
+factories, the text and choices of an open event, and the script flags left by your answer.
 
 On **Linux**, close Steam and run `hoi4-live start` on your local X display. Load a single-player game,
 then ask the registered `hoi4-live` server for `hoi4_overview`. Use `hoi4-live start --test` for script flags

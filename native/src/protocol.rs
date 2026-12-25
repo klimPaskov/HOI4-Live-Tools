@@ -2646,12 +2646,6 @@ impl Server {
                         "unavailable":self.unavailable,"input_authorized":false,
                         "build":crate::builds::current().map(|b| b.game_version)}),
                     )
-                } else if reader && os == "windows" && name == "hoi4_research" && args != &json!({})
-                {
-                    Err(Error::new(
-                        "invalid_arguments",
-                        "This reader reports research slots without arguments.",
-                    ))
                 } else if let Some(e) = self
                     .unavailable
                     .as_ref()

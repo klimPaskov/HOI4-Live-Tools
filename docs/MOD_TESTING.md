@@ -5,7 +5,18 @@ The agentic modding workflow: your agent **loads** the mod, **plays** it to a da
 start the game on its own initiative.
 
 On Windows, start the mod in the usual launcher. In a single-player game, `hoi4_memory {"query":"overview"}`
-checks the player and clock without moving the mouse. Use `hoi4_logs` to check the game's log files.
+checks the player and clock without moving the mouse. [Enable test mode](#switch-test-mode-on) and
+restart your coding client to check your mod. For example, replace `ABC` with your own tag and
+`survey` with part of a flag name or a filename from your mod.
+
+- `hoi4_factories {"country":"ABC"}` shows factories in the states that country owns. A missing row
+  can mean the country has no land. Check a flag set by its country history to distinguish those cases.
+- `hoi4_memory {"query":"events"}` reads an open event's ID, title, description and choices.
+  After choosing an option, use `hoi4_flags {"country":"ABC","query":"survey"}` to see its effects.
+- `hoi4_logs {"log":"error","since":"all","grep":"survey"}` reads the error log from disk.
+  Check that the log exists, is current and was read in full. An empty match list only rules out
+  errors containing the search term in the lines read.
+
 The [Windows tool list](tools.md) covers the desktop server and the installed reader together.
 
 On Linux, use [`hoi4-live start --test`](OWNED_LINUX_LAUNCHER.md#test-your-mod) from the local desktop.
