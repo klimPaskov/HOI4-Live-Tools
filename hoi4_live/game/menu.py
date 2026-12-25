@@ -578,6 +578,8 @@ def quit_to_desktop(session):
 
 def main_menu_visible(session, img=None):
     img, res = ui.ocr_screen(session, img, scale=1.0)
+    if not res.lines:
+        _, res = ui.ocr_screen(session, img, scale=1.5)
     texts = [l.text for l in res.lines]
     if any(re.search(r"single\s*player", t, re.I) for t in texts):
         return True, texts
@@ -681,12 +683,10 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
 
     def stage():
         state, img = ui.classify(session)
-        texts = state.get("evidence", []) + [""]
-        img, res = ui.ocr_screen(session, img, scale=1.5)
-        all_text = [l.text for l in res.lines]
-        has = lambda rx: any(re.search(rx, t, re.I) for t in all_text)
         if state["screen"] in ("main_menu", "single_player_menu"):
             return state["screen"]
+        img, res = ui.ocr_screen(session, img, scale=1.5)
+        all_text = [l.text for l in res.lines]
         return pregame_stage(all_text) or state["screen"]
 
     st = stage()

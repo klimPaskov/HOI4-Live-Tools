@@ -211,6 +211,9 @@ def classify(img, ocr, game_log_idle=None):
         out["date"] = d
     h, w = img.shape[:2]
     res = ocr.recognize(img, scale=1.0)
+    # A highlighted banner can leave Windows OCR with no lines on a fully drawn menu.
+    if not res.lines:
+        res = ocr.recognize(img, scale=1.5)
     texts = [l.text for l in res.lines]
     low = [t.lower() for t in texts]
     has = lambda rx: any(re.search(rx, t, re.I) for t in texts)

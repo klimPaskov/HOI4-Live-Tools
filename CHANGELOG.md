@@ -53,6 +53,8 @@ reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS an
 - Telemetry, state, briefing notes, test plans and the log importer read the repeated time and date in new logs
   and the source file in older logs.
 - The focus selector recognises an empty button even when text recognition adds punctuation.
+- If Windows reads no text on the main menu, the server retries once at 1.5×. This can happen when the
+  pointer rests on Subscribe.
 - The load dialog moves the pointer out of the list so a tooltip cannot cover a save name. The server reads
   enlarged rows and checks names against the save folder.
 - The map can find a capital before the first save, using the player's country and its history file.
