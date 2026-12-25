@@ -36,7 +36,7 @@ pub fn read_running(pid: u32, creation_filetime: u64, executable: &str) -> Resul
         },
     };
     crate::framing::serve(std::io::stdin().lock(), std::io::stdout().lock(), |m| {
-        server.handle(m)
+        server.handle_observation(m)
     })?;
     Ok(())
 }
@@ -304,7 +304,7 @@ fn run(config: &Config, exe: &Path) -> Result<()> {
         unavailable,
     };
     let served = crate::framing::serve(std::io::stdin().lock(), std::io::stdout().lock(), |m| {
-        server.handle(m)
+        server.handle_observation(m)
     });
     probe_stop.store(true, std::sync::atomic::Ordering::Release);
     #[cfg(feature = "dev-table")]

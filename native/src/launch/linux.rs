@@ -408,7 +408,7 @@ pub fn connect(directory: &Path) -> Result<()> {
     };
     framing::serve(stdin.lock(), stdout.lock(), |message| {
         if !directory.join("control.sock").try_exists().unwrap_or(true) {
-            return idle.handle(message);
+            return idle.handle_observation(message);
         }
         let id = message.get("id").cloned();
         match request(directory, json!({"op":"mcp","message":message})) {
@@ -1155,9 +1155,11 @@ fn service_client(stream: UnixStream, shared: Arc<Shared>) {
                     (!framing::is_read_call(&message, reads))
                         .then(|| InputCall::new(&shared.input_calls))
                 });
-                Ok(
-                    json!({"reply":shared.server.handle_with_commands(message, commands.as_deref())}),
-                )
+                let reply = match commands.as_deref() {
+                    Some(binding) => shared.server.handle_with_commands(message, Some(binding)),
+                    None => shared.server.handle_observation(message),
+                };
+                Ok(json!({"reply":reply}))
             }
             Some("bind_input") => {
                 // The legacy clock, research, focus and production adapters were

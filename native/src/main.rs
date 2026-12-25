@@ -324,7 +324,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(menu) = &menu {
             return server.handle_with_commands(message, Some(menu));
         }
-        server.handle(message)
+        if server.process.is_some() || server.unavailable.is_some() {
+            server.handle_observation(message)
+        } else {
+            server.handle(message)
+        }
     })?;
     Ok(())
 }

@@ -2556,23 +2556,23 @@ impl Server {
     pub fn handle(&self, msg: Value) -> Option<Value> {
         self.handle_with_commands(msg, None)
     }
+    /// The launcher knows this is an observation endpoint. Do not query the
+    /// process to classify a request before validating its method and arguments.
+    pub fn handle_observation(&self, msg: Value) -> Option<Value> {
+        let reader =
+            matches!(std::env::consts::OS, "windows" | "linux") && !cfg!(feature = "dev-table");
+        self.dispatch(msg, None, reader)
+    }
     pub fn handle_with_commands(
         &self,
         msg: Value,
         commands: Option<&dyn Commands>,
     ) -> Option<Value> {
+        self.dispatch(msg, commands, false)
+    }
+    fn dispatch(&self, msg: Value, commands: Option<&dyn Commands>, reader: bool) -> Option<Value> {
         let commands = commands.filter(|_| self.process.is_some());
-        // Standalone game readers have no input binding. Leave the offline schema, Mac
-        // controller and explicit development probes available to their existing callers.
         let os = std::env::consts::OS;
-        let reader = matches!(os, "windows" | "linux")
-            && commands.is_none()
-            && !cfg!(feature = "dev-table")
-            && (self
-                .process
-                .as_ref()
-                .is_some_and(|p| p.identity().is_some())
-                || self.unavailable.is_some());
         let id = msg.get("id").cloned();
         let valid = msg.is_object()
             && msg.get("jsonrpc") == Some(&json!("2.0"))
