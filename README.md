@@ -143,6 +143,23 @@ next fix.
 
 How the setup app and the kit install and call HOI4 Live Tools: [Integration](docs/integration.md).
 
+Two newer tools work beside these:
+
+<table>
+  <tr>
+    <td>
+      <b><a href="https://github.com/hoopsmc/hoi4-script-extender">HOI4 Script Extender</a></b><br>
+      Lets mods react to battles, close borders and change the ground with ordinary script. Windows, open beta 1.20.3.
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <b><a href="https://github.com/hoopsmc/hoi4-blender-tools">HOI4 Blender Tools</a></b><br>
+      Open, edit, check and export the game's models and animations in Blender.
+    </td>
+  </tr>
+</table>
+
 ## Install
 
 Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://hoi4factory.app) ([docs.hoi4factory.app](https://docs.hoi4factory.app)).
