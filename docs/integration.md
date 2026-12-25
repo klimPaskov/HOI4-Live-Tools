@@ -4,13 +4,13 @@ How HOI4 Live Tools is installed, registered and used by the other two projects 
 
 | project | what it does with HOI4 Live Tools |
 |---|---|
-| [HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup) | installs the release as an optional component and registers it for the user's coding clients |
-| [Agentic HOI4 Modding](https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding) | ships the pinned bootstrap that the setup app runs, the `hoi4-live-playtest` skill and the `hoi4-debug-playtest` routing that make live play the normal way to test a mod |
+| [HOI4 Agentic Setup](https://github.com/hoopsmc/HOI4-Mod-Setup) | installs the release as an optional component and registers it for the user's coding clients |
+| [Agentic HOI4 Modding](https://github.com/hoopsmc/Agentic-HOI4-Modding) | ships the pinned bootstrap that the setup app runs, the `hoi4-live-playtest` skill and the `hoi4-debug-playtest` routing that make live play the normal way to test a mod |
 
 ## The installer contract
 
 `install.py` in the release archive is the only thing the other projects run. It needs Python 3.9 or newer on
-Windows, macOS or Linux and network access to PyPI for the first install.
+Windows, macOS or Linux. The Windows and macOS desktop servers also need access to PyPI for the first install.
 
 ```
 python install.py [install] [--prefix DIR] [--register auto|all|none|claude,codex,cursor,opencode] [--quiet] [--json]
@@ -18,18 +18,21 @@ python install.py [install] [--prefix DIR] [--register auto|all|none|claude,code
 python install.py update | doctor | status | register | unregister | uninstall [--purge]
 ```
 
-Since 1.5.0 (first published as the pre-release 1.5.0-beta.2; 1.4.2 has none of this, and its `install.py` takes only `install`,
-`status`, `register`, `unregister` and `uninstall`) an install also writes, by default: `native\` (the native runtime for macOS on Apple
-silicon and Linux x86_64, downloaded from the same release and checked against `SHA256SUMS.txt`; exit code 5 when
-that fails), the `hoi4-live` command in the prefix, and a link to it in `~/.local/bin` or
-`%LOCALAPPDATA%\Microsoft\WindowsApps` when that folder is on the PATH. A caller that declares its writes passes
-`--native skip --no-link` to keep the earlier behaviour: everything inside the prefix, no download besides PyPI.
+The installer checks the platform archive against `SHA256SUMS.txt` and places the matching runtime in
+`native/` on Apple silicon, Linux x86_64 and Windows x86_64. Failure to install the runtime returns
+exit code 5. The installer writes `hoi4-live` in the prefix and links it in `~/.local/bin` or
+`%LOCALAPPDATA%\Microsoft\WindowsApps` when that folder is on the PATH. Pass `--no-link` to skip the link.
 
-- **Layout** (`%LOCALAPPDATA%\hoi4-live-tools` unless `--prefix` or `HOI4_LIVE_PREFIX`): `app\` (the program;
+On Windows the client still starts `app\hoi4-live-tools.cmd`. The desktop server can run without the
+reader if installation used `--native skip`. On Linux the client starts
+`native/hoi4-live-native --connect <prefix>/run/current`. Registration requires a matching native archive.
+The player runs [`hoi4-live start`](OWNED_LINUX_LAUNCHER.md) to start the supervised game.
+
+- **Windows layout** (`%LOCALAPPDATA%\hoi4-live-tools` unless `--prefix` or `HOI4_LIVE_PREFIX`): `app\` (the program;
   `app\hoi4-live-tools.cmd` is what clients start), `venv\` (numpy, Pillow, opencv-python-headless), `config.json`
   (optional user settings), `artifacts\` (screenshots, reports, journals, logs), `install.json` (version, paths,
   registrations). The path never contains the version, so client registrations survive upgrades.
-- **Steps**: copy the payload to `app.new`, swap it in, create or reuse the environment, `pip install -r
+- **Windows steps**: copy the payload to `app.new`, swap it in, create or reuse the environment, `pip install -r
   requirements.txt` (binary wheels only), start the installed launcher, run `initialize` and `tools/list` and
   require the installed version and `hoi4_status`, register the clients, run `selftest` (informational: it needs
   the game and Windows OCR), write `install.json`.
@@ -69,9 +72,10 @@ program under `%LOCALAPPDATA%` and the client registrations are external tool st
 
 ## Agentic HOI4 Modding and the playtest workflow
 
-**Testing mode is the default** (since 1.5.0): every session starts as a testing session, with the console,
-effect, event and other test tools open and no FAIR or META rule checked. A client or the bootstrap passes nothing
-for it. Do not set `HOI4_LIVE_MODE=test` any more (1.4.2 needed it); `HOI4_LIVE_MODE=campaign` (Python server) or a
+**Play mode is the default** (since 1.5.0), and it refuses the console, effect, event and other test tools. A playtest
+needs test mode, [switched on before the server starts](MOD_TESTING.md#switch-test-mode-on): `HOI4_TEST_MODE=1` in the
+client's `env` block works for both servers. Then every tool is open and no FAIR or META rule is checked.
+`HOI4_LIVE_MODE=campaign` (Python server) or a
 standing plan in the run folder (native runtime) starts a campaign, in which every test tool is refused
 (`test_tool_not_in_campaign`) and changes nothing. A client can tell the test tools apart by `_meta["hoi4_live/test_tool"]` (`"marking"` or
 `"reading"`) in the native runtime's `tools/list`.

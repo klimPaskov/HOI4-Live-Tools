@@ -8,7 +8,7 @@ from .registry import ToolResult
 REGION = {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 4, "maxItems": 4,
           "description": "[x, y, width, height] in game client pixels"}
 MODE = {"type": "string", "enum": ["test", "campaign"],
-        "description": "switch the session mode first (campaign refuses console cheats)"}
+        "description": "enter campaign mode or confirm an existing test session (enable test mode at startup)"}
 
 
 def attach(result, session, img, name=None, max_width=None, fmt=None, save=True, force=False):

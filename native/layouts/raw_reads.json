@@ -2215,12 +2215,6 @@
   },
   {
    "file": "native/src/game.rs",
-   "base": "template",
-   "offset": "8",
-   "reason": "technology template: +8 its name; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
-  },
-  {
-   "file": "native/src/game.rs",
    "base": "token",
    "offset": "0x158",
    "reason": "CTechnology field at the key build offset; ON THE START PATH (clock context snapshot); the check compares it with the build table",
@@ -2429,6 +2423,12 @@
    "base": "e.window",
    "offset": "WINDOW_RECIPIENT",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/events.rs",
+   "base": "locator",
+   "offset": "4",
+   "reason": "MSVC's complete object locator (Windows only), part of the C++ ABI: not a game class field"
   },
   {
    "file": "native/src/launch/macos/events.rs",

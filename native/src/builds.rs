@@ -8,16 +8,16 @@ use serde_json::{json, Value};
 /// One game executable the runtime's address tables were made for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Build {
-    /// `macos` or `linux`, as `std::env::consts::OS` spells it.
+    /// `macos`, `linux` or `windows`, as `std::env::consts::OS` spells it.
     pub system: &'static str,
     pub label: &'static str,
     pub game_version: &'static str,
-    /// Mach-O UUID or GNU build ID of the executable.
+    /// Mach-O UUID, GNU build ID or CodeView GUID and age of the executable.
     pub build_id: &'static str,
     pub sha256: &'static str,
 }
 
-pub const SUPPORTED: [Build; 6] = [
+pub const SUPPORTED: [Build; 7] = [
     Build {
         system: "macos",
         label: "macOS (the x86_64 game, under Rosetta on Apple silicon)",
@@ -56,9 +56,16 @@ pub const SUPPORTED: [Build; 6] = [
     Build {
         system: "linux",
         label: "Linux x86_64",
-        game_version: "1.20.1.0",
+        game_version: "1.20.3.0",
         build_id: crate::game::BUILD_ID,
         sha256: crate::game::SHA256,
+    },
+    Build {
+        system: "windows",
+        label: "Windows open beta (x86_64)",
+        game_version: "1.20.3.0",
+        build_id: "A78299FB51744BA292BBCFA02B3513211",
+        sha256: crate::game::WINDOWS_SHA256,
     },
 ];
 
@@ -93,7 +100,7 @@ pub fn disabled_message() -> String {
 }
 
 pub const WINDOWS: &str =
-    "the native runtime's Windows adapter is unfinished; on Windows the Python server is the supported path and has no build check";
+    "The Windows Python server uses the native reader for the listed executable and keeps screen controls for game actions.";
 
 /// What works while the installed game is a build this runtime cannot read.
 pub const MEANWHILE: &str = "Until a release supports your build: (1) `hoi4-live update` installs a newer HOI4 Live Tools when one exists; (2) Steam can keep the game on an earlier version (Properties > Betas) when Paradox offers it; (3) the Python server (hoi4-live-tools) reads the screen instead of memory and has no build check: full on Windows, limited on macOS, not available on Linux; (4) a copy of a supported game kept outside Steam's folder keeps working (launch it with Steam closed; docs/GAME_VERSIONS.md).";
@@ -178,7 +185,7 @@ mod tests {
             .collect();
         assert_eq!(
             systems,
-            ["macos", "macos", "macos", "macos", "macos", "linux"]
+            ["macos", "macos", "macos", "macos", "macos", "linux", "windows"]
         );
         assert_eq!(report["disabled"].as_array().unwrap().len(), DISABLED.len());
         assert!(report["windows"]

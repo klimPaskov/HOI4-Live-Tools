@@ -79,18 +79,19 @@ pub(crate) fn own_production(r: &Reader<'_>, base: u64) -> Result<(u64, u64)> {
             "Positive own country tag required",
         ));
     }
-    production_in(r, base, gs, tag)
+    production_in(r, base, gs, tag, true)
 }
 /// the country and production status of any country by its tag index (the same join as the own one):
-/// another country's design list is what the licence dialog shows of it.
+/// another country's design list is what the licence dialog shows of it. A side of a civil war (D01, original
+/// tag SPR) does not hold its own tag in the country object, so there the game's index alone joins the two.
 pub(crate) fn production_of(r: &Reader<'_>, base: u64, tag: i32) -> Result<(u64, u64)> {
     let g = game::layout(r);
     let gs = r.u64(base + g.gs_global)?;
     exact(r, gs, base + g.gs_vtable)?;
-    production_in(r, base, gs, tag)
+    production_in(r, base, gs, tag, false)
 }
 /// The join from a checked game state.
-fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32) -> Result<(u64, u64)> {
+fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32, own: bool) -> Result<(u64, u64)> {
     let g = game::layout(r);
     if !(1..4096).contains(&tag) {
         return Err(Error::new(
@@ -112,7 +113,7 @@ fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32) -> Result<(u64, u
             .unwrap(),
     );
     exact(r, country, base + g.country_vtable)?;
-    if r.i32(country + 8)? != tag {
+    if own && r.i32(country + 8)? != tag {
         return Err(Error::new(
             "invalid_economy_owner",
             "Own country tag join required",
@@ -127,6 +128,35 @@ fn production_in(r: &Reader<'_>, base: u64, gs: u64, tag: i32) -> Result<(u64, u
         ));
     }
     Ok((country, production))
+}
+/// A country's factories as its script triggers count them.
+pub(crate) struct Counts {
+    pub(crate) military: i64,
+    pub(crate) naval: i64,
+    pub(crate) civilian: i64,
+    /// Civilian factories before the adjustments (the project capacity starts from it).
+    civilian_levels: i64,
+}
+/// The trigger counts of a checked production status.
+pub(crate) fn factory_counts(r: &Reader<'_>, production: u64) -> Result<Counts> {
+    let g = game::layout(r);
+    let mil = raw(r, production + g.production(0x2b8), false)? / FIXED;
+    let naval = raw(r, production + g.production(0x318), false)? / FIXED;
+    let civ = raw(r, production + g.production(0x378), false)? / FIXED;
+    Ok(Counts {
+        military: subtract(
+            mil,
+            count(r, production + g.production(0x2f8))?,
+            count(r, production + g.production(0x300))?,
+        )?,
+        naval: subtract(naval, 0, 0)?,
+        civilian: subtract(
+            civ,
+            count(r, production + g.production(0x3b8))?,
+            count(r, production + g.production(0x3c0))?,
+        )?,
+        civilian_levels: civ,
+    })
 }
 pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
@@ -145,20 +175,12 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
         ));
     }
     let context = game::context_from_reader(&r, base)?;
-    let mil = raw(&r, production + g.production(0x2b8), false)? / FIXED;
-    let naval = raw(&r, production + g.production(0x318), false)? / FIXED;
-    let civ = raw(&r, production + g.production(0x378), false)? / FIXED;
-    let military = subtract(
-        mil,
-        count(&r, production + g.production(0x2f8))?,
-        count(&r, production + g.production(0x300))?,
-    )?;
-    let civilian = subtract(
-        civ,
-        count(&r, production + g.production(0x3b8))?,
-        count(&r, production + g.production(0x3c0))?,
-    )?;
-    let naval = subtract(naval, 0, 0)?;
+    let Counts {
+        military,
+        naval,
+        civilian,
+        civilian_levels: civ,
+    } = factory_counts(&r, production)?;
     let project_cost = raw(&r, production + g.production(0x390), false)? / FIXED;
     let project_adjustment = count(&r, production + g.production(0x3b0))?;
     let project = civ
@@ -192,9 +214,21 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     });
     let idle = on_construction.map(|used| (project as i64 - used).max(0));
     let pp = raw(&r, politics + 0xe0, true)?;
+    #[cfg(not(target_os = "macos"))]
+    let shares = crate::launch::macos::topbar_shares(process);
     let (end_calls, end_bytes) = w.finish()?;
     process.check()?;
-    Ok(
-        json!({"source":"native own economy trigger counts","build_id":g.build_id,"owned":true,"player":context.player,"factory_trigger_count":{"military":military,"naval":naval,"civilian":civilian},"civilian_factories_available_for_projects":project,"civilian_factories_on_construction":on_construction,"civilian_factories_idle":idle,"construction_projects_queued":projects_queued,"political_power":{"raw_signed":pp,"raw_units_per_point":FIXED,"exact_rational":{"numerator":pp,"denominator":FIXED},"integer_trigger_count":pp/FIXED},"unavailable":{"ui_factory_totals":true,"idle_builders":true,"stability":true,"war_support":true,"shortages":true},"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes},"observation_paused_game":false,"input_authorized":false}),
-    )
+    let value = json!({"source":"native own economy trigger counts","build_id":g.build_id,"owned":true,"player":context.player,"date":crate::calendar::decode(context.date_raw)?,"factory_trigger_count":{"military":military,"naval":naval,"civilian":civilian},"civilian_factories_available_for_projects":project,"civilian_factories_on_construction":on_construction,"civilian_factories_idle":idle,"construction_projects_queued":projects_queued,"political_power":{"raw_signed":pp,"raw_units_per_point":FIXED,"exact_rational":{"numerator":pp,"denominator":FIXED},"integer_trigger_count":pp/FIXED},"unavailable":{"ui_factory_totals":true,"idle_builders":true,"stability":true,"war_support":true,"shortages":true},"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes},"observation_paused_game":false,"input_authorized":false});
+    #[cfg(not(target_os = "macos"))]
+    let value = {
+        let mut value = value;
+        if let Ok([stability, war_support]) = shares {
+            for (name, share) in [("stability", stability), ("war_support", war_support)] {
+                value[name] = json!(share);
+                value["unavailable"][name] = json!(share.is_none());
+            }
+        }
+        value
+    };
+    Ok(value)
 }

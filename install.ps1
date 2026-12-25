@@ -1,6 +1,6 @@
 # HOI4 Live Tools: one-line installer for Windows.
 #
-#   irm https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.ps1 | iex
 #
 # It finds Python 3.9 or newer, downloads install.py from the release, checks it against the release's
 # SHA256SUMS.txt and runs it. install.py then downloads and checks the rest.
@@ -11,7 +11,7 @@
 
 function Install-Hoi4LiveTools {
     $ErrorActionPreference = 'Stop'
-    $base = if ($env:HOI4_LIVE_RELEASE_BASE) { $env:HOI4_LIVE_RELEASE_BASE } else { 'https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases' }
+    $base = if ($env:HOI4_LIVE_RELEASE_BASE) { $env:HOI4_LIVE_RELEASE_BASE } else { 'https://github.com/hoopsmc/HOI4-Live-Tools/releases' }
     $base = $base.TrimEnd('/', '\')
     $version = $env:HOI4_LIVE_VERSION
 

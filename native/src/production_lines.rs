@@ -2,7 +2,6 @@
 //! Independently recovered constructors/save/handle/keyword witnesses:
 //! production-lines-v1, ELF a4971c9e8ac9a6f2487dea109e01f9839ee59db7.
 //! Base equipment type joins only; no design payload, allocation or input authority.
-use crate::xlayout::UNMAPPED;
 pub mod control_snapshot;
 pub(crate) mod controls;
 mod equipment;
@@ -19,6 +18,10 @@ use serde_json::{json, Value};
 /// Production-line and equipment layout of one inspected build.
 #[derive(Debug)]
 pub(crate) struct Layout {
+    /// The equipment type's key string.
+    type_key: u64,
+    /// The line's active and damaged factories, two i32: MSVC does not pack them into the base class's padding.
+    line_counts: u64,
     military_line_vtable: u64,
     naval_line_vtable: u64,
     equipment_db_global: u64,
@@ -26,22 +29,29 @@ pub(crate) struct Layout {
     equipment_catalog: u64,
     variant_vtable: u64,
     variant_type: u64,
+    /// The variant's intern key of its base type: the word its constructor copies from the type's +8.
+    variant_intern: u64,
     equipment_type_vtable: u64,
 }
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
-    military_line_vtable: 0x448b358,
-    naval_line_vtable: 0x448b4d8,
-    equipment_db_global: 0x453d3a0,
-    equipment_db_vtable: 0x4393280,
+    type_key: 0x10,
+    line_counts: 0x14,
+    military_line_vtable: 0x46b8ea0,
+    naval_line_vtable: 0x46b9020,
+    equipment_db_global: 0x4779d50,
+    equipment_db_vtable: 0x45bfeb0,
     equipment_catalog: 0x60,
-    variant_vtable: 0x43960f0,
-    variant_type: 0x3f0,
-    equipment_type_vtable: 0x43947c0,
+    variant_vtable: 0x45c2d80,
+    variant_type: 0x408,
+    variant_intern: 0x14,
+    equipment_type_vtable: 0x45c13f0,
 };
 /// macOS Mach-O 089EA519 (libc++), mapped live on 18 October 2026: vtables by
 /// RTTI name, database by its sole global, catalog from the shared accessors.
 const MACOS: Layout = Layout {
+    type_key: 0x10,
+    line_counts: 0x14,
     military_line_vtable: 0x358ca80,
     naval_line_vtable: 0x358cc00,
     equipment_db_global: 0x36e0210,
@@ -49,20 +59,27 @@ const MACOS: Layout = Layout {
     equipment_catalog: 0x50,
     variant_vtable: 0x357d1b8,
     variant_type: 0x3e0,
+    variant_intern: 0x14,
     equipment_type_vtable: 0x357bad8,
 };
-/// Windows: no reviewed layout yet. Every offset and address is past the readable range, so
-/// each read through it fails with `read_bound` instead of reading a guessed place.
+/// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
-    military_line_vtable: UNMAPPED,
-    naval_line_vtable: UNMAPPED,
-    equipment_db_global: UNMAPPED,
-    equipment_db_vtable: UNMAPPED,
-    equipment_catalog: UNMAPPED,
-    variant_vtable: UNMAPPED,
-    variant_type: UNMAPPED,
-    equipment_type_vtable: UNMAPPED,
+    type_key: 0x18,
+    line_counts: 0x18,
+    military_line_vtable: 0x2b20980,
+    naval_line_vtable: 0x2b20b00,
+    equipment_db_global: 0x356daf8,
+    equipment_db_vtable: 0x2addfd0,
+    equipment_catalog: 0x68,
+    variant_vtable: 0x2af6480,
+    variant_type: 0x408,
+    variant_intern: 0x18,
+    equipment_type_vtable: 0x2addeb0,
 };
+/// Where a production or construction line keeps its active and damaged factories.
+pub(crate) fn line_counts(r: &Reader<'_>) -> u64 {
+    layout(r).line_counts
+}
 /// One own equipment line as the input adapters see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnLine {
@@ -100,7 +117,7 @@ pub(crate) fn own_lines(r: &Reader<'_>, base: u64) -> Result<Vec<OwnLine>> {
         let key = if variant != 0 && r.u64(variant)? == base + l.variant_vtable {
             let kind = r.u64(variant + variant_type(r, l)?)?;
             if kind != 0 && r.u64(kind)? == base + l.equipment_type_vtable {
-                Some(r.string_bounded(kind + 0x10, 128)?)
+                Some(r.string_bounded(kind + l.type_key, 128)?)
             } else {
                 None
             }
@@ -337,8 +354,8 @@ fn collection(reader: &Reader<'_>, base: u64, production: u64) -> Result<Collect
                 "Unique full typed equipment-line handle required",
             ));
         }
-        let active = reader.i32(line + 0x14)?;
-        let damaged = reader.i32(line + 0x18)?;
+        let active = reader.i32(line + l.line_counts)?;
+        let damaged = reader.i32(line + l.line_counts + 4)?;
         let requested = reader.i32(line + 0xe8)?;
         let within_policy = [active, damaged, requested]
             .iter()

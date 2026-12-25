@@ -61,6 +61,34 @@ impl Process for UnavailableProcess {
 }
 
 #[test]
+#[cfg(all(
+    any(target_os = "linux", target_os = "windows"),
+    not(feature = "dev-table")
+))]
+fn observation_catalogue_and_unsupported_calls_never_probe_the_process() {
+    let process = UnavailableProcess::new(StringAbi::LibStdCxx);
+    let accesses = process.accesses.clone();
+    let server = Server {
+        process: Some(Box::new(process)),
+        unavailable: None,
+    };
+    let listed = server
+        .handle_observation(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .unwrap();
+    let names = listed["result"]["tools"].as_array().unwrap();
+    assert!(names.iter().any(|t| t["name"] == "hoi4_overview"));
+    assert!(!names.iter().any(|t| t["name"] == "hoi4_construction_queue"));
+    let denied = server
+        .handle_observation(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"hoi4_construction_queue","arguments":{}}}))
+        .unwrap();
+    let body: Value =
+        serde_json::from_str(denied["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "capability_unavailable");
+    assert_eq!(accesses.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn mac_controls_refuse_before_snapshot_identity_or_reads() {
     let process = UnavailableProcess::new(StringAbi::LibCxx);
     for geometry in [false, true] {

@@ -5,8 +5,9 @@ a declarative map (JSON). Nothing in this module knows a particular mod.
 
 The engine prefix
 -----------------
-The engine writes ``[HH:MM:SS][YYYY.MM.DD.HH]: message``; a prefix can repeat in front of another on one physical
-line, and the LAST prefix before the message wins. Its wall clock has no date: a decrease of more than an hour is
+The engine writes ``[HH:MM:SS][YYYY.MM.DD.HH]: message``, and for a script ``log =`` line the source file as a third
+bracket: ``[HH:MM:SS][YYYY.MM.DD.HH][effectbase.cpp:1783]: message``. A prefix can repeat in front of another on one
+physical line, and the LAST prefix before the message wins. Its wall clock has no date: a decrease of more than an hour is
 a midnight wrap and is counted. The game date is taken as written (any calendar start year; HOI4's 365-day year,
 hours 1..24). A prefix whose second bracket is no date (``[13:01:02][effect.cpp:12]:``) gives the wall time only.
 
@@ -80,12 +81,11 @@ import re
 import shlex
 import time
 
+from ... import logprefix
 from .. import gamehour, registry as registry_mod, store
 from ..store import VisibilityError
 
 IMPORTER = "game_log_v1"
-PREFIX_UNIT = re.compile(r"\[([^\[\]]*)\]\[([^\[\]]*)\]:\s?")
-WALL = re.compile(r"^(\d{1,2}):(\d\d):(\d\d)$")
 DATE = re.compile(r"^(-?\d{1,5})\.(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?$")
 DEFAULT_CRASH = (r"(?i)\bcrash(ed)?\b", r"(?i)unhandled exception", r"(?i)assertion failed")
 OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, "<": lambda a, b: a < b,
@@ -95,6 +95,7 @@ OUTCOMES = ("met", "diverged", "skipped")
 STATUSES = OUTCOMES + ("outside_window", "too_early", "missing", "pending", "not_applicable", "not_recorded")
 METRIC_ID = re.compile(r"^mod\.[a-z0-9_]+(\.[a-z0-9_]+)*$")
 RAW_CAP = 500
+MAPS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "maps")
 
 
 class MapError(ValueError):
@@ -105,17 +106,10 @@ class MapError(ValueError):
 
 def engine_prefix(line):
     """-> (wall seconds or None, game hour or None, message). The last prefix before the message wins."""
-    pos, wall, hour = 0, None, None
-    while True:
-        m = PREFIX_UNIT.match(line, pos)
-        if not m:
-            break
-        w = WALL.match(m.group(1).strip())
-        if w:
-            wall = int(w.group(1)) * 3600 + int(w.group(2)) * 60 + int(w.group(3))
-        hour = date_hour(m.group(2).strip())
-        pos = m.end()
-    return wall, hour, line[pos:]
+    clock, date, _, message, _ = logprefix.split(line)
+    w = logprefix.CLOCK_RX.fullmatch(clock or "")
+    wall = int(w.group(1)) * 3600 + int(w.group(2)) * 60 + int(w.group(3)) if w else None
+    return wall, date_hour(date), message
 
 
 def date_hour(text):
@@ -200,11 +194,34 @@ def _check_cond(c, where, errors, milestones=()):
         errors.append("%s: unknown condition %s" % (where, ", ".join(c)))
 
 
+def shipped_maps():
+    """The names of the maps that come with this package (``--map NAME``)."""
+    return sorted(f[:-5] for f in os.listdir(MAPS_DIR) if f.endswith(".json"))
+
+
 def load_map(path_or_doc):
+    """A map from a dict, a JSON file, or the name of a map shipped in ``analytics/maps``."""
     if isinstance(path_or_doc, dict):
         return compile_map(path_or_doc)
-    with open(path_or_doc, "r", encoding="utf-8") as f:
+    path = path_or_doc
+    if not os.path.exists(path):
+        if path not in shipped_maps():
+            raise MapError("no map file %s; the shipped maps are: %s" % (path, ", ".join(shipped_maps())))
+        path = os.path.join(MAPS_DIR, path + ".json")
+    with open(path, "r", encoding="utf-8") as f:
         return compile_map(json.load(f))
+
+
+def _problem(matched, undated, points):
+    """Why an import read no values, or None. A run without a single value is never a silent zero."""
+    if points:
+        return None
+    if not matched:
+        return "no line of the log matches a rule of the map"
+    if undated == matched:
+        return ("%d line(s) match the rules of the map, but none has a game date in its prefix, so no value was "
+                "stored (expected [HH:MM:SS][Y.M.D.H]: or [HH:MM:SS][Y.M.D.H][source]:)" % matched)
+    return "%d line(s) match the rules of the map, but none gave a number for a series" % matched
 
 
 def compile_map(doc):
@@ -978,7 +995,10 @@ def import_game_log(conn, log_path, mapping, run_name=None, label=None, harness=
             "cause_class": cause_class, "harness_findings": harness_findings,
             "crash_lines": crash[:20], "truncated_line": sc["truncated_line"],
             "timelines": len(items), "reloads": [gamehour.text(it["branch"]) for it in items[1:]],
-            "lines": sc["lines"], "matched": sc["matched"]}
+            "lines": sc["lines"], "matched": sc["matched"], "undated": rep["undated"]}
+        problem = _problem(sum(sc["matched"].values()), rep["undated"], rep["points"])
+        if problem and m["metrics"]:        # a map of events only stores no values by design
+            rep["summary"]["problem"] = problem
         for ms in rep["milestones"]:
             event("milestone.%s" % ms["name"], ms["hour"], None, ms,
                   len(items) - 1 if items and ms["hour"] is not None else None)

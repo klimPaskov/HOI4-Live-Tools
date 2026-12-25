@@ -8,19 +8,19 @@ const SENTINEL: u64 = 0xc4000;
 const INTERN: u32 = 0x123456;
 fn fixture() -> Fixture {
     let mut f = production_fixture();
-    f.word(BASE + 0x453d3a0, DB);
-    f.word(DB, BASE + 0x4393280);
+    f.word(BASE + 0x4779d50, DB);
+    f.word(DB, BASE + 0x45bfeb0);
     f.array(DB + 0x60, ARRAY, 2);
     f.word(ARRAY, SENTINEL);
     f.word(ARRAY + 8, TYPE);
-    f.word(TYPE, BASE + 0x43947c0);
+    f.word(TYPE, BASE + 0x45c13f0);
     f.put(TYPE + 8, &INTERN.to_le_bytes());
     f.string(TYPE + 0x10, "infantry_eq_1");
     for (line, variant) in [(0x80000, 0xd0000), (0x81000, 0xe0000), (0x82000, 0xf0000)] {
         f.word(line + 0x88, variant);
-        f.word(variant, BASE + 0x43960f0);
+        f.word(variant, BASE + 0x45c2d80);
         f.put(variant + 0x14, &INTERN.to_le_bytes());
-        f.word(variant + 0x3f0, TYPE);
+        f.word(variant + 0x408, TYPE);
     }
     f
 }
@@ -59,8 +59,8 @@ fn foreign_owner_prevents_every_variant_and_catalog_read() {
         &[
             0x80088,
             0xd0000,
-            0xd03f0,
-            BASE + 0x453d3a0,
+            0xd0408,
+            BASE + 0x4779d50,
             DB,
             TYPE,
             TYPE + 8,
@@ -92,14 +92,14 @@ fn nulls_and_unknown_primary_types_are_explicit_and_never_assume_payload() {
         (0x80088, 0, "no_variant", 0xd0000),
         (
             0xd0000,
-            BASE + 0x43960f8,
+            BASE + 0x45c2d88,
             "unsupported_variant_type",
-            0xd03f0,
+            0xd0408,
         ),
-        (0xd03f0, 0, "no_type", 0xd0014),
+        (0xd0408, 0, "no_type", 0xd0014),
         (
             TYPE,
-            BASE + 0x43947c8,
+            BASE + 0x45c13f8,
             "unsupported_equipment_type",
             TYPE + 8,
         ),
@@ -144,7 +144,7 @@ fn catalog_header_pointer_and_duplicate_bounds_precede_selected_payload() {
         production_not_read(&f, &[TYPE, TYPE + 0x10, SENTINEL]);
     }
     let mut f = fixture();
-    f.word(DB, BASE + 0x4393288);
+    f.word(DB, BASE + 0x45bfeb8);
     assert_eq!(
         hoi4_live_native::production_lines::snapshot(&f)
             .unwrap_err()
@@ -191,10 +191,10 @@ fn malformed_names_and_duplicate_selected_keys_never_become_equipment_identity()
     );
     let mut f = fixture();
     f.word(ARRAY, OTHER);
-    f.word(OTHER, BASE + 0x43947c0);
+    f.word(OTHER, BASE + 0x45c13f0);
     f.put(OTHER + 8, &(INTERN + 1).to_le_bytes());
     f.string(OTHER + 0x10, "infantry_eq_1");
-    f.word(0xf03f0, OTHER);
+    f.word(0xf0408, OTHER);
     f.put(0xf0014, &(INTERN + 1).to_le_bytes());
     assert_eq!(
         hoi4_live_native::production_lines::page(&f, 0, 1)
@@ -208,16 +208,16 @@ fn every_join_catalog_and_key_byte_is_witnessed_before_any_page_returns() {
     for (address, width) in [
         (0x80088, 8),
         (0xd0000, 8),
-        (0xd03f0, 8),
+        (0xd0408, 8),
         (0xd0014, 4),
-        (BASE + 0x453d3a0, 8),
+        (BASE + 0x4779d50, 8),
         (DB, 8),
         (DB + 0x60, 16),
         (ARRAY, 16),
         (TYPE, 8),
         (TYPE + 8, 4),
         (TYPE + 0x10, 32),
-        (0xf03f0, 8),
+        (0xf0408, 8),
         (0xf0014, 4),
     ] {
         let mut f = fixture();

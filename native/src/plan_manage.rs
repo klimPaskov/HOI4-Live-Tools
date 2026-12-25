@@ -6141,7 +6141,7 @@ fn fuel_days_left(state: &State) -> Option<f64> {
     let (&(a, first), &(b, last)) = (samples.first()?, samples.last()?);
     let days = (b - a) as f64 / DAY as f64;
     let net = (last - first) / days.max(1.0);
-    (days >= 5.0 && net < 0.0).then(|| last / -net)
+    (days >= 5.0 && net < 0.0).then_some(last / -net)
 }
 
 fn fuel_rule(
@@ -7847,7 +7847,7 @@ fn train_sample(
     let rate_of = |w: &[(GameHour, f64)]| {
         let (&(a, first), &(b, last)) = (w.first()?, w.last()?);
         let days = (b - a) as f64 / DAY as f64;
-        (days >= 2.0).then(|| (last - first) / days)
+        (days >= 2.0).then_some((last - first) / days)
     };
     let same_wings = m.train_window_wings == wings;
     if same_wings && !m.train_window.is_empty() {

@@ -8,7 +8,7 @@ once per run (_meta.dated_focuses, with the approved rows); the gates refuse a c
 earlier than the plan allows, naming the row; the re-plan fills an idle slot from the schedule, never with a dated
 focus before its time.
 
-c10b-b9f3fcdf stream (19 Dec 2026): a re-plan on 1936.02.08 read an empty focus offer, called every plan key a misfit,
+In one campaign, a re-plan on 1936.02.08 read an empty focus offer, called every plan key a misfit,
 cut focus_path from 59 to 10 keys and focus_when from 71 to 22 rows; GER_anschluss lost "date >= 1938.5.26" and was
 the 5th focus taken.
 """
@@ -169,7 +169,7 @@ def order_violations(incumbent, candidate, snap, allowed_out=()):
     """["focus_path ..."]: a candidate that drops a still planned focus of the incumbent's open path (other than
     `allowed_out`, the misfits the re-plan named), changes the order of the ones it keeps, or puts in a focus that is
     neither in the researched schedule nor among the plan's harmless and fallback entries. The planner may add after
-    and fill before; it never scrambles what is still valid (c10b-b9f3fcdf: model answers cut the 59-key path to 4
+    and fill before; it never scrambles what is still valid (in one campaign, model answers cut the 59-key path to 4
     economy keys, and the war focuses came back later without their order)."""
     done = set(snap.get("focuses_done") or []) | ({snap["focus"]} if snap.get("focus") else set())
 

@@ -18,6 +18,29 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Serve observations only. EOF just drops the process and image handles.
+pub fn read_running(pid: u32, creation_filetime: u64, executable: &str) -> Result<()> {
+    use crate::platform::windows::process::WindowsProcess;
+    // This dedicated observer may be blocked on stdin forever. End only this
+    // helper when the verified game exits so Steam can replace its executable.
+    let server = match WindowsProcess::observe(pid, creation_filetime, executable, |wait| {
+        std::process::exit(i32::from(wait.is_err()))
+    }) {
+        Ok(game) => crate::protocol::Server {
+            process: Some(Box::new(game)),
+            unavailable: None,
+        },
+        Err(e) => crate::protocol::Server {
+            process: None,
+            unavailable: Some(e),
+        },
+    };
+    crate::framing::serve(std::io::stdin().lock(), std::io::stdout().lock(), |m| {
+        server.handle_observation(m)
+    })?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -281,7 +304,7 @@ fn run(config: &Config, exe: &Path) -> Result<()> {
         unavailable,
     };
     let served = crate::framing::serve(std::io::stdin().lock(), std::io::stdout().lock(), |m| {
-        server.handle(m)
+        server.handle_observation(m)
     });
     probe_stop.store(true, std::sync::atomic::Ordering::Release);
     #[cfg(feature = "dev-table")]

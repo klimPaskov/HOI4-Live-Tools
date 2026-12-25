@@ -106,6 +106,14 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(dict((l, s) for l, s, _ in doctor.runtimes(f, items)),
                          {"Python server": 0, "native runtime": 1})
 
+    def test_12030_screen_layouts_were_tried_on_windows(self):
+        def notices(system, version):
+            return [i["title"] for i in doctor.check_build(facts(system, game={"version": version}))
+                    if i["needs"] == doctor.SERVER]
+        self.assertEqual(notices("windows", "1.20.3.0"), [])
+        self.assertIn("1.20.3.0", notices("windows", "1.20.3.1")[0])
+        self.assertTrue(notices("macos", "1.20.3.0"))
+
     def test_a_runtime_for_one_of_two_macos_builds_is_matched_on_the_build_it_reads(self):
         two = copy.deepcopy(BUILDS)
         two["builds"].insert(1, {"system": "macos", "label": "macOS", "game_version": "1.20.0.0",
@@ -187,7 +195,8 @@ class DecisionTests(unittest.TestCase):
     def test_the_doctor_says_what_play_does_on_each_system(self):
         self.assertIn("attaches", doctor.play_summary(facts("macos")))
         self.assertIn("Python server", doctor.play_summary(facts("macos", native={"installed": False})))
-        self.assertIn("no Windows adapter", doctor.play_summary(facts("windows")))
+        self.assertIn("Python server", doctor.play_summary(facts("windows")))
+        self.assertIn("native reader", doctor.play_summary(facts("windows", native={"installed": True})))
         self.assertIn("cannot start", doctor.play_summary(facts("linux")))
         self.assertIn("hoi4-live play on this system: attaches", doctor.render(facts("macos"), []))
 
@@ -337,6 +346,7 @@ class FactTests(unittest.TestCase):
         self.assertEqual(found["native"]["reason"], "no build for this processor")
         items = doctor.evaluate(found)
         self.assertTrue(any("no build for this processor" in i["title"] for i in items))
+        self.assertFalse(doctor.ready(found, items))
         self.assertIn("doctor (", doctor.render(found, items))
 
 

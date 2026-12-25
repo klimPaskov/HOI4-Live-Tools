@@ -1,28 +1,67 @@
-# Owned Linux launcher preview
+# Start a game on Linux
+
+Install [HOI4 Live Tools](INSTALL.md#linux), restart the coding client, and close Steam. From a terminal
+on the local X desktop, run the following command and leave it running while you play.
+
+```sh
+hoi4-live start
+```
+
+Load a single-player game and ask your agent to call `hoi4_overview`. It returns your country,
+the date, pause state, internal speed and research slots. The registered `hoi4-live` entry connects
+to the current game. If the client starts first, it can list the tools and retry after launch.
+
+## Test your mod
+
+The launcher uses the enabled mods and disabled DLC in your game's `dlc_load.json`. To test a mod,
+run `hoi4-live start --test`. To select a different local playset, give the path to its file.
+
+```sh
+hoi4-live start --test --playset "$HOME/my-test/dlc_load.json"
+```
+
+Keep the enabled `mod/*.mod` descriptors next to that file in its `mod` folder. Each descriptor must
+point to one content directory or archive. The launcher copies the descriptors into the private game
+folder and resolves their paths. It leaves the original playset and mod files alone. Use
+`hoi4-live start --vanilla` for an empty playset.
+
+| Question | Native call |
+| --- | --- |
+| Which event is on screen? | `hoi4_events {}` |
+| Which focus has finished? | `hoi4_focus_completed {}` |
+| What is being researched? | `hoi4_research {}` |
+| Where are my divisions? | `hoi4_army {}` |
+| How many factories does each country own? | `hoi4_factories {}` in test mode |
+| Was a flag set? | `hoi4_flags {"country":"GER","query":"survey"}` in test mode |
+
+An empty event list describes the current moment. To check a closed event, look for a flag or
+variable its effect sets. A state ownership count can differ from the factories a country can use.
+Outside test mode only your own factory row is visible, and the script tool refuses the request.
+
+The default installation keeps the active run in `~/.local/share/hoi4-live-tools/run/current`.
+The next start preserves its saves and logs in a sibling folder named `previous-<timestamp>`.
+Keep enough space for those saves. The MCP client can be closed without quitting the game.
+Use the game's own Quit command when finished.
+
+## How it works
 
 The Rust supervisor launches one verified Linux game and remains its ordinary-user
 parent. MCP clients connect over a private local socket, so closing or restarting
 a client does not relaunch the game or remove its owner. Observations execute in
 that parent process and never attach, suspend, capture screenshots or parse saves.
 
-For developers. Read-only tools cover own state, focus/research
-catalogs, GUI diagnostics and bounded waits. An explicit
-owned binding can additionally enable exclusive leases and ordinary clock keys.
-Engine commands, strategic actions, daily automation, display provisioning and
-recording integration remain unfinished. Windows/macOS launch adapters return an explicit
-unavailable error.
+The installed client reads the game. It does not play a campaign, select a focus or answer an event.
+The explicit input bindings described below are for development.
 
 ## Prerequisites
 
-- Rust 1.86+, an ordinary Linux user, a licensed installed game and its normal
-  runtime libraries.
+- An ordinary Linux user, a licensed installed game and its normal runtime libraries.
+  Building from source also requires Rust 1.86 or newer.
 - The exact Linux x86_64 build listed in [Game versions](GAME_VERSIONS.md).
   A different executable hash or GNU build ID is refused before launch.
-- A task-owned local X11 server with its actual PID, creation ticks, executable
-  and UID, plus a private Xauthority file. The current launcher accepts this
-  display configuration; it does not provision or discover a desktop.
-- An existing private run parent directory, owned by the runtime user, mode
-  `0700`. Each launch uses a new run directory. Configuration files use `0600`.
+- A local X11 or Xwayland display belonging to the same user, with a private Xauthority file.
+  The start command reads the server identity from the local socket and creates a private
+  run parent directory. It does not create an X server.
 - On Linux, the complete `run_directory/control.sock` pathname must fit 107 raw
   bytes plus its terminating NUL. The launcher checks it before creating userdata;
   choose a short private path. This is a Linux pathname-socket limit.
@@ -35,14 +74,15 @@ stdio-client reconnects passed. These frontend checks do not prove game commands
 The fresh run then entered Normal historical Germany through the ordinary menus;
 its initial own-country snapshot also passed under the same unchanged policy.
 
-## Configuration and lifecycle
+## Manual configuration and lifecycle for developers
 
-Save a private JSON configuration with these fields:
+When invoking the supervisor directly instead of using `hoi4-live start`, save a private JSON configuration.
 
 | Field | Value |
 | --- | --- |
 | `executable` | Absolute installed game executable path |
 | `run_directory` | Absolute new directory under the private run parent |
+| `playset` | Optional absolute path to the selected `dlc_load.json` |
 | `display.number` | Local numeric X11 display |
 | `display.server` | Actual `pid`, string `start_ticks`, absolute `exe`, numeric `uid` |
 | `display.xauthority` | Absolute private regular Xauthority file |
@@ -54,7 +94,7 @@ Save a private JSON configuration with these fields:
 | `without_steam_client` | Optional `true`: start the game without the Steam client (below) |
 
 The settings seed and the DLC signature seed are copied into new isolated userdata. The only game launch
-argument is `-userdir=...`; the fresh playset enables no mods. Default user
+argument is `-userdir=...`. Omitting `playset` from the configuration enables no mods. Default user
 settings and playsets are never modified. Game output goes to a private file.
 
 The game gets a cleared environment: only `HOME` (the run's private home), `USER`, `LOGNAME`, `PATH`,

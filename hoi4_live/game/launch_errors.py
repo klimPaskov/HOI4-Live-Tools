@@ -63,10 +63,9 @@ def _exit_code_text(pid):
 
 
 def _log_lines(session, limit=8):
-    """The error.log lines written since the launch started (the game truncates the log at launch)."""
-    mark = "launch_start" if session.logs.has_mark("launch_start") else "launch"
+    """The error.log lines written since the launch started (the game replaces the log at launch)."""
     try:
-        rows, _ = session.logs.delta("error", mark, None, limit)
+        rows, _ = session.logs.delta("error", "launch", None, limit)
         lines = [r["line"] for r in rows]
     except OSError:
         lines = []

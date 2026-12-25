@@ -12,11 +12,13 @@ For users, [Status](../STATUS.md) gives the short version. The per-tool marks ("
 
 | Platform | Game build | What was verified live |
 | --- | --- | --- |
-| macOS | 1.20.1.0 (checksum 724a), the supported build | the reads (clock, economy, research, focus, production, construction, armies, fronts, battles, fleets, air wings, diplomacy, intelligence, supply, weather, interface tree) without pausing; most action families by ordinary input, each read back from memory; testing mode (logs, screenshots, console, effects, events, trigger checks); 24 command families of the in-game module; Germany's war on Poland from a 1939 save |
+| macOS | 1.20.1.0 (checksum 724a) | the reads (clock, economy, research, focus, production, construction, armies, fronts, battles, fleets, air wings, diplomacy, intelligence, supply, weather, interface tree) without pausing; most action families by ordinary input, each read back from memory; testing mode (logs, screenshots, console, effects, events, trigger checks); 24 command families of the in-game module; Germany's war on Poland from a 1939 save |
 | macOS | 1.19.4.1 (checksum f584) | the full tool count below; Italy against Ethiopia won repeatedly; the first two-year Germany run |
 | macOS | 1.19.3 (checksum c01a) | the first memory layouts and the actions listed below as "live only on 1.19.3" |
 | Linux | 1.19.4.1 | the native server's reads and actions under a virtual display ([log](LIVE_VERIFICATION_LINUX_1_19_4.md)) |
+| Linux | 1.20.3.0 | the core reads of the native server on 24 December 2026, compared with the screen and two saves ([record](PORTING_STATUS.md#live-check-on-24-december-2026-12030)); no input, no campaign |
 | Linux | 1.20.0.0 | the reads of the generated layout table; no campaign |
+| Windows | 1.20.3.0 | On 25 December 2026 a second reader attached twice. Factory totals, script flags and variables matched the save. See the [Windows record](PORTING_STATUS.md#windows) for limits. On 24 December 2026 the native reader in a game it launched matched the date, player, pause, speed, national factories, projects, political power, stability, war support, division count and research slot count. On 23 December the Python server passed 59 of 60 mod-test steps. The remaining briefing fix was checked against that run's log. |
 | Windows | 1.20.0.0 | a first read check of the native runtime's Windows reader; it cannot act yet |
 | Windows | 1.19.4.2 | the Python server's tools, including the console-based mod checks once |
 

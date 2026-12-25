@@ -28,6 +28,7 @@ import build_release  # noqa: E402
 VERSION = install.read_version(helpers.ROOT)
 FAKE_NATIVE = """#!/bin/sh
 case "$1" in
+  --supported-builds) echo '{"runtime":"VERSION","system":"SYSTEM"}' ;;
   --list-tools) echo '{"tools":[{"name":"hoi4_overview"},{"name":"hoi4_time"}]}' ;;
   --doctor) echo "memory access is ready"; exit 0 ;;
   *) exit 9 ;;
@@ -42,14 +43,17 @@ def sha(data):
 def native_archive(version, target, files=None, extra=None):
     """A native release archive like scripts/package_native.py writes, holding a stand-in runtime."""
     top = f"hoi4-live-native-{version}-{target}"
-    files = files if files is not None else {install.NATIVE_BINARY: FAKE_NATIVE.encode(),
+    binary = install.NATIVE_BINARY + (".exe" if target.startswith("windows") else "")
+    script = FAKE_NATIVE.replace("VERSION", version).replace("SYSTEM", target.split("-")[0])
+    stub = version if binary.endswith(".exe") else script
+    files = files if files is not None else {binary: stub.encode(),
                                              "debugger.entitlements": b"<plist/>", "LICENSE": b"licence"}
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz") as tar:
         for name, data in files.items():
             info = tarfile.TarInfo(f"{top}/{name}")
             info.size = len(data)
-            info.mode = 0o755 if name == install.NATIVE_BINARY else 0o644
+            info.mode = 0o755 if name == binary else 0o644
             tar.addfile(info, io.BytesIO(data))
         for info in extra or ():
             tar.addfile(info)
@@ -82,7 +86,7 @@ class Sandbox(unittest.TestCase):
         names = [os.path.basename(archive), "install.py"]
         shutil.copyfile(os.path.join(helpers.ROOT, "install.py"), os.path.join(self.release, "install.py"))
         if native:
-            for target in ("macos-arm64", "linux-x86_64"):
+            for target in ("macos-arm64", "linux-x86_64", "windows-x86_64"):
                 name = f"hoi4-live-native-{version}-{target}.tar.gz"
                 with open(os.path.join(self.release, name), "wb") as f:
                     f.write(native_archive(version, target))
@@ -98,7 +102,22 @@ class Sandbox(unittest.TestCase):
     def run_main(self, *argv):
         """install.main with a signature check that accepts the stand-in runtime. Returns (code, output)."""
         text = io.StringIO()
+        run_tool = install.run_tool
+
+        def run_fixture(args, **kwargs):
+            # Windows cannot run the shell script in our fixture.
+            if args[0].endswith("hoi4-live-native.exe"):
+                with open(args[0], encoding="utf-8") as f:
+                    version = f.read()
+                if args[1] == "--supported-builds":
+                    return 0, json.dumps({"runtime": version, "system": "windows"})
+                if args[1] == "--list-tools":
+                    return 0, '{"tools":[{"name":"hoi4_overview"},{"name":"hoi4_time"}]}'
+                return 9, ""
+            return run_tool(args, **kwargs)
+
         with mock.patch.object(install, "signature_ok", return_value=True), \
+                mock.patch.object(install, "run_tool", side_effect=run_fixture), \
                 contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
             code = install.main(list(argv) + ["--prefix", self.prefix, "--home", self.home])
         return code, text.getvalue()
@@ -118,7 +137,7 @@ class ReleaseTests(Sandbox):
                              "https://example.invalid/releases/download/v1.2.3/a.zip")
         with mock.patch.dict(os.environ, {"HOI4_LIVE_RELEASE_BASE": ""}):
             self.assertTrue(install.asset_location(None, "a").startswith(
-                "https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/latest/download/"))
+                "https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/"))
 
     def test_only_https_and_local_files_are_fetched(self):
         for location in ("http://example.invalid/x", "ftp://example.invalid/x", "file:///etc/hosts"):
@@ -201,12 +220,24 @@ class SourceTests(unittest.TestCase):
 
 
 class NativeTargetTests(unittest.TestCase):
+    def test_native_probe_rejects_another_platform_or_a_missing_reader(self):
+        windows = json.dumps({"runtime": VERSION, "system": "windows"})
+        linux = json.dumps({"runtime": VERSION, "system": "linux"})
+        for replies in ([(0, linux)], [(1, "failed")], [(0, windows), (0, '{"tools":[{}]}')]):
+            with mock.patch.object(install, "system", return_value="win32"), \
+                    mock.patch.object(install, "run_tool", side_effect=replies), \
+                    self.assertRaises(install.InstallError) as caught:
+                install.verify_native("stand-in.exe", "windows-x86_64", VERSION, install.Output(True))
+            self.assertEqual(caught.exception.code, install.EXIT_NATIVE)
+
     def test_each_computer_gets_its_build_or_a_reason(self):
         self.assertEqual(install.native_target("darwin", "arm64"), ("macos-arm64", None))
         self.assertEqual(install.native_target("linux", "x86_64"), ("linux-x86_64", None))
         self.assertEqual(install.native_target("linux", "AMD64"), ("linux-x86_64", None))
+        self.assertEqual(install.native_target("win32", "AMD64"), ("windows-x86_64", None))
+        self.assertEqual(install.native_target("win32", "x86_64"), ("windows-x86_64", None))
         for platform, machine, word in (("darwin", "x86_64", "Intel"), ("linux", "aarch64", "x86_64 Linux"),
-                                        ("win32", "AMD64", "Windows")):
+                                        ("win32", "ARM64", "Windows")):
             target, reason = install.native_target(platform, machine)
             self.assertIsNone(target)
             self.assertIn(word, reason)
@@ -345,6 +376,39 @@ class FlowTests(Sandbox):
 
     ARGS = ("--skip-dependencies", "--skip-verify", "--skip-selftest", "--register", "claude")
 
+    @mock.patch.object(install, "system", return_value="win32")
+    @mock.patch.object(install, "host_machine", return_value="AMD64")
+    def test_windows_upgrade_keeps_one_server_and_disables_skipped_or_stale_reader(self, *_):
+        # Use the installed app as the source, so only the runtime changes between passes.
+        app = os.path.join(self.prefix, "app")
+        os.makedirs(os.path.join(app, "hoi4_live"))
+        with open(os.path.join(app, "hoi4_live", "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(f'__version__ = "{VERSION}"\n')
+        source = mock.patch.object(install, "source_dir", return_value=app)
+        source.start()
+        self.addCleanup(source.stop)
+        binary = os.path.join(self.prefix, "native", "hoi4-live-native.exe")
+        current = os.path.join(self.tmp, "current.tar.gz")
+        with open(current, "wb") as f:
+            f.write(native_archive(VERSION, "windows-x86_64"))
+        stale = os.path.join(self.tmp, "old.tar.gz")
+        with open(stale, "wb") as f:
+            f.write(native_archive("0.0.1", "windows-x86_64"))
+        for option, expected in (("skip", install.EXIT_OK), (stale, install.EXIT_NATIVE)):
+            code, text = self.run_main("install", *self.ARGS, "--native", current)
+            self.assertEqual(code, install.EXIT_OK, text)
+            self.assertEqual(self.record()["native"]["path"], binary)
+            self.assertTrue(os.path.isfile(binary))
+            code, text = self.run_main("install", *self.ARGS, "--native", option)
+            self.assertEqual(code, expected, text)
+            if option == stale:
+                self.assertIn("0.0.1", text)
+            self.assertFalse(os.path.exists(binary))
+            with open(os.path.join(self.home, ".claude.json"), encoding="utf-8") as f:
+                servers = json.load(f)["mcpServers"]
+            self.assertEqual(list(servers), ["hoi4-live"])
+            self.assertEqual(servers["hoi4-live"]["command"], install.launcher_path(self.prefix))
+
     def test_update_fetches_checks_installs_registers_and_uninstall_reverses_it(self):
         self.publish()
         code, text = self.run_main("update", *self.ARGS)
@@ -363,26 +427,67 @@ class FlowTests(Sandbox):
             self.assertTrue(os.path.isfile(os.path.join(self.prefix, "native", "debugger.entitlements")))
         else:
             self.assertEqual(record["native"]["status"], "unavailable")
-        if install.has_server():
+        if install.has_server() or target:
             with open(claude, encoding="utf-8") as f:
                 entry = json.load(f)["mcpServers"]["hoi4-live"]
             self.assertEqual(entry["command"], install.launcher_path(self.prefix))
+            if not install.has_server():
+                self.assertEqual(entry["command"], install.native_binary(self.prefix))
+                self.assertEqual(entry["args"], ["--connect", os.path.join(self.prefix, "run", "current")])
         else:
             self.assertFalse(os.path.exists(claude))
-            self.assertIn("no client is registered on Linux yet", text)
+            self.assertIn("requires the native runtime", text)
 
         code, text = self.run_main("update", *self.ARGS)          # again: updates in place
         self.assertEqual(code, install.EXIT_OK, text)
         self.assertIn("upgrading from", text)
-        if install.has_server():
+        if install.has_server() or target:
             self.assertIn("claude: unchanged", text)
 
         code, text = self.run_main("uninstall")
         self.assertEqual(code, install.EXIT_OK, text)
         self.assertFalse(os.path.exists(self.prefix))
-        if install.has_server():
+        if install.has_server() or target:
             with open(claude, encoding="utf-8") as f:
                 self.assertNotIn("hoi4-live", json.load(f)["mcpServers"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux native client")
+    @mock.patch.object(install, "host_machine", return_value="x86_64")
+    def test_linux_registration_updates_all_clients_and_refuses_a_stale_reader(self, _):
+        self.publish()
+        clients = install.client_files(self.home)
+        code, text = self.run_main("update", *self.ARGS, "--register", "all")
+        self.assertEqual(code, install.EXIT_OK, text)
+        binary = install.native_binary(self.prefix)
+        run = os.path.join(self.prefix, "run", "current")
+        with open(clients["opencode"], encoding="utf-8") as f:
+            entry = json.load(f)["mcp"]["hoi4-live"]
+        self.assertEqual(entry["command"], [binary, "--connect", run])
+        with open(clients["codex"], encoding="utf-8") as f:
+            original = f.read()
+        self.assertIn(f"args = ['--connect', '{run}']", original)
+        install.atomic_write(clients["codex"], original.replace(run, run + "-old"))
+        code, text = self.run_main("register", "--clients", "all")
+        self.assertEqual(code, install.EXIT_OK, text)
+        with open(clients["codex"], encoding="utf-8") as f:
+            self.assertEqual(f.read(), original)
+        self.assertTrue(all(json.loads(self.run_main("status")[1])["registered"].values()))
+        with open(binary, "w", encoding="utf-8") as f:
+            f.write(FAKE_NATIVE.replace("VERSION", "0.0.1").replace("SYSTEM", "linux"))
+        code, text = self.run_main("register", "--clients", "all")
+        self.assertEqual(code, install.EXIT_NATIVE, text)
+        for path in clients.values():
+            with open(path, encoding="utf-8") as f:
+                self.assertNotIn(binary, f.read())
+        self.assertIsNone(json.loads(self.run_main("status")[1])["launcher"])
+        code, text = self.run_main("update", *self.ARGS, "--register", "all")
+        self.assertEqual(code, install.EXIT_OK, text)
+        code, text = self.run_main("update", *self.ARGS, "--register", "none", "--native", "skip")
+        self.assertEqual(code, install.EXIT_OK, text)
+        self.assertFalse(os.path.exists(binary))
+        for path in clients.values():
+            with open(path, encoding="utf-8") as f:
+                self.assertNotIn(binary, f.read())
 
     def test_update_from_a_newer_pre_release_keeps_it(self):
         self.publish()

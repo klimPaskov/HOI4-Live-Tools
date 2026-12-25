@@ -67,6 +67,41 @@ class GameModeFreshnessTests(unittest.TestCase):
         self.path.unlink()
         self.assertFalse(gamemode.current(self.session)["known"])
 
+    def test_windows_save_written_between_coarse_ticks_keeps_the_strict_time_bounds(self):
+        import ctypes
+        # The old Windows wall clock still reports the start of this tick.
+        # The load, a pre-load file and an autosave have distinct file times.
+        tick = 1_772_000_000
+        fine_ms = 6
+
+        def precise_clock(pointer):
+            ticks = (tick + 11_644_473_600) * 10_000_000 + fine_ms * 10_000
+            ctypes.cast(pointer, ctypes.POINTER(ctypes.c_uint64))[0] = ticks
+
+        kernel = mock.Mock()
+        kernel.GetSystemTimePreciseAsFileTime.side_effect = precise_clock
+        win = SimpleNamespace(platform="win32", version_info=(3, 9))
+        with mock.patch.object(gamemode, "sys", win, create=True), \
+                mock.patch.object(gamemode.time, "time", return_value=tick), \
+                mock.patch.object(ctypes, "windll", SimpleNamespace(kernel32=kernel), create=True):
+            gamemode.begin_run(self.session, tick - 30)
+            os.utime(self.path, (tick - 10, tick - 10))
+            gamemode.bind_save(self.session, str(self.path))
+            auto = self.path.with_name("autosave.hoi4")
+            auto.write_text('HOI4txt\nplayer="POL"\n')
+            def current_at(ms):
+                stamp = tick + ms / 1000
+                os.utime(auto, (stamp, stamp))
+                return gamemode.current(self.session, prefer_newer=True).get("player")
+
+            fine_ms = 12
+            self.assertEqual(current_at(4), "GER")
+            self.assertEqual(current_at(10), "POL")
+            self.assertEqual(current_at(14), "GER")
+            self.session._game_mode_save = None
+            self.assertIsNone(current_at(14))
+            self.assertEqual(current_at(10), "POL")
+
     def test_torn_read_is_rejected(self):
         gamemode.begin_run(self.session, time.time() - 10)
         self.path.write_text('HOI4txt\nplayer="GER"\n# new save\n')

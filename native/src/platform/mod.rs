@@ -273,6 +273,6 @@ mod session_tests {
     }
 }
 
-// Dormant owned read-only foundation; no Process/ReadMemory or server binding.
+// Compiled and tested on every system, used on Windows only.
 #[allow(dead_code)]
 pub(crate) mod windows;

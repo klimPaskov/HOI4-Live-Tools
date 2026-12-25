@@ -54,6 +54,8 @@ class Session:
         self.lock = DesktopLock(c.lock_path, c["lock"]["stale_seconds"], c["lock"]["wait_seconds"], backend=self.platform)
         w = c["window"]
         self.window = self.platform.make_window(w["process_name"], w["title_prefix"], w["pin_client_to_origin"])
+        if getattr(self.platform, "name", None) == "macos":
+            self.window.system_log = os.path.join(c.logs_dir, "system.log")
         cap = c["capture"]
         self.capturer = self.platform.make_capturer(self.window, cap["ffmpeg"], cap["method"], cap["output_idx"], cap["timeout_seconds"])
         i = c["input"]
@@ -80,6 +82,8 @@ class Session:
         self.owned_process_only = self._campaign_latched or os.environ.get("HOI4_LIVE_OWNED_ONLY", "0") == "1"
         self._memory_process = None
         self._memory_reader = None
+        from .platform.native_reader import Reader
+        self.native_reader = Reader(self)
         self.governor = None
         self.calibration = {}
         self.ui_mutex = threading.RLock()       # keyboard and mouse sections: acting tools, the background clock
@@ -128,8 +132,10 @@ class Session:
         if self.mode == "play":
             from .errors import ModeRefused
             if test_only:
-                raise ModeRefused(f"{name} is a test tool: switch test mode on (HOI4_TEST_MODE=1 or config mode "
-                                  f"\"test\") for mod testing", {"error": "test_mode_required"})
+                raise ModeRefused(f"{name} is a test tool and this server runs in play mode. Switch test mode on, then "
+                                  f"restart the client: HOI4_TEST_MODE=1 in the env block of the client's server entry, or "
+                                  f"HOI4_LIVE_MODE=test, or \"mode\": \"test\" in config.json (of an install: the file beside "
+                                  f"the app folder, not the one in it)", {"error": "test_mode_required"})
             if name in PLAY_LIMITED and arguments.get("query", "info") not in PLAY_LIMITED[name]:
                 raise ModeRefused(f"{name} {arguments.get('query')!r} reads values the player's interface does "
                                   f"not show; only {sorted(PLAY_LIMITED[name])} outside test mode",
@@ -268,12 +274,21 @@ class Session:
             perf.instrument(self._ocr, ["recognize"], "ocr")
         return self._ocr
 
+    def begin_telemetry(self):
+        """A load or new game can append to the same log, even at the same game date."""
+        self._telemetry_start = self.logs._stat("game")
+        self.telemetry_days_dropped = sum(map(len, self._telemetry.history.values())) if self._telemetry else 0
+        self._telemetry = None
+
     @property
     def telemetry(self):
         """The telemetry store (HOI4LIVE lines of game.log), refreshed on every access (a cheap byte delta)."""
         if self._telemetry is None:
             from .telemetry.parser import TelemetryStore
             self._telemetry = TelemetryStore(os.path.join(self.cfg.logs_dir, "game.log"))
+            mark = getattr(self, "_telemetry_start", None)
+            if mark:
+                self._telemetry.offset, self._telemetry.head = mark.size, mark.head
             try:
                 from .telemetry import modgen
                 man = modgen.read_manifest(self.cfg.user_dir) or {}
@@ -323,7 +338,10 @@ class Session:
         return identity
 
     def memory_snapshot(self, clock_only=False):
-        """Opt-in, read-only player snapshot. Never attaches to a discovered game."""
+        """Prefer the installed, build-checked reader. Legacy layouts require our own launch."""
+        if getattr(self, "native_reader", None) and self.native_reader.binary:
+            from .platform.native_reader import player_snapshot
+            return player_snapshot(self, economy=not clock_only, divisions=not clock_only)
         from .memory.winproc import ReadOnlyProcess, MemoryReadError
         from .memory.reader import MemoryReader
         from .memory.pe import load_rtti
@@ -412,6 +430,8 @@ class Session:
         finally:
             self.ui_mutex.release()
         try:
+            if getattr(self, "native_reader", None):
+                self.native_reader.close()
             if self._memory_process is not None:
                 self._memory_process.close()
                 self._memory_process = self._memory_reader = None

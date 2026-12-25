@@ -55,6 +55,7 @@ const STATE_READS: [(&str, &str, &str); 32] = [
 mod assignment_wait;
 #[cfg(test)]
 mod skill_route_tests;
+mod verified_reads;
 pub mod worker_events;
 mod worker_wait;
 pub struct Server {
@@ -436,12 +437,22 @@ fn resolve_game_calendar(process: Option<&dyn Process>) {
         crate::calendar::set_game_window(Some(w));
     }
 }
-/// The full tool catalogue without a game or session: the common tools plus the platform's
-/// command tools. Printed by `hoi4-live-native --list-tools`.
+/// The catalogue shipped on this platform, also available before starting a game.
 pub fn list_tools_offline() -> Value {
+    let os = std::env::consts::OS;
+    if matches!(os, "windows" | "linux") && !cfg!(feature = "dev-table") {
+        return verified_reads::catalogue(os, tools(None));
+    }
+    full_catalogue()
+}
+
+/// The cross-platform inventory used to maintain the schema and classify every tool.
+pub(crate) fn full_catalogue() -> Value {
     let mut value = tools(None);
     if let Some(list) = value["tools"].as_array_mut() {
-        list.extend(crate::launch::macos::mac_tool_list());
+        let more = crate::launch::macos::mac_tool_list();
+        list.retain(|t| more.iter().all(|m| m["name"] != t["name"]));
+        list.extend(more);
         list.extend(crate::test_tools::tools());
     }
     value
@@ -458,7 +469,7 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         {"name":"hoi4_research_folders","description":"Fresh sorted exact installed public research-folder IDs for the verified Linux layout. Native macOS returns unsupported_platform before memory reads. Independent of open GUI; canonical keys only, with no aliases, eligibility, geometry or input authorization. Pure reads; never pauses.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
         {"name":"hoi4_research_ui","description":"Bounded own research slot widgets, selected slot, canonical technology Info windows, named ordinary research button state and exact render diagnostics. No eligibility, hit routing or input authorization.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"hoi4_army","description":"Bounded own-country divisions with observation-scoped full handles, selected own location joins and raw signed strength/organisation. No persistent IDs, normalized units, enemies or actions.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-        {"name":"hoi4_economy","description":"Own-country named factory trigger counts, civilian project capacity and signed fixed-point political power. Pure reads; UI totals, stability, war support and shortages unavailable.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+        {"name":"hoi4_economy","description":"Own-country named factory trigger counts, civilian project capacity and signed fixed-point political power. On Linux and Windows also stability and war support as the top bar shows them (macOS: hoi4_country_status). Pure reads; UI totals and shortages unavailable.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
         {"name":"hoi4_production_lines","description":"Fresh own equipment-line collection only, validated in full before paging; default page 32. Exact Military/Naval snapshot-scoped opaque handles and signed active/damaged/requested factory counters. Unsupported types are metadata only, ownership unproved; completeness describes this collection's type coverage. Known owned lines can expose a base equipment type key after fresh canonical membership and variant/type checks; explicit unavailability covers unreviewed types. Custom variant identity, general production, allocation/idle capacity, eligibility and input authority unavailable. Each line also has `output` (macOS build): unit_cost (IC per unit), ic_last_day (IC put in on the last daily tick), units_per_day, progress (0..1 of the unit in progress, a ship's completion) with progress_ic and days_to_next_unit, units_left (null = runs until stopped), and for military lines efficiency (percent, mean of the working factory slots), efficiency_min, efficiency_cap (the line's cap with country modifiers and its organisation bonus), efficiency_start (a new line's start) and at_cap. Naval lines have no efficiency. Pure reads; never pauses.","inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0,"maximum":2048,"default":0},"limit":{"type":"integer","minimum":1,"maximum":128,"default":32}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
         {"name":"hoi4_construction_queue","description":"Read-only preview of own construction collection, validated fully before paging. Exact Building/Railway types, reciprocal owner and snapshot-scoped full handles; named cost/produced/speed and factory counters. Building keys use fresh template catalog joins. Unknown types are metadata only. Progress ratio is unclamped produced/cost, not ETA or completion; optional include_location adds selected-building state/province IDs only for own-owned-and-controlled territory with reciprocal catalog/status joins. Default false avoids location reads. Optional include_ui requires the verified Linux layout and refuses native macOS before process reads; it implies location reads and joins visible-panel row text to exact own located building handles; displayed text may be stale and never authorizes input. It also reports owned construction selection modes 0/1/3 and canonical building key, independent of queued lines; selection does not prove placement eligibility or map routing. Railway paths, allocation and input remain unavailable. Run071 observed one advancing dockyard; Run072 observed its state/label with a late-lease protocol deviation. Selection, province and railway live validation pending. Never pauses.","inputSchema":{"type":"object","properties":{"include_location":{"type":"boolean","default":false},"include_ui":{"type":"boolean","default":false},"offset":{"type":"integer","minimum":0,"maximum":2048,"default":0},"limit":{"type":"integer","minimum":1,"maximum":128,"default":32}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
         {"name":"hoi4_research_node_detail","description":"One exact own current technology key: complete current-record ownership checks, target-only raw renderer/hierarchy and own detail-state diagnostics. Unrelated GUI is outside scope; no client rectangle or input authorization.","inputSchema":{"type":"object","properties":{"technology_id":{"type":"string","minLength":1,"maxLength":256}},"required":["technology_id"],"additionalProperties":false}},
@@ -482,6 +493,7 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         list.push(json!({"name":"hoi4_autopilot","description":"Turn the resident executor on or off: while on, the server runs one standing-plan step (the same rules as hoi4_plan_run) whenever no request of yours is waiting, so routine play (events, research, focus, construction, production, armies, war rules) goes on between your turns without blocking you; your requests always go first. What it did appears in hoi4_observe as autopilot_action. An army you order yourself (any hoi4_army_* action) is left to you by its war rules for war.player_claim_seconds (default 300); release:[names] hands armies back at once. {enabled:false} stops it; {} returns its status.","inputSchema":{"type":"object","properties":{"enabled":{"type":"boolean"},"interval_ms":{"type":"integer","minimum":250,"maximum":10000},"release":{"type":"array","items":{"type":"string"},"maxItems":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}));
         list.push(json!({"name":"hoi4_wait_change","description":"Block until a change after `since` arrives (optionally only given kinds or urgent ones), or until timeout_seconds (1-30) pass; then reply like hoi4_observe with woke_because change|timeout. `now.omissions` lists what the game marks actionable and is still open (item, days_open, the game's todo, the executor rule that owns it, that rule's dated note, note_contradicts_read), longest open first, so a wake needs no alert read. Use it instead of polling: the reply comes within a few hundred milliseconds of the change. Pure read; never pauses.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"kinds":{"type":"array","items":{"type":"string"},"maxItems":32},"urgent_only":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":30},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["since"],"additionalProperties":false}}));
     }
+    value["tools"].as_array_mut().unwrap().push(json!({"name":"hoi4_factories","description":"Factories of every country in one read (Linux and Windows; on macOS use hoi4_states per country). Per tag: states owned; owned = civilian, military and naval factory levels in those states, as a save shows them; game_count = the numbers the script triggers num_of_civilian_factories, num_of_military_factories and num_of_naval_factories return (trade, subjects and occupation included). A country created during play is ?<index>. Pure read: no input, never pauses.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
     value["tools"].as_array_mut().unwrap().push(json!({"name":"hoi4_focus_input_probe","description":"Read-only Mac preview: witness the exact unfinished own Focus node in an already-open idle tree using the input binding. Optional include_pan also verifies complete obstacle geometry. Reports bounded logical payload-read counts and whole-observation time, with no controller, navigation, cursor movement, pause, eligibility or input authority. Other platforms explicitly refuse.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"include_pan":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
     value["tools"]
         .as_array_mut()
@@ -534,6 +546,11 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
             .as_array_mut()
             .unwrap()
             .extend(commands.tools());
+        return value;
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Some(list) = value["tools"].as_array_mut() {
+        list.extend(crate::launch::macos::reads::tools());
     }
     value
 }
@@ -572,6 +589,17 @@ impl crate::testplan::Host for TestHost<'_> {
                 == crate::session_mode::Kind::Campaign
         })
     }
+}
+/// A read of one moment: when the running clock moves in the middle of it (`torn_read`), read again, at most
+/// four times. At speed 5 one overview in five is torn.
+fn one_moment<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 0..3 {
+        match read() {
+            Err(e) if e.code == "torn_read" => {}
+            answer => return answer,
+        }
+    }
+    read()
 }
 /// Bounded whole-snapshot replacement for read-only construction tools, the same
 /// policy as action pre-input reads: only torn_read, at most four reads.
@@ -869,7 +897,8 @@ impl Server {
             })
     }
     fn overview(&self) -> Result<Value> {
-        game::snapshot(self.process()?)
+        let process = self.process()?;
+        one_moment(|| game::snapshot(process))
     }
     fn wait_ui(&self, target: UiTarget, timeout: Duration) -> Result<Value> {
         let start = Instant::now();
@@ -959,7 +988,11 @@ impl Server {
         }
         crate::visibility::check(name, args)?;
         let mut out = self.call_unscoped(name, args, commands)?;
-        let player = if crate::visibility::needs_player(name) {
+        let player = if name == "hoi4_factories" {
+            // Use the tag from this snapshot. A second read or a cached player can
+            // belong to another country if a load finishes between the two.
+            out["player"].as_str().map(str::to_string)
+        } else if crate::visibility::needs_player(name) {
             self.process.as_ref().and_then(|p| {
                 let read = crate::game::snapshot(p.as_ref())
                     .ok()
@@ -1512,7 +1545,18 @@ impl Server {
                 if !object.is_empty() {
                     return Err(Error::new("invalid_arguments", "Army accepts no arguments"));
                 }
-                army::snapshot(self.process()?)
+                let process = self.process()?;
+                one_moment(|| army::snapshot(process))
+            }
+            "hoi4_factories" => {
+                if !object.is_empty() {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        "Factories accepts no arguments",
+                    ));
+                }
+                let process = self.process()?;
+                one_moment(|| crate::factories::snapshot(process))
             }
             "hoi4_economy" => {
                 if !object.is_empty() {
@@ -1521,7 +1565,8 @@ impl Server {
                         "Economy accepts no arguments",
                     ));
                 }
-                economy::snapshot(self.process()?)
+                let process = self.process()?;
+                one_moment(|| economy::snapshot(process))
             }
             "hoi4_production_controls" => {
                 if object.keys().any(|k| {
@@ -2426,10 +2471,17 @@ impl Server {
                 crate::image_route::note_call(name);
                 commands.call(process.as_ref(), name, args)
             }
-            _ => Err(Error::new(
-                "capability_unavailable",
-                "Unknown tool or unsupported arguments; no raw/debug/action fallback",
-            )),
+            _ => {
+                #[cfg(not(target_os = "macos"))]
+                if crate::launch::macos::reads::serves(name) {
+                    let process = self.process()?;
+                    return one_moment(|| crate::launch::macos::reads::call(process, name, args));
+                }
+                Err(Error::new(
+                    "capability_unavailable",
+                    "Unknown tool or unsupported arguments; no raw/debug/action fallback",
+                ))
+            }
         }
     }
     /// `hoi4_state_snapshot`: every recorder read (STATE_READS) through this server, each body
@@ -2504,12 +2556,23 @@ impl Server {
     pub fn handle(&self, msg: Value) -> Option<Value> {
         self.handle_with_commands(msg, None)
     }
+    /// The launcher knows this is an observation endpoint. Do not query the
+    /// process to classify a request before validating its method and arguments.
+    pub fn handle_observation(&self, msg: Value) -> Option<Value> {
+        let reader =
+            matches!(std::env::consts::OS, "windows" | "linux") && !cfg!(feature = "dev-table");
+        self.dispatch(msg, None, reader)
+    }
     pub fn handle_with_commands(
         &self,
         msg: Value,
         commands: Option<&dyn Commands>,
     ) -> Option<Value> {
+        self.dispatch(msg, commands, false)
+    }
+    fn dispatch(&self, msg: Value, commands: Option<&dyn Commands>, reader: bool) -> Option<Value> {
         let commands = commands.filter(|_| self.process.is_some());
+        let os = std::env::consts::OS;
         let id = msg.get("id").cloned();
         let valid = msg.is_object()
             && msg.get("jsonrpc") == Some(&json!("2.0"))
@@ -2529,9 +2592,15 @@ impl Server {
                 json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"hoi4-live-native","version":env!("CARGO_PKG_VERSION")}})
             }),
             "ping" => Ok(json!({})),
+            "tools/list" if reader => Ok(verified_reads::catalogue(os, tools(None))),
             "tools/list" => Ok(tools(commands)),
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
+                if reader && !verified_reads::available(os, name) {
+                    let mut v = content(json!({"error":verified_reads::refusal(name, os)}));
+                    v["isError"] = json!(true);
+                    return Some(json!({"jsonrpc":"2.0","id":id,"result":v}));
+                }
                 // analytics-1209 patch A: answered by the Python package, no game access; the role from the
                 // session (only a testing session may be other than player), never from an argument
                 if crate::analytics_bridge::is_analytics(name)
@@ -2571,7 +2640,28 @@ impl Server {
                 }
                 let args = &args;
                 let book = crate::call_ms::begin();
-                let answered = self.call(name, args, commands);
+                let answered = if reader && name == "hoi4_capabilities" && args == &json!({}) {
+                    Ok(
+                        json!({"runtime":"rust","platform":os,"owned_session_bound":self.process.is_some(),
+                        "unavailable":self.unavailable,"input_authorized":false,
+                        "build":crate::builds::current().map(|b| b.game_version)}),
+                    )
+                } else if let Some(e) = self
+                    .unavailable
+                    .as_ref()
+                    .filter(|_| reader && name != "hoi4_session")
+                {
+                    Err(Error::new(e.code, &e.message))
+                } else if reader && name != "hoi4_session" {
+                    self.process().and_then(|process| {
+                        process.check()?;
+                        let value = self.call(name, args, commands)?;
+                        process.check()?;
+                        verified_reads::project(os, name, value)
+                    })
+                } else {
+                    self.call(name, args, commands)
+                };
                 let phases = book.finish();
                 Ok(with_phases(
                     match answered {
@@ -3036,6 +3126,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_torn_moment_is_read_again_four_times_and_any_other_error_is_final() {
+        let run = |torn: usize, code: &'static str| {
+            let mut reads = 0;
+            let answer = one_moment(|| {
+                reads += 1;
+                if reads <= torn {
+                    Err(Error::new(code, "x"))
+                } else {
+                    Ok(reads)
+                }
+            });
+            (answer.map_err(|e| e.code), reads)
+        };
+        assert_eq!(run(2, "torn_read"), (Ok(3), 3));
+        assert_eq!(run(9, "torn_read"), (Err("torn_read"), 4));
+        assert_eq!(run(1, "invalid_array"), (Err("invalid_array"), 1));
+    }
     #[test]
     fn wait_torn_retry_retains_original_budget_and_caps_its_sleep() {
         let start = Instant::now();

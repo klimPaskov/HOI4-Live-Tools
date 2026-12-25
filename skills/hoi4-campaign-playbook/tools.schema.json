@@ -2870,13 +2870,13 @@
    "source": "--list-tools"
   },
   "hoi4_economy": {
-   "description": "Own-country named factory trigger counts, civilian project capacity and signed fixed-point political power. Pure reads; UI totals, stability, war support and shortages unavailable.",
+   "description": "Own-country named factory trigger counts, civilian project capacity and signed fixed-point political power. On Linux and Windows also stability and war support as the top bar shows them (macOS: hoi4_country_status). Pure reads; UI totals and shortages unavailable.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "native\\src\\protocol.rs"
   },
   "hoi4_economy_detail": {
    "description": "Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, active_ideas (every active idea id: laws, national spirits and the idea tokens of hired advisors and high-command seats) with idea_slots {id: {slot, group, character, advisor} for an advisor or staff seat (common/characters), else {category, and slot and group when the category is a slot of the politics view's groups in common/idea_tags; advisor true for a slot of research_production or military_staff that is not a law: designers and concerns such as krupp} (common/ideas)}, the country's aggregated modifier table (named where identified: consumer_goods_expected_value, min_export, conscription, fuel_gain_factor, research_speed_factor, arms factory speed), civilian factory consumers (consumer goods raw count, free civilians), industry total as on the top bar, fuel stock/capacity/gain factor. Trade deals, trade-civilian usage, exact stability/war support, manpower pool, PP daily gain, factory output modifier and fuel days left are null with reasons. Every block states validated true/false.",
@@ -3147,6 +3147,15 @@
     "type": "object"
    },
    "source": "--list-tools"
+  },
+  "hoi4_factories": {
+   "description": "Factories of every country in one read (Linux and Windows; on macOS use hoi4_states per country). Per tag: states owned; owned = civilian, military and naval factory levels in those states, as a save shows them; game_count = the numbers the script triggers num_of_civilian_factories, num_of_military_factories and num_of_naval_factories return (trade, subjects and occupation included). A country created during play is ?<index>. Pure read: no input, never pauses.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "native\\src\\protocol.rs"
   },
   "hoi4_fire_event": {
    "description": "Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.",

@@ -1,9 +1,10 @@
-//! Dormant Windows ownership/read foundation. Intentionally implements neither
-//! Process nor ReadMemory: there is no reviewed Windows game ABI/layout here.
+//! Windows ownership and read foundation: who the game is and that it stays the same process. The build gate
+//! accepts the one executable the layouts are for (`game::WINDOWS_SHA256`), by its whole file.
 //! All policies below are observer bounds, not engine or Windows maxima.
 use crate::error::{Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 mod pe;
+mod single_player;
 pub(crate) use pe::PeIdentity;
 #[cfg(target_os = "windows")]
 pub(crate) mod input;
@@ -92,6 +93,38 @@ impl Identity {
         Ok(())
     }
 }
+/// A caller can identify an existing game for observation, never for input or shutdown.
+pub(crate) struct Observation<'a> {
+    pid: u32,
+    creation_filetime: u64,
+    executable: &'a str,
+}
+impl Observation<'_> {
+    fn validate(&self) -> Result<()> {
+        if self.pid == 0
+            || self.pid > i32::MAX as u32
+            || self.creation_filetime == 0
+            || !valid_path(self.executable)
+            || !self
+                .executable
+                .rsplit('\\')
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("hoi4.exe"))
+        {
+            return Err(error(
+                "invalid_session",
+                "Expected an exact local hoi4.exe path, PID and creation FILETIME",
+            ));
+        }
+        Ok(())
+    }
+    fn verify(&self, pid: u32, created: u64, path: &str) -> Result<()> {
+        if (self.pid, self.creation_filetime, self.executable) != (pid, created, path) {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Session {
     pub game: Identity,
@@ -166,6 +199,19 @@ pub(crate) trait Api {
     fn current_owner(&self) -> Result<(Sid, bool)>;
     fn open_process(&self, pid: u32, rights: u32) -> Result<Self::Process>;
     fn inspect(&self, process: &Self::Process) -> Result<Metadata>;
+    fn inspect_game(
+        &self,
+        process: &Self::Process,
+        target: &Observation<'_>,
+        owner: &Sid,
+    ) -> Result<Metadata>;
+    /// The census of a process already inspected through this same held handle: everything that can be asked
+    /// of the handle again. Its parent PID and its mapped executable are fixed for the life of the process,
+    /// and the lists that name them cover every process of the PC (some 10 ms each), so `known` answers them.
+    fn reinspect(&self, process: &Self::Process, known: &Metadata) -> Result<Metadata> {
+        let _ = known;
+        self.inspect(process)
+    }
     /// Cheap original-handle liveness/PID/creation check; no census/file reopen.
     fn check_handle(&self, process: &Self::Process, expected: &Identity) -> Result<()>;
     fn open_image(&self, path: &str) -> Result<Self::Image>;
@@ -190,20 +236,29 @@ enum ExpectedBuild {
     #[cfg(test)]
     Generated(Profile),
 }
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 fn validate_profile(
-    _image: &Image,
-    _pe: &PeIdentity,
-    _size: u32,
+    image: &Image,
+    pe: &PeIdentity,
+    size: u32,
     expected: ExpectedBuild,
 ) -> Result<()> {
     match expected {
-        ExpectedBuild::Production => Err(error(
-            "unsupported_build",
-            "No Windows game profile/ABI/layout is reviewed",
-        )),
+        // Only the executable whose layouts this binary holds (crate::game::WINDOWS), by its whole file.
+        ExpectedBuild::Production => {
+            if hex(&image.sha256) != crate::game::WINDOWS_SHA256 || size != pe.image_size {
+                return Err(error(
+                    "unsupported_build",
+                    &crate::builds::refusal(&format!("SHA-256 {}", hex(&image.sha256))),
+                ));
+            }
+            Ok(())
+        }
         #[cfg(feature = "dev-table")]
         ExpectedBuild::Development(sha256) => {
-            if _image.sha256 != sha256 || _size != _pe.image_size {
+            if image.sha256 != sha256 || size != pe.image_size {
                 return Err(error(
                     "unsupported_build",
                     "Windows executable differs from the development SHA-256",
@@ -213,7 +268,7 @@ fn validate_profile(
         }
         #[cfg(test)]
         ExpectedBuild::Generated(profile) => {
-            if _image.sha256 != profile.sha256 || *_pe != profile.pe || _size != _pe.image_size {
+            if image.sha256 != profile.sha256 || *pe != profile.pe || size != pe.image_size {
                 return Err(error(
                     "unsupported_build",
                     "Windows executable does not match exact generated PE/SHA identity",
@@ -223,14 +278,17 @@ fn validate_profile(
         }
     }
 }
+struct Supervisor<A: Api> {
+    process: A::Process,
+    image: A::Image,
+    original: Metadata,
+}
 /// Immutable owned handle and file witnesses; never game/input authority.
 pub(crate) struct OwnedReader<A: Api> {
     api: A,
-    session: Session,
     game: A::Process,
-    supervisor: A::Process,
+    supervisor: Option<Supervisor<A>>,
     game_image: A::Image,
-    supervisor_image: A::Image,
     original: Metadata,
     poisoned: AtomicBool,
 }
@@ -263,15 +321,46 @@ impl<A: Api> OwnedReader<A> {
         {
             return Err(changed());
         }
-        let game_image = api.open_image(&session.game.executable)?;
         let supervisor_image = api.open_image(&session.supervisor.executable)?;
-        if api.file_identity(&game_image)? != session.game.file
-            || api.file_identity(&supervisor_image)? != session.supervisor.file
-        {
+        if api.file_identity(&supervisor_image)? != session.supervisor.file {
+            return Err(changed());
+        }
+        let witness = Supervisor {
+            process: supervisor,
+            image: supervisor_image,
+            original: sm,
+        };
+        Self::pin(api, queried, gm, Some(witness), expected)
+    }
+    fn observe(api: A, target: Observation<'_>) -> Result<Self> {
+        target.validate()?;
+        let (owner, elevated) = api.current_owner()?;
+        if elevated {
+            return Err(changed());
+        }
+        let queried = api.open_process(target.pid, QUERY)?;
+        let gm = api.inspect_game(&queried, &target, &owner)?;
+        let id = &gm.identity;
+        id.validate()?;
+        target.verify(id.pid, id.creation_filetime, &id.executable)?;
+        if id.owner != owner {
+            return Err(changed());
+        }
+        Self::pin(api, queried, gm, None, ExpectedBuild::Production)
+    }
+    fn pin(
+        api: A,
+        queried: A::Process,
+        gm: Metadata,
+        supervisor: Option<Supervisor<A>>,
+        expected: ExpectedBuild,
+    ) -> Result<Self> {
+        let game_image = api.open_image(&gm.identity.executable)?;
+        if api.file_identity(&game_image)? != gm.identity.file {
             return Err(changed());
         }
         let image = api.image(&game_image)?;
-        if image.file != session.game.file || image.size == 0 || image.size > MAX_IMAGE {
+        if image.file != gm.identity.file || image.size == 0 || image.size > MAX_IMAGE {
             return Err(changed());
         }
         let pe = PeIdentity::parse(&image.header)?;
@@ -288,20 +377,18 @@ impl<A: Api> OwnedReader<A> {
                 "Invalid original Windows image mapping",
             ));
         }
-        let game = api.open_process(session.game.pid, QUERY_READ)?;
+        let game = api.open_process(gm.identity.pid, QUERY_READ)?;
         drop(queried);
         let reader = Self {
             api,
-            session,
             game,
             supervisor,
             game_image,
-            supervisor_image,
             original: gm,
             poisoned: AtomicBool::new(false),
         };
         reader.check()?;
-        // Only a cfg(test) approved profile can currently reach any VM read.
+        // Only a listed executable reaches this first read of the game's memory.
         let loaded = reader.read(reader.original.image_base, pe.header_size as usize)?;
         let pinned = image
             .header
@@ -331,17 +418,20 @@ impl<A: Api> OwnedReader<A> {
         }
         self.keep((|| {
             let (owner, elevated) = self.api.current_owner()?;
-            if elevated || owner != self.session.game.owner {
+            if elevated || owner != self.original.identity.owner {
                 return Err(changed());
             }
-            let s = self.api.inspect(&self.supervisor)?;
-            let g = self.api.inspect(&self.game)?;
-            if s.identity != self.session.supervisor
-                || g != self.original
-                || g.identity != self.session.game
-                || g.parent_pid != self.session.supervisor.pid
-                || self.api.file_identity(&self.game_image)? != self.session.game.file
-                || self.api.file_identity(&self.supervisor_image)? != self.session.supervisor.file
+            if let Some(s) = &self.supervisor {
+                if self.api.reinspect(&s.process, &s.original)?.identity != s.original.identity
+                    || self.original.parent_pid != s.original.identity.pid
+                    || self.api.file_identity(&s.image)? != s.original.identity.file
+                {
+                    return Err(changed());
+                }
+            }
+            let g = self.api.reinspect(&self.game, &self.original)?;
+            if g != self.original
+                || self.api.file_identity(&self.game_image)? != self.original.identity.file
             {
                 return Err(changed());
             }
@@ -358,14 +448,17 @@ impl<A: Api> OwnedReader<A> {
                 "Windows reader lifetime is quarantined",
             ));
         }
-        self.keep((|| {
-            self.api.check_handle(&self.game, &self.session.game)?;
-            self.api
-                .check_handle(&self.supervisor, &self.session.supervisor)
-        })())
+        self.keep(self.live_handles())
+    }
+    fn live_handles(&self) -> Result<()> {
+        self.api.check_handle(&self.game, &self.original.identity)?;
+        if let Some(s) = &self.supervisor {
+            self.api.check_handle(&s.process, &s.original.identity)?;
+        }
+        Ok(())
     }
     pub(crate) fn identity(&self) -> &Identity {
-        &self.session.game
+        &self.original.identity
     }
     pub(crate) fn image_base(&self) -> u64 {
         self.original.image_base
@@ -411,9 +504,7 @@ impl<A: Api> OwnedReader<A> {
             }
             let mut checkpoint = || -> Result<()> {
                 boundary()?;
-                self.api.check_handle(&self.game, &self.session.game)?;
-                self.api
-                    .check_handle(&self.supervisor, &self.session.supervisor)?;
+                self.live_handles()?;
                 boundary()
             };
             let observed = (|| {

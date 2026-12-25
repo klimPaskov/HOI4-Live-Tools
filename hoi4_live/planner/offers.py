@@ -73,7 +73,7 @@ def read_focus(call, plan, snap, facts=None):
             else:
                 unknown.append(key)
     if keys and not answered:
-        # no read answered: the game's offers are unknown, not empty (c10b-b9f3fcdf 1936.02.08: an empty read was
+        # no read answered: the game's offers are unknown, not empty (on 1936.02.08: an empty read was
         # taken for "the game offers none of the plan's focuses" and the path was re-planned)
         return None, None, None
     return available, unknown, unavailable

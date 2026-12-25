@@ -1,5 +1,95 @@
 # Changelog
 
+## 1.6.0 - 2026-12-25
+
+### Native reads on Windows and Linux
+
+On Windows the desktop server can read an existing single-player game of Hearts of Iron IV 1.20.3.0.
+The installer puts the reader beside the server. The server still uses the keyboard and mouse for actions.
+On Linux, `hoi4-live start` launches a private game with your enabled mods. Your registered client
+connects to it automatically. Use `hoi4-live start --test` for script checks.
+
+- Ask for the player, date, pause state, speed, factory counts, political power, stability, war support,
+  division count or number of research slots. The server labels the source of each observation.
+- Both readers report completed technology IDs, division locations and factory levels in owned states.
+  In test mode you can compare countries and read script flags and variables. On Windows, use
+  `hoi4_memory {"query":"events"}` while the event is open. On Linux, use `hoi4_events`.
+- Linux also reports the current research projects, technology levels, active focus and completed focuses.
+- An unknown executable or a change during a read can cause the reader to refuse a sample. The Windows
+  clock and state tools can still use their regular sources. A direct native query explains a refusal.
+
+## 1.5.2 - 2026-12-25
+
+The Windows Python server can now graph your test run. This release also fixes problems with loading saves,
+reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS and Linux only change version number.
+
+### New: an industry graph of your test run
+
+- Ask your agent for an industry graph of the countries you care about, for example Germany, Britain and a country of
+  your mod. One call of `hoi4_economy_graph` gives a picture (PNG, 1920x1080) and a table (CSV).
+- The graph counts factories in owned states. You can show the total, civilian factories, military factories or dockyards.
+  The game's own count can differ because of trade or subjects. The graph and table label IC as an uncalibrated estimate.
+- The game keeps only a few autosaves. While the server runs in test mode it notes the numbers of each new save, so the
+  graph covers the whole run. Months without a save are named and dashed. Your saves are only read, never changed.
+- Each line tracks one game. The graph uses save dates and write times to infer reloads within that game.
+- You need test mode, and `save_as_binary=no` and `autosave="MONTHLY"` in the game's `settings.txt`.
+  [How to use it](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.5.2/docs/LEGACY_WINDOWS_USAGE.md#industry-graph-of-several-countries).
+
+### Repaired
+
+- **Test mode.** The documentation said that the server starts in testing mode. It starts in play mode, which refuses the
+  console, events and the other test tools. The documentation and the refusal now
+  [show how to switch test mode on](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.5.2/docs/MOD_TESTING.md#switch-test-mode-on),
+  with the entries for Claude Code and Codex on Windows. A `config.json` written by PowerShell is read too.
+- **Updating** no longer empties the `env` entry you set for the server in Claude Code or Codex, which switched test mode
+  off. **Upgrading from 1.5.1? Run the install command again.** The 1.5.1 `hoi4-live update` command
+  can remove `HOI4_TEST_MODE` from your Claude Code and Codex settings. The new installer preserves it.
+- **Errors while the game starts.** The log mark `launch` is now set before the game starts, so `hoi4_logs` and the check
+  for map errors include what was written before the window appears.
+- **Separate user folder on Windows.** `hoi4_launch` goes by `gameDataPath` in `launcher-settings.json`. The Windows game
+  ignored a `-userdir=` argument, so a launch could pass although the game used another folder.
+- **Numbers from your mod's log.** `python -m hoi4_live.analytics modlog` reads lines that script writes with `log =`.
+  Before, it stored nothing for them and reported no error. A log that gives no value now says why. A map for the factory
+  counts of the companion telemetry mod is included: `--map hoi4live_factories`.
+- **IC Graphs data.** `report`, `metrics`, `series`, `events`, `compare`, `anomalies`, `export-csv` and `evidence` of
+  `python -m hoi4_live.analytics` take `--omni`, so what `icg-import` stored can be shown.
+- **Focus and advisor choices.** The Python planner counted some army experience, training and combat
+  bonuses twice. It now uses the general weights only when the specific model cannot price a bonus.
+- **Game time.** The Python server now uses the game's 365-day year for time steps, save dates and campaign
+  deadlines. A step from 2 February to 2 March 1936 takes 672 hours. The old report added a day.
+- **Mac keyboards.** On an ISO keyboard the Python server now opens the console with the key to the left of 1.
+  This fixes a failed `hoi4_save` in test mode.
+- **Windowed play on macOS.** The Python server can read the game when the window exposes only its title bar.
+  It checks the current game resolution against the window controls before capturing the screen.
+  A process-only status check still works if the server cannot verify the window bounds.
+- **Loading another campaign.** The server clears the previous player's identity and telemetry.
+  If a save cannot identify the new player, a map request for the capital asks for a target.
+- **Mac log messages.** Briefings also recognize script messages with a single date and no source file.
+
+### Windows on game 1.20.3.0
+
+- Telemetry, state, briefing notes, test plans and the log importer read the repeated time and date in new logs
+  and the source file in older logs.
+- The focus selector recognises an empty button even when text recognition adds punctuation.
+- The load dialog moves the pointer out of the list so a tooltip cannot cover a save name. The server reads
+  enlarged rows and checks names against the save folder.
+- The map can find a capital before the first save, using the player's country and its history file.
+- Text searches can match a title split into two widely spaced parts on the same row.
+- The launcher and doctor warn when the title bar pushes the game off the screen. Capture moves the title bar
+  out of the way. Borderless mode avoids the problem.
+- The briefing finds mod messages behind weeks of telemetry and leaves out trigger checks.
+
+### Tested builds and limits
+
+- A Windows mod test on 23 December passed 59 of 60 steps on 1.20.3.0. The briefing fix for the remaining step
+  was checked against that run's log.
+- On Windows, the graph kept two 1936 games separate and read four plain-text saves from game 1.20.3.0.
+  Germany's opening counts matched the game log and an independent count of the buildings in the save.
+- On macOS, the graph read three 1936 saves and two 1939 saves from 1.20.3.0. An independent count
+  of all 1,081 states in each save matched the graph's figures.
+- The native runtime reads 1.20.3.0 on Apple silicon and 1.20.1.0 on Linux x86_64.
+  [Status](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.5.2/docs/STATUS.md) lists the tools still awaiting live tests.
+
 ## 1.5.1 - 2026-12-23
 
 The code of 1.5.0 unchanged. Only the developer name in the licence files and package data, the repository links and two

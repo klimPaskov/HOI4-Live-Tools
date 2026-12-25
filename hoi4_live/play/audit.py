@@ -18,6 +18,8 @@ import json
 import os
 import re
 
+from .. import game_calendar as calendar
+
 
 def _open(run, *names):
     for name in names:
@@ -112,14 +114,18 @@ def production(run):
     return out or _jsonl(run, "prod.log")
 
 
+def _game_day(text):
+    return calendar.hours(*map(int, str(text).split(".")[:4])) / 24
+
+
 def pace_points(run):
     """(wall time, game day) pairs while the game ran: watch.jsonl (t), else monitor.log (wall clock HH:MM:SS)."""
     pts = []
     for d in _jsonl(run, "watch.jsonl"):
         if d.get("paused") is False and d.get("date") and d.get("t") is not None:
             try:
-                game = datetime.datetime.strptime(str(d["date"])[:10], "%Y.%m.%d")
-            except ValueError:
+                game = _game_day(d["date"])
+            except (ValueError, TypeError):
                 continue
             pts.append((float(d["t"]), game))
     if pts:
@@ -129,8 +135,8 @@ def pace_points(run):
         if len(p) > 2 and "paused=False" in line:
             try:
                 wall = datetime.datetime.strptime(p[0], "%H:%M:%S")
-                game = datetime.datetime.strptime(p[1][:10], "%Y.%m.%d")
-            except ValueError:
+                game = _game_day(p[1])
+            except (ValueError, TypeError):
                 continue
             pts.append((wall, game))
     return pts, True
@@ -141,9 +147,9 @@ def pace_line(run):
     if len(pts) < 2:
         return None
     if clock:
-        pairs = [(((b[0] - a[0]).total_seconds() % 86400), (b[1] - a[1]).days) for a, b in zip(pts, pts[1:])]
+        pairs = [(((b[0] - a[0]).total_seconds() % 86400), b[1] - a[1]) for a, b in zip(pts, pts[1:])]
     else:
-        pairs = [(b[0] - a[0], (b[1] - a[1]).days) for a, b in zip(pts, pts[1:])]
+        pairs = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
     pairs = [(w, g) for w, g in pairs if 0 < w < 300]
     wall = sum(w for w, _ in pairs)
     game = sum(g for _, g in pairs)

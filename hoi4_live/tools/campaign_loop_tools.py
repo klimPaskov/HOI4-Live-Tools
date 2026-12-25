@@ -6,11 +6,11 @@ Every verified campaign action (a tool of the campaign or military family that r
 written to the journal by journal_action() below, which the dispatcher calls after the tool returns.
 """
 
-import datetime
 import os
 import re
 import time
 
+from .. import game_calendar as calendar
 from ..errors import ToolError
 from ..game import clock as clock_mod
 from ..game import timectl
@@ -42,11 +42,11 @@ def days_until(now_text, target):
     """Whole days from the in-game date text (1936.1.8.12) to target (y, m, d); None when unreadable."""
     try:
         p = [int(x) for x in str(now_text).split(".")]
-        a = datetime.date(p[0], p[1], p[2])
-        b = datetime.date(*target)
+        a = calendar.day_number(p[0], p[1], p[2])
+        b = calendar.day_number(*target)
     except (ValueError, IndexError, TypeError):
         return None
-    return (b - a).days
+    return b - a
 
 
 def journal_for(session, tag=None):
@@ -89,9 +89,8 @@ def journal_action(session, name, family, args, result):
 def _hours(date_text):
     try:
         p = [int(x) for x in str(date_text).split(".")]
-        # HOI4 writes hour 24 for the last hour of a day: add the hours as a delta
-        d = datetime.datetime(p[0], p[1], p[2]) + datetime.timedelta(hours=p[3] if len(p) > 3 else 0)
-        return int((d - datetime.datetime(1900, 1, 1)).total_seconds() // 3600)
+        current = calendar.hours(p[0], p[1], p[2], p[3] if len(p) > 3 else 0)
+        return current - calendar.hours(1900, 1, 1)
     except (ValueError, IndexError):
         return None
 
@@ -295,15 +294,7 @@ def _advance_screen(session, args, policy, stop_on):
     if "error" in d0:
         raise ToolError("cannot read the in-game date (no game loaded, or the interface is hidden)", d0)
     start_date = d0["hoi4"]
-    budget_days = args.get("days") or 14
-    if args.get("until"):
-        target = parse_date(args["until"])
-        if not target:
-            raise ToolError(f"cannot read the date '{args['until']}' (use 1936.3.1 or '1 Mar 1936')", {"field": "until"})
-        left = days_until(start_date, target)
-        if left is None or left <= 0:
-            raise ToolError(f"{args['until']} is not after the current date {start_date}", {"field": "until"})
-        budget_days = min(args["days"], left) if args.get("days") else left
+    budget_days = _budget(args, start_date)
     store = session.telemetry                  # refreshed on every access: take it again after each chunk
     tag = store.player()
     first = adv.watch(store.day(tag)) if tag else None
@@ -356,7 +347,8 @@ def _advance_screen(session, args, policy, stop_on):
                            (f" to {args['until']}" if args.get("until") else "")}]
     end_d, _ = timectl.read_date(session)
     end_date = end_d.get("hoi4") if "error" not in end_d else last_end
-    days_run = round(((_hours(end_date) or 0) - (_hours(start_date) or 0)) / 24.0, 1) if _hours(end_date) else None
+    start_h, end_h = _hours(start_date), _hours(end_date)
+    days_run = round((end_h - start_h) / 24.0, 1) if start_h is not None and end_h is not None else None
     changes = adv.diff(first, prev)
     # attention: from the full briefing when asked (reads the newest save), else from the telemetry numbers
     attention = []

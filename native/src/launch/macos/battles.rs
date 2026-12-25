@@ -362,7 +362,7 @@ fn mean(v: impl Iterator<Item = f64>) -> Option<f64> {
         s += x;
         n += 1.0;
     }
-    (n > 0.0).then(|| s / n)
+    (n > 0.0).then_some(s / n)
 }
 
 /// One side as the read shows it. `from` = the provinces the side's divisions

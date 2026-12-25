@@ -1,7 +1,9 @@
 # Windows: the Python server
 
-This page describes the Python server, the runtime HOI4 Live Tools uses on Windows (and, not live-tested, on macOS).
-The native runtime used for campaigns on macOS is described in the [project README](../README.md).
+The Windows entry starts the Python desktop server. It uses the matching native reader automatically
+for supported observations on HOI4 1.20.3.0. You can start a single-player game through the usual
+launcher. The Python server still handles input, OCR, saves and logs.
+See the [project README](../README.md) for other platforms.
 
 An MCP server that lets AI agents drive a running Hearts of Iron IV on Windows: launch and load games, read the
 screen (dates, popups, text, the top bar, tooltips, open panels, the map), run time while answering events, fire
@@ -16,12 +18,12 @@ going on: a structured state model and a one-page briefing of the player's count
   missions (phase 4); and the campaign loop (phase 5): run time until something needs a decision, answer events by
   policy, keep a journal, and follow the playbook in [skills/hoi4-live-campaign](../skills/hoi4-live-campaign/SKILL.md).
 
-It serves 56 tools ([reference](tools.md)). The mod-testing tools were last run live on Windows with HOI4 1.19.4.2;
-recorded campaign attempts with this server did not reach their goals. See [Status](STATUS.md).
+It serves 59 tools ([reference](tools.md)). On 23 December 2026 a mod test on Windows with HOI4 1.20.3.0 passed
+59 of 60 steps. Recorded campaign attempts with this server did not reach their goals. See [Status](STATUS.md).
 
 ## Requirements
 
-- Windows 10 or 11, Hearts of Iron IV (Steam), run windowed or borderless at any resolution with the UI scale at 1.
+- Windows 10 or 11, Hearts of Iron IV (Steam), run borderless, or in a window smaller than the screen, with the UI scale at 1.
 - Python 3.9 or newer. The installer creates a private environment with `numpy`, `Pillow` and
   `opencv-python-headless` (downloaded from PyPI once, about 100 MB); the MCP protocol is implemented in the
   standard library.
@@ -35,7 +37,7 @@ recorded campaign attempts with this server did not reach their goals. See [Stat
 
 The quickest route is the release archive:
 
-1. Download `hoi4-live-tools-<version>.zip` from the [releases page](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases)
+1. Download `hoi4-live-tools-<version>.zip` from the [releases page](https://github.com/hoopsmc/HOI4-Live-Tools/releases)
    and unpack it anywhere (the folder is only the installer's source).
 2. Run, from that folder:
 
@@ -48,12 +50,14 @@ The quickest route is the release archive:
    it finds (Claude Code, Codex, Cursor, OpenCode). Options: `--register claude,codex` (or `all`, `none`),
    `--prefix <folder>`; `python install.py status` shows what is installed and registered.
    Running it again upgrades in place and keeps your `config.json`, `artifacts\` and registrations.
+   If you have 1.5.1, use this install command. Its old `hoi4-live update` command can remove
+   `HOI4_TEST_MODE` from your Claude Code or Codex configuration.
 3. Restart the coding client and check the server is listed (Claude Code: `/mcp`). Check the game side without
    touching the game: `%LOCALAPPDATA%\hoi4-live-tools\app\hoi4-live-tools.cmd selftest`.
 
-The [HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup) app installs the same release for you when you
+The [HOI4 Agentic Setup](https://github.com/hoopsmc/HOI4-Mod-Setup) app installs the same release for you when you
 select **HOI4 Live Tools** under the optional workflows, together with the playtest skill of the
-[Agentic HOI4 Modding](https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding) package.
+[Agentic HOI4 Modding](https://github.com/hoopsmc/Agentic-HOI4-Modding) package.
 
 To remove everything the installer made: `python install.py uninstall` (add `--purge` to delete `config.json` and
 `artifacts\` too). Registrations it wrote are removed; a `hoi4-live` entry that belongs to another program is left
@@ -91,6 +95,9 @@ or in a project `.mcp.json`:
 ```
 
 Claude Code's default tool timeout is long enough for loading a save and running weeks of game time.
+
+The server starts in play mode. For mod testing add `"env": {"HOI4_TEST_MODE": "1"}` to the entry, or use one of the
+[other ways](MOD_TESTING.md#switch-test-mode-on).
 
 #### Codex
 
@@ -130,7 +137,7 @@ Full reference with every argument: [docs/tools.md](tools.md) (generated from th
 | | `hoi4_load` | load any save through the game's own load screen (front end or pause menu); verifies the date |
 | | `hoi4_save` | save as `hoi4live_<name>` (console in test mode, Save dialog in campaign mode) |
 | | `hoi4_shutdown` | quit through the game menu (`confirm` required) |
-| | `hoi4_lock` | hold or release the shared desktop lock; switch test/campaign mode |
+| | `hoi4_lock` | hold or release the shared desktop lock; enter campaign mode or confirm an existing test session |
 | screen and input | `hoi4_screenshot` | PNG or JPEG of the client or a region (full image kept under `artifacts/`) |
 | | `hoi4_ocr` | Windows OCR lines with boxes; `white_text` preprocessing for the top bar and console |
 | | `hoi4_click`, `hoi4_key`, `hoi4_type`, `hoi4_scroll`, `hoi4_drag` | input inside the game window; each re-reads the screen and reports what changed |
@@ -141,6 +148,7 @@ Full reference with every argument: [docs/tools.md](tools.md) (generated from th
 | | `hoi4_logs` | error/game log deltas since a mark, folded and filterable |
 | | `hoi4_save_query` | plain-text save queries: info, keys, get, find, variables, flags, diff |
 | | `hoi4_scenario` | run a list of tool calls and write a Markdown/JSON report |
+| | `hoi4_economy_graph` | industry graph of several countries over a test run: PNG and CSV from the plain-text saves |
 | time | `hoi4_time` | status, pause, run, speed, step N days with popup handling |
 | popups | `hoi4_popups` | list, read (OCR title/text/options), answer by index or text, answer all |
 | understanding | `hoi4_state` | one model of a country from telemetry (current), the newest save (deep) and the top bar, with the source and age of every field |
@@ -163,6 +171,36 @@ Full reference with every argument: [docs/tools.md](tools.md) (generated from th
 | | `hoi4_peace` | the peace conference: status, take (all states or named), submit, exit |
 | | `hoi4_advance` | run time in short chunks until a decision point (technology done, focus completed, free factories, war started or ended, states lost, losing, low stability ...), answer events by policy (news and one-option events automatically, real choices returned to the agent, rules by title or text), then report what changed, the attention items and the tool calls that answer them |
 | | `hoi4_journal` | the campaign log per country: notes, plans, decisions and lessons the agent writes; every verified action, advance and answered event the server writes; read, search, the standing plan, a run report |
+
+### Industry graph of several countries
+
+One call at the end of a test run draws the graph:
+
+```json
+{"name": "hoi4_economy_graph", "arguments": {}}
+{"name": "hoi4_economy_graph", "arguments": {"countries": ["GER", "ENG", "ABC"], "metric": "military", "names": {"ABC": "Example Republic"}}}
+```
+
+or `hoi4-live-tools.cmd call hoi4_economy_graph`. It returns a 1920x1080 PNG and a CSV under `artifacts/`, the dates they
+cover and the months without a save.
+
+- **Set once:** test mode ([how](MOD_TESTING.md#switch-test-mode-on)), and in the game's `settings.txt`
+  `save_as_binary=no` and `autosave="MONTHLY"` (edit it while the game is closed). The server does not edit that file.
+- **Let the server run with the game.** The game keeps only its last few autosaves. In test mode the server reads each new
+  save once (about one second for 250 MB) and keeps the factory counts in `artifacts/economy/`, so the graph covers every
+  month in which it was running. `HOI4_LIVE_ECONOMY=0` turns this off. Saves are only read.
+- **One save** gives a bar per country, two or more give lines. A stretch without a save is dashed.
+- **One graph is one game.** The newest save names it. Other games in the folder are listed in the answer and drawn with
+  `"save": "<name>"`. The graph uses the game ID to separate games. Within one game it infers reloads from
+  save dates and write times. A manual save between two autosaves can survive a short rewind. For an exact branch,
+  put copies of just the saves you want in a separate folder and give its path as `save`.
+- **What the graph counts.** `factories` (default), `civilian`, `military` and `dockyards` count building levels in owned
+  states. The game and the `hoi4live_factories` log map can show a different number because of trade or subjects.
+  For example, in one February 1936 save Germany owned 35 civilian factories and the game reported 37.
+  The picture, CSV and tool response label `ic` as an uncalibrated estimate.
+- A save shows hidden information, so the tool is refused in play mode, in campaigns and in multiplayer games.
+- On 1.20.3.0 the graph read four plain-text saves from two 1936 games on Windows. On macOS it read
+  three 1936 saves and two 1939 saves, with a separate count of every state in each save.
 
 ### Examples
 
@@ -369,8 +407,8 @@ summary every week as `HOI4LIVE` lines in `game.log`, which the server reads inc
   memory-mapped only for the duration of one query, so the game can always overwrite them.
 - **Settings and playset.** `settings.txt` is never edited. `dlc_load.json` changes only through
   `hoi4_telemetry enable|disable|restore` (backed up first); `hoi4_launch` starts the game with whatever it enables.
-- **Modes.** `test` allows console commands, events and effects; `campaign` (the default in `config.json`) refuses them so an agent
-  plays with human-equivalent actions. Switch with `hoi4_lock action=set_mode`.
+- **Modes.** The server starts in `play` mode. For console commands, events and effects,
+  [enable test mode](MOD_TESTING.md#switch-test-mode-on) before starting it. Campaigns refuse test tools.
 - **Shared machine.** The server starts nothing heavy until used: the OCR host (one PowerShell process) stops
   after 10 idle minutes, ffmpeg runs only for a fallback capture. The game is never quit or relaunched unless a
   tool is asked to; leave it paused on the map when you finish.
@@ -379,14 +417,15 @@ summary every week as `HOI4LIVE` lines in `game.log`, which the server reads inc
 ## Configuration
 
 `config.json` (every key optional; environment overrides `HOI4_LIVE_GAME_DIR`, `HOI4_LIVE_USER_DIR`,
-`HOI4_LIVE_DLC_SOURCE_DIR`, `HOI4_LIVE_ARTIFACTS`, `HOI4_LIVE_MODE`, `HOI4_LIVE_CONFIG`):
+`HOI4_LIVE_DLC_SOURCE_DIR`, `HOI4_LIVE_ARTIFACTS`, `HOI4_LIVE_MODE`, `HOI4_LIVE_CONFIG`, and `HOI4_TEST_MODE=1` for test
+mode):
 
 | key | default | meaning |
 |---|---|---|
 | `game_dir`, `user_dir` | `auto` | install folder (Steam registry and libraries) and Documents/Paradox Interactive/Hearts of Iron IV |
 | `dlc_source_dir` | `auto` | the folder `hoi4_prepare` copies `launcher-v2.sqlite` and `dlc_signature` from (your normal user folder) |
 | `artifacts_dir` | `artifacts` | screenshots, popup crops, scenario reports and the server log (`artifacts/logs/hoi4_live.log`) |
-| `mode` | `campaign` | initial session mode; set `test` (or `HOI4_LIVE_MODE=test`) for mod testing, because a campaign session cannot return to test mode |
+| `mode` | `play` | initial session mode; set `test` for mod testing ([every way to do it](MOD_TESTING.md#switch-test-mode-on)); `campaign` applies the campaign rules, and a campaign session cannot return to test mode |
 | `HOI4_LIVE_REQUIRE_STEAM_CLOSED` (environment only) | unset | set to `1` to refuse a launch while a Steam client or steamcmd runs (also read by the native Linux supervisor) |
 | `save_prefix` | `hoi4live_` | prefix of every save the server writes |
 | `lock.path`, `lock.stale_seconds` | `%TEMP%/hoi4_live_desktop.lock`, 600 | the shared desktop lock |

@@ -9,7 +9,7 @@ from unittest import mock
 
 import helpers  # noqa: F401
 from hoi4_live import config
-from hoi4_live.errors import ModeRefused, ToolError
+from hoi4_live.errors import CapabilityUnavailable, ModeRefused, ToolError
 from hoi4_live.session import Session
 from hoi4_live.tools import dispatch, military_tools, registry, session_tools
 
@@ -31,6 +31,18 @@ class CampaignPolicyIntegration(unittest.TestCase):
         processes = mock.patch.object(session_tools.process, 'running_pids', return_value=[])
         processes.start()
         self.addCleanup(processes.stop)
+
+    def test_process_only_status_stays_available_without_client_bounds(self):
+        window = self.session.window
+        window.find.return_value = 41
+        window.client.side_effect = CapabilityUnavailable('window geometry', 'macos', 'unknown bounds')
+        status = session_tools.hoi4_status(self.session, {'look': False}).data
+        self.assertTrue(status['game']['running'])
+        self.assertNotIn('client', status['window'])
+        self.assertEqual(status['window']['geometry_error']['reason'], 'unknown bounds')
+        self.session.capturer.grab.assert_not_called()
+        with self.assertRaises(CapabilityUnavailable):
+            session_tools.hoi4_status(self.session, {'look': True})
 
     def test_campaign_is_owned_and_fair_immediately(self):
         self.assertTrue(self.session.owned_process_only)

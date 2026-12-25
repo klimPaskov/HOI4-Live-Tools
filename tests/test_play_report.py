@@ -2,7 +2,7 @@
 
 tests/fixtures/run_g17e is a trimmed copy of a recorded Germany run (1936-1938): its action journal, feed,
 runtime action lines, production samples, monitor log and the gate's reads at 1 Jan 1938. expected-audit.txt and
-expected-gate.txt are what the developer harness printed for the same run; the product must print the same lines.
+expected-gate.txt are what the developer harness printed for the same run; the pace is recalculated on the game calendar.
 """
 
 import io
@@ -36,9 +36,14 @@ def snapshot():
 
 
 class AuditTests(unittest.TestCase):
-    def test_the_audit_prints_what_the_harness_printed_for_the_same_run(self):
+    def test_the_recorded_audit_uses_elapsed_game_time(self):
         want = read(os.path.join(FIXTURE, "expected-audit.txt")).splitlines()
         want = want[:next(i for i, line in enumerate(want) if line.startswith("E equipped"))]
+        # The captured report included 29 February 1936. The 126 timestamps
+        # span 17,400 game hours during 3,770 measured wall seconds.
+        i = want.index("pace: 11.6 game days per wall minute over 63 running minutes")
+        pace = (17400 / 24) / (3770 / 60)
+        want[i] = f"pace: {pace:.1f} game days per wall minute over 63 running minutes"
         self.assertEqual(audit.audit_lines(FIXTURE, "g17e"), want)
 
     def test_a_product_run_reads_its_feed_samples_and_pace(self):

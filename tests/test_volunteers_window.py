@@ -20,6 +20,13 @@ class VolunteerWindow(unittest.TestCase):
         self.assertEqual(w["cap"], 17)
         self.assertTrue(w["may_send"])
 
+    def test_deadlines_across_february_use_game_days(self):
+        w = window(DEFS, datetime.date(1940, 3, 10), 4)
+        self.assertEqual(w["recall_from"], "1940.2.16")
+        self.assertEqual(w["send_until"], "1939.8.6")
+        with self.assertRaises(ValueError):
+            window(DEFS, datetime.date(1940, 2, 29), 4)
+
     def test_a_missing_define_is_an_error(self):
         d = dict(DEFS)
         del d["VOLUNTEERS_TRANSFER_SPEED"]

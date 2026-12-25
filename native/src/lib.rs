@@ -24,6 +24,7 @@ pub mod exec_refusal;
 pub mod exec_rules;
 pub mod exec_theatre;
 pub mod exec_value;
+pub mod factories;
 // unit control and operations (c10): pure lanes over one picture per game hour
 pub mod exec_owner_lanes;
 pub mod exec_units;

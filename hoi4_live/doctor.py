@@ -22,11 +22,14 @@ import re
 import subprocess
 import sys
 
+from .platform import display_fit
+
 OK, FIX, NOTE = "ok", "fix", "note"
 SERVER, NATIVE, BOTH = "server", "native", "both"
 VERIFIED_SIZE = (1920, 1080)
 # Game versions the Python server's screen layouts were run against. It has no build check.
 SERVER_TESTED = ("1.19.4",)
+WINDOWS_SERVER_TESTED = SERVER_TESTED + ("1.20.3.0",)
 STEAM_PROCESSES = {"macos": {"steam_osx", "steamwebhelper"}, "linux": {"steam", "steamwebhelper", "steamcmd"}}
 
 
@@ -69,9 +72,11 @@ def check_build(facts):
     if not game.get("exe"):
         return out
     version = game.get("version")
-    if facts["server"]["installed"] and version and not version.startswith(SERVER_TESTED):
-        out.append(item(NOTE, f"the Python server has no build check; its screen layouts were run on HOI4 "
-                              f"{', '.join(SERVER_TESTED)} and yours is {version}, so a panel may read differently",
+    tested = WINDOWS_SERVER_TESTED if facts["system"] == "windows" else SERVER_TESTED
+    if (facts["server"]["installed"] and version
+            and not any(version == build or version.startswith(build + ".") for build in tested)):
+        out.append(item(NOTE, f"the Python server has no build check. Its screen layouts were run on HOI4 "
+                              f"{', '.join(tested)} and yours is {version}, so a panel may read differently",
                         needs=SERVER))
     if not native["installed"]:
         return out
@@ -165,7 +170,10 @@ def check_display(facts):
         return []
     out, where = [], "in the game: Options > Graphics > {what}"
     mode, size, scale = display.get("mode"), display.get("resolution"), display.get("gui_scale")
-    if mode == "fullscreen":
+    hangs = display_fit.problem(display, facts.get("screen")) if facts["system"] == "windows" else None
+    if hangs:
+        out.append(item(FIX, hangs, display_fit.CURE, SERVER))
+    elif mode == "fullscreen":
         out.append(item(FIX, "the game is set to exclusive fullscreen, which cannot be captured or clicked reliably",
                         where.format(what="Display mode: Borderless (or Windowed)"), SERVER))
     elif mode:
@@ -284,7 +292,8 @@ def runtimes(facts, items):
 
 
 def ready(facts, items):
-    return all(steps == 0 for _label, steps, _why in runtimes(facts, items) if steps is not None)
+    needed = [steps for _label, steps, _why in runtimes(facts, items) if steps is not None]
+    return bool(needed) and not any(needed)
 
 
 def play_summary(facts):
@@ -294,10 +303,11 @@ def play_summary(facts):
         return ("attaches to the game you start from Steam and runs the campaign on the native runtime, with the "
                 "plan's executor and a supervisor; your coding client plays through the hoi4-live-play tools")
     if system == "linux":
-        return ("cannot start a campaign here yet: the Linux runtime plays only games its own launcher started under "
-                "its own X display (docs/OWNED_LINUX_LAUNCHER.md)")
-    return ("hands the campaign to your coding client through the Python server"
-            + (" (the native runtime has no Windows adapter yet)" if system == "windows" else ""))
+        return ("cannot start a campaign here yet. Use hoi4-live start to read a game on your local X display "
+                "(docs/OWNED_LINUX_LAUNCHER.md)")
+    if system == "windows" and native.get("installed"):
+        return ("uses the Windows Python server for actions and the native reader for supported game builds")
+    return "hands the campaign to your coding client through the Python server"
 
 
 def render(facts, items):
@@ -457,16 +467,21 @@ def gather(prefix):
     windows = system == "windows"
     launcher = os.path.join(prefix, "app", "hoi4-live-tools" + (".cmd" if windows else ""))
     venv = os.path.join(prefix, "venv", "Scripts" if windows else "bin", "python" + (".exe" if windows else ""))
-    binary = os.path.join(prefix, "native", "hoi4-live-native")
+    binary = os.path.join(prefix, "native", "hoi4-live-native" + (".exe" if windows else ""))
     recorded = record.get("native") or {}
+    installed = os.path.isfile(binary)
+    if system in ("windows", "linux"):
+        from .platform.native_reader import installed_binary
+        installed = bool(installed_binary(prefix, system))
     facts = {
         "system": system, "version": record.get("version") or __version__, "prefix": prefix,
         "server": {"expected": system != "linux", "installed": os.path.isfile(launcher) and os.path.isfile(venv),
                    "reason": "the Python server does not drive the game on Linux" if system == "linux" else None},
-        "native": {"expected": recorded.get("status") != "unavailable" and not windows,
-                   "installed": os.path.isfile(binary), "path": binary, "version": recorded.get("version"),
+        "native": {"expected": recorded.get("status") != "unavailable"
+                   and (system == "linux" or recorded.get("status") != "skipped"),
+                   "installed": installed, "path": binary, "version": recorded.get("version"),
                    "reason": recorded.get("detail") if recorded.get("status") == "unavailable" else (
-                       "the native runtime's Windows adapter is unfinished" if windows else None)},
+                       "skipped during installation" if recorded.get("status") == "skipped" else None)},
     }
     cfg = config.load(os.path.join(prefix, "config.json") if os.path.isfile(os.path.join(prefix, "config.json"))
                       else None)
@@ -475,6 +490,8 @@ def gather(prefix):
     facts["display"] = read_display(cfg.user_dir)
     facts["mods"] = read_mods(cfg.user_dir)
     facts["steam_running"] = steam_running(system)
+    if windows:
+        facts["screen"] = display_fit.screen_size()
     if system == "macos":
         facts.update(mac_permissions())
     if facts["native"]["installed"]:

@@ -1,6 +1,6 @@
 # Tool reference
 
-Generated from the server's registry (`python -m hoi4_live docs`). Coordinates are game client pixels; `lock` says whether the tool takes the shared desktop lock (`acting`: for the whole call, `self`: only for its acting part, `none`: read-only). Test-only tools are open in testing mode (the default); in a campaign every test tool is refused (test_tool_not_in_campaign).
+Generated from the server's registry (`python -m hoi4_live docs`). Coordinates are game client pixels; `lock` says whether the tool takes the shared desktop lock (`acting`: for the whole call, `self`: only for its acting part, `none`: read-only). The default play mode refuses test tools. [Enable test mode](MOD_TESTING.md#switch-test-mode-on) before starting the server to use them. Campaigns refuse every test tool (`test_tool_not_in_campaign`).
 
 ## Session and safety
 
@@ -14,11 +14,11 @@ _lock: acting_
 |---|---|---|---|---|
 | `debug` | boolean |  | false | launch with -debug |
 | `wait_menu` | boolean |  | true |  |
-| `allow_user_dir_mismatch` | boolean |  | false | launch even when the game's user folder (a -userdir= argument, else gameDataPath in launcher-settings.json) is not the folder this server reads |
+| `allow_user_dir_mismatch` | boolean |  | false | launch even when the game's user folder (gameDataPath in launcher-settings.json; on macOS and Linux a -userdir= argument comes first) is not the folder this server reads |
 | `restart` | boolean |  | false | quit a running game first |
 | `prepare_dlc` | boolean |  | false | copy launcher-v2.sqlite and dlc_signature into the run's user folder first (see hoi4_prepare); hoi4_shutdown puts the folder back |
 | `timeout_s` | integer |  | 900 |  |
-| `mode` | test \| campaign |  |  | switch the session mode first (campaign refuses console cheats) |
+| `mode` | test \| campaign |  |  | enter campaign mode or confirm an existing test session (enable test mode at startup) |
 
 - `hoi4_launch {}` (normal launch)
 - `hoi4_launch {"debug": true}` (debug build)
@@ -33,14 +33,14 @@ _lock: acting_
 | argument | type | required | default | description |
 |---|---|---|---|---|
 | `save` | string | yes |  | save name without .hoi4 |
-| `mode` | test \| campaign |  |  | switch the session mode first (campaign refuses console cheats) |
+| `mode` | test \| campaign |  |  | enter campaign mode or confirm an existing test session (enable test mode at startup) |
 | `timeout_s` | integer |  |  |  |
 
 - `hoi4_load {"save": "qa_001_fresh_head"}` (fresh 1936 USA test save)
 
 ### `hoi4_lock`
 
-Desktop lock and session safety. status: who holds %TEMP%/hoi4_live_desktop.lock. acquire: hold it across several tool calls (a multi-step test run); release: give it back (always do this at the end). set_mode: test (console, events, eval allowed) or campaign (human-equivalent play only). record: append one JSON line per tool call (time, tool, argument summary, outcome) to `path` for overlaying a screen recording; an empty path stops it.
+Desktop lock and session safety. status: who holds %TEMP%/hoi4_live_desktop.lock. acquire: hold it across several tool calls (a multi-step test run); release: give it back (always do this at the end). set_mode: enter campaign mode or confirm test mode. Enable test mode at startup. record: append one JSON line per tool call (time, tool, argument summary, outcome) to `path` for overlaying a screen recording; an empty path stops it.
 
 _lock: none_
 
@@ -73,7 +73,7 @@ _lock: acting_
 | `rules` | inspect \| reset_defaults |  |  | with start=false, inspect custom rules or click their normal Reset and Apply |
 | `exit_to_menu` | boolean |  | false | resign the running game first (unsaved progress is lost) |
 | `tag` | string |  |  | switch to this tag (test mode) |
-| `mode` | test \| campaign |  |  | switch the session mode first (campaign refuses console cheats) |
+| `mode` | test \| campaign |  |  | enter campaign mode or confirm an existing test session (enable test mode at startup) |
 
 - `hoi4_new_game {"country": "United States"}` (1936 USA)
 - `hoi4_new_game {"country": "German Reich", "tag": "SWE"}` (start, then tag-switch to Sweden (test mode))
@@ -322,6 +322,22 @@ _lock: acting, test mode only_
 - `hoi4_console {"commands": ["time"]}`
 - `hoi4_console {"commands": ["observe", "fow"]}`
 
+### `hoi4_economy_graph`
+
+Industry graph of several countries over a test run: a 1920x1080 PNG line chart and a CSV from the game's plain-text saves, in one call (test mode; no screen, no input). Default: the six largest producers and the player, all factories. While the server runs in test mode it keeps the numbers of every autosave, so a graph over years works although the game keeps only a few saves; the answer names the months without a save. With one save it draws a bar per country. The graph counts factories in owned states. Trade or subjects can change the game's own count. The metric ic is an uncalibrated estimate and is marked so in the picture, the CSV and the answer. Works with tags and countries of mods. Needs save_as_binary=no in settings.txt; saves are only read.
+
+_lock: none, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `countries` | array of string |  |  | country tags, also a mod's (ABC, D01); default the largest producers and the player |
+| `metric` | factories \| civilian \| military \| dockyards \| ic |  | "factories" | what the picture shows (the CSV always has every column) |
+| `names` | object |  |  | names for the legend, e.g. {"ABC": "Example Republic"}; default the game's and mods' own |
+| `save` | string |  | "latest" | whose game to draw: latest, a save's name, or the path of a save or of a folder with copies of saves |
+
+- `hoi4_economy_graph {}` (the largest producers and the player)
+- `hoi4_economy_graph {"countries": ["GER", "ENG", "ABC"], "metric": "military", "names": {"ABC": "Example Republic"}}`
+
 ### `hoi4_eval_effect`
 
 Execute an inline effect through the console (test mode): `eval_effect <scope> = { <effect> }`, or without a scope on the player. Reports the console response and new error.log lines.
@@ -531,6 +547,38 @@ _lock: self_
 - `hoi4_briefing {"save": "fresh"}` (test mode: write a save first so focus and research are current)
 - `hoi4_briefing {"screen": false, "save": "none"}` (telemetry only (fast, no screen read))
 
+### `hoi4_factories`
+
+Rank countries by the factories in the states they own. Each row gives civilian factories, military factories and dockyards. Give a country tag to check just its row. Test mode only. Trade and occupation can change what a country can use.
+
+_lock: none, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `country` | string |  |  |  |
+| `sort` | military \| civilian \| naval |  | "military" |  |
+| `limit` | integer |  |  |  |
+
+- `hoi4_factories {"sort": "military", "limit": 5}`
+- `hoi4_factories {"country": "GER"}`
+
+### `hoi4_flags`
+
+Read script flags and variables for a country (default player), state or the whole game. Choose one scope. Query filters names. Test mode only.
+
+_lock: none, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `country` | string |  |  |  |
+| `state` | integer |  |  |  |
+| `global` | boolean |  |  |  |
+| `query` | string |  |  |  |
+| `limit` | integer |  |  |  |
+
+- `hoi4_flags {"global": true}`
+- `hoi4_flags {"country": "GER"}`
+
 ### `hoi4_map`
 
 The map. modes: the map modes on the F-key buttons (read from their tooltips once, cached). view: switch the map mode (name or F-key), move the camera to a state (id or name, 'capital', or 'front'), zoom (close, province, region, country, continent, world, or notches) and take a screenshot (optionally a region). front: the front overview from telemetry (enemy-held states touching ours by enemy, our front states, lost states, wars) plus a view centred on the front. at: the tooltip of the map at (x, y) (province, state, owner, what the map mode shows).
@@ -557,10 +605,16 @@ _lock: acting_
 
 ### `hoi4_memory`
 
-Read verified player-visible fields from this server's own Windows game launch. Refuses other processes, unknown builds, invalid pointers and inconsistent objects. Reports unavailable fields explicitly; date and command posting are not yet supported. No game state is written and the game is never paused.
+Read the current player, clock, economy, divisions, research, national focus or open events without moving the mouse. Only fields verified on this system are returned. The default is the player snapshot.
 
 _lock: none_
 
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `query` | snapshot \| overview \| economy \| divisions \| research \| focus \| events |  | "snapshot" |  |
+
+- `hoi4_memory {"query": "economy"}`
+- `hoi4_memory {"query": "divisions"}`
 
 ### `hoi4_screen`
 

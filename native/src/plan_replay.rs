@@ -8277,12 +8277,13 @@ mod gate {
     /// server cannot call, nor the executor one the player cannot see.
     #[test]
     fn c13_the_players_tool_list_is_what_the_server_lists_now() {
-        let listed: std::collections::BTreeSet<String> = crate::protocol::list_tools_offline()
-            ["tools"]
+        let listed: std::collections::BTreeSet<String> = crate::protocol::full_catalogue()["tools"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|t| t["name"].as_str().map(str::to_string))
+            // for checking mods in test mode only (Linux and Windows): never a tool of the player
+            .filter(|t| !crate::session_mode::HIDDEN_READS.contains(&t.as_str()))
             .collect();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../skills/hoi4-campaign-playbook/tools.schema.json");

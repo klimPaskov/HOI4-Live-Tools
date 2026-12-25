@@ -17,7 +17,7 @@ from ..desktop import clipboard, images
 from ..errors import ToolError
 from . import panels
 
-NO_FOCUS_RX = re.compile(r"select\s*a\s*national\s*focus", re.I)
+NO_FOCUS_RX = re.compile(r"[\W_]*select[\W_]*a[\W_]*national[\W_]*focus[\W_]*", re.I)   # OCR adds dots and colons
 
 
 def _button_region(session):

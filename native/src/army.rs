@@ -1,6 +1,5 @@
 //! Independently recovered current Linux own Army list/handle/location getters.
 //! No native calls or action eligibility.
-use crate::xlayout::UNMAPPED;
 use crate::{
     error::{Error, Result},
     game,
@@ -24,7 +23,7 @@ struct Layout {
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
     country_divisions: 0x290,
-    division_vtable: 0x4415b30,
+    division_vtable: 0x46427c0,
     strength: 0x420,
     organisation: 0x428,
     province_id: 0xa4,
@@ -38,15 +37,14 @@ const MACOS: Layout = Layout {
     organisation: 0x420,
     province_id: 0x9c,
 };
-/// Windows PE hoi4.exe 1.20.0.0 (MSVC), read live: the own country's
-/// division list holds only CArmy objects (vtable by RTTI name); strength and organisation sit
-/// where Linux has them. The province is not measured and fails with `read_bound`.
+/// Windows PE hoi4.exe 1.20.3.0 (MSVC): the list, strength and organisation were read live on 1.20.0.0
+/// and are confirmed by `scripts/pe_match.py`, which also places the province where Linux has it.
 const WINDOWS: Layout = Layout {
     country_divisions: 0x290,
-    division_vtable: 0x29db9c8,
+    division_vtable: 0x2afefd8,
     strength: 0x420,
     organisation: 0x428,
-    province_id: UNMAPPED,
+    province_id: 0xa4,
 };
 fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {
@@ -214,6 +212,6 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let (end_calls, end_bytes) = w.finish()?;
     process.check()?;
     Ok(
-        json!({"source":"native own division snapshot","build_id":g.build_id,"owned":true,"player":context.player,"identity_scope":{"pid":identity.pid,"process_start_ticks":identity.start_ticks,"playthrough_id":context.playthrough_id,"meaning":"complete handle in this owned process/campaign observation; not persistent across reloads or pointer/ID reuse"},"count":count,"divisions":output,"unavailable":{"registry_publication":true,"handle_generation_semantics":true,"persistent_unit_ids":true,"normalised_strength_organisation":true,"viewport_visibility":true,"commands":true},"input_authorized":false,"observation_paused_game":false,"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes}}),
+        json!({"source":"native own division snapshot","build_id":g.build_id,"owned":true,"player":context.player,"date":crate::calendar::decode(context.date_raw)?,"identity_scope":{"pid":identity.pid,"process_start_ticks":identity.start_ticks,"playthrough_id":context.playthrough_id,"meaning":"complete handle in this owned process/campaign observation; not persistent across reloads or pointer/ID reuse"},"count":count,"divisions":output,"unavailable":{"registry_publication":true,"handle_generation_semantics":true,"persistent_unit_ids":true,"normalised_strength_organisation":true,"viewport_visibility":true,"commands":true},"input_authorized":false,"observation_paused_game":false,"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes}}),
     )
 }

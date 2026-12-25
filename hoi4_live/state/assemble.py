@@ -1,5 +1,6 @@
-"""One state model from three sources, each with its freshness:
+"""One state model from four sources, each with its freshness:
 
+    native     verified player fields of the running game, sampled in one game hour
     telemetry  HOI4LIVE lines of game.log (the companion mod): current to the last in-game day, numbers only
     save       a plain-text save: deep (focus, research, production, construction, laws, wars, states), as old as
                the save; 'latest' picks the newest save whose player is the country, 'fresh' writes one now
@@ -14,6 +15,7 @@ import datetime
 import os
 import time
 
+from .. import game_calendar as calendar
 from ..errors import ToolError
 from ..gamedata import loc as loc_mod
 from ..gamedata import scripts
@@ -39,7 +41,7 @@ def days_between(a, b):
     da, db = hoi4_date(a), hoi4_date(b)
     if not da or not db:
         return None
-    return round((db - da).total_seconds() / 86400.0, 2)
+    return round(calendar.elapsed(da, db) / 24.0, 2)
 
 
 # ---------------------------------------------------------------------------------------------- saves
@@ -82,7 +84,7 @@ def find_save(session, tag=None, which="latest", now=None, max_files=20):
             other = other or p
             continue
         dt = hoi4_date(h.get("date"))
-        if now_dt and dt and dt > now_dt + datetime.timedelta(hours=slack_h):
+        if now_dt and dt and calendar.elapsed(now_dt, dt) > slack_h:
             later = later or p
             continue
         if best is None or (dt and dt > best[0]):
@@ -152,10 +154,19 @@ class Section(dict):
             if k not in self or self.get("_from", {}).get(k) is None:
                 self[k] = v
                 self.setdefault("_from", {})[k] = source
+            elif k == "factories" and isinstance(v, dict) and isinstance(self[k], dict):
+                # Preserve free capacity and other details the live count does not supply.
+                for field, value in v.items():
+                    if value is not None and field not in self[k]:
+                        self[k][field] = value
+                        src["fields"].append("factories." + field)
+                        self["_from"]["factories." + field] = source
+                continue
             src["fields"].append(k)
 
     def finish(self):
-        self.pop("_from", None)
+        if "native" not in self.get("_sources", {}):
+            self.pop("_from", None)
         return dict(self)
 
 
@@ -163,9 +174,30 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
     """The merged model. save: 'latest' | 'none' | 'fresh' | a save name."""
     sections = [s for s in SECTIONS if s in set(sections)]
     store = session.telemetry
-    tag = tag or store.player()
+    live = {}
+    note = None
+    reader = getattr(session, "native_reader", None)
+    if reader is not None and reader.binary and save in ("none", "latest", "auto"):
+        from ..platform.native_reader import player_snapshot
+        try:
+            sample = player_snapshot(session, economy=bool({"overview", "economy", "politics"}.intersection(sections)),
+                                     divisions=bool({"overview", "military"}.intersection(sections)))
+            if tag is None or sample["player"] == tag:
+                live = sample
+        except ToolError as exc:
+            if exc.details.get("error") == "single_player_required":
+                raise
+            note = str(exc)
+    tag = tag or live.get("player") or store.player()
     snap = store.snapshot(tag) if tag else None
     out = {"tag": tag, "sources": {}}
+    ndate = live.get("date")
+    own = live.get("country") or {}
+    research = own.get("research") or {}
+    if live:
+        out["sources"]["native"] = {"as_of": ndate, "paused": live["paused"], "speed": live["speed"]}
+    elif note:
+        out["sources"]["native"] = {"available": False, "note": note}
     # telemetry
     if snap:
         tl = {"as_of": snap["date"], "wall_age_s": round(time.time() - snap["wall"], 1), "generation": store.generation}
@@ -184,11 +216,12 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
             out["sources"]["screen"] = {"available": False, "error": str(e)}
     # telemetry newer than the screen: a save was loaded and no daily tick ran yet (the lines are from the
     # timeline that was left), so they must not describe this game
-    if snap and scr and scr.get("date"):
-        gap = days_between(scr["date"], snap["date"])
+    current_date = (scr or {}).get("date") or ndate
+    if snap and current_date:
+        gap = days_between(current_date, snap["date"])
         if gap is not None and gap > 1.05:
             out["sources"]["telemetry"] = {"available": False, "as_of": snap["date"],
-                                           "note": f"telemetry is {gap:g} days ahead of the screen: a save was "
+                                           "note": f"telemetry is {gap:g} days ahead of the game: a save was "
                                                    "loaded and no daily tick has run yet"}
             snap = None
     # save
@@ -205,7 +238,7 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
                     rep = saves_mod.save(session, "state")
                 path = rep["path"]
             else:
-                now_guess = (scr or {}).get("date") or (snap or {}).get("date")
+                now_guess = current_date or (snap or {}).get("date")
                 path, note = find_save(session, tag, save, now_guess)
                 if note:
                     out.setdefault("warnings", []).append(note)
@@ -228,7 +261,7 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
     # "now" is the newest date any source has seen (the screen when read; a fresh save can be newer than the
     # last daily telemetry tick)
     dates = [d for d in ((scr or {}).get("date"), (snap or {}).get("date"), (sv or {}).get("save_date")) if d]
-    now = max(dates, key=lambda d: hoi4_date(d) or datetime.datetime.min) if dates else None
+    now = current_date if live else (max(dates, key=lambda d: hoi4_date(d) or datetime.datetime.min) if dates else None)
     out["date"] = now
     for name, info in out["sources"].items():
         if info.get("as_of") and now:
@@ -240,11 +273,16 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
     sdate = (sv or {}).get("save_date")
     xdate = (scr or {}).get("date")
     so = (sv or {}).get("overview") or {}
-    out["name"] = pol.get("name") or so.get("name") or tag
+    out["name"] = own.get("name") or pol.get("name") or so.get("name") or tag
     v = (scr or {}).get("values", {})
 
     if "overview" in sections:
         s = Section()
+        if live:
+            s.put("native", ndate, name=own.get("name"), political_power=own.get("political_power"),
+                  stability=own.get("stability"), war_support=own.get("war_support"),
+                  civilian_factories=own.get("civilian_factories"), military_factories=own.get("military_factories"),
+                  dockyards=own.get("dockyards"), divisions=own.get("division_count"), research_slots=research.get("total"))
         s.put("telemetry", tdate, name=pol.get("name"), ruling_party=pol.get("party"), ideology=pol.get("ideo"),
               party_popularity=pol.get("pop"), leader=pol.get("leader"),
               political_power=day.get("pp"), political_power_daily=day.get("pp_gain"), stability=day.get("stab"),
@@ -266,6 +304,9 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
 
     if "politics" in sections:
         s = Section()
+        if "political_power" in own:
+            s.put("native", ndate, political_power=own["political_power"], stability=own.get("stability"),
+                  war_support=own.get("war_support"))
         s.put("telemetry", tdate, ruling_party=pol.get("party"), ideology=pol.get("ideo"),
               party_popularity=pol.get("pop"), leader=pol.get("leader"), days_to_election=pol.get("elect_days"),
               subjects=pol.get("subjects"), political_power=day.get("pp"), political_power_daily=day.get("pp_gain"),
@@ -289,6 +330,8 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
 
     if "economy" in sections:
         s = Section()
+        if "factories" in own:
+            s.put("native", ndate, factories=dict(own["factories"]))
         s.put("telemetry", tdate,
               factories={"civilian": day.get("civ"), "military": day.get("mil"), "dockyards": day.get("nav"),
                          "civilian_free": day.get("civ_free"), "military_free": day.get("mil_free"),
@@ -313,6 +356,8 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
 
     if "military" in sections:
         s = Section()
+        if "division_count" in own:
+            s.put("native", ndate, divisions=own["division_count"])
         eq = (T.get("eq") or T.get("eq_stale") or {}).get("equipment")
         s.put("telemetry", tdate, divisions=day.get("div"), battalions=day.get("bat"), armies=day.get("armies"),
               ships=day.get("ships"), planes=day.get("planes"),
@@ -354,16 +399,26 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
 
     if "focus" in sections:
         s = Section()
+        if "focus" in live:
+            focus = live["focus"] or {}
+            s.put("native", ndate, current=focus.get("key"), current_name=focus.get("name"),
+                  note=None if focus else "no national focus selected")
         f = (sv or {}).get("focus")
         if f:
-            s.put("save", sdate, current=f.get("current"), current_name=f.get("current_name"),
-                  progress_days=f.get("progress_days"), paused=f.get("paused"), tree=f.get("tree"),
+            same = "focus" not in live or f.get("current") == (live["focus"] or {}).get("key")
+            s.put("save", sdate, current=f.get("current") if same else None,
+                  current_name=f.get("current_name") if same else None,
+                  progress_days=f.get("progress_days") if same else None, paused=f.get("paused") if same else None, tree=f.get("tree"),
                   completed=f.get("completed") or None, recently_completed=f.get("recently_completed") or None,
-                  note=f.get("note"))
+                  note=f.get("note") if same else None)
         out["focus"] = s.finish()
 
     if "research" in sections:
         s = Section()
+        if research:
+            active = ([{"tech": slot["researching"], "name": slot["researching"]} for slot in research["slots"]
+                       if slot.get("researching")] if "slots" in research else None)
+            s.put("native", ndate, slots=research["total"], researching=active, idle_slots=research.get("idle"))
         s.put("telemetry", tdate, slots=day.get("rslots"), researched=day.get("techs"))
         r = (sv or {}).get("research")
         if r:
@@ -396,4 +451,6 @@ def collect(session, tag=None, sections=DEFAULT_SECTIONS, save="latest", screen=
             s.put("telemetry", w.get("_date") or tdate, **{k: w.get(k) for k in ("var", "gvar", "flag", "gflag")})
         out["script"] = s.finish()
     out["_raw"] = {"telemetry": snap, "save": sv, "screen": scr}
+    if live:
+        out["_raw"]["native"] = live
     return out

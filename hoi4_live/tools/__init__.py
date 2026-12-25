@@ -20,4 +20,5 @@ from . import smoke_tools  # noqa: F401 (namespace smoke test, test mode)
 from . import sweep_tools  # noqa: F401  (localisation sweep)
 from . import analytics_tools  # noqa: F401  (campaign analytics queries, read-only)
 from . import test_plan_tools  # noqa: F401  (test plans, test mode)
+from . import economy_graph_tools  # noqa: F401  (industry graph of several countries from saves, test mode)
 from .registry import all_tools, get  # noqa: F401

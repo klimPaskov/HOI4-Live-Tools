@@ -446,6 +446,22 @@ pub(super) fn command_power(r: &Reader<'_>, image: u64) -> Result<Option<f64>> {
     })
 }
 
+/// Stability and war support as the top bar shows them (0..1); None for a value it does not show.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn shares(process: &dyn Process) -> Result<[Option<f64>; 2]> {
+    const WANTED: [&str; 2] = ["stability", "war_support"];
+    read(process, |r, image| {
+        let (found, _) = locate(r, image, topbar_root(r, image)?, &WANTED)?;
+        let share = |name: &str| -> Result<Option<f64>> {
+            let Some(base) = found.get(name) else {
+                return Ok(None);
+            };
+            Ok(field(name, Kind::Fraction, &text_of(r, *base)?)["value"].as_f64())
+        };
+        Ok([share(WANTED[0])?, share(WANTED[1])?])
+    })
+}
+
 pub(super) fn status(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
     let s = read(process, snapshot)?;
