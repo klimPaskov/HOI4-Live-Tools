@@ -27,8 +27,9 @@ state command, merge and test queues): `CLAUDE.local.md` when present; it is not
   decided. Nobody ends, pauses or restarts a run or stream, or closes the game, without the owner's word.
 - One game instance. Check process ownership (creation time, executable), not a PID alone; never take over or close
   an unrelated game. Never list every process (`ps aux`); ask for the process you need by name.
-- Two session kinds: TESTING (default; every tool open, console included, no FAIR/META checks) and CAMPAIGN (only
-  with a standing plan; FAIR unless the plan says META). Campaigns: no console, save editing, reload-to-undo or
+- PLAY is the default and refuses test tools. Explicit TESTING opens every tool, including the console, without
+  FAIR/META checks. A CAMPAIGN uses a standing plan and follows FAIR unless the plan says META.
+  Campaigns forbid console commands, save editing, reload-to-undo and
   hidden enemy information; automation never calls a test tool; the in-game module posts only player commands.
 - Nothing hardcoded: costs, caps and thresholds come from game files or live state. No bare-number play rules;
   timing is a computed choice. Never copy the game AI.

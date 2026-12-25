@@ -851,6 +851,10 @@ def register_json(client, path, command, server_id=SERVER_ID, args=()):
         if existing == wanted:
             return {"client": client, "status": "unchanged", "path": path}
         wanted = {**existing, **wanted}
+        if isinstance(existing.get("env"), dict) and existing["env"]:
+            wanted["env"] = existing["env"]                     # the user's own settings, e.g. HOI4_TEST_MODE
+        if existing == wanted:
+            return {"client": client, "status": "unchanged", "path": path}
     servers[server_id] = wanted
     atomic_write(path, dump_json(data))
     return {"client": client, "status": "updated" if existing is not None else "registered", "path": path}
@@ -916,8 +920,18 @@ def register_codex(path, command, server_id=SERVER_ID, args=()):
         with open(path, encoding="utf-8-sig") as f:
             text = f.read()
     block, managed = codex_block(command, server_id, args), _block_re(server_id)
-    if managed.search(text):
-        updated = managed.sub(lambda _m: block, text, count=1)
+    old = managed.search(text)
+    if old:
+        # Only the launcher path changes on upgrade. Keep user settings (including dotted env keys
+        # and child tables), comments and timeouts in place. Never replace a child table's command.
+        parent = re.match(r"[^\n]*\n\[mcp_servers\." + re.escape(server_id) + r"\]\n"
+                          r"((?:(?![ \t]*\[)[^\n]*\n)*)", old.group(0))
+        launch = re.search(r"^[ \t]*command[ \t]*=[ \t]*'([^'\n]+)'[ \t]*(?:#.*)?$", parent[1], re.M) if parent else None
+        if not launch or not is_ours(launch[1], server_id):
+            return {"client": "codex", "status": "conflict", "path": path,
+                    "detail": f"unrecognised launcher in the managed {server_id} entry, left unchanged"}
+        start = old.start() + parent.start(1)
+        updated = text[:start + launch.start(1)] + command + text[start + launch.end(1):]
         if updated == text:
             return {"client": "codex", "status": "unchanged", "path": path}
         atomic_write(path, updated)

@@ -170,7 +170,7 @@ def replan(plan, snap, offers, refused, why, tree=None, regime=False):
     # focus: only a key the game can never start (refused; with the tree: not in it, or exclusive with a done focus)
     # is a misfit and leaves the path; a key that exists but is not offered yet is not one (its prerequisites or its
     # window come later), and an empty offer read is no evidence. The rest keeps its order and its focus_when and
-    # focus_deadlines rows. c10b-b9f3fcdf (1936.02.08): an empty read cut the path from 59 to 10 keys and focus_when
+    # focus_deadlines rows. On 1936.02.08 an empty read cut the path from 59 to 10 keys and focus_when
     # from 71 to 22 rows, and GER_anschluss lost its date floor.
     path = [k for k in plan.get("focus_path") or [] if isinstance(k, str)]
     fb = [k for k in plan.get("focus_fallback") or [] if isinstance(k, str)]

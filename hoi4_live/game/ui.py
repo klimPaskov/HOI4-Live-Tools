@@ -20,7 +20,7 @@ def find_text(session, pattern, img=None, region=None, scale=None, exact=False):
     img, res = ocr_screen(session, img, region, scale)
     if exact:
         rx = re.compile(r"^\W*" + pattern + r"\W*$", re.I)
-        lines = [l for l in res.lines if screen_mod.matches(rx, l.text)]
+        lines = screen_mod.matching(rx, res.lines)
     else:
         lines = screen_mod.find_text(res, pattern)
     return img, lines, res

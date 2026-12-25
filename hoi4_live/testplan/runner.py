@@ -12,6 +12,7 @@ import re
 import shutil
 import time
 
+from .. import logprefix
 from . import validate as V
 from .report import write_report
 
@@ -95,7 +96,7 @@ def open_events(body):
 
 
 def _norm_line(line):
-    return re.sub(r"^\[[^\]]*\]\[[^\]]*\]:\s*", "", line).strip()
+    return logprefix.text(line)
 
 
 class Runner:

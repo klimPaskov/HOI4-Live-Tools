@@ -4,17 +4,62 @@ The agentic modding workflow: your agent **loads** the mod, **plays** it to a da
 **reports** what happened, with nobody at the keyboard. Live testing is something you ask for; an agent should never
 start the game on its own initiative.
 
-## Testing mode: switch it on (native runtime); the default on Windows
+## Switch test mode on
 
-**Native runtime (macOS, and the native Linux and Windows builds): a session without a campaign plan starts in play
-mode, not in testing mode.** Play mode is for playing: ordinary player actions work, the test tools
-(`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`) refuse with `test_mode_required`
-without typing anything, and the read tools return only what the player's own screens show (`hidden_by_fog` names
-what was refused or removed). **For mod or scenario testing, switch test mode on** before you start, by any one of:
-`HOI4_TEST_MODE=1` in the MCP server's environment (in the client config's `env` block), `{"test_mode": true}` in
-`<run folder>/test_mode.json` (not `session.json`: that is the owned-session file), or a standing plan whose mode is `"test"`. `hoi4_session` then shows
-`session: "testing"` and where the switch came from. The Python server on Windows also starts in play mode; switch
-its test mode on with `HOI4_TEST_MODE=1`, `HOI4_LIVE_MODE=test` or `"mode": "test"` in `config.json`.
+**Both servers start in play mode, not in test mode.** Play mode is for playing: ordinary player actions work, the test
+tools (`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger` and the others) refuse with
+`test_mode_required` without typing anything, and the read tools return only what the player's own screens show
+(`hidden_by_fog` names what was refused or removed). **For mod or scenario testing, switch test mode on before the
+server starts**, by any one of these, then restart your client. A tool call cannot switch it on.
+
+| Way | Python server (Windows) | Native runtime |
+| --- | --- | --- |
+| `HOI4_TEST_MODE=1` in the `env` block of the client's server entry | yes | yes |
+| `HOI4_LIVE_MODE=test` in the same place | yes | no |
+| `"mode": "test"` in `config.json` | yes | no |
+| `{"test_mode": true}` in `<run folder>/test_mode.json` (not `session.json`: that is the owned-session file) | no | yes |
+| a standing plan whose mode is `"test"` | no | yes |
+
+**Windows, the file.** `%LOCALAPPDATA%\hoi4-live-tools\config.json` with `{"mode": "test"}` works for every client and
+stays through updates. Create it when it is missing. The `config.json` inside the `app` folder is replaced by an update.
+
+**Windows, Claude Code.** The installer has registered the server for your user, so replace that entry:
+
+```
+claude mcp remove --scope user hoi4-live
+claude mcp add --scope user hoi4-live -e HOI4_TEST_MODE=1 -- "C:\Users\<you>\AppData\Local\hoi4-live-tools\app\hoi4-live-tools.cmd"
+```
+
+or in a project `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "hoi4-live": {
+      "command": "C:\\Users\\<you>\\AppData\\Local\\hoi4-live-tools\\app\\hoi4-live-tools.cmd",
+      "args": [],
+      "env": {"HOI4_TEST_MODE": "1"}
+    }
+  }
+}
+```
+
+**Windows, Codex.** In `%USERPROFILE%\.codex\config.toml`, add the `env` line to the server's table:
+
+```toml
+[mcp_servers.hoi4-live]
+command = 'C:\Users\<you>\AppData\Local\hoi4-live-tools\app\hoi4-live-tools.cmd'
+args = []
+env = { HOI4_TEST_MODE = "1" }
+startup_timeout_sec = 30
+tool_timeout_sec = 1800
+```
+
+`hoi4-live update` run by 1.5.1 or older removes the `env` entry of Claude Code and Codex once; it does not touch
+`config.json`.
+
+`hoi4_status` on Windows shows `mode: "test"`, and `hoi4_session` in the native runtime shows `session: "testing"` and
+where the switch came from.
 
 Testing mode is the main mode of HOI4 Live Tools for modders: the full agentic modding workflow
 (load the mod, set up a state, play, look, report). In testing mode every tool is open, the console and the other test
@@ -33,7 +78,7 @@ rules and stays a testing session.
 `_meta.mode`, `run_spec.mode`, `_run_spec.mode`, else the top-level `"mode"` (a nested mode always wins). `"test"` /
 `"testing"`: testing session. No plan file: testing session when test mode is switched on (above), else play. `"meta"`: campaign under
 META rules. Any other mode, no mode, or a plan file that does not parse: campaign under FAIR rules (a half-written
-plan never lifts the rules). The Python server takes the kind from `HOI4_LIVE_MODE` (see below).
+plan never lifts the rules). The Python server takes the kind from `HOI4_TEST_MODE`, `HOI4_LIVE_MODE` or `config.json` (above).
 
 **The mark file is a contract:** each line of `test_marks.jsonl` is one JSON object with the stable keys `tool`,
 `game_date` (the game date when known, else null), `unix_ms`, `rules` (`"fair"` or `"meta"`) and `request` (the
@@ -86,8 +131,8 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 ### What is proven and what is only written
 
 - **Windows (Python server):** the test tools ran live in earlier releases. The default is now play mode (test
-  tools refused, testing switched on explicitly as above), and in a campaign a test tool is allowed and marks the
-  run instead of being refused: this change is written and unit-tested, not yet run live.
+  tools refused, testing switched on explicitly as above), and in a campaign a test tool is refused: this change is
+  written and unit-tested, not yet run live.
 - **macOS (native runtime): proven in the game** on 4 December 2026, HOI4 1.20.1.0, in one testing session with a
   development build of 1.5.0-beta.2: a session with no plan is a testing session (`hoi4_session`), `hoi4_logs` (with
   `system_debug.log`), `hoi4_screenshot` (window and rectangle; the console panel refused while closed),
@@ -195,15 +240,16 @@ of this through the registered `hoi4-live-play` server is not in 1.5.0.
 
 ## Windows: the mod-testing toolkit
 
-1. **Test mode.** The server starts in test mode (the default). `HOI4_LIVE_MODE=campaign` (or `"mode": "campaign"`
-   in `config.json`) starts a campaign session instead; a campaign session cannot go back to test mode, and a test
-   tool is refused in it.
+1. **Test mode.** The server starts in play mode; [switch test mode on](#switch-test-mode-on) first.
+   `HOI4_LIVE_MODE=campaign` (or `"mode": "campaign"` in `config.json`) starts a campaign session; a campaign session
+   cannot go back to test mode, and a test tool is refused in it.
 2. **DLC in a scratch user folder.** If you test in a separate user folder (`HOI4_LIVE_USER_DIR`), call
    `hoi4_prepare` first (or `hoi4_launch {"prepare_dlc": true}`): it copies the two files the Paradox launcher keeps
    for DLC (`launcher-v2.sqlite`, `dlc_signature`) and backs up whatever it replaces. `hoi4_shutdown` puts the folder
-   back. The game takes its user folder from a `-userdir=` launch argument, else from `gameDataPath` in its
-   `launcher-settings.json`, not from that variable: pass `-userdir=<scratch folder>` in `launch.args`, or point
-   `gameDataPath` at the scratch folder too (and put it back afterwards). `hoi4_launch` refuses when the two
+   back. The game takes its user folder from `gameDataPath` in `launcher-settings.json` (in the game's folder), not from
+   that variable: point `gameDataPath` at the scratch folder too, and put it back afterwards. Do not rely on
+   `-userdir=<folder>` in `launch.args` on Windows: the game ignored it when it was tried on 18 December 2026 and used the
+   folder of `gameDataPath`. The macOS and Linux games follow the argument. `hoi4_launch` refuses when the two folders
    differ, unless `allow_user_dir_mismatch` is true.
 3. **Launch, set up, run, read.** A typical request to your agent:
 

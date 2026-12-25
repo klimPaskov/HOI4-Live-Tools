@@ -2801,7 +2801,7 @@ pub fn pocket_judgement(
         .iter()
         .filter(|d| d.heading.is_some_and(|h| open_provs.contains(&h)))
         .count();
-    let phase_pace = (taken > 0 && in_phase > 0.0).then(|| taken as f64 / in_phase);
+    let phase_pace = (taken > 0 && in_phase > 0.0).then_some(taken as f64 / in_phase);
     let need_days = phase_pace.map(|v| open_provs.len() as f64 / v);
     let deadline = op.deadline_at.or_else(|| {
         op.attack_start.map(|s| {

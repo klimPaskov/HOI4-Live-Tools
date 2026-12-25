@@ -6,9 +6,9 @@ reading the game compare.
 
 ## Supported builds
 
-**1.20.3.0 is covered on Windows through the Python server (it reads the screen) and on macOS by the native runtime (build A7252CC4).** The Linux native runtime in 1.5.0 still reads 1.20.1.0 and refuses 1.20.3.0 with `unsupported_build`; no Linux table exists for 1.20.2 or 1.20.3. A Linux copy of the game on 1.20.3.0 therefore cannot be read by the released Linux runtime, and checks of ours on such a copy use the game's own logs and files, not Live Tools memory reads.
+**1.20.3.0 is covered on Windows through the Python server (it reads the screen) and on macOS by the native runtime (build A7252CC4).** The Linux native runtime in 1.5.2 still reads 1.20.1.0 and refuses 1.20.3.0 with `unsupported_build`; no Linux table exists for 1.20.2 or 1.20.3. A Linux copy of the game on 1.20.3.0 therefore cannot be read by the released Linux runtime, and checks of ours on such a copy use the game's own logs and files, not Live Tools memory reads.
 
-The macOS runtime in a release reads exactly one game build: **1.20.3.0** (A7252CC4) in 1.5.0, **1.19.4.1** in 1.4.2.
+The macOS runtime in a release reads exactly one game build: **1.20.3.0** (A7252CC4) in 1.5.2, **1.19.4.1** in 1.4.2.
 The Linux runtime
 reads every build that has a table in `native/layouts/` (1.20.1.0 today).
 
@@ -16,11 +16,11 @@ reads every build that has a table in `native/layouts/` (1.20.1.0 today).
 |---|---|---|---|---|
 | macOS | 1.19.4.1 (checksum f584) | Mach-O UUID `DFA875A5-25BA-35E0-9736-627F8A5C4396` | the canonical build: the sources hold its values; a runtime built straight from the sources reads it (not the released one) | any version, limited |
 | Linux | 1.19.4.1 | GNU build ID `2265e6e7c1f527bf4b1f2c4b4ca3efd4371dc082` | no longer accepted (its table moved to 1.20.0.0) | not available |
-| Windows | any | | not yet (see [Windows](#windows)) | supported, last run on 1.19.4.2 |
-| Windows | 1.20.3.0 (open beta) | | none (`unsupported_build`) | supported; the top bar is read from the game's TrueType fonts, as the beta ships no `.fnt` files; unit-tested, not yet confirmed in a live check |
+| Windows | any | | not yet (see [Windows](#windows)) | screen reader, last tested on 1.20.3.0 |
+| Windows | 1.20.3.0 (open beta) | | none (`unsupported_build`) | supported; the top bar is read from the game's TrueType fonts, as the beta ships no `.fnt` files; run live on 23 December 2026 (59 of 60 steps of a mod test: launch, new game, event, own window, focus, saves, loading, time, telemetry) |
 | Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet | supported |
 | macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed 24 Nov 2026 | |
-| macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module); the current build and **the one the released macOS runtime reads** | |
+| macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module) | |
 | macOS | 1.20.2.0 (checksum 1ca0) | Mach-O UUID `AA9181B3-50A3-3503-86DE-218522A08B7A` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-AA9181B3.json` (code moved; [HOI4_1_20_2_UPDATE.md](HOI4_1_20_2_UPDATE.md)); offline checks pass, the live self-check is pending | |
 | macOS | 1.20.3.0 open beta (checksum e297) | Mach-O UUID `A7252CC4-F9B2-3529-9F4A-48228933AE29` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-A7252CC4.json` (code moved, a new linker layout, a Metal renderer, TrueType fonts; [HOI4_1_20_3_UPDATE.md](HOI4_1_20_3_UPDATE.md)); offline checks pass with the same field evidence as 1.20.2 but one key; the runtime of 1.5.0 is built from this map and played its test wars and campaigns on this build | supported |
 | Linux | 1.20.0.0 (checksum 0c4f) | GNU build ID `71806afa707a46fb72f0738a719c3f1c3f5e2e42` | no longer accepted; its table (generated and moved from 1.19.4.1) was checked live on 24 Nov 2026 and moved to 1.20.1.0 | not available |

@@ -1,6 +1,6 @@
 # Status
 
-This page says what the current release (1.5.1, the code of 1.5.0 unchanged; an older release is 1.4.2, see
+This page says what the current release (1.5.2, whose native runtime is the one of 1.5.0; an older release is 1.4.2, see
 [Install](INSTALL.md)) does on each system, what has been tested live and what has not.
 
 ## Platforms
@@ -8,11 +8,11 @@ This page says what the current release (1.5.1, the code of 1.5.0 unchanged; an 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
 | Runtime | Native runtime (reads the game's memory) | Python server (reads the screen) | Native runtime |
-| Tools | over 200 ([reference](TOOL_REFERENCE.md)) | 56 ([reference](tools.md)) | the same as macOS |
-| Game build | 1.20.3.0 (build A7252CC4) exactly | no build check; last live run on 1.19.4.2; 1.20.3.0 unit-tested, not yet confirmed in a live check | 1.20.1.0 (layout table) |
+| Tools | over 200 ([reference](TOOL_REFERENCE.md)) | 57 ([reference](tools.md)) | the same as macOS |
+| Game build | 1.20.3.0 (build A7252CC4) exactly | screen reader, last tested live on 1.20.3.0 | 1.20.1.0 (layout table) |
 | Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | not yet |
 | `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
-| Mod testing (testing mode, the default) | a testing session with no plan: console, effects, events, trigger checks, screenshots, logs, every read tool | the full toolkit: launch with mods, console, events, trigger and focus checks, localisation sweep, `error.log`, saves | no (the test tools have never run on Linux) |
+| Mod testing (test mode, [switched on](MOD_TESTING.md#switch-test-mode-on)) | a testing session with no plan: console, effects, events, trigger checks, screenshots, logs, every read tool | the full toolkit: launch with mods, console, events, trigger and focus checks, localisation sweep, `error.log`, saves | no (the test tools have never run on Linux) |
 | In-game command module | experimental, single player ([details](IN_GAME_MODULE.md)) | no | no |
 
 macOS is the platform everything is developed and tested on. The native runtime's Windows reader passed a first live
@@ -20,9 +20,27 @@ read check on 1.20.0.0; it cannot act yet and is not part of this release. On Li
 from the macOS build and the previous Linux table, and its reads were checked live on 1.20.0.0; no campaign has been
 played on Linux on 1.20.1.0.
 
+## Windowed capture on macOS 1.20.3.0
+
+The Python server read the map and its date in a 1920×1080 window on a Retina display. If the standard title bar
+is the only part the game exposes to Accessibility, the server checks its controls against the resolution the game
+wrote in the current `system.log`. Unverified bounds still prevent input and screen reads. For a process check
+without a screen read, use `hoi4_status` with `look=false`.
+
+In a 1.5.2 test on a Mac with an ISO keyboard, the Python server started Germany in 1936, saved on 1 January
+and graphed six countries through March. After loading January and playing to February again, the graph used
+the new February save and left March out. An independent count of buildings and production lines matched
+all 30 country rows in the two CSV files.
+
+## Windows mod testing on 1.20.3.0
+
+On 23 December 2026 a mod test passed 59 of 60 steps, including launch, starting a game, an event, a mod window,
+focus selection, saving, loading and telemetry. The briefing missed a mod message buried in the log. The repair
+was verified against that log. The test used borderless mode, so it did not exercise the window-size warning.
+
 ## What has been tested live (macOS, 1.20.1.0)
 
-- **Testing mode**: a session with no plan is a testing session;
+- **Testing mode** (a development build of 1.5.0-beta.2, where it was the default; since 1.5.0 it is switched on):
   `hoi4_logs` (with `system_debug.log`), `hoi4_screenshot` (window and rectangle), `hoi4_console` with its reply
   image, `hoi4_eval_effect` (the effect read back from memory), `hoi4_fire_event` (an event opened and answered),
   `hoi4_check_trigger` (true, false, the failing condition named), and the run mark of a test tool used in a FAIR
@@ -53,9 +71,10 @@ The record by platform and game build, with the tools not yet verified live, is 
   [Testing a mod](MOD_TESTING.md)); one command through the registered `hoi4-live-play` server does not exist yet.
 - On macOS, mod checks run through `hoi4_test` (test plans, file and localisation sweeps; [Testing a mod](MOD_TESTING.md));
   `hoi4_check_focus` and the namespace smoke test exist only in the Windows Python server.
-- The Windows Python server's testing-mode default and run mark are unit-tested, not yet run in the game.
+- The Windows Python server's play-mode default and its refusal of test tools in a campaign are unit-tested, not yet run
+  in the game.
 - The Windows Python server's console-based mod checks (`hoi4_smoke_namespace`, `hoi4_check_trigger`,
-  `hoi4_check_focus`, `hoi4_sweep_loc`) were run live once, on 1.19.4.2.
+  `hoi4_check_focus`, `hoi4_sweep_loc`) were tested as a set on 1.19.4.2.
 - When Steam updates the game to a build the runtime has no table for, the native runtime refuses to attach until a
   release for that build ships ([Game versions](GAME_VERSIONS.md)).
 

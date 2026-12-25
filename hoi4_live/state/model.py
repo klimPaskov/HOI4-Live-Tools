@@ -18,9 +18,9 @@ Sections and their save sources (HOI4 1.19 text saves):
     states        states/N whose owner is TAG (buildings, manpower)
 """
 
-import datetime
 import re
 
+from .. import game_calendar as calendar
 from .savefile import clean
 
 SECTIONS = ("overview", "politics", "focus", "research", "production", "construction", "military", "diplomacy",
@@ -55,7 +55,7 @@ def parse_date(text):
     """'1936.1.11.12' -> datetime (hour optional)."""
     try:
         parts = [int(x) for x in str(text).split(".")]
-        return datetime.datetime(parts[0], parts[1], parts[2]) + datetime.timedelta(hours=parts[3] if len(parts) > 3 else 0)
+        return calendar.moment(parts[0], parts[1], parts[2], parts[3] if len(parts) > 3 else 0)
     except (ValueError, IndexError):
         return None
 
@@ -182,7 +182,7 @@ def country_state(sf, tag, sections=SECTIONS, names=None, idea_slots=None, tech_
         dated = [(d, k) for d, k in dated if d and d.year > 1]
         start = min((d for d, _ in dated), default=None)      # techs a country starts with share the start date
         for d, k in dated:
-            if save_dt and d != start and (save_dt - d).days <= 60:
+            if save_dt and d != start and calendar.elapsed(d, save_dt) // 24 <= 60:
                 recent.append((d, k))
         recent.sort(reverse=True)
         nm = names(active + [k for _, k in recent[:10]])

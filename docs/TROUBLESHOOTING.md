@@ -7,7 +7,7 @@ fix for you.
 ## Install
 
 **The installer installed another version than you wanted.** The `releases/latest/...` address always means the
-latest stable release (1.5.1 today), never a pre-release. Use the address with the version in it (see
+latest stable release (1.5.2 today), never a pre-release. Use the address with the version in it (see
 [Install](INSTALL.md)), or `hoi4-live update --version X.Y.Z`.
 
 **`hoi4-live: command not found`.** The installer links the command into `~/.local/bin` only when that folder is on
@@ -90,8 +90,9 @@ reads) or campaign mode. For mod testing set `HOI4_TEST_MODE=1` or `HOI4_LIVE_MO
 DLC files from your normal user folder are copied in.
 
 **The launch is refused with `user_dir_mismatch`.** The server reads another user folder (`user_dir` or
-`HOI4_LIVE_USER_DIR`) than the game uses (a `-userdir=` launch argument, else `gameDataPath` in the game's
-`launcher-settings.json`). Make the two the same, or pass `allow_user_dir_mismatch: true` if the difference is intended.
+`HOI4_LIVE_USER_DIR`) than the game uses (`gameDataPath` in the game's `launcher-settings.json`; the Windows game ignored
+a `-userdir=` launch argument when it was tried). Make the two the same, or pass `allow_user_dir_mismatch: true` if the
+difference is intended.
 
 **Text is not read.** The screen reader uses the Windows OCR component for English: install the English language with
 its OCR feature, or use an English display language.
