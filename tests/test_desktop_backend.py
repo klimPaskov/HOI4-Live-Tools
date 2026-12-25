@@ -93,6 +93,22 @@ class DesktopBackendTests(unittest.TestCase):
                                  expected_identity=IDENTITY, window_id=500)
         self.input = Input(self.window, native=self.native, key_delay=0, type_delay=0, click_hold=0, settle=0)
 
+    def test_console_key_uses_the_physical_position_on_iso_and_ansi(self):
+        for layout, code in ((b"ISO ", 10), (b"ANSI", 50), (None, 50)):
+            with self.subTest(layout=layout):
+                native = Native()
+                posted = []
+                quartz = SimpleNamespace(
+                    CGEventCreateKeyboardEvent=lambda _, key, down: (key, down),
+                    CGEventSetFlags=lambda *_: None, kCGHIDEventTap=0,
+                    CGEventPost=lambda _, event: posted.append(event))
+                native._modules = quartz, None, None
+                with patch.object(native, "_keyboard_layout", return_value=layout):
+                    native.post_key(KEYS["grave"], True, 0)
+                    native.post_key(KEYS["grave"], False, 0)
+                    native.post_key(KEYS["esc"], True, 0)
+                self.assertEqual(posted, [(code, True), (code, False), (53, True)])
+
     def test_facades_import_without_loading_windows_native_modules(self):
         script = """
 import ctypes, importlib, sys

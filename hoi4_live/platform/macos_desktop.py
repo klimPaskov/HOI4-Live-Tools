@@ -61,6 +61,7 @@ class Native:
     def __init__(self):
         self._modules = None
         self._process_manager = None
+        self._grave_code = KEYS["grave"]
         from .. import perf
         for method, key in (("geometry", "mac_geometry"), ("_shareable_window", "mac_sck_enumeration"),
                             ("_screenkit", "mac_sck_capture"), ("_rgb", "mac_rgb")):
@@ -463,8 +464,27 @@ class Native:
         q.CGEventSetIntegerValueField(event, q.kCGMouseEventClickState, clicks)
         q.CGEventPost(q.kCGHIDEventTap, event)
 
+    @staticmethod
+    def _keyboard_layout():
+        """Return the physical keyboard family, independent of the text input language."""
+        import ctypes
+        try:
+            hit = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/HIToolbox")
+            hit.LMGetKbdType.restype = ctypes.c_uint8
+            hit.KBGetLayoutType.argtypes = [ctypes.c_int16]
+            hit.KBGetLayoutType.restype = ctypes.c_uint32
+            return hit.KBGetLayoutType(hit.LMGetKbdType()).to_bytes(4, "big")
+        except (OSError, AttributeError):
+            return None
+
     def post_key(self, code, down, flags):
         q, _, _ = self._load()
+        # The game's console key is left of 1. On ISO keyboards this is
+        # kVK_ISO_Section. Keep the same code for key down and key up.
+        if code == KEYS["grave"]:
+            if down:
+                self._grave_code = 0x0A if self._keyboard_layout() == b"ISO " else code
+            code = self._grave_code
         event = q.CGEventCreateKeyboardEvent(None, code, down)
         if event is None:
             raise unavailable("input", "could not create keyboard event")
