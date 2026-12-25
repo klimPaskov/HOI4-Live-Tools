@@ -321,9 +321,10 @@ class CapitalWithoutSaveTests(unittest.TestCase):
         self.assertEqual(capital.of_player(session), 72)
         moved = folder / "autosave.hoi4"
         moved.write_text(text.replace("72", "73"))
-        # Later than the load even on a filesystem with coarse timestamps.
+        # Between the load and now, also where the wall clock moves in steps of 16 ms (Python 3.9 on Windows).
         signature, bound = session._game_mode_save
-        session._game_mode_save = signature, bound - 1
+        session._game_mode_save = signature, bound - 2
+        os.utime(moved, (bound - 1,) * 2)
         self.assertEqual(capital.of_player(session), 73)
         self.assertFalse(self.load(session, "1936.1.8.12")["date_matches"])
         with self.assertRaisesRegex(ToolError, "player's country is not known"):
