@@ -6,11 +6,11 @@
 
 <p align="center">
   <a href="https://hoi4factory.app"><img alt="Website" src="https://img.shields.io/badge/Website-hoi4factory.app-1f6feb"></a>
-  <a href="https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases"><img alt="Download" src="https://img.shields.io/github/v/release/hoops-mccann-dev/HOI4-Live-Tools?include_prereleases&label=Download&logo=github&color=2ea44f"></a>
+  <a href="https://github.com/hoopsmc/HOI4-Live-Tools/releases"><img alt="Download" src="https://img.shields.io/github/v/release/hoopsmc/HOI4-Live-Tools?include_prereleases&label=Download&logo=github&color=2ea44f"></a>
   <a href="https://discord.gg/rAXesGcT2t"><img alt="Discord" src="https://img.shields.io/badge/Discord-Join%20Community-7289da?logo=discord&logoColor=white"></a>
   <a href="https://www.youtube.com/@ChaosRedux"><img alt="YouTube" src="https://img.shields.io/badge/YouTube-Chaos%20Redux-ff0000?logo=youtube&logoColor=white"></a>
   <a href="https://ko-fi.com/hoopsmccann"><img alt="Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support%20the%20Project-ff5e5b?logo=kofi&logoColor=white"></a>
-  <a href="https://github.com/hoops-mccann-dev/HOI4-Live-Tools/issues"><img alt="Issues" src="https://img.shields.io/badge/Bugs%20%26%20Ideas-Issues-24292f?logo=github&logoColor=white"></a>
+  <a href="https://github.com/hoopsmc/HOI4-Live-Tools/issues"><img alt="Issues" src="https://img.shields.io/badge/Bugs%20%26%20Ideas-Issues-24292f?logo=github&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@ It works with Claude Code, Codex, Cursor, OpenCode and any other MCP client whos
 the running game without pausing it and acts through the same input a player uses, checking every result.
 
 > [!TIP]
-> The easiest way in is **[HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/releases/latest)**:
+> The easiest way in is **[HOI4 Agentic Setup](https://github.com/hoopsmc/HOI4-Mod-Setup/releases/latest)**:
 > tick **HOI4 Live Tools** when you set up your mod and the app installs it, registers it with your coding client
 > and adds the playtest skill that teaches your agent how to use it.
 
@@ -128,20 +128,35 @@ The native runtime's tools by family; every tool, with its arguments, is in the 
 
 ## Part of the Agentic HOI4 Modding workflow
 
-HOI4 Live Tools is the live-testing piece of **[Agentic HOI4 Modding](https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding)**,
+HOI4 Live Tools is the live-testing piece of **[Agentic HOI4 Modding](https://github.com/hoopsmc/Agentic-HOI4-Modding)**,
 the full workflow for building HOI4 mods with a coding agent. Your agent writes the mod with the kit and the
 modding tools, then tests it in the running game with HOI4 Live Tools, and the report goes straight back into the
 next fix.
 
 | Project | Its part |
 | --- | --- |
-| **[HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup)** | The desktop app for Windows, macOS and Linux that prepares your mod and installs everything below, HOI4 Live Tools included, and registers it with your coding clients. |
-| **[Agentic HOI4 Modding](https://github.com/hoops-mccann-dev/Agentic-HOI4-Modding)** | The kit: project instructions, skills, specialist agents and an offline wiki. Its `hoi4-live-playtest` skill routes "test my mod" to HOI4 Live Tools. |
-| **[HOI4 Agent Tools](https://github.com/hoops-mccann-dev/hoi4-agent-tools)** | Builds and previews focus trees, events, decisions, interfaces and maps, and checks script before the game ever starts. |
-| **[HOI4 Imagegen](https://github.com/hoops-mccann-dev/hoi4-imagegen-mcp)** | Makes focus icons, event pictures, portraits and flags at the exact size and format the game expects. |
+| **[HOI4 Agentic Setup](https://github.com/hoopsmc/HOI4-Mod-Setup)** | The desktop app for Windows, macOS and Linux that prepares your mod and installs everything below, HOI4 Live Tools included, and registers it with your coding clients. |
+| **[Agentic HOI4 Modding](https://github.com/hoopsmc/Agentic-HOI4-Modding)** | The kit: project instructions, skills, specialist agents and an offline wiki. Its `hoi4-live-playtest` skill routes "test my mod" to HOI4 Live Tools. |
+| **[HOI4 Agent Tools](https://github.com/hoopsmc/hoi4-agent-tools)** | Builds and previews focus trees, events, decisions, interfaces and maps, and checks script before the game ever starts. |
+| **[HOI4 Imagegen](https://github.com/hoopsmc/hoi4-imagegen-mcp)** | Makes focus icons, event pictures, portraits and flags at the exact size and format the game expects. |
 | **HOI4 Live Tools** | Tests the result in the running game and plays it like a player. |
 
 How the setup app and the kit install and call HOI4 Live Tools: [Integration](docs/integration.md).
+
+Two newer tools work beside these:
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3><a href="https://github.com/hoopsmc/hoi4-script-extender">HOI4 Script Extender</a></h3>
+      Lets mods react to battles, close borders and change the ground with ordinary script. Windows, open beta 1.20.3.
+    </td>
+    <td width="50%" valign="top">
+      <h3><a href="https://github.com/hoopsmc/hoi4-blender-tools">HOI4 Blender Tools</a></h3>
+      Open, edit, check and export the game's models and animations in Blender.
+    </td>
+  </tr>
+</table>
 
 ## Install
 
@@ -149,7 +164,7 @@ Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://h
 
 ### With HOI4 Agentic Setup (recommended)
 
-1. Download **[HOI4 Agentic Setup](https://github.com/hoops-mccann-dev/HOI4-Mod-Setup/releases/latest)** and create a
+1. Download **[HOI4 Agentic Setup](https://github.com/hoopsmc/HOI4-Mod-Setup/releases/latest)** and create a
    mod or import an existing one.
 2. Tick **HOI4 Live Tools** among the optional workflows. The app installs it, registers it with your coding
    clients and shows **ready** on the project page.
@@ -160,13 +175,13 @@ Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://h
 You need Python 3.9 or newer and an MCP client. macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.1/install.sh | sh
+curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.5.1/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases/download/v1.5.1/install.ps1 | iex
+irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.5.1/install.ps1 | iex
 ```
 
 The installer checks every file against the release checksums, installs for your user and registers the servers
@@ -190,7 +205,7 @@ changes a system setting.
 <br>
 
 Download `hoi4-live-tools-1.5.1.zip` from the
-[releases](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/releases), unpack it and run `python3 install.py`
+[releases](https://github.com/hoopsmc/HOI4-Live-Tools/releases), unpack it and run `python3 install.py`
 (Windows: `python install.py`) in that folder. On macOS and Linux it also downloads the native runtime of the same
 release.
 
@@ -291,7 +306,7 @@ game's files or saves, and is off unless you start the game with it: [The in-gam
 
 ## Community and contributing
 
-Bugs, questions and ideas: [GitHub Issues](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/issues) or the
+Bugs, questions and ideas: [GitHub Issues](https://github.com/hoopsmc/HOI4-Live-Tools/issues) or the
 [Discord](https://discord.gg/rAXesGcT2t). A useful report names your system, the game version, the output of
 `hoi4-live doctor`, the tool call and its reply. Support the project on [Ko-fi](https://ko-fi.com/hoopsmccann).
 
