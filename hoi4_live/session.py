@@ -82,6 +82,8 @@ class Session:
         self.owned_process_only = self._campaign_latched or os.environ.get("HOI4_LIVE_OWNED_ONLY", "0") == "1"
         self._memory_process = None
         self._memory_reader = None
+        from .platform.native_reader import Reader
+        self.native_reader = Reader(self)
         self.governor = None
         self.calibration = {}
         self.ui_mutex = threading.RLock()       # keyboard and mouse sections: acting tools, the background clock
@@ -336,7 +338,10 @@ class Session:
         return identity
 
     def memory_snapshot(self, clock_only=False):
-        """Opt-in, read-only player snapshot. Never attaches to a discovered game."""
+        """Prefer the installed, build-checked reader. Legacy layouts require our own launch."""
+        if getattr(self, "native_reader", None) and self.native_reader.binary:
+            from .platform.native_reader import player_snapshot
+            return player_snapshot(self, economy=not clock_only, divisions=not clock_only)
         from .memory.winproc import ReadOnlyProcess, MemoryReadError
         from .memory.reader import MemoryReader
         from .memory.pe import load_rtti
@@ -425,6 +430,8 @@ class Session:
         finally:
             self.ui_mutex.release()
         try:
+            if getattr(self, "native_reader", None):
+                self.native_reader.close()
             if self._memory_process is not None:
                 self._memory_process.close()
                 self._memory_process = self._memory_reader = None

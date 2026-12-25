@@ -233,6 +233,7 @@ pub(super) fn read(process: &dyn Process, args: &Map<String, Value>) -> Result<V
     process.begin_snapshot()?;
     let r = Reader::new(process);
     let image = process.image_base();
+    let before = game::context_from_reader(&r, image)?;
     let p = places(&r)?;
     let (mut out, manager, variables) = owner(&r, p, image, args)?;
     let mut flags = Vec::new();
@@ -247,6 +248,12 @@ pub(super) fn read(process: &dyn Process, args: &Map<String, Value>) -> Result<V
     }
     flags.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let variables = variables_of(&r, p, variables)?;
+    if game::context_from_reader(&r, image)? != before {
+        return Err(Error::new(
+            "torn_read",
+            "The game changed while reading flags and variables.",
+        ));
+    }
     process.check()?;
     let wanted = |name: &str| query.is_empty() || name.contains(query);
     out["flag_count"] = json!(flags.len());

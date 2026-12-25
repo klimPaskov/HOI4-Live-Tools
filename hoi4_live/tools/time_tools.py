@@ -4,6 +4,7 @@ from ..errors import ToolError
 from ..game import popups as game_popups
 from ..game import timectl
 from ..perception import popups as popups_mod
+from ..platform import native_reader
 from .common import attach, result
 from .registry import ToolResult, tool
 
@@ -28,6 +29,17 @@ from .registry import ToolResult, tool
 def hoi4_time(session, args):
     a = args["action"]
     if a == "status":
+        reader = getattr(session, "native_reader", None)
+        note = None
+        if reader is not None and reader.binary:
+            try:
+                live = native_reader.clock(reader.read("hoi4_overview"))
+                state = "running" if live["running"] else "paused"
+                return result(f"{live['text']} ({state}, speed {live['speed']})", **live)
+            except ToolError as exc:
+                if exc.details.get("error") == "single_player_required":
+                    raise
+                note = str(exc)
         running, d, ev = timectl.probe_running(session)
         if running is None:
             from ..perception import topbar
@@ -37,8 +49,9 @@ def hoi4_time(session, args):
             raise ToolError("cannot read the in-game date (no game loaded, or the interface is hidden)", ev)
         from ..perception import topbar
         speed = topbar.speed_level(session.grab())
+        fallback = {"source": "screen", "native_note": note} if note else {}
         return result(f"{d['text']} ({'running' if running else 'paused'}, speed {speed})", date=d["hoi4"],
-                      text=d["text"], running=running, speed=speed)
+                      text=d["text"], running=running, speed=speed, **fallback)
     if a == "pause":
         d = timectl.set_paused(session, True)
         return result(f"paused at {d['text']}", date=d["hoi4"], running=False)

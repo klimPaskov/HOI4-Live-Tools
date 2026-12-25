@@ -95,7 +95,10 @@ fn native_owned_child_read_and_exit_refusal() {
     drop(gh);
     drop(sh);
     let reader = OwnedReader::generated(api, Session { game, supervisor }, profile).unwrap();
+    let (exit_tx, exit_rx) = mpsc::channel();
+    watch_exit(&reader.game, move |result| exit_tx.send(result).unwrap()).unwrap();
     assert_eq!(reader.read(address, 32).unwrap(), vec![0x5a; 32]);
+    assert!(matches!(exit_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     drop(child.0.stdin.take());
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -109,6 +112,11 @@ fn native_owned_child_read_and_exit_refusal() {
         );
         crate::phase::sleep(Duration::from_millis(5));
     }
+    // No further read or stdin request is needed to notice the exit.
+    exit_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
     assert!(reader.read(address, 32).is_err());
 }
 #[test]

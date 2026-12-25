@@ -7,7 +7,7 @@ fix for you.
 ## Install
 
 **The installer installed another version than you wanted.** The `releases/latest/...` address always means the
-latest stable release (1.5.2 today), never a pre-release. Use the address with the version in it (see
+latest stable release. For a specific version or a pre-release, use the versioned address (see
 [Install](INSTALL.md)), or `hoi4-live update --version X.Y.Z`.
 
 **`hoi4-live: command not found`.** The installer links the command into `~/.local/bin` only when that folder is on

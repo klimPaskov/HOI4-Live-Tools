@@ -195,7 +195,8 @@ class DecisionTests(unittest.TestCase):
     def test_the_doctor_says_what_play_does_on_each_system(self):
         self.assertIn("attaches", doctor.play_summary(facts("macos")))
         self.assertIn("Python server", doctor.play_summary(facts("macos", native={"installed": False})))
-        self.assertIn("no Windows adapter", doctor.play_summary(facts("windows")))
+        self.assertIn("Python server", doctor.play_summary(facts("windows")))
+        self.assertIn("native reader", doctor.play_summary(facts("windows", native={"installed": True})))
         self.assertIn("cannot start", doctor.play_summary(facts("linux")))
         self.assertIn("hoi4-live play on this system: attaches", doctor.render(facts("macos"), []))
 

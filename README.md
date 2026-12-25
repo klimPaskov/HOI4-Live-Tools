@@ -192,8 +192,7 @@ changes a system setting.
 
 Download the `hoi4-live-tools-<version>.zip` archive from the
 [latest release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest), unpack it and run `python3 install.py`
-(Windows: `python install.py`) in that folder. On macOS and Linux it also downloads the native runtime of the same
-release.
+(Windows: `python install.py`) in that folder. The installer downloads the matching native runtime on supported systems.
 
 To register the server by hand, the macOS entry for Claude Code is:
 
@@ -206,7 +205,8 @@ Other clients take the same command and argument.
 **Upgrading from 1.5.1?** Run the install command above again. The old updater can remove
 `HOI4_TEST_MODE` from your Claude Code or Codex configuration.
 
-From 1.5.2 on, `hoi4-live update` installs the newest release.
+**Upgrading from 1.5.2 on Windows or Linux?** Run the install command again to add the Windows reader or register
+the Linux client. After that, use `hoi4-live update`.
 `hoi4-live uninstall` removes the program, the native runtime, the command and the client registrations.
 
 Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage and configuration:
@@ -218,10 +218,18 @@ Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage
 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
-| Runtime | native: reads the game's memory, over 200 tools | Python server: reads the screen, 57 tools | native, for developers ([launcher](docs/OWNED_LINUX_LAUNCHER.md)) |
-| Mod testing | yes | yes, including launching with your playset | no |
+| Runtime | Native runtime, over 200 tools | Python server with native reads and screen controls | Native reader with its own [launcher](docs/OWNED_LINUX_LAUNCHER.md) |
+| Mod testing | yes | yes, including your launcher playset | read the game with your selected mods |
 | Campaigns (`hoi4-live play`) | yes | through the Python server | no |
-| Game version | 1.20.3.0 (build A7252CC4) | any (1.20.3.0: first live run on 23 December 2026) | 1.20.1.0 |
+| Game version for native reads | 1.20.3.0 (build A7252CC4) | 1.20.3.0 (x86_64) | 1.20.3.0 (x86_64) |
+
+On **Windows**, start a single-player game normally and ask the agent for the date or your factory counts.
+The installed server reads them directly when it recognizes the game. It still uses the window to click buttons,
+and can read the clock from the screen if an update changes the executable.
+
+On **Linux**, close Steam and run `hoi4-live start` on your local X display. Load a single-player game,
+then ask the registered `hoi4-live` server for `hoi4_overview`. Use `hoi4-live start --test` for script flags
+and variables. The [Linux guide](docs/OWNED_LINUX_LAUNCHER.md) explains how to select a playset.
 
 > [!NOTE]
 > The native runtime reads exactly the game builds it has a table for and refuses any other build by name, so a

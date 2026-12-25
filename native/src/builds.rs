@@ -62,7 +62,7 @@ pub const SUPPORTED: [Build; 7] = [
     },
     Build {
         system: "windows",
-        label: "Windows open beta (x86_64; reads the core tools of a game it started itself, no input)",
+        label: "Windows open beta (x86_64)",
         game_version: "1.20.3.0",
         build_id: "A78299FB51744BA292BBCFA02B3513211",
         sha256: crate::game::WINDOWS_SHA256,
@@ -100,7 +100,7 @@ pub fn disabled_message() -> String {
 }
 
 pub const WINDOWS: &str =
-    "on Windows the native runtime reads the core tools of the listed build from a game it started itself (--windows-serve) and gives no input; the Python server is the supported path there and has no build check";
+    "The Windows Python server uses the native reader for the listed executable and keeps screen controls for game actions.";
 
 /// What works while the installed game is a build this runtime cannot read.
 pub const MEANWHILE: &str = "Until a release supports your build: (1) `hoi4-live update` installs a newer HOI4 Live Tools when one exists; (2) Steam can keep the game on an earlier version (Properties > Betas) when Paradox offers it; (3) the Python server (hoi4-live-tools) reads the screen instead of memory and has no build check: full on Windows, limited on macOS, not available on Linux; (4) a copy of a supported game kept outside Steam's folder keeps working (launch it with Steam closed; docs/GAME_VERSIONS.md).";

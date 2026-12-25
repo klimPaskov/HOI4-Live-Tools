@@ -1,7 +1,9 @@
 # Windows: the Python server
 
-This page describes the Python server, the runtime HOI4 Live Tools uses on Windows (and, not live-tested, on macOS).
-The native runtime used for campaigns on macOS is described in the [project README](../README.md).
+The Windows entry starts the Python desktop server. It uses the matching native reader automatically
+for supported observations on HOI4 1.20.3.0. You can start a single-player game through the usual
+launcher. The Python server still handles input, OCR, saves and logs.
+See the [project README](../README.md) for other platforms.
 
 An MCP server that lets AI agents drive a running Hearts of Iron IV on Windows: launch and load games, read the
 screen (dates, popups, text, the top bar, tooltips, open panels, the map), run time while answering events, fire
@@ -16,7 +18,7 @@ going on: a structured state model and a one-page briefing of the player's count
   missions (phase 4); and the campaign loop (phase 5): run time until something needs a decision, answer events by
   policy, keep a journal, and follow the playbook in [skills/hoi4-live-campaign](../skills/hoi4-live-campaign/SKILL.md).
 
-It serves 57 tools ([reference](tools.md)). On 23 December 2026 a mod test on Windows with HOI4 1.20.3.0 passed
+It serves 59 tools ([reference](tools.md)). On 23 December 2026 a mod test on Windows with HOI4 1.20.3.0 passed
 59 of 60 steps. Recorded campaign attempts with this server did not reach their goals. See [Status](STATUS.md).
 
 ## Requirements

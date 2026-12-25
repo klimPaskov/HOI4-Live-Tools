@@ -35,6 +35,7 @@ use std::{
 };
 mod clock;
 mod fex_config;
+mod playset;
 mod steam_guard;
 mod translated;
 
@@ -63,6 +64,9 @@ struct Config {
     /// Optional `dlc_signature` from a user folder of the same installation.
     #[serde(default)]
     dlc_signature_seed: Option<PathBuf>,
+    /// Optional user dlc_load.json. Only its selected descriptors enter userdata.
+    #[serde(default)]
+    playset: Option<PathBuf>,
     #[serde(default)]
     renderer: Renderer,
     gpu_transport: Option<PathBuf>,
@@ -392,7 +396,20 @@ fn request(directory: &Path, value: Value) -> Result<Value> {
 pub fn connect(directory: &Path) -> Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
+    // An MCP client may register and initialize before the player starts the game.
+    // No connection is cached. The first call after launch still authenticates the
+    // supervisor, and there is no replay if a request has already been sent.
+    let idle = Server {
+        process: None,
+        unavailable: Some(Error::new(
+            "no_session",
+            "Start a single-player game with hoi4-live start, then try this read again.",
+        )),
+    };
     framing::serve(stdin.lock(), stdout.lock(), |message| {
+        if !directory.join("control.sock").try_exists().unwrap_or(true) {
+            return idle.handle(message);
+        }
         let id = message.get("id").cloned();
         match request(directory, json!({"op":"mcp","message":message})) {
             Ok(reply) if reply.get("error").is_some() => id.map(|id| json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":reply["error"].to_string()}})),
@@ -1605,6 +1622,7 @@ pub fn serve(path: &Path) -> Result<()> {
         "DLC signature seed",
         4096,
     )?;
+    let playset = playset::Playset::read(config.playset.as_deref())?;
     let directory = &config.run_directory;
     let parent = directory
         .parent()
@@ -1625,10 +1643,7 @@ pub fn serve(path: &Path) -> Result<()> {
     if let Some(signature) = &dlc_signature {
         write_new(&userdata.join("dlc_signature"), signature)?;
     }
-    write_new(
-        &userdata.join("dlc_load.json"),
-        b"{\"disabled_dlcs\":[],\"enabled_mods\":[]}",
-    )?;
+    playset.write(&userdata)?;
     // Copies and changes are confined to fresh isolated userdata. The seed and
     // user's default settings/playsets are never modified, including on exit.
     let log = OpenOptions::new()

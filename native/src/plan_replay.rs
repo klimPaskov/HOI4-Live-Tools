@@ -8277,8 +8277,7 @@ mod gate {
     /// server cannot call, nor the executor one the player cannot see.
     #[test]
     fn c13_the_players_tool_list_is_what_the_server_lists_now() {
-        let listed: std::collections::BTreeSet<String> = crate::protocol::list_tools_offline()
-            ["tools"]
+        let listed: std::collections::BTreeSet<String> = crate::protocol::full_catalogue()["tools"]
             .as_array()
             .into_iter()
             .flatten()

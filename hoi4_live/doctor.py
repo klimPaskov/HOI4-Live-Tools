@@ -292,7 +292,8 @@ def runtimes(facts, items):
 
 
 def ready(facts, items):
-    return all(steps == 0 for _label, steps, _why in runtimes(facts, items) if steps is not None)
+    needed = [steps for _label, steps, _why in runtimes(facts, items) if steps is not None]
+    return bool(needed) and not any(needed)
 
 
 def play_summary(facts):
@@ -302,10 +303,11 @@ def play_summary(facts):
         return ("attaches to the game you start from Steam and runs the campaign on the native runtime, with the "
                 "plan's executor and a supervisor; your coding client plays through the hoi4-live-play tools")
     if system == "linux":
-        return ("cannot start a campaign here yet: the Linux runtime plays only games its own launcher started under "
-                "its own X display (docs/OWNED_LINUX_LAUNCHER.md)")
-    return ("hands the campaign to your coding client through the Python server"
-            + (" (the native runtime has no Windows adapter yet)" if system == "windows" else ""))
+        return ("cannot start a campaign here yet. Use hoi4-live start to read a game on your local X display "
+                "(docs/OWNED_LINUX_LAUNCHER.md)")
+    if system == "windows" and native.get("installed"):
+        return ("uses the Windows Python server for actions and the native reader for supported game builds")
+    return "hands the campaign to your coding client through the Python server"
 
 
 def render(facts, items):
@@ -465,16 +467,20 @@ def gather(prefix):
     windows = system == "windows"
     launcher = os.path.join(prefix, "app", "hoi4-live-tools" + (".cmd" if windows else ""))
     venv = os.path.join(prefix, "venv", "Scripts" if windows else "bin", "python" + (".exe" if windows else ""))
-    binary = os.path.join(prefix, "native", "hoi4-live-native")
+    binary = os.path.join(prefix, "native", "hoi4-live-native" + (".exe" if windows else ""))
     recorded = record.get("native") or {}
+    installed = os.path.isfile(binary)
+    if system in ("windows", "linux"):
+        from .platform.native_reader import installed_binary
+        installed = bool(installed_binary(prefix, system))
     facts = {
         "system": system, "version": record.get("version") or __version__, "prefix": prefix,
         "server": {"expected": system != "linux", "installed": os.path.isfile(launcher) and os.path.isfile(venv),
                    "reason": "the Python server does not drive the game on Linux" if system == "linux" else None},
-        "native": {"expected": recorded.get("status") != "unavailable" and not windows,
-                   "installed": os.path.isfile(binary), "path": binary, "version": recorded.get("version"),
+        "native": {"expected": system == "linux" or recorded.get("status") not in ("unavailable", "skipped"),
+                   "installed": installed, "path": binary, "version": recorded.get("version"),
                    "reason": recorded.get("detail") if recorded.get("status") == "unavailable" else (
-                       "the native runtime's Windows adapter is unfinished" if windows else None)},
+                       "skipped during installation" if recorded.get("status") == "skipped" else None)},
     }
     cfg = config.load(os.path.join(prefix, "config.json") if os.path.isfile(os.path.join(prefix, "config.json"))
                       else None)

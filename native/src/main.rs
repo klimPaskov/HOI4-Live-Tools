@@ -125,6 +125,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         #[cfg(target_os = "windows")]
+        Some("--windows-read") => {
+            let usage = "--windows-read requires PID CREATION_FILETIME EXE_PATH";
+            let pid = args
+                .next()
+                .ok_or(usage)?
+                .parse::<u32>()
+                .map_err(|_| usage)?;
+            let created = args
+                .next()
+                .ok_or(usage)?
+                .parse::<u64>()
+                .map_err(|_| usage)?;
+            let path = args.next().ok_or(usage)?;
+            if args.next().is_some() {
+                return Err(usage.into());
+            }
+            launch::windows::read_running(pid, created, &path)?;
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
         Some("--windows-serve") => {
             let config = PathBuf::from(
                 args.next()
@@ -161,6 +181,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("--help") => {
+            #[cfg(target_os = "windows")]
+            eprintln!("Windows: --windows-read PID CREATION_FILETIME EXE_PATH (observe the running game over stdio, without input or lifecycle control).");
             eprintln!("hoi4-live-native [--session OWNED_RUN_MANIFEST]\nStdio MCP; observations by default.\n--doctor: will memory access work on this computer, and the one step to take if not (macOS: --doctor --sign signs this binary).\n--supported-builds: the game builds this runtime reads, as JSON.\nmacOS: --start-probe SESSION [RUN_DIRECTORY]: every read of the start and input path, checked (and compared with the in-process module), one JSON line each.\nmacOS: --attach PID RUN_DIRECTORY writes RUN_DIRECTORY/session.json for a game you started yourself (same user, supported build); then --session RUN_DIRECTORY/session.json --mac-input RUN_DIRECTORY.\nmacOS 15+: --record OWNED_SESSION RECORDING_CONFIG (owned window only; no input).\nLinux: --serve PRIVATE_CONFIG / --connect RUN_DIRECTORY / --close RUN_DIRECTORY.\nOptional: --bind-input RUN_DIRECTORY PRIVATE_INPUT_CONFIG (ordinary clock keys; optional owned ID research preview).\nLinux: --bind-management RUN_DIRECTORY BINDING (full management tools; needs a verified layout for the running build).\nExplicit: --close-window RUN_DIRECTORY PRIVATE_WINDOW_CONFIG (one WM close attempt; no signal fallback).\nWindows: --windows-serve PRIVATE_CONFIG (starts the game with a private user folder and serves the core reads; no input) / --windows-restore RUN_DIRECTORY (restores the redirected launcher settings).\nWindows input is not available.");
             return Ok(());
         }

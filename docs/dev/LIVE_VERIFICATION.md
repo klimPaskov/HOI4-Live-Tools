@@ -18,7 +18,7 @@ For users, [Status](../STATUS.md) gives the short version. The per-tool marks ("
 | Linux | 1.19.4.1 | the native server's reads and actions under a virtual display ([log](LIVE_VERIFICATION_LINUX_1_19_4.md)) |
 | Linux | 1.20.3.0 | the core reads of the native server on 24 December 2026, compared with the screen and two saves ([record](PORTING_STATUS.md#live-check-on-24-december-2026-12030)); no input, no campaign |
 | Linux | 1.20.0.0 | the reads of the generated layout table; no campaign |
-| Windows | 1.20.3.0 | On 23 December 2026 the Python server passed 59 of 60 mod-test steps. The remaining briefing fix was checked against that run's log. |
+| Windows | 1.20.3.0 | On 24 December 2026 the native reader in a game it launched matched the date, player, pause, speed, national factories, projects, political power, stability, war support, division count and research slot count. On 23 December the Python server passed 59 of 60 mod-test steps. The remaining briefing fix was checked against that run's log. |
 | Windows | 1.20.0.0 | a first read check of the native runtime's Windows reader; it cannot act yet |
 | Windows | 1.19.4.2 | the Python server's tools, including the console-based mod checks once |
 

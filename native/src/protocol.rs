@@ -55,6 +55,7 @@ const STATE_READS: [(&str, &str, &str); 32] = [
 mod assignment_wait;
 #[cfg(test)]
 mod skill_route_tests;
+mod verified_reads;
 pub mod worker_events;
 mod worker_wait;
 pub struct Server {
@@ -436,9 +437,17 @@ fn resolve_game_calendar(process: Option<&dyn Process>) {
         crate::calendar::set_game_window(Some(w));
     }
 }
-/// The full tool catalogue without a game or session: the common tools plus the platform's
-/// command tools. Printed by `hoi4-live-native --list-tools`.
+/// The catalogue shipped on this platform, also available before starting a game.
 pub fn list_tools_offline() -> Value {
+    let os = std::env::consts::OS;
+    if matches!(os, "windows" | "linux") && !cfg!(feature = "dev-table") {
+        return verified_reads::catalogue(os, tools(None));
+    }
+    full_catalogue()
+}
+
+/// The cross-platform inventory used to maintain the schema and classify every tool.
+pub(crate) fn full_catalogue() -> Value {
     let mut value = tools(None);
     if let Some(list) = value["tools"].as_array_mut() {
         let more = crate::launch::macos::mac_tool_list();
@@ -979,7 +988,11 @@ impl Server {
         }
         crate::visibility::check(name, args)?;
         let mut out = self.call_unscoped(name, args, commands)?;
-        let player = if crate::visibility::needs_player(name) {
+        let player = if name == "hoi4_factories" {
+            // Use the tag from this snapshot. A second read or a cached player can
+            // belong to another country if a load finishes between the two.
+            out["player"].as_str().map(str::to_string)
+        } else if crate::visibility::needs_player(name) {
             self.process.as_ref().and_then(|p| {
                 let read = crate::game::snapshot(p.as_ref())
                     .ok()
@@ -2549,6 +2562,17 @@ impl Server {
         commands: Option<&dyn Commands>,
     ) -> Option<Value> {
         let commands = commands.filter(|_| self.process.is_some());
+        // Standalone game readers have no input binding. Leave the offline schema, Mac
+        // controller and explicit development probes available to their existing callers.
+        let os = std::env::consts::OS;
+        let reader = matches!(os, "windows" | "linux")
+            && commands.is_none()
+            && !cfg!(feature = "dev-table")
+            && (self
+                .process
+                .as_ref()
+                .is_some_and(|p| p.identity().is_some())
+                || self.unavailable.is_some());
         let id = msg.get("id").cloned();
         let valid = msg.is_object()
             && msg.get("jsonrpc") == Some(&json!("2.0"))
@@ -2568,9 +2592,15 @@ impl Server {
                 json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"hoi4-live-native","version":env!("CARGO_PKG_VERSION")}})
             }),
             "ping" => Ok(json!({})),
+            "tools/list" if reader => Ok(verified_reads::catalogue(os, tools(None))),
             "tools/list" => Ok(tools(commands)),
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
+                if reader && !verified_reads::available(os, name) {
+                    let mut v = content(json!({"error":verified_reads::refusal(name, os)}));
+                    v["isError"] = json!(true);
+                    return Some(json!({"jsonrpc":"2.0","id":id,"result":v}));
+                }
                 // analytics-1209 patch A: answered by the Python package, no game access; the role from the
                 // session (only a testing session may be other than player), never from an argument
                 if crate::analytics_bridge::is_analytics(name)
@@ -2610,7 +2640,34 @@ impl Server {
                 }
                 let args = &args;
                 let book = crate::call_ms::begin();
-                let answered = self.call(name, args, commands);
+                let answered = if reader && name == "hoi4_capabilities" && args == &json!({}) {
+                    Ok(
+                        json!({"runtime":"rust","platform":os,"owned_session_bound":self.process.is_some(),
+                        "unavailable":self.unavailable,"input_authorized":false,
+                        "build":crate::builds::current().map(|b| b.game_version)}),
+                    )
+                } else if reader && os == "windows" && name == "hoi4_research" && args != &json!({})
+                {
+                    Err(Error::new(
+                        "invalid_arguments",
+                        "This reader reports research slots without arguments.",
+                    ))
+                } else if let Some(e) = self
+                    .unavailable
+                    .as_ref()
+                    .filter(|_| reader && name != "hoi4_session")
+                {
+                    Err(Error::new(e.code, &e.message))
+                } else if reader && name != "hoi4_session" {
+                    self.process().and_then(|process| {
+                        process.check()?;
+                        let value = self.call(name, args, commands)?;
+                        process.check()?;
+                        verified_reads::project(os, name, value)
+                    })
+                } else {
+                    self.call(name, args, commands)
+                };
                 let phases = book.finish();
                 Ok(with_phases(
                     match answered {

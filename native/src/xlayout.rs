@@ -160,7 +160,7 @@ impl Table {
         self.image.get(&mac).copied().ok_or_else(|| {
             Error::new(
                 "layout_unmapped",
-                format!("Address 0x{mac:x} is not mapped for this Linux build"),
+                format!("Address 0x{mac:x} is not mapped for this game build"),
             )
         })
     }
@@ -243,7 +243,7 @@ impl Table {
                 Error::new(
                     "layout_unmapped",
                     format!(
-                        "Field {}+0x{mac:x} is not mapped for this Linux build",
+                        "Field {}+0x{mac:x} is not mapped for this game build",
                         class.name
                     ),
                 )

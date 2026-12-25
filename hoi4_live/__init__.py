@@ -12,5 +12,5 @@ Package layout (one module per layer):
     actions/     verified UI actions (phase 3+ campaign actions build on actions.verify)
 """
 
-__version__ = "1.5.2"
+__version__ = "1.6.0"
 SERVER_NAME = "hoi4-live-tools"

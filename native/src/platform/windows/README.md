@@ -1,8 +1,13 @@
-# Dormant Windows read-only foundation
+# Windows read-only game observer
 
-This module implements neither `platform::Process` nor `memory::ReadMemory`.
-It registers no server, CLI, tool, input, worker, layout or string ABI. The existing
-Windows server attachment still reports `platform_unavailable`.
+`WindowsProcess` implements `platform::Process` and `memory::ReadMemory` using the MSVC string ABI.
+The installed Windows server selects one game window, checks its identity and opens a separate
+`--windows-read` process. That process never writes game memory or sends input.
+
+`OwnedReader::observe` verifies the PID, unrounded creation FILETIME, executable path, loaded image,
+same ordinary user and supported 1.20.3.0 file. It recognizes the local single-player session and
+refuses other or unknown session types. A wait on the verified process handle ends the observer
+when the game exits. Closing the observer's input leaves the game running.
 
 `OwnedReader::open(api, session)` accepts typed, exact caller-supplied launch
 expectations: unrounded creation FILETIME, complete binary SID, executable path,
@@ -11,15 +16,12 @@ live processes, ordinary-user ownership, the direct parent relationship, module
 identity and retained file handles. This is not a launcher or proof that an
 arbitrary caller-created session came from an authorized launch.
 
-The production build allowlist is empty. Opening a production reader ends with
-`unsupported_build` before requesting VM-read rights or reading loaded headers or
-game payload. The generated PE/SHA profile branch exists only under `cfg(test)`;
-no production argument, environment variable or manifest can enable it. A future
-Windows game adapter still needs explicit build profiles, MSVC RTTI/string
-handling and independently reviewed Windows layouts.
+The [supported build](../../../../docs/GAME_VERSIONS.md#windows) is checked before requesting VM-read
+rights. An unknown image returns `unsupported_build`. Synthetic test images and development
+layout overrides are excluded from release builds.
 
 The injected `Api` separates query/read operations from ownership policy. Native
-process handles request only QUERY_INFORMATION, SYNCHRONIZE and, after a test-only
+process handles request only QUERY_INFORMATION, SYNCHRONIZE and, after a build
 profile is accepted, VM_READ. No write, injection, termination, debug privilege,
 process launch or input interface is present in the native adapter. Process,
 token, snapshot and executable handles use RAII. Executable files are opened for
@@ -59,8 +61,7 @@ ignored child endpoint, approving only that exact synthetic PE/SHA under
 `cfg(test)`. The child publishes a known test buffer and exits after stdin EOF;
 parent cleanup owns only that child. An elevated Windows runner exercises the
 pre-open elevation refusal and explicitly leaves positive transfer pending.
-None of these tests has been executed on Windows during Mac development. They
-provide no HOI4 build, input, campaign or native Windows gameplay evidence.
+Game checks are recorded separately in [Porting status](../../../../docs/dev/PORTING_STATUS.md).
 
 Port provenance: existing project `hoi4_live/memory/winproc.py`, `pe.py`,
 `reader.py`, `layout.py`, and `tests/test_memory_reader.py`. The Rust implementation

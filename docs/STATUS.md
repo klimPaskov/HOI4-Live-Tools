@@ -1,24 +1,25 @@
 # Status
 
-This page says what the current release (1.5.2, whose native runtime is the one of 1.5.0; an older release is 1.4.2, see
-[Install](INSTALL.md)) does on each system, what has been tested live and what has not.
+This page covers [HOI4 Live Tools 1.6.0](INSTALL.md) and the game records behind its platform support.
 
 ## Platforms
 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
-| Runtime | Native runtime (reads the game's memory) | Python server (reads the screen) | Native runtime |
-| Tools | over 200 ([reference](TOOL_REFERENCE.md)) | 57 ([reference](tools.md)) | the same as macOS |
-| Game build | 1.20.3.0 (build A7252CC4) exactly | screen reader, last tested live on 1.20.3.0 | 1.20.1.0 (layout table) |
-| Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | not yet |
+| Runtime | Native runtime | Python server with native reads and screen controls | Native supervisor and reader |
+| Tools | over 200 ([reference](TOOL_REFERENCE.md)) | [Windows tools](tools.md) | [Linux reads](OWNED_LINUX_LAUNCHER.md#test-your-mod) |
+| Native game build | 1.20.3.0 (build A7252CC4) | 1.20.3.0 | 1.20.3.0 |
+| Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | yes: `hoi4-live` |
 | `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
-| Mod testing (test mode, [switched on](MOD_TESTING.md#switch-test-mode-on)) | a testing session with no plan: console, effects, events, trigger checks, screenshots, logs, every read tool | the full toolkit: launch with mods, console, events, trigger and focus checks, localisation sweep, `error.log`, saves | no (the test tools have never run on Linux) |
+| Mod testing ([test mode](MOD_TESTING.md#switch-test-mode-on)) | console, effects, events, trigger checks, screenshots, logs and native reads | launcher playset, console, events, trigger and focus checks, localisation sweep, `error.log`, saves and native reads | launch with a playset, read open events, script flags, variables and state ownership |
 | In-game command module | experimental, single player ([details](IN_GAME_MODULE.md)) | no | no |
 
-macOS is the platform everything is developed and tested on. The native runtime's Windows reader passed a first live
-read check on 1.20.0.0; it cannot act yet and is not part of this release. On Linux the 1.20.1.0 table was generated
-from the macOS build and the previous Linux table, and its reads were checked live on 1.20.0.0; no campaign has been
-played on Linux on 1.20.1.0.
+On Windows and Linux, the native reader checks the game build and returns only the fields verified for that
+system. Both platforms read the clock, player, national factory counts, political power, stability, war support,
+division count and research slot count. Linux also reads active and completed focuses and technologies,
+division locations, open events and the factory levels of owned states. Research time remaining, the full
+focus list, balance of power, convoy detail and division experience are outside the verified contract.
+See the [live verification record](dev/PORTING_STATUS.md) for what was compared.
 
 ## Windowed capture on macOS 1.20.3.0
 

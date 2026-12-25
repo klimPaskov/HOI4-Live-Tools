@@ -6,18 +6,16 @@ reading the game compare.
 
 ## Supported builds
 
-**1.20.3.0 is covered on Windows through the Python server (it reads the screen) and on macOS by the native runtime (build A7252CC4).** The Linux native runtime of 1.5.2 reads 1.20.1.0 only and refuses 1.20.3.0 with `unsupported_build`. The version after 1.5.2 reads 1.20.3.0 on Linux and no longer 1.20.1.0. On Windows it reads a 1.20.3.0 game that it started itself, without input.
-
-The macOS runtime in a release reads exactly one game build: **1.20.3.0** (A7252CC4) in 1.5.2, **1.19.4.1** in 1.4.2.
-The Linux runtime
-reads every build that has a table in `native/layouts/` (1.20.3.0 today).
+**HOI4 Live Tools 1.6.0 reads game version 1.20.3.0 on all three systems.** Each native reader checks
+the exact executable for its platform. The Windows server can still use screen reads with an unfamiliar
+executable. The Linux reader must be the game's parent, so start it with [the launcher](OWNED_LINUX_LAUNCHER.md).
 
 | System | Game version | Build id | Native runtime (memory) | Python runtime (screen) |
 |---|---|---|---|---|
 | macOS | 1.19.4.1 (checksum f584) | Mach-O UUID `DFA875A5-25BA-35E0-9736-627F8A5C4396` | the canonical build: the sources hold its values; a runtime built straight from the sources reads it (not the released one) | any version, limited |
 | Linux | 1.19.4.1 | GNU build ID `2265e6e7c1f527bf4b1f2c4b4ca3efd4371dc082` | no longer accepted (its table moved to 1.20.0.0) | not available |
 | Windows | any other | | none (`unsupported_build`, see [Windows](#windows)) | screen reader, last tested on 1.20.3.0 |
-| Windows | 1.20.3.0 (open beta) | CodeView `A78299FB51744BA292BBCFA02B3513211` | the core reads (date, speed, pause, player, own numbers) checked in a running game on 24 December 2026, the other reads repaired after that run and not yet checked again; reads only a game the runtime started itself | supported; the top bar is read from the game's TrueType fonts, as the beta ships no `.fnt` files; run live on 23 December 2026 (59 of 60 steps of a mod test: launch, new game, event, own window, focus, saves, loading, time, telemetry) |
+| Windows | 1.20.3.0 (open beta) | CodeView `A78299FB51744BA292BBCFA02B3513211` | [Verified reads](STATUS.md#platforms) from the running single-player game | The server reads the top bar using the game's TrueType fonts and controls the window. |
 | Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet | supported |
 | macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed 24 Nov 2026 | |
 | macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module) | |
@@ -302,12 +300,14 @@ through the same per-build tables as the tool modules first.
 
 ## Windows
 
-The Python runtime is the supported Windows path today. For the native runtime on Windows:
+The installed Python server starts `hoi4-live-native --windows-read PID CREATION_FILETIME EXE_PATH` for
+the game window it found. The observer does not edit launcher settings, start or close the game, send input
+or require Steam to exit. The separate developer launcher `--windows-serve` owns its game and still requires
+Steam to be closed.
 
-- `hoi4-live-native --windows-serve CONFIG` starts the game in a private user folder and reads its memory
-  with `OpenProcess` (`PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ`) and `ReadProcessMemory` in
-  bounded chunks. Every read is relative to the module's base, which moves with each launch. It does not
-  attach to a game you started yourself.
+- The reader checks the user, elevation, exact process start time, executable, loaded image and single-player
+  session. It requests query and synchronization rights, then read access for the supported image. It checks
+  the session again after reading. A missing, changed or multiplayer session yields no game data.
 - Identification: the PE CodeView GUID and age (`game_migrate.py identify` prints it) and the SHA-256 of the
   whole file. Any other executable is refused before a read right is asked for.
 - The layout table comes from `scripts/pe_match.py`, which compares the code of the Linux and the Windows

@@ -4,6 +4,15 @@ The agentic modding workflow: your agent **loads** the mod, **plays** it to a da
 **reports** what happened, with nobody at the keyboard. Live testing is something you ask for; an agent should never
 start the game on its own initiative.
 
+On Windows, start the mod in the usual launcher. In a single-player game, `hoi4_memory {"query":"overview"}`
+checks the player and clock without moving the mouse. Use `hoi4_logs` to check the game's log files.
+The [Windows tool list](tools.md) covers the desktop server and the installed reader together.
+
+On Linux, use [`hoi4-live start --test`](OWNED_LINUX_LAUNCHER.md#test-your-mod) from the local desktop.
+The registered client can inspect the loaded mod. Call `hoi4_factories {}` to find the states' owners,
+`hoi4_events {}` while an event is open and `hoi4_flags {"country":"GER","query":"survey"}` to check
+its effects. Substitute your tag and flag prefix. The Linux reader cannot answer popups or run a test plan.
+
 ## Switch test mode on
 
 **Both servers start in play mode, not in test mode.** Play mode is for playing: ordinary player actions work, the test
@@ -12,7 +21,7 @@ tools (`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigge
 (`hidden_by_fog` names what was refused or removed). **For mod or scenario testing, switch test mode on before the
 server starts**, by any one of these, then restart your client. A tool call cannot switch it on.
 
-| Way | Python server (Windows) | Native runtime |
+| Way | Python server (Windows) | Native runtime (macOS) |
 | --- | --- | --- |
 | `HOI4_TEST_MODE=1` in the `env` block of the client's server entry | yes | yes |
 | `HOI4_LIVE_MODE=test` in the same place | yes | no |
@@ -206,7 +215,7 @@ campaign plan: it lives in the report folder, never in the run folder's `plan.js
   text); what they cannot decide comes back as `pending_looks` (the image and a precise question). The calling agent
   looks and records `hoi4_test {op: verdict, claim, check, ok, note}`; the note (what it saw) is kept as the reason.
 - **Running it:** one tool, `hoi4_test {op: validate | derive | run | status | report | verdict}`, in both servers:
-  the native server on macOS and Linux (nothing else to install: `hoi4_test` is part of `hoi4-live-native`) and the
+  the native server on macOS (`hoi4_test` is part of `hoi4-live-native`) and the
   Python server on Windows. Both read the same schema and write the same report for the same plan (a test compares
   them). `validate` and `derive` need no game: give `mod_dir` and `game_dir`, and a coordinator can check its plan
   against the mod before any launch. In a running session the mod folder is the plan's `mod.path` or `mod.name`, else

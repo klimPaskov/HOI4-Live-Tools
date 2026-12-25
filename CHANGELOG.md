@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.0 - 2026-12-25
+
+### Native reads on Windows and Linux
+
+On Windows the desktop server can read an existing single-player game of Hearts of Iron IV 1.20.3.0.
+The installer puts the reader beside the server. The server still uses the keyboard and mouse for actions.
+On Linux, start the game with the native supervisor and connect to its run directory.
+
+- Ask for the player, date, pause state, speed, factory counts, political power, stability, war support,
+  division count or number of research slots. The server labels the source of each observation.
+- On Linux the reader also reports active and completed research and focuses, open events, division locations,
+  and factory levels in owned states. Test mode allows comparisons between countries and script checks.
+- An unknown executable or a change during a read can cause the reader to refuse a sample. The Windows
+  clock and state tools can still use their regular sources. A direct native query explains a refusal.
+
 ## 1.5.2 - 2026-12-25
 
 The Windows Python server can now graph your test run. This release also fixes problems with loading saves,

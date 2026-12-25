@@ -1,4 +1,4 @@
-//! `platform::Process` for a Windows game this process started: the owned reader with the
+//! `platform::Process` for a verified Windows game: the owned reader with the
 //! MSVC string layout. It reads the one Windows build the layouts are for; a `dev-table` build reads the
 //! executable named in
 //! `HOI4_LIVE_DEV_WINDOWS_SHA256`, for live layout mapping.
@@ -11,6 +11,8 @@ use crate::{
 pub(crate) struct WindowsProcess {
     reader: OwnedReader<Native>,
     epoch: crate::platform::Identity,
+    // The existing-game reader must stay on the same single-player session.
+    observed: Option<super::single_player::Witness>,
 }
 
 /// The process epoch the tools tag their results with: the creation FILETIME stands for the
@@ -67,16 +69,48 @@ fn development_sha256() -> Result<Option<[u8; 32]>> {
 }
 
 impl WindowsProcess {
+    /// An existing game always uses the production hash, even in a developer binary.
+    pub(crate) fn observe(
+        pid: u32,
+        creation_filetime: u64,
+        executable: &str,
+        on_exit: impl FnOnce(Result<()>) + Send + 'static,
+    ) -> Result<Self> {
+        let reader = OwnedReader::observe(
+            Native,
+            super::Observation {
+                pid,
+                creation_filetime,
+                executable,
+            },
+        )?;
+        let observed = Some(reader.single_player()?);
+        let epoch = epoch(reader.identity());
+        super::native::watch_exit(&reader.game, on_exit)?;
+        Ok(Self {
+            reader,
+            epoch,
+            observed,
+        })
+    }
     pub(crate) fn open(session: Session) -> Result<Self> {
         #[cfg(feature = "dev-table")]
         if let Some(sha256) = development_sha256()? {
             let reader = OwnedReader::development(Native, session, sha256)?;
             let epoch = epoch(reader.identity());
-            return Ok(Self { reader, epoch });
+            return Ok(Self {
+                reader,
+                epoch,
+                observed: None,
+            });
         }
         let reader = OwnedReader::open(Native, session)?;
         let epoch = epoch(reader.identity());
-        Ok(Self { reader, epoch })
+        Ok(Self {
+            reader,
+            epoch,
+            observed: None,
+        })
     }
     pub(crate) fn game(&self) -> &Identity {
         self.reader.identity()
@@ -97,7 +131,11 @@ impl ReadMemory for WindowsProcess {
 
 impl crate::platform::Process for WindowsProcess {
     fn check(&self) -> Result<()> {
-        self.reader.check()
+        self.reader.check()?;
+        if let Some(expected) = &self.observed {
+            expected.verify(&self.reader.single_player()?)?;
+        }
+        Ok(())
     }
     fn check_alive(&self) -> Result<()> {
         self.reader.check_handles()

@@ -14,14 +14,14 @@ keys' build or have its own table for its build. The keys stay the macOS 1.19.4.
 macOS sources do not move and Linux and Windows tables are never re-keyed; a 1.20 table for Linux or
 Windows is keyed by the same 1.19.4.1 values. The old-to-new map stays committed for reference
 (`native/layouts/migrations/macos-DFA875A5-to-ED135FE5.json`; `scripts/game_migrate.py rekey` applies it to
-a table keyed otherwise). The tool catalogue has 189 `hoi4_*` names (about
-181 player tools plus debug tools; `hoi4-live-native --list-tools` prints them).
+a table keyed otherwise). Run `hoi4-live-native --list-tools` on the target system for its public catalogue.
+The [full reference](../TOOL_REFERENCE.md) includes the macOS command tools.
 
 ## Summary
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| Tools in the build | all | all (the same modules) | all compiled and unit-tested; reads of a game the runtime started itself, no input: the core tools and eight more (`native/src/launch/macos/reads.rs`: country status, events, states, armies, templates, commanders, research, wars) and `hoi4_flags` |
+| Client entry | Native server with game commands | Native reader for a supervised game | Python desktop server with a native reader for the running game |
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
 | Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0: 98 of 99 image keys, 572 of 654 field keys the sources use | 1.20.3.0: 215 of 218 image keys, 1,974 of 3,371 fields of the Linux table; the core layouts complete |
 | Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested; a file-driven probe (development builds only, `dev-table`) bound, activated, clicked, typed and scrolled in the live game, left drag partly, right drag not shown; not wired into the product tools |
@@ -39,8 +39,10 @@ refused in that run and were repaired after it. On Windows the comparison is sti
 
 ## Linux
 
-The tools in `native/src/launch/macos/` are compiled for Linux too and are served by the owned
-Linux launcher (`--serve`, then `--bind-management` with an X11 window). Every memory address and
+The installed client connects to the game started by [`hoi4-live start`](../OWNED_LINUX_LAUNCHER.md).
+The public reader filters the catalogue, dispatch and returned fields together in
+`native/src/protocol/verified_reads.rs`. Earlier input tests below used a separate development binding.
+The tools in `native/src/launch/macos/` also compile for Linux. Every memory address and
 field offset a tool reads goes through `xlayout`: macOS values are the keys, and the Linux build
 looks them up in `native/layouts/linux-<build id>.json`. A key missing from the table fails that
 read with `layout_unmapped`; nothing is guessed.
@@ -74,13 +76,19 @@ not move it (108) or when both neighbours moved alike (65). 107 fields were left
 An owned game on Xvfb (GER 1936), started twice. Right against the screen or a save of the same moment: date, speed and
 pause (60 reads in a row while the clock ran at speed 5), player, own factories, political power, stability, war support,
 the running and the finished focus, the running research, an open news event with its key, title, text and option, and the
-owned factories of every country (95 and 94 countries, no difference). `hoi4_army`, `hoi4_armies`, `hoi4_wars`,
+owned factories of every country (95 and 94 countries with factories, no difference). `hoi4_armies`, `hoi4_wars`,
 `hoi4_commanders`, `hoi4_template_get`, `hoi4_states` and `hoi4_construction_queue` answered and were not compared value by
 value. 28 fields the move had left out went into the table with this run (confidence `live`).
 `hoi4_production_lines` refused, because the variant's key was read at the wrong place. That was read in the code of both
 executables, confirmed on all 4,519 loaded variants and repaired after the run. `hoi4_focus_list` refuses, because the
 window addresses it checks are still those of 1.20.1.0. The division experience, the balance of power and the convoy
 detail stay unavailable. Openbox withdraws the window of this build, so the display runs without a window manager.
+
+On 25 December we checked the retained 9 February save again. All 30 division IDs and provinces matched,
+as did the four research slots, 55 researched technology IDs and their levels, and the completed Rhineland
+focus. The 98 state owners included four countries with zero factories. National factory counts differed
+from the totals in owned states in 37 rows. Germany had 37 civilian factories in the national count and
+35 in its states. Use `hoi4_economy` for the former and `hoi4_factories` for the latter.
 
 Its predecessor was 1.20.1.0 (GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458`, SHA-256
 `0ad0c8cad5c8f65d86750454afd79c3f26ba5ca9e0f205a3abfaa8dff96c57a9`). Its table joins two results.
@@ -120,13 +128,12 @@ rule) and prints the rest by source file; `--write` stores the fills, `--unmappe
 
 ## Windows
 
-Two runtimes exist:
-- The Python runtime (`hoi4_live/`, 57 tools) reads the screen with Windows OCR and drives the game
-  with ordinary input. It is the supported Windows path for mod testing and was last run on
-  Windows HOI4 1.20.3.0. It has no memory reads and is not a campaign runtime.
-- The native runtime has a read-only Windows process reader (`native/src/platform/windows/`) with
-  an allowlist of one build (1.20.3.0, by the hash of the whole file), a `Process` for a game it started itself (`WindowsProcess`: the game's
-  parent must be the running server, identities by creation time, SID and file ID) and a launcher
+- The Python server (`hoi4_live/`, 59 tools) reads the screen with Windows OCR, handles ordinary
+  input and starts the installed reader for the selected game window. The reader's
+  `--windows-read` mode verifies the user's identity, exact process start time, image file and
+  supported 1.20.3.0 build. It requires positive evidence of a single-player game before and
+  after each read. Closing the reader leaves the game running.
+- The separate native launcher for a game it starts itself checks the parent as well. This launcher
   (`hoi4-live-native --windows-serve CONFIG`) that starts `hoi4.exe` without Steam variables in a
   private user folder, refuses while a game or the Steam client runs, and restores the launcher
   settings it redirected when the game exits (`--windows-restore RUN` repairs an interrupted run).
@@ -136,10 +143,9 @@ Two runtimes exist:
   member objects, division strength and organisation, the tag database; checked through the tools on 24
   November 2026: `hoi4_overview` and `hoi4_army` on a paused game). The 1.20.3.0 layouts come from comparing the
   code of the Linux and the Windows executable (`scripts/pe_match.py`) and cover date, speed, pause, player,
-  factories, production and construction lines, research, focuses, divisions, states and the widget tree with the top bar. The full ownership census
-  (tens of milliseconds) runs at the snapshot boundaries, and between them each read checks only the
-  held handles (the zero-timeout wait, PID and creation time), so a snapshot of a running game no
-  longer tears on the moving clock (an overview takes about 50 ms). Its input backend (step 4)
+  factories, production and construction lines, research, focuses, divisions, states and the widget tree with the top bar.
+  A layout alone does not enable a read. The reader checks the full identity at snapshot boundaries,
+  checks the held handles between them and refuses a torn snapshot. Its input backend (step 4)
   is bound to no tool yet; development builds expose it to a file-driven probe for live checks
   (`native/src/launch/windows_probe.rs`). A
   development build (`--features dev-table`) reads a table from `HOI4_LIVE_DEV_TABLE` and accepts
@@ -153,7 +159,7 @@ Steps to finish, in order:
 1. Done: the tool modules compile on Windows and Windows CI runs their unit tests.
 2. The private-file checks (controller state, daily plan store) for Windows: owner-only ACLs
    instead of POSIX modes.
-3. Done (not yet run against the game): a `Process` for an owned Windows game and a launcher that
+3. Run on 24 December 2026: a `Process` for an owned Windows game and a launcher that
    starts it without Steam variables in a private user folder, like the Linux launcher.
 4. Written; probed live for bind, activate, click, key and scroll (left drag partly, right drag not shown), development builds only: `WinInput` (`native/src/platform/windows/input.rs`), the Windows
    `GameInput`. It binds a top-level window that belongs to the owned game PID, is visible, not

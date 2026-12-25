@@ -12518,7 +12518,6 @@ fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
                 )
             })
             .collect();
-        drop(controller);
         Ok((own.clone(), passage.clone(), rows, cache.len()))
     })?;
     Ok(reach::answer(

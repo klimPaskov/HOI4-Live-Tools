@@ -158,18 +158,6 @@ pub(crate) fn factory_counts(r: &Reader<'_>, production: u64) -> Result<Counts> 
         civilian_levels: civ,
     })
 }
-/// Stability and war support: the game computes both on every query and keeps them only as the top bar's text. On
-/// macOS hoi4_country_status serves them.
-#[cfg(not(target_os = "macos"))]
-fn with_shares(process: &dyn Process, mut value: Value) -> Value {
-    if let Ok([stability, war_support]) = crate::launch::macos::topbar_shares(process) {
-        for (name, share) in [("stability", stability), ("war_support", war_support)] {
-            value[name] = json!(share);
-            value["unavailable"][name] = json!(share.is_none());
-        }
-    }
-    value
-}
 pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
     process.begin_snapshot()?;
@@ -226,10 +214,21 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     });
     let idle = on_construction.map(|used| (project as i64 - used).max(0));
     let pp = raw(&r, politics + 0xe0, true)?;
+    #[cfg(not(target_os = "macos"))]
+    let shares = crate::launch::macos::topbar_shares(process);
     let (end_calls, end_bytes) = w.finish()?;
     process.check()?;
-    let value = json!({"source":"native own economy trigger counts","build_id":g.build_id,"owned":true,"player":context.player,"factory_trigger_count":{"military":military,"naval":naval,"civilian":civilian},"civilian_factories_available_for_projects":project,"civilian_factories_on_construction":on_construction,"civilian_factories_idle":idle,"construction_projects_queued":projects_queued,"political_power":{"raw_signed":pp,"raw_units_per_point":FIXED,"exact_rational":{"numerator":pp,"denominator":FIXED},"integer_trigger_count":pp/FIXED},"unavailable":{"ui_factory_totals":true,"idle_builders":true,"stability":true,"war_support":true,"shortages":true},"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes},"observation_paused_game":false,"input_authorized":false});
+    let value = json!({"source":"native own economy trigger counts","build_id":g.build_id,"owned":true,"player":context.player,"date":crate::calendar::decode(context.date_raw)?,"factory_trigger_count":{"military":military,"naval":naval,"civilian":civilian},"civilian_factories_available_for_projects":project,"civilian_factories_on_construction":on_construction,"civilian_factories_idle":idle,"construction_projects_queued":projects_queued,"political_power":{"raw_signed":pp,"raw_units_per_point":FIXED,"exact_rational":{"numerator":pp,"denominator":FIXED},"integer_trigger_count":pp/FIXED},"unavailable":{"ui_factory_totals":true,"idle_builders":true,"stability":true,"war_support":true,"shortages":true},"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes},"observation_paused_game":false,"input_authorized":false});
     #[cfg(not(target_os = "macos"))]
-    let value = with_shares(process, value);
+    let value = {
+        let mut value = value;
+        if let Ok([stability, war_support]) = shares {
+            for (name, share) in [("stability", stability), ("war_support", war_support)] {
+                value[name] = json!(share);
+                value["unavailable"][name] = json!(share.is_none());
+            }
+        }
+        value
+    };
     Ok(value)
 }

@@ -66,7 +66,7 @@ fn every_declared_tool_has_a_class() {
 /// Review 1210 finding 7: every tool of the offline catalogue (common, macOS and test tools) has a class.
 #[test]
 fn every_listed_tool_has_a_class() {
-    let list = crate::protocol::list_tools_offline();
+    let list = crate::protocol::full_catalogue();
     let missing: Vec<String> = list["tools"]
         .as_array()
         .unwrap()

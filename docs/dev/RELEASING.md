@@ -77,6 +77,7 @@ workflow, with the tag name as input) from a branch. It builds:
   game under Rosetta) and its README (`MODULE.md`);
 - `hoi4-live-native-<version>-linux-x86_64.tar.gz`: the native runtime for Linux (it reads every build that has a
   table in `native/layouts/`);
+- `hoi4-live-native-<version>-windows-x86_64.tar.gz` contains the Windows reader, `hoi4-live-native.exe`.
 - `install.py`, `install.sh`, `install.ps1`: the one-line installers. The attached copies of `install.sh` and
   `install.ps1` are pinned to the release they came from (`scripts/pin_installer_version.py`), because a
   pre-release is never GitHub's "latest";

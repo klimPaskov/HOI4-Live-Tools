@@ -198,6 +198,9 @@ impl Api for Fake {
             s.supervisor.clone()
         })
     }
+    fn inspect_game(&self, h: &Handle, _: &Observation<'_>, _: &Sid) -> Result<Metadata> {
+        self.inspect(h)
+    }
     fn check_handle(&self, h: &Handle, expected: &Identity) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         s.trace.push(format!("fast:{}", h.pid));
@@ -288,6 +291,70 @@ impl Api for Fake {
         }
         Ok(vec![0x42; if s.short { size - 1 } else { size }])
     }
+}
+fn observation(game: &Identity) -> Observation<'_> {
+    Observation {
+        pid: game.pid,
+        creation_filetime: game.creation_filetime,
+        executable: &game.executable,
+    }
+}
+#[test]
+fn observation_requires_exact_game_identity_before_opening_an_image() {
+    for which in 0..7 {
+        let (f, mut s, _) = Fake::new();
+        match which {
+            0 => s.game.executable = r"C:\Game\otherhoi4.exe".into(),
+            1 => s.game.executable = r"..\hoi4.exe".into(),
+            2 => s.game.pid = 0,
+            3 => s.game.creation_filetime += 1,
+            4 => s.game.executable = r"C:\Other\hoi4.exe".into(),
+            5 => f.mutate(|v| v.game.identity.owner = sid(8)),
+            _ => f.mutate(|v| v.elevated = true),
+        }
+        assert!(OwnedReader::observe(f.clone(), observation(&s.game)).is_err());
+        let trace = f.trace();
+        assert!(!trace.iter().any(|e| e == "image_open"));
+        if which < 3 || which == 6 {
+            assert!(!trace.iter().any(|e| e.starts_with("open:")));
+        }
+    }
+}
+#[test]
+fn observation_refuses_an_unlisted_hash_before_vm_access() {
+    let (f, s, _) = Fake::new();
+    let result = OwnedReader::observe(f.clone(), observation(&s.game));
+    assert_eq!(result.err().unwrap().code, "unsupported_build");
+    let trace = f.trace();
+    assert!(trace.iter().any(|e| e == "image_sha"));
+    assert!(!trace
+        .iter()
+        .any(|e| e == "open:7:100410" || e.starts_with("read:")));
+    assert_eq!(trace.iter().filter(|e| e.starts_with("close:")).count(), 2);
+}
+#[test]
+fn observation_holds_only_the_game_and_quarantines_an_exit() {
+    let (f, s, _) = Fake::new();
+    // Simulate the OS reporting the production digest. The policy has no test override.
+    f.mutate(|v| {
+        for (i, b) in v.image.sha256.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&crate::game::WINDOWS_SHA256[i * 2..i * 2 + 2], 16).unwrap();
+        }
+    });
+    let reader = OwnedReader::observe(f.clone(), observation(&s.game)).unwrap();
+    reader.check().unwrap();
+    assert_eq!(reader.read(PAYLOAD, 4).unwrap(), [0x42; 4]);
+    f.mutate(|v| v.game_exited = true);
+    assert_eq!(
+        reader.read(PAYLOAD, 4).unwrap_err().code,
+        "ownership_changed"
+    );
+    f.mutate(|v| v.game_exited = false);
+    assert!(reader.check().is_err());
+    drop(reader);
+    let trace = f.trace();
+    assert!(!trace.iter().any(|e| e.starts_with("open:6:")));
+    assert_eq!(trace.iter().filter(|e| e.starts_with("close:")).count(), 3);
 }
 #[test]
 fn production_refuses_any_other_executable_before_vm_rights_or_payload_and_closes_all_handles() {

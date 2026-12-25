@@ -1,15 +1,16 @@
 # Install
 
-## What changes in 1.5.2
+## What changes in 1.6.0
 
 | Release | State | What it gives you |
 | --- | --- | --- |
-| **1.5.2** (25 December 2026) | **this version** | The Python server plots industry over a test run with `hoi4_economy_graph`. It also fixes Windows display detection, log reading and updates. The native runtime is unchanged. |
-| **1.5.1** (23 December 2026) | the previous release | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
+| **1.6.0** | **this version** | Native reads for 1.20.3.0 on Windows and Linux. The Windows server uses the reader automatically. The Linux client connects to the game started by `hoi4-live start`. |
+| **1.5.2** (25 December 2026) | the previous release | The Python server plots industry over a test run with `hoi4_economy_graph`. It also fixes Windows display detection, log reading and updates. The native runtime is unchanged. |
+| **1.5.1** (23 December 2026) | an older release | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
 | **1.5.0** (20 December 2026) | an older release | play mode by default, and test mode with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen; the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
 | **1.4.2** (14 November 2026) | an older release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
 
-Version 1.5.2 supports HOI4 1.20.3.0 on macOS and Windows and 1.20.1.0 on Linux. See
+Version 1.6.0 supports HOI4 1.20.3.0 on macOS, Windows and Linux. See
 [Game versions](GAME_VERSIONS.md) for the exact builds and the Windows mod test of 23 December.
 The commands below install the latest published release. Instructions for 1.4.2 are at the
 [end of this page](#the-older-release-142).
@@ -22,7 +23,7 @@ system; what it installs depends on the system (see [Status](STATUS.md)).
 | | Install folder | What is installed |
 | --- | --- | --- |
 | macOS | `~/Library/Application Support/hoi4-live-tools` | native runtime (Apple silicon) with the in-game command module, the Python server, the `hoi4-live` command |
-| Windows | `%LOCALAPPDATA%\hoi4-live-tools` | the Python server, the `hoi4-live` command |
+| Windows | `%LOCALAPPDATA%\hoi4-live-tools` | the Python server, the native reader on x86_64, the `hoi4-live` command |
 | Linux | `~/.local/share/hoi4-live-tools` | native runtime (x86_64), the `hoi4-live` command |
 
 Every system needs **Python 3.9 or newer** and an internet connection for the first install (the release from GitHub,
@@ -86,13 +87,16 @@ client:
 The other two ways, with the entries for Claude Code and Codex, are under
 [Switch test mode on](MOD_TESTING.md#switch-test-mode-on). `HOI4_LIVE_MODE=campaign` starts a campaign session.
 
-Then run `hoi4-live doctor`. Windows uses the Python server; its usage, configuration and the overhaul-mod profiles
-are in [Windows: the Python server](LEGACY_WINDOWS_USAGE.md).
+Then run `hoi4-live doctor`. On x86_64 the Python server automatically opens its matching native reader for the
+running single-player game. Start the game and your client as the same ordinary Windows user. No administrator
+rights are needed. Ask for `hoi4_time` with `{"action":"status"}` and check `source`. A native query that cannot
+verify the game returns a reason. The ordinary state and clock tools can still use their other sources.
+See [Windows usage and configuration](LEGACY_WINDOWS_USAGE.md).
 
 ### Linux
 
-**For developers.** The native runtime ships for x86_64 with a table for HOI4 1.20.1.0. It reads only a game started
-by its own launcher under its own X display, and no MCP client is registered for it yet.
+The x86_64 native runtime reads HOI4 1.20.3.0. It starts the game as your user and registers the
+`hoi4-live` server with your coding client.
 
 **Install:**
 
@@ -100,15 +104,17 @@ by its own launcher under its own X display, and no MCP client is registered for
 curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
 ```
 
-The launcher and its requirements: [The owned Linux launcher](OWNED_LINUX_LAUNCHER.md).
+Close Steam, run `hoi4-live start` from your local X desktop and leave the terminal open. Load a single-player game
+and ask your client to run `hoi4_overview`. For mod tests use `hoi4-live start --test`.
+See [Linux launcher and playsets](OWNED_LINUX_LAUNCHER.md).
 
 ### Manual install from the release files
 
 Open the [latest release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest) and match `<version>` to its version number.
 
 - `hoi4-live-tools-<version>.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
-  install.py`) in that folder. On macOS and Linux it also downloads the native archive of the same release.
-- `hoi4-live-native-<version>-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
+  install.py`) in that folder. It also downloads the native archive for your system when available.
+- `hoi4-live-native-<version>-macos-arm64.tar.gz`, `...-windows-x86_64.tar.gz` and `...-linux-x86_64.tar.gz` contain the native runtime (the
   macOS archive also holds `libhoi4live_inproc.dylib`, the in-game command module, and its `MODULE.md`).
 - `SHA256SUMS.txt`: check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`),
   and its build provenance with `gh attestation verify <file> --repo hoopsmc/HOI4-Live-Tools`. For a file of 1.5.1 use
@@ -125,6 +131,7 @@ claude,codex` (or `none`), and run `hoi4-live register` again later. Restart the
 | --- | --- | --- | --- |
 | `hoi4-live-play` | macOS | `<install folder>/hoi4-live mcp` | the native runtime's tools for the campaign started with `hoi4-live play` |
 | `hoi4-live` | Windows, macOS | `<install folder>/app/hoi4-live-tools` (Windows: `app\hoi4-live-tools.cmd`) | the Python server |
+| `hoi4-live` | Linux | `<install folder>/native/hoi4-live-native --connect <install folder>/run/current` | the game started with `hoi4-live start` |
 
 By hand, for Claude Code:
 
@@ -146,6 +153,10 @@ Cursor (`~/.cursor/mcp.json`) takes `{"mcpServers": {"hoi4-live-play": {"command
 OpenCode takes `{"mcp": {"hoi4-live-play": {"type": "local", "command": ["...", "mcp"], "enabled": true}}}`.
 
 ### Update and uninstall
+
+**From 1.5.2 on Windows or Linux**, run the install command above again. The old updater does not fetch the
+Windows reader or register the Linux server on its first pass. If you already used the old updater, run
+`hoi4-live update` once more with the new installer and restart the client.
 
 **Upgrading from 1.5.1 with test mode enabled in a client?** Run the install command above again.
 The 1.5.2 installer keeps the client's environment settings. The older `hoi4-live update` command

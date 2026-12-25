@@ -183,15 +183,14 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
             "owned":{"civilian":o.levels[0],"military":o.levels[1],"naval":o.levels[2]},
             "game_count":{"civilian":n.civilian,"military":n.military,"naval":n.naval}}));
     }
-    if r.u64(base + g.gs_global)? != gs {
+    if r.u64(base + g.gs_global)? != gs || game::context_from_reader(&r, base)? != context {
         return Err(torn());
     }
-    let after = r.i32(gs + g.date)?;
     process.check()?;
     countries.sort_by(|a, b| a["tag"].as_str().cmp(&b["tag"].as_str()));
     Ok(
         json!({"source":"native factories of every country","build_id":g.build_id,"player":context.player,
-        "date":crate::calendar::decode(context.date_raw)?,"date_moved_during_read":after!=context.date_raw,
+        "date":crate::calendar::decode(context.date_raw)?,"date_moved_during_read":false,
         "count":countries.len(),"countries":countries,"observation_paused_game":false,"input_authorized":false,
         "freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
             "elapsed_ms":start.elapsed().as_secs_f64()*1000.0}}),

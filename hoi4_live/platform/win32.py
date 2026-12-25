@@ -166,7 +166,7 @@ _sig(kernel32.Process32FirstW, wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(PR
 _sig(kernel32.Process32NextW, wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
 
 
-def find_processes(exe_name):
+def find_processes(exe_name, parent_pid=None):
     """PIDs of running processes with this image name (Toolhelp snapshot; tasklist can hang under load)."""
     snap = kernel32.CreateToolhelp32Snapshot(2, 0)
     out = []
@@ -177,7 +177,7 @@ def find_processes(exe_name):
         e.dwSize = ctypes.sizeof(PROCESSENTRY32W)
         ok = kernel32.Process32FirstW(snap, ctypes.byref(e))
         while ok:
-            if e.szExeFile.lower() == exe_name.lower():
+            if e.szExeFile.lower() == exe_name.lower() and (parent_pid is None or e.th32ParentProcessID == parent_pid):
                 out.append(e.th32ProcessID)
             ok = kernel32.Process32NextW(snap, ctypes.byref(e))
     finally:
