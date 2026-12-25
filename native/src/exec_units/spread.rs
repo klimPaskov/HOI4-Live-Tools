@@ -80,7 +80,7 @@ pub fn state_supply(w: &World) -> BTreeMap<StateId, StateSupply> {
                 StateSupply {
                     divisions: k,
                     carry,
-                    mean: (read > 0).then(|| sum / read as f64),
+                    mean: (read > 0).then_some(sum / read as f64),
                 },
             )
         })

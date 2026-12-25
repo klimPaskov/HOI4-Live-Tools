@@ -22,11 +22,14 @@ import re
 import subprocess
 import sys
 
+from .platform import display_fit
+
 OK, FIX, NOTE = "ok", "fix", "note"
 SERVER, NATIVE, BOTH = "server", "native", "both"
 VERIFIED_SIZE = (1920, 1080)
 # Game versions the Python server's screen layouts were run against. It has no build check.
 SERVER_TESTED = ("1.19.4",)
+WINDOWS_SERVER_TESTED = SERVER_TESTED + ("1.20.3.0",)
 STEAM_PROCESSES = {"macos": {"steam_osx", "steamwebhelper"}, "linux": {"steam", "steamwebhelper", "steamcmd"}}
 
 
@@ -69,9 +72,11 @@ def check_build(facts):
     if not game.get("exe"):
         return out
     version = game.get("version")
-    if facts["server"]["installed"] and version and not version.startswith(SERVER_TESTED):
-        out.append(item(NOTE, f"the Python server has no build check; its screen layouts were run on HOI4 "
-                              f"{', '.join(SERVER_TESTED)} and yours is {version}, so a panel may read differently",
+    tested = WINDOWS_SERVER_TESTED if facts["system"] == "windows" else SERVER_TESTED
+    if (facts["server"]["installed"] and version
+            and not any(version == build or version.startswith(build + ".") for build in tested)):
+        out.append(item(NOTE, f"the Python server has no build check. Its screen layouts were run on HOI4 "
+                              f"{', '.join(tested)} and yours is {version}, so a panel may read differently",
                         needs=SERVER))
     if not native["installed"]:
         return out
@@ -165,7 +170,10 @@ def check_display(facts):
         return []
     out, where = [], "in the game: Options > Graphics > {what}"
     mode, size, scale = display.get("mode"), display.get("resolution"), display.get("gui_scale")
-    if mode == "fullscreen":
+    hangs = display_fit.problem(display, facts.get("screen")) if facts["system"] == "windows" else None
+    if hangs:
+        out.append(item(FIX, hangs, display_fit.CURE, SERVER))
+    elif mode == "fullscreen":
         out.append(item(FIX, "the game is set to exclusive fullscreen, which cannot be captured or clicked reliably",
                         where.format(what="Display mode: Borderless (or Windowed)"), SERVER))
     elif mode:
@@ -475,6 +483,8 @@ def gather(prefix):
     facts["display"] = read_display(cfg.user_dir)
     facts["mods"] = read_mods(cfg.user_dir)
     facts["steam_running"] = steam_running(system)
+    if windows:
+        facts["screen"] = display_fit.screen_size()
     if system == "macos":
         facts.update(mac_permissions())
     if facts["native"]["installed"]:

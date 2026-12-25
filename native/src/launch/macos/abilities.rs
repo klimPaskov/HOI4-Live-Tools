@@ -249,7 +249,7 @@ pub(super) fn answer(all: &[Ability], command_power: Option<f64>) -> Value {
                 "cost_per_day_per_battalion_group": a.cost,
                 "duration_days": if a.duration_h < 0 { Value::Null } else { json!(a.duration_h as f64 / 24.0) },
                 "until_cancelled": a.duration_h < 0,
-                "cooldown_days": (a.cooldown_h > 0).then(|| a.cooldown_h as f64 / 24.0),
+                "cooldown_days": (a.cooldown_h > 0).then_some(a.cooldown_h as f64 / 24.0),
                 "field_marshal_may_use": !a.not_for_army_groups,
                 "dlc_in_allowed": a.dlc_in_allowed,
                 "country_requires": a.country_requires,

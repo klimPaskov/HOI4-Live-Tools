@@ -7520,7 +7520,7 @@ mod tests {
         let pos = |p: i32| {
             (1..=9)
                 .contains(&p)
-                .then(|| (((p - 1) % 3) as f64 * 10.0, ((p - 1) / 3) as f64 * 10.0))
+                .then_some((((p - 1) % 3) as f64 * 10.0, ((p - 1) / 3) as f64 * 10.0))
         };
         let adj = |p: i32| {
             let (x, y) = ((p - 1) % 3, (p - 1) / 3);

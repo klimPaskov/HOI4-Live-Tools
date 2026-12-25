@@ -6,10 +6,11 @@ import time
 import uuid
 
 from .. import __version__
-from ..errors import ModeRefused, ToolError
+from ..errors import CapabilityUnavailable, ModeRefused, ToolError
 from ..game import console, dlc_prepare, launch_errors, menu, process, saves, timectl, ui
 from ..perception import popups as popups_mod
 from ..perception import topbar
+from ..platform import display_fit
 from .common import MODE, apply_mode, attach, result
 from .registry import PLANNED, ToolResult, all_tools, tool
 
@@ -65,17 +66,23 @@ def hoi4_status(session, args):
         pass
     res = ToolResult("", data)
     if hwnd:
-        x, y, w, h = session.window.client()
-        data["window"] = {"title": session.window.title(), "client": [x, y, w, h],
-                          "foreground": session.window.is_foreground()}
-        frame = getattr(session.window, "frame", None)
-        if frame:
-            data["window"]["frame"] = list(frame)
-            scale = session.window.frame_scale()
-            if scale != (1.0, 1.0):
-                data["window"]["frame_scale"] = [round(scale[0], 4), round(scale[1], 4)]
-                data["window"]["note"] = ("the capture is smaller than the client area; coordinates in tool results "
-                                          "are frame pixels and clicks are scaled to the client")
+        try:
+            x, y, w, h = session.window.client()
+        except CapabilityUnavailable as exc:
+            if args["look"] or exc.details.get("capability") != "window geometry":
+                raise
+            data["window"] = {"geometry_error": exc.details}
+        else:
+            data["window"] = {"title": session.window.title(), "client": [x, y, w, h],
+                              "foreground": session.window.is_foreground()}
+            frame = getattr(session.window, "frame", None)
+            if frame:
+                data["window"]["frame"] = list(frame)
+                scale = session.window.frame_scale()
+                if scale != (1.0, 1.0):
+                    data["window"]["frame_scale"] = [round(scale[0], 4), round(scale[1], 4)]
+                    data["window"]["note"] = ("the capture is smaller than the client area; coordinates in tool results "
+                                              "are frame pixels and clicks are scaled to the client")
         if args["look"]:
             img = session.grab(focus=False)
             data["capture_method"] = session.capturer.last_method
@@ -257,9 +264,9 @@ def _ui_profile(session):
           "debug": {"type": "boolean", "default": False, "description": "launch with -debug"},
           "wait_menu": {"type": "boolean", "default": True},
           "allow_user_dir_mismatch": {"type": "boolean", "default": False,
-                                      "description": "launch even when the game's user folder (a -userdir= argument, "
-                                                     "else gameDataPath in launcher-settings.json) is not the "
-                                                     "folder this server reads"},
+                                      "description": "launch even when the game's user folder (gameDataPath in "
+                                                     "launcher-settings.json; on macOS and Linux a -userdir= "
+                                                     "argument comes first) is not the folder this server reads"},
           "restart": {"type": "boolean", "default": False, "description": "quit a running game first"},
           "prepare_dlc": {"type": "boolean", "default": False,
                           "description": "copy launcher-v2.sqlite and dlc_signature into the run's user folder first "
@@ -296,6 +303,9 @@ def hoi4_launch(session, args):
             if restored and restored["conflicts"]:
                 raise ToolError("configuration changed outside recorded writes; resolve preserved backup conflicts before relaunch",
                                 {"config_restore": restored})
+    display_warning = display_fit.warning(cfg.user_dir)
+    if display_warning:
+        session.report(display_warning)
     crashes_before = process.crash_dirs(cfg.user_dir)
     t0 = time.time()
     if session.mode == "campaign":
@@ -309,7 +319,7 @@ def hoi4_launch(session, args):
         backup.mark_game_starting(session.config_owner_id)
     from ..game import gamemode
     gamemode.begin_run(session, t0)
-    session.logs.mark("launch_start", ("error", "game", "system", "setup"))
+    session.logs.mark("launch", ("error", "game", "system", "setup"))   # before the start: early errors count too
     try:
         pid = process.launch(cfg.game_dir, launch_args)
     except (OSError, ToolError):
@@ -337,6 +347,8 @@ def hoi4_launch(session, args):
             "user_dir_check": mismatch,
             "owned_launch": {"pid": pid, "creation_time": session.launched_identity.creation_time,
                              "executable_path": session.launched_identity.executable_path}}
+    if display_warning:
+        data["display_warning"] = display_warning
     # window
     deadline = t0 + args["timeout_s"]
     while time.time() < deadline and not session.window.find():
@@ -348,7 +360,6 @@ def hoi4_launch(session, args):
             raise ToolError("the game crashed during startup", {"crash": sorted(process.crash_dirs(cfg.user_dir) - crashes_before)})
     if not session.window.find():
         raise ToolError("no game window appeared", data)
-    session.logs.mark("launch", ("error", "game", "system", "setup"))
     data["window_after_s"] = round(time.time() - t0, 1)
     if args["wait_menu"]:
         # loading: logs move; the menu is up when they settle and OCR finds the main-menu buttons
@@ -441,11 +452,11 @@ def hoi4_new_game(session, args):
         if session.mode != "test":
             raise ToolError("tag switching is a console command; use test mode")
         rep["tag"] = console.run(session, [f"tag {args['tag']}"])
+    session.started_as = args.get("tag")
     d, img = timectl.read_date(session)
     rep["date"] = d.get("hoi4")
     if d.get("hoi4"):
-        # game.log is not rewritten for a new game: forget the days of the timeline that was left
-        rep["telemetry_days_dropped"] = session.telemetry.drop_after(d["hoi4"])
+        rep["telemetry_days_dropped"] = session.telemetry_days_dropped
     res = ToolResult(f"new game started; date {d.get('hoi4')}", rep)
     return attach(res, session, img, "new_game")
 
@@ -463,13 +474,12 @@ def hoi4_new_game(session, args):
 def hoi4_load(session, args):
     apply_mode(session, args)
     from ..game import gamemode
-    gamemode.begin_run(session)
     rep = saves.load(session, args["save"], args.get("timeout_s"))
     if rep.get("date_matches") is True:
         gamemode.bind_save(session, saves.save_path(session, args["save"]))
+        session.started_as = rep.get("player")
     if rep.get("date_on_screen"):
-        # the telemetry log still holds the days of the timeline that was left: drop those after the loaded date
-        rep["telemetry_days_dropped"] = session.telemetry.drop_after(rep["date_on_screen"])
+        rep["telemetry_days_dropped"] = session.telemetry_days_dropped
     img = session.grab()
     res = ToolResult(f"loaded {rep['loaded']}: map date {rep['date_on_screen']} (save {rep.get('save_date')})", rep)
     if rep.get("date_matches") is False:
@@ -531,7 +541,7 @@ def hoi4_shutdown(session, args):
 @tool("hoi4_lock",
       "Desktop lock and session safety. status: who holds %TEMP%/hoi4_live_desktop.lock. acquire: hold it across "
       "several tool calls (a multi-step test run); release: give it back (always do this at the end). set_mode: "
-      "test (console, events, eval allowed) or campaign (human-equivalent play only). record: append one JSON line "
+      "enter campaign mode or confirm test mode. Enable test mode at startup. record: append one JSON line "
       "per tool call (time, tool, argument summary, outcome) to `path` for overlaying a screen recording; an "
       "empty path stops it.",
       {"properties": {

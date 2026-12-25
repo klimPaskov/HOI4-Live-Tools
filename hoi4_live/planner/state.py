@@ -31,16 +31,15 @@ Nothing is guessed: a value no read has given stays None.
 """
 
 import re
-import datetime
 
-EPOCH = datetime.date(1, 1, 1).toordinal()
+from .. import game_calendar as calendar
 
 
 def day_of(text):
     """Day number of "1936.1.1", "1936.01.01.12" or {"year","month","day"}; None when not a date."""
     if isinstance(text, dict):
         try:
-            return datetime.date(int(text["year"]), int(text["month"]), int(text["day"])).toordinal() - EPOCH
+            return calendar.hours(int(text["year"]), int(text["month"]), int(text["day"])) // 24
         except (KeyError, TypeError, ValueError):
             return None
     if not isinstance(text, str):
@@ -49,18 +48,17 @@ def day_of(text):
     if len(parts) < 3:
         return None
     try:
-        return datetime.date(int(parts[0]), int(parts[1]), int(parts[2])).toordinal() - EPOCH
+        return calendar.hours(int(parts[0]), int(parts[1]), int(parts[2])) // 24
     except ValueError:
         return None
 
 
 def date_text(day):
-    d = datetime.date.fromordinal(int(day) + EPOCH)
-    return "%d.%02d.%02d" % (d.year, d.month, d.day)
+    return "%d.%02d.%02d" % calendar.date_parts(int(day))
 
 
 def year_of(day):
-    return datetime.date.fromordinal(int(day) + EPOCH).year
+    return calendar.date_parts(int(day))[0]
 
 
 FEED_TOOLS = ("hoi4_observe", "hoi4_wait_change")

@@ -21,8 +21,12 @@ def is_open(session, img=None):
     return screen_mod.console_open(img)
 
 
-def _toggle(session):
-    session.input.key(session.cfg["console"]["toggle_key"])
+def _toggle(session, alternate=False):
+    key = session.cfg["console"]["toggle_key"]
+    if key in ("grave", "`") and hasattr(type(session.input), "toggle_console"):
+        session.input.toggle_console(alternate=alternate)
+    else:
+        session.input.key(key)
     session.sleep(session.cfg["console"]["slide_seconds"])
 
 
@@ -46,9 +50,10 @@ def open_console(session):
     img = session.grab()
     if screen_mod.console_open(img):
         return "frame"
-    for _ in range(3):
+    for attempt in range(3):
         before = img
-        _toggle(session)
+        # After two unchanged frames, use the other physical position on keyboards that support it.
+        _toggle(session, alternate=attempt == 2)
         img = session.grab()
         if screen_mod.console_open(img):
             return "frame"

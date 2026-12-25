@@ -33,6 +33,8 @@ class PlayDefault(unittest.TestCase):
             with self.assertRaises(ModeRefused) as c:
                 s.authorize_tool("hoi4_console", {"commands": ["tag"]}, test_only=True)
             self.assertEqual(c.exception.details["error"], "test_mode_required")
+            for way in ("HOI4_TEST_MODE=1", "HOI4_LIVE_MODE=test", '"mode": "test" in config.json'):
+                self.assertIn(way, str(c.exception))
             with self.assertRaises(ModeRefused) as c:
                 s.authorize_tool("hoi4_save_query", {"save": "latest", "query": "get", "path": "countries/SOV"})
             self.assertEqual(c.exception.details["error"], "hidden_by_fog")
@@ -44,6 +46,20 @@ class PlayDefault(unittest.TestCase):
         finally:
             if old is not None:
                 os.environ["HOI4_TEST_MODE"] = old
+
+    def test_each_way_the_refusal_names_switches_test_mode_on(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.json")
+            for text, env in (('{"mode": "test"}', {}), ("{}", {"HOI4_LIVE_MODE": "test"}), ("{}", {"HOI4_TEST_MODE": "1"})):
+                with open(path, "w", encoding="utf-8-sig") as f:      # as PowerShell writes it
+                    f.write(text)
+                with mock.patch.dict(os.environ, {"HOI4_LIVE_CONFIG": path, **env}):
+                    if "HOI4_TEST_MODE" not in env:
+                        os.environ.pop("HOI4_TEST_MODE", None)
+                    if "HOI4_LIVE_MODE" not in env:
+                        os.environ.pop("HOI4_LIVE_MODE", None)
+                    self.assertEqual(Session(config.load()).mode, "test", (text, env))
 
     def test_the_agent_cannot_switch_play_to_test(self):
         old = os.environ.pop("HOI4_TEST_MODE", None)

@@ -98,7 +98,8 @@ def call(session, name, arguments, progress=None, cancel=None):
         if (getattr(session, "owned_process_only", False) and t.lock != "none"
                 and name not in ("hoi4_launch", "hoi4_telemetry")):
             session.require_owned_game()
-        if t.test_only or name == "hoi4_save":
+        # what an Ironman or multiplayer game forbids is the console and manual saves: a tool that only reads needs neither
+        if (t.test_only and t.lock != "none") or name == "hoi4_save":
             from ..game import gamemode
             gamemode.check(session, name)
         _ui_profile(session)

@@ -69,9 +69,10 @@ program under `%LOCALAPPDATA%` and the client registrations are external tool st
 
 ## Agentic HOI4 Modding and the playtest workflow
 
-**Testing mode is the default** (since 1.5.0): every session starts as a testing session, with the console,
-effect, event and other test tools open and no FAIR or META rule checked. A client or the bootstrap passes nothing
-for it. Do not set `HOI4_LIVE_MODE=test` any more (1.4.2 needed it); `HOI4_LIVE_MODE=campaign` (Python server) or a
+**Play mode is the default** (since 1.5.0), and it refuses the console, effect, event and other test tools. A playtest
+needs test mode, [switched on before the server starts](MOD_TESTING.md#switch-test-mode-on): `HOI4_TEST_MODE=1` in the
+client's `env` block works for both servers. Then every tool is open and no FAIR or META rule is checked.
+`HOI4_LIVE_MODE=campaign` (Python server) or a
 standing plan in the run folder (native runtime) starts a campaign, in which every test tool is refused
 (`test_tool_not_in_campaign`) and changes nothing. A client can tell the test tools apart by `_meta["hoi4_live/test_tool"]` (`"marking"` or
 `"reading"`) in the native runtime's `tools/list`.

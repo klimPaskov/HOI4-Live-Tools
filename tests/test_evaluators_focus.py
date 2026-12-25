@@ -39,6 +39,28 @@ class FocusFixtureTest(unittest.TestCase):
         self.assertAlmostEqual(out["stock"], 0.1 * 10)
         self.assertAlmostEqual(out["lin"], -0.1 * 10)
 
+    def test_modelled_modifiers_are_only_priced_once(self):
+        from unittest.mock import patch
+        from hoi4facts.evaluators import experience
+        ctx = focus.SinkContext(self.sit, focus.value.bases(self.sit))
+        walker = focus.Walker(self.sit)
+        ctx._xp, ctx._train = (0.25, "doctrine"), 120
+        walker.xp_price = ctx._xp[0]
+        mods = {"experience_gain_army_factor": 0.1, "experience_gain_army": 0.01}
+        original = dict(mods)
+        with patch.object(experience, "evaluate", return_value={"army": {"income": 0.08}}):
+            annual = (0.1 * 0.08 + 0.01) * 365 * walker.xp_price / 2
+            linear, compounded, unknown = walker.mods_coef(mods)
+            self.assertEqual((linear, unknown), (0, []))
+            self.assertAlmostEqual(compounded, annual)
+            self.assertAlmostEqual(ctx.value(mods)[0], annual * ctx.years)
+        self.assertEqual(mods, original)
+        total, parts, _ = ctx.value({"training_time_factor": -0.1, "industrial_capacity_factory": 0.2})
+        self.assertAlmostEqual(total, 0.1 * 10 * 120 / 365 + 0.2 * 10)
+        self.assertAlmostEqual(total, sum(parts.values()))
+        ctx._xp = (0, None)
+        self.assertEqual(ctx.value(mods), focus.value.held(mods, ctx.base))
+
     def test_political_power_at_the_price_of_what_it_buys(self):
         ideas = """
 ideas = {

@@ -5,8 +5,8 @@ HOI4 has a 365-day year (no 29 February) and shows hours 1..24; the raw hour is
 calendar uses (``native/src/calendar.rs``, EPOCH 43_800_000 = year 0).
 """
 
-DAYS_IN_MONTH = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-DAYS_BEFORE_MONTH = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+from ..game_calendar import DAYS_BEFORE_MONTH, DAYS_IN_MONTH, date_parts, day_number
+
 YEAR_OFFSET = 5000
 
 
@@ -23,24 +23,17 @@ def hour(text):
         y, m, d, h = (int(p) for p in parts)
     except ValueError:
         raise ValueError("game date must be numeric: %r" % (text,))
-    if not 1 <= m <= 12:
-        raise ValueError("month out of range: %r" % (text,))
-    if not 1 <= d <= DAYS_IN_MONTH[m - 1]:
-        raise ValueError("day out of range (no 29 February in HOI4): %r" % (text,))
+    number = day_number(y, m, d)
     if not 1 <= h <= 24:
         raise ValueError("hour out of range 1..24: %r" % (text,))
-    return ((y + YEAR_OFFSET) * 365 + DAYS_BEFORE_MONTH[m - 1] + d - 1) * 24 + (h - 1)
+    return ((YEAR_OFFSET + 1) * 365 + number) * 24 + (h - 1)
 
 
 def parts(raw_hour):
     """raw hour -> (year, month, day, hh) with hh in 1..24."""
     raw_hour = int(raw_hour)
     days, h0 = divmod(raw_hour, 24)
-    y, doy = divmod(days, 365)
-    m = 12
-    while DAYS_BEFORE_MONTH[m - 1] > doy:
-        m -= 1
-    return y - YEAR_OFFSET, m, doy - DAYS_BEFORE_MONTH[m - 1] + 1, h0 + 1
+    return (*date_parts(days - (YEAR_OFFSET + 1) * 365), h0 + 1)
 
 
 def text(raw_hour):

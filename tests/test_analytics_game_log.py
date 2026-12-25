@@ -6,6 +6,7 @@ a truncated last line; a second log ends in a crash."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -139,6 +140,18 @@ class EnginePrefix(unittest.TestCase):
         wall, h, msg = game_log.engine_prefix("[13:01:02][effect.cpp:12]: text")
         self.assertEqual((wall, h, msg), (13 * 3600 + 62, None, "text"))
         self.assertEqual(game_log.engine_prefix("no prefix")[2], "no prefix")
+
+    def test_a_script_log_line_names_its_source_file_after_the_date(self):
+        line = "[10:00:01][1936.01.01.01][effectbase.cpp:1783]: PWR a: b=1"
+        wall, h, msg = game_log.engine_prefix(line)
+        self.assertEqual((wall, gamehour.text(h), msg), (36001, "1936.01.01.01", "PWR a: b=1"))
+        wall, h, msg = game_log.engine_prefix("[09:00:00][1936.01.01.01]: " + line)
+        self.assertEqual((wall, gamehour.text(h), msg), (36001, "1936.01.01.01", "PWR a: b=1"))
+        self.assertEqual(game_log.engine_prefix("[10:00:01][no_game_date][a.cpp:1]: x"), (36001, None, "x"))
+        # brackets of the message itself stay in the message, and its date stays
+        for body in ("[a][b]: x", "[a][b][c]: x"):
+            wall, h, msg = game_log.engine_prefix("[10:00:01][1936.01.01.01]: " + body)
+            self.assertEqual((wall, gamehour.text(h), msg), (36001, "1936.01.01.01", body))
 
     def test_map_validation(self):
         with self.assertRaises(game_log.MapError) as cm:
@@ -586,6 +599,65 @@ class Contract(unittest.TestCase):
                      "milestones[2].evidence[0].fields.timing", "harness.classes"):
             self.assertIn(part, msg)
 
+
+class CompanionModFactories(unittest.TestCase):
+    """The shipped map ``hoi4live_factories`` on lines rendered from the companion mod's own templates."""
+
+    @staticmethod
+    def line(key, tag, civ, mil, nav, date, source="[effectbase.cpp:1783]"):
+        from hoi4_live.telemetry import modgen
+        spec = {"generation": "G1", "resources": modgen.DEFAULT_RESOURCES, "equipment": modgen.DEFAULT_EQUIPMENT,
+                "techs": [], "watch": modgen.empty_watch(), "focuses": [], "campaign": False}
+
+        def value(m):
+            e = m.group(1)
+            for word, v in (("ROOT.GetTag", "USA"), ("GetTag", tag), ("num_of_civilian_factories|", civ),
+                            ("num_of_military_factories|", mil), ("num_of_naval_factories|", nav)):
+                if word in e:
+                    return str(v)
+            return "x" if "Get" in e else "1.25"
+
+        return "[10:00:01][%s]%s: %s" % (date, source, re.sub(r"\[([^\]]+)\]", value,
+                                                             modgen.templates(spec)["hoi4live_tlm_" + key]))
+
+    def imported(self, lines, mapping="hoi4live_factories"):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        log = _write(os.path.join(d, "run", "game.log"), "\n".join(lines) + "\n")
+        m = game_log.load_map(mapping)
+        conn = game_log.open_target(os.path.join(d, "library.sqlite"), m)
+        self.addCleanup(conn.close)
+        rep = game_log.import_game_log(conn, log, m)
+        rows = conn.execute("SELECT e.key, m.key, p.hour, p.value FROM point p JOIN series s ON p.series_id=s.id JOIN "
+                            "metric m ON s.metric_id=m.id JOIN entity e ON s.entity_id=e.id").fetchall()
+        return rep, {(e, k, gamehour.text(h)): v for e, k, h, v in rows}
+
+    def test_factory_counts_of_the_player_and_the_listed_countries(self):
+        self.assertIn("hoi4live_factories", game_log.shipped_maps())
+        rep, got = self.imported([self.line("day", "USA", 120, 14, 10, "1936.01.01.01"),
+                                  self.line("wc", "GER", 30, 28, 5, "1936.01.04.01"),
+                                  self.line("wc_fac", "D01", 31, 29, 6, "1936.01.04.01")])
+        self.assertEqual(got, {
+            ("country:USA", "mod.live.fac_civ", "1936.01.01.01"): 120, ("country:USA", "mod.live.fac_mil",
+                                                                         "1936.01.01.01"): 14,
+            ("country:USA", "mod.live.fac_nav", "1936.01.01.01"): 10,
+            ("country:GER", "mod.live.fac_civ", "1936.01.04.01"): 30, ("country:GER", "mod.live.fac_mil",
+                                                                         "1936.01.04.01"): 28,
+            ("country:GER", "mod.live.fac_nav", "1936.01.04.01"): 5,
+            ("country:D01", "mod.live.fac_civ", "1936.01.04.01"): 31, ("country:D01", "mod.live.fac_mil",
+                                                                         "1936.01.04.01"): 29,
+            ("country:D01", "mod.live.fac_nav", "1936.01.04.01"): 6})
+        self.assertNotIn("problem", rep["summary"])
+
+    def test_zero_values_are_never_silent(self):
+        undated = self.line("day", "USA", 120, 14, 10, "effect.cpp:12", source="")
+        rep, got = self.imported([undated, undated])
+        self.assertEqual((rep["points"], got, rep["summary"]["undated"]), (0, {}, 2))
+        self.assertIn("2 line(s) match the rules of the map, but none has a game date", rep["summary"]["problem"])
+        rep, _ = self.imported(["[10:00:01][1936.01.01.01]: another line"])
+        self.assertIn("no line of the log matches", rep["summary"]["problem"])
+        with self.assertRaisesRegex(game_log.MapError, "hoi4live_factories"):
+            game_log.load_map("no_such_map")
 
 
 if __name__ == "__main__":

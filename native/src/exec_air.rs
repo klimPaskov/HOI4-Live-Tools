@@ -1748,7 +1748,7 @@ pub fn land_of(axis: &[AxisRegion], wings: &[Wing], hold: f64) -> sea::Land {
         })
         .filter(|(n, _)| *n > 0)
         .fold((0i64, 0.0f64), |(n, p), (an, ap)| (n + an, p + ap));
-    let per_power = (planes > 0 && power > 0.0).then(|| planes as f64 / power);
+    let per_power = (planes > 0 && power > 0.0).then_some(planes as f64 / power);
     let mut land = sea::Land {
         fighters: axis.iter().map(|a| (a.contact + a.fight) as f64).sum(),
         bombers: axis

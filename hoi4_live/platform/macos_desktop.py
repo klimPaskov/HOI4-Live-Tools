@@ -4,10 +4,14 @@ Client coordinates are pixels in the selected capture space (logical for
 session tools, backing pixels for recordings). Quartz event coordinates are global
 logical points (including negative origins on secondary displays). Never reuse
 Windows DPI arithmetic here. Window content geometry is fail-closed: a fullscreen
-window, or an Accessibility content element with bounds, must establish it.
+window, a bounded Accessibility content element, or a fresh game resolution
+corroborated by the standard title bar must establish it.
 """
 
+import logging
 import math
+import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -58,6 +62,8 @@ class Native:
     def __init__(self):
         self._modules = None
         self._process_manager = None
+        self._grave_code = KEYS["grave"]
+        self.console_code = None
         from .. import perf
         for method, key in (("geometry", "mac_geometry"), ("_shareable_window", "mac_sck_enumeration"),
                             ("_screenkit", "mac_sck_capture"), ("_rgb", "mac_rgb")):
@@ -210,6 +216,50 @@ class Native:
         _, display = containing[0]
         return Geometry(x, y, w, h, display.scale)
 
+    def _sdl_content(self, info, window, frame):
+        """SDL exposes the standard title bar but no AXContents. Require two independent measurements."""
+        if (not info.get("system_log") or not info.get("onscreen") or
+                not info["title"].startswith("Hearts of Iron IV") or
+                self._attr(window, "AXTitle") != info["title"] or self._attr(window, "AXRole") != "AXWindow" or
+                self._attr(window, "AXSubrole") != "AXStandardWindow" or self._attr(window, "AXToolbar") is not None):
+            return None
+        # The launched game reports its actual resolution in system.log. A saved preference may be stale.
+        try:
+            with open(info["system_log"], "rb") as f:
+                stat = os.fstat(f.fileno())
+                if stat.st_mtime_ns < info["game_start_us"] * 1000 or stat.st_size > 256 * 1024:
+                    return None
+                sizes = re.findall(rb"(?m)^[ \t]*Resolution=(\d{1,5})x(\d{1,5})[ \t\r]*$", f.read(256 * 1024))
+        except OSError:
+            return None
+        if len(sizes) != 1:
+            return None
+        width, height = map(int, sizes[0])
+        x, y, w, h = info["bounds"]
+        bar = h - height
+        if width != w or height <= 0 or not 0 < bar <= 40:
+            return None
+        # All three title controls must be centred in the exact strip above the reported game area.
+        # Reject custom chrome, extra views, ambiguous controls and partial or resized windows.
+        required = {"AXCloseButton", "AXZoomButton", "AXMinimizeButton"}
+        for child in self._attr(window, "AXChildren") or ():
+            rect = self._ax_rect(child)
+            if not rect:
+                return None
+            left, top, cw, ch = rect
+            if not (x <= left < left + cw <= x + w and y <= top < top + ch <= y + bar):
+                return None
+            role = self._attr(child, "AXRole")
+            if role == "AXStaticText":
+                continue
+            kind = self._attr(child, "AXSubrole")
+            if role != "AXButton" or kind not in required or abs(top + ch / 2 - y - bar / 2) > 0.5:
+                return None
+            required.remove(kind)
+        if not required:
+            return Geometry(x, y + bar, width, height, frame.scale)
+        return None
+
     def geometry(self, info):
         frame = self.frame_geometry(info)
         x, y, w, h = info["bounds"]
@@ -231,6 +281,10 @@ class Native:
                          r[0] + r[2] <= x + w and r[1] + r[3] <= y + h]
                 if len(rects) == 1:
                     return Geometry(*rects[0], frame.scale)
+            else:
+                verified = self._sdl_content(info, element, frame)
+                if verified:
+                    return verified
         raise unavailable("window geometry", "the game does not expose a verified client-content rectangle",
                           "Use fullscreen on a single display; decorated window geometry must be verified first")
 
@@ -412,8 +466,30 @@ class Native:
         q.CGEventSetIntegerValueField(event, q.kCGMouseEventClickState, clicks)
         q.CGEventPost(q.kCGHIDEventTap, event)
 
+    @staticmethod
+    def _keyboard_layout():
+        """Return the physical keyboard family, independent of the text input language."""
+        import ctypes
+        try:
+            hit = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Frameworks/HIToolbox.framework/HIToolbox")
+            hit.LMGetKbdType.restype = ctypes.c_uint8
+            hit.KBGetLayoutType.argtypes = [ctypes.c_int16]
+            hit.KBGetLayoutType.restype = ctypes.c_uint32
+            return hit.KBGetLayoutType(hit.LMGetKbdType()).to_bytes(4, "big")
+        except (OSError, AttributeError):
+            return None
+
+    def grave_position(self):
+        return ISO_SECTION if self._keyboard_layout() == b"ISO " else KEYS["grave"]
+
     def post_key(self, code, down, flags):
         q, _, _ = self._load()
+        # The game's console key is left of 1. On ISO keyboards this is
+        # kVK_ISO_Section. Keep the same code for key down and key up.
+        if code == KEYS["grave"]:
+            if down:
+                self._grave_code = self.console_code or self.grave_position()
+            code = self._grave_code
         event = q.CGEventCreateKeyboardEvent(None, code, down)
         if event is None:
             raise unavailable("input", "could not create keyboard event")
@@ -444,6 +520,7 @@ class GameWindow:
         if coordinate_space not in ("pixels", "logical"):
             raise ValueError("coordinate_space must be pixels or logical")
         self.coordinate_space = coordinate_space
+        self.system_log = None
         self.native = native or Native()
         self.process_backend = process_backend or current()
         self.process_name = process_name.lower()
@@ -516,7 +593,10 @@ class GameWindow:
 
     def geometry(self):
         self.require()
-        return self.native.geometry(self._info)
+        info = self._info
+        if self.system_log:
+            info = dict(info, system_log=self.system_log, game_start_us=self._identity.creation_time)
+        return self.native.geometry(info)
 
     def client(self):
         """Global origin in Quartz points, width/height in client capture pixels.
@@ -652,6 +732,7 @@ class Capturer:
 
 # Apple virtual key codes are physical keys. Unicode entry below does not assume
 # a US keyboard layout; game hotkeys intentionally use these physical positions.
+ISO_SECTION = 0x0A
 KEYS = {
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
     "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
@@ -685,6 +766,7 @@ class Input:
         self._held_keys = set()
         self._held_buttons = set()
         self._position = None
+        self._console_code = None
 
     @property
     def flags(self):
@@ -792,6 +874,20 @@ class Input:
     def park(self, fx, fy):
         """Legacy no-op: never move the user's cursor to an automatic edge."""
         return None
+
+    def toggle_console(self, alternate=False):
+        """Keep the same position for closing. The reported layout can change during a game."""
+        code = self._console_code or self.native.grave_position()
+        if alternate:
+            other = ISO_SECTION if code == KEYS["grave"] else KEYS["grave"]
+            logging.getLogger(__name__).info("Console did not respond to key %d, trying %d", code, other)
+            code = other
+        self.native.console_code = code
+        try:
+            self.key("grave")
+            self._console_code = code
+        finally:
+            self.native.console_code = None
 
     def key_down(self, name):
         name = self._key_name(name)

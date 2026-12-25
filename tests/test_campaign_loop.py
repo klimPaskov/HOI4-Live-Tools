@@ -108,7 +108,7 @@ class JournalTests(unittest.TestCase):
         self.j.add("decision", "Focus Industry: cheapest", "1936.1.2.12")
         self.j.add("advance", "advanced 1936.1.1.12 -> 1936.3.1.12", "1936.3.1.12")
         text = journal_mod.report(self.j)
-        self.assertIn("1 Jan 1936 to 1 Mar 1936 (60 days)", text)
+        self.assertIn("1 Jan 1936 to 1 Mar 1936 (59 days)", text)
         self.assertIn("## Current plan", text)
         self.assertIn("Build factories", text)
         self.assertIn("## Decisions and lessons", text)

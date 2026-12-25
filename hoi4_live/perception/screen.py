@@ -22,6 +22,7 @@ import re
 
 import numpy as np
 
+from ..ocr.models import OcrLine
 from . import topbar, uiprofile
 
 MAIN_MENU_WORDS = re.compile(r"single\s*player|multi\s*player|tutorial|credits|exit|mods|settings", re.I)
@@ -90,7 +91,39 @@ def find_text(ocr_result, pattern):
         rx = re.compile(pattern, re.I)
     except re.error:
         rx = re.compile(re.escape(pattern), re.I)
-    return [l for l in ocr_result.lines if matches(rx, l.text)]
+    return matching(rx, ocr_result.lines)
+
+
+def matching(rx, lines):
+    """Lines matching rx; when none does, the pieces of a row that match together. OCR returns a widely spaced title
+    ("STEELWORKS  LEDGER") as two lines side by side."""
+    return [l for l in lines if matches(rx, l.text)] or [l for l in joined_rows(lines) if matches(rx, l.text)]
+
+
+def joined_rows(lines):
+    """Runs of two or more neighbouring lines on one row as one line each: same height, a gap below two letter
+    heights."""
+    out, used = [], set()
+    order = sorted(lines, key=lambda l: l.box[0])
+    for i, first in enumerate(order):
+        if i in used:
+            continue
+        run = [first]
+        for j in range(i + 1, len(order)):
+            if j in used:
+                continue
+            (x, y, w, h), (nx, ny, _, nh) = run[-1].box, order[j].box
+            if (0 <= nx - (x + w) <= 2 * max(h, nh) and abs((y + h / 2) - (ny + nh / 2)) <= 0.35 * max(h, nh)
+                    and min(h, nh) >= 0.6 * max(h, nh)):
+                run.append(order[j])
+                used.add(j)
+        if len(run) > 1:
+            x0, y0 = min(l.box[0] for l in run), min(l.box[1] for l in run)
+            x1 = max(l.box[0] + l.box[2] for l in run)
+            y1 = max(l.box[1] + l.box[3] for l in run)
+            out.append(OcrLine(" ".join(l.text for l in run), [x0, y0, x1 - x0, y1 - y0],
+                               [w for l in run for w in (l.words or [])]))
+    return out
 
 
 # panel titles as the game draws them (English UI); checked in order, first match wins
@@ -178,6 +211,9 @@ def classify(img, ocr, game_log_idle=None):
         out["date"] = d
     h, w = img.shape[:2]
     res = ocr.recognize(img, scale=1.0)
+    # A highlighted banner can leave Windows OCR with no lines on a fully drawn menu.
+    if not res.lines:
+        res = ocr.recognize(img, scale=1.5)
     texts = [l.text for l in res.lines]
     low = [t.lower() for t in texts]
     has = lambda rx: any(re.search(rx, t, re.I) for t in texts)

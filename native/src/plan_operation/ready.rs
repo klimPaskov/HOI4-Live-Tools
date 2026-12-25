@@ -93,7 +93,7 @@ pub(super) fn planning(roster: &Value, members: &HashSet<String>) -> Option<f64>
         sum += p * d;
         n += d;
     }
-    (n > 0.0).then(|| sum / n)
+    (n > 0.0).then_some(sum / n)
 }
 
 /// The planning cap the attacker can reach: the defines' cap, or the highest it was read at

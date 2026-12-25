@@ -78,7 +78,7 @@ def tool(name, description, schema=None, family="misc", lock="acting", test_only
                 if (getattr(session, "owned_process_only", False) and lock != "none"
                         and name not in ("hoi4_launch", "hoi4_telemetry")):
                     session.require_owned_game()
-                if test_only or name == "hoi4_save":
+                if (test_only and lock != "none") or name == "hoi4_save":
                     from ..game import gamemode
                     gamemode.check(session, name)
                 # Direct nested/background calls retain the same UI exclusion as

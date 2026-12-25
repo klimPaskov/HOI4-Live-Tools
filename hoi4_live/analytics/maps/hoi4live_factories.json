@@ -1,0 +1,23 @@
+{"format": 1, "name": "hoi4live_factories", "visibility": "OMNI", "player_tag": "OBSERVER", "reload_min_hours": 24,
+ "rules": [
+  {"name": "own_day",
+   "match": {"regex": "HOI4LIVE \\{?\"k\":\"day\",.*?\"t\":\"(?P<tag>[A-Z0-9]{3})\".*?\"civ\":(?P<civ>[0-9.]+),\"mil\":(?P<mil>[0-9.]+),\"nav\":(?P<nav>[0-9.]+)"},
+   "fields": {"syntax": "regex"},
+   "series": [
+    {"field": "civ", "entity_field": "tag", "entity_kind": "country", "id": "mod.live.fac_civ", "unit": "factories",
+     "definition": "The game reports civilian factories via num_of_civilian_factories daily for the player and weekly for listed countries."},
+    {"field": "mil", "entity_field": "tag", "entity_kind": "country", "id": "mod.live.fac_mil", "unit": "factories",
+     "definition": "The game reports military factories via num_of_military_factories daily for the player and weekly for listed countries."},
+    {"field": "nav", "entity_field": "tag", "entity_kind": "country", "id": "mod.live.fac_nav", "unit": "factories",
+     "definition": "The game reports dockyards via num_of_naval_factories daily for the player and weekly for listed countries."}]},
+  {"name": "other_week",
+   "match": {"regex": "HOI4LIVE \\{?\"k\":\"wc\",.*?\"c\":\"(?P<tag>[A-Z0-9]{3})\".*?\"civ\":(?P<civ>[0-9.]+),\"mil\":(?P<mil>[0-9.]+),\"nav\":(?P<nav>[0-9.]+)"},
+   "fields": {"syntax": "regex"},
+   "series": [
+    {"field": "civ", "entity_field": "tag", "entity_kind": "country", "id": "mod.live.fac_civ", "unit": "factories",
+     "definition": "The game reports civilian factories via num_of_civilian_factories daily for the player and weekly for listed countries."},
+    {"field": "mil", "entity_field": "tag", "entity_kind": "country", "id": "mod.live.fac_mil", "unit": "factories",
+     "definition": "The game reports military factories via num_of_military_factories daily for the player and weekly for listed countries."},
+    {"field": "nav", "entity_field": "tag", "entity_kind": "country", "id": "mod.live.fac_nav", "unit": "factories",
+     "definition": "The game reports dockyards via num_of_naval_factories daily for the player and weekly for listed countries."}]}],
+ "report": {"compare": ["mod.live.fac_mil", "mod.live.fac_civ", "mod.live.fac_nav"], "score": []}}

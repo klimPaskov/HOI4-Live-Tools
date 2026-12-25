@@ -358,7 +358,7 @@ fn mean(points: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
         sz += z;
         n += 1.0;
     }
-    (n > 0.0).then(|| (sx / n, sz / n))
+    (n > 0.0).then_some((sx / n, sz / n))
 }
 
 /// `state;air_base;x;y;z;rotation;adjacent` rows of map/buildings.txt: state -> (x, z).

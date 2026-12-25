@@ -60,12 +60,18 @@ def _same_folder(a, b):
         return False
 
 
+def _follows_userdir_argument():
+    """The macOS and Linux games use a `-userdir=` argument. The Windows game ignored it when it was tried (18 Dec 2026)."""
+    return platform.current().name != "windows"
+
+
 def launch_user_dir(game_dir, launch_args=()):
-    """The user folder the launched game uses: the last `-userdir=` launch argument (it overrides the setting, and a
-    relative one is taken from the game folder), else `gameDataPath`. None when neither says."""
+    """The user folder the launched game uses: the last `-userdir=` launch argument where the game follows it (it
+    overrides the setting, and a relative one is taken from the game folder), else `gameDataPath`. None when neither
+    says."""
     given = [a.split("=", 1)[1].strip().strip('"') for a in launch_args
              if isinstance(a, str) and a.lower().startswith("-userdir=")]
-    if given and given[-1]:
+    if given and given[-1] and _follows_userdir_argument():
         path = os.path.expanduser(given[-1])
         if not os.path.isabs(path) and game_dir:
             path = os.path.join(game_dir, path)
@@ -81,11 +87,14 @@ def user_dir_check(game_dir, user_dir, launch_args=()):
         return None
     if _same_folder(used, user_dir):
         return None
+    setting = ("set gameDataPath in the game's launcher-settings.json to the server's folder before launching (and put it "
+               "back afterwards), or point user_dir at the game's folder.")
+    if _follows_userdir_argument():
+        how = "Pass -userdir=<the server's folder> in launch.args, or " + setting
+    else:
+        how = setting[0].upper() + setting[1:] + " A -userdir= argument does not count: the Windows game ignored it."
     return {"warning": "the game will use a different user folder than this server reads: its playset, logs and "
-                       "settings are not the ones the interface profile and the log tools use. Pass "
-                       "-userdir=<the server's folder> in launch.args, or set gameDataPath in the game's "
-                       "launcher-settings.json to it before launching (and put it back afterwards), or point "
-                       "user_dir at the game's folder.",
+                       "settings are not the ones the interface profile and the log tools use. " + how,
             "game_reads": used, "server_reads": os.path.normpath(user_dir)}
 
 

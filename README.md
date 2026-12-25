@@ -59,8 +59,9 @@ You can be as specific as you like ("Test the new Irish civil war events", "Chec
 your modding agent fixes.
 
 > [!NOTE]
-> Every session starts in **testing mode**: the console, effects, events and every other tool are open and no
-> campaign rule applies. On macOS, start the game with your mods first; the agent attaches to it.
+> The server starts in **play mode**, which refuses the console, effects, events and the other test tools. To test a mod,
+> [switch test mode on](docs/MOD_TESTING.md#switch-test-mode-on) once: then every tool is open and no campaign rule
+> applies. On macOS, start the game with your mods first; the agent attaches to it.
 > [Testing a mod](docs/MOD_TESTING.md) has the details, test plans and the report format.
 
 ## What it can do
@@ -177,13 +178,13 @@ Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://h
 You need Python 3.9 or newer and an MCP client. macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.5.1/install.sh | sh
+curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.5.1/install.ps1 | iex
+irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.ps1 | iex
 ```
 
 The installer checks every file against the release checksums, installs for your user and registers the servers
@@ -206,8 +207,8 @@ changes a system setting.
 
 <br>
 
-Download `hoi4-live-tools-1.5.1.zip` from the
-[releases](https://github.com/hoopsmc/HOI4-Live-Tools/releases), unpack it and run `python3 install.py`
+Download the `hoi4-live-tools-<version>.zip` archive from the
+[latest release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest), unpack it and run `python3 install.py`
 (Windows: `python install.py`) in that folder. On macOS and Linux it also downloads the native runtime of the same
 release.
 
@@ -217,7 +218,12 @@ To register the server by hand, the macOS entry for Claude Code is:
 claude mcp add hoi4-live-play -- "$HOME/Library/Application Support/hoi4-live-tools/hoi4-live" mcp
 ```
 
-Other clients take the same command and argument. `hoi4-live update` installs the newest release;
+Other clients take the same command and argument.
+
+**Upgrading from 1.5.1?** Run the install command above again. The old updater can remove
+`HOI4_TEST_MODE` from your Claude Code or Codex configuration.
+
+From 1.5.2 on, `hoi4-live update` installs the newest release.
 `hoi4-live uninstall` removes the program, the native runtime, the command and the client registrations.
 
 Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage and configuration:
@@ -229,10 +235,10 @@ Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage
 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
-| Runtime | native: reads the game's memory, over 200 tools | Python server: reads the screen, 56 tools | native, for developers ([launcher](docs/OWNED_LINUX_LAUNCHER.md)) |
+| Runtime | native: reads the game's memory, over 200 tools | Python server: reads the screen, 57 tools | native, for developers ([launcher](docs/OWNED_LINUX_LAUNCHER.md)) |
 | Mod testing | yes | yes, including launching with your playset | no |
 | Campaigns (`hoi4-live play`) | yes | through the Python server | no |
-| Game version | 1.20.3.0 (build A7252CC4) | any (1.20.3.0: unit-tested, not yet confirmed in a live check) | 1.20.1.0 |
+| Game version | 1.20.3.0 (build A7252CC4) | any (1.20.3.0: first live run on 23 December 2026) | 1.20.1.0 |
 
 > [!NOTE]
 > The native runtime reads exactly the game builds it has a table for and refuses any other build by name, so a

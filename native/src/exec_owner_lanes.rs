@@ -2022,7 +2022,7 @@ pub fn raise_flat(
     if now.0 <= before.0 || now.1 > before.1 {
         return None;
     }
-    let per_eff = |s: &LineState| (s.0 > 0.0 && s.2 > 0.0).then(|| s.1 / (s.0 * s.2));
+    let per_eff = |s: &LineState| (s.0 > 0.0 && s.2 > 0.0).then_some(s.1 / (s.0 * s.2));
     let short = resources.map(short_resources);
     Some(match (short, per_eff(before), per_eff(now)) {
         (Some(s), _, _) if !s.is_empty() => FlatCause::Resources(s),
@@ -3046,7 +3046,7 @@ pub fn factory_needs(
             .sum::<f64>();
         let made = row["produced_per_day"].as_f64().unwrap_or(0.0);
         let factories = row["factories"].as_f64().unwrap_or(0.0);
-        let per_factory = (factories > 0.0 && made > 0.0).then(|| made / factories);
+        let per_factory = (factories > 0.0 && made > 0.0).then_some(made / factories);
         let line = line_of(a, row);
         let lack = short + drawn - stock;
         if lack > 0.0 {

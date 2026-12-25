@@ -8,11 +8,12 @@ Kinds:  note (free text), plan (what the agent intends next: the latest plan is 
         event with its chosen option).
 """
 
-import datetime
 import json
 import os
 import re
 import time
+
+from .. import game_calendar as calendar
 
 KINDS = ("note", "plan", "decision", "lesson", "action", "advance", "popup")
 AUTO_KINDS = ("action", "advance", "popup")
@@ -122,9 +123,9 @@ def report(journal, tail=40):
     a, b = date_key(first), date_key(last)
     if a and b:
         try:
-            d0 = datetime.date(a[0], a[1], a[2])
-            d1 = datetime.date(b[0], b[1], b[2])
-            span = f" ({(d1 - d0).days} days)"
+            d0 = calendar.day_number(a[0], a[1], a[2])
+            d1 = calendar.day_number(b[0], b[1], b[2])
+            span = f" ({d1 - d0} days)"
         except ValueError:
             pass
     L.append(f"Period: {fmt_date(first)} to {fmt_date(last)}{span}; {s['entries']} entries: "
