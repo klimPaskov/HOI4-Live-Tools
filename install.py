@@ -55,7 +55,9 @@ tools of a campaign started with `hoi4-live play` (docs/PLAY_FLOW.md).
     opencode  ~/.config/opencode/opencode.json
 
 When a folder of the user's PATH is available (~/.local/bin, or %LOCALAPPDATA%\\Microsoft\\WindowsApps) the command
-is linked there as `hoi4-live`; uninstall removes the link. HOI4_LIVE_RELEASE_BASE names another release location:
+is linked there as `hoi4-live`. Uninstall removes only this install's link. A home named by --home or
+HOI4_LIVE_HOME scopes the default install folder, client files and command link to that home, including on update.
+HOI4_LIVE_RELEASE_BASE names another release location:
 an https address shaped like the GitHub releases page, or a local folder holding the release files.
 
 Exit codes: 0 done, 1 install failed, 2 usage or unsupported platform, 3 installed but verification failed,
@@ -143,16 +145,27 @@ class Output:
 # paths and source
 
 
-def default_prefix():
+def named_home(home=None):
+    """An explicit install home must not borrow the calling user's data or PATH folders."""
+    home = home or os.environ.get("HOI4_LIVE_HOME")
+    return os.path.abspath(home) if home else None
+
+
+def windows_local(home):
+    return os.path.join(home, "AppData", "Local") if home else os.environ.get("LOCALAPPDATA")
+
+
+def default_prefix(home=None):
     override = os.environ.get("HOI4_LIVE_PREFIX")
     if override:
         return os.path.abspath(override)
+    home = named_home(home)
     if sys.platform == "darwin":
-        return os.path.join(os.path.expanduser("~"), "Library", "Application Support", APP_DIR_NAME)
+        return os.path.join(home_dir(home), "Library", "Application Support", APP_DIR_NAME)
     if sys.platform != "win32":
-        data = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        data = (None if home else os.environ.get("XDG_DATA_HOME")) or os.path.join(home_dir(home), ".local", "share")
         return os.path.join(data, APP_DIR_NAME)
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    base = windows_local(home) or os.path.join(os.path.expanduser("~"), "AppData", "Local")
     return os.path.join(base, APP_DIR_NAME)
 
 
@@ -676,27 +689,44 @@ def path_folders():
     return [os.path.normcase(os.path.abspath(p)) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
 
 
-def link_location(home=None):
-    """The file on the user's PATH that carries the command, or None when no such folder is on PATH."""
+def link_location(home=None, *, require_path=True):
+    """The command link in this home. Uninstall still recognizes it after a PATH change."""
+    home = named_home(home)
     if system() == "win32":
-        base = os.environ.get("LOCALAPPDATA")
+        base = windows_local(home)
         folder = os.path.join(base, "Microsoft", "WindowsApps") if base else None
         name = COMMAND + ".cmd"
     else:
         folder, name = os.path.join(home_dir(home), ".local", "bin"), COMMAND
-    if not folder or os.path.normcase(os.path.abspath(folder)) not in path_folders():
+    if not folder or (require_path and os.path.normcase(os.path.abspath(folder)) not in path_folders()):
         return None
+    if home:
+        # A symlink or junction in a scratch home must not redirect a link into the real home.
+        root = os.path.normcase(os.path.realpath(home))
+        if not os.path.normcase(os.path.realpath(folder)).startswith(os.path.join(root, "")):
+            return None
     if system() == "win32" and not os.path.isdir(folder):
         return None
     return os.path.join(folder, name)
 
 
-def link_is_ours(link):
-    if os.path.islink(link):
-        return os.path.basename(os.readlink(link)) == COMMAND
+def windows_forwarder(prefix):
+    return f'@echo off\r\n{LINK_MARK}\r\n"{command_path(prefix)}" %*\r\n'.encode("utf-8")
+
+
+def link_is_ours(link, prefix):
+    """A marker or a basename alone could belong to a different install."""
     try:
-        with open(link, encoding="utf-8", errors="replace") as f:
-            return LINK_MARK in f.read(400)
+        if system() != "win32":
+            if not os.path.islink(link):
+                return False
+            target = os.path.join(os.path.dirname(link), os.readlink(link))
+            return same_path(target, command_path(prefix))
+        if os.path.islink(link) or not os.path.isfile(link):
+            return False
+        expected = windows_forwarder(prefix)
+        with open(link, "rb") as f:
+            return f.read(len(expected) + 1) == expected
     except OSError:
         return False
 
@@ -706,15 +736,14 @@ def link_command(prefix, home=None):
     link = link_location(home)
     if not link:
         return {"path": None, "status": "no_path_folder"}
-    if os.path.lexists(link) and not link_is_ours(link):
-        return {"path": link, "status": "conflict"}
+    if os.path.lexists(link):
+        # A link already pointing at our command stays valid across updates.
+        return {"path": link, "status": "linked" if link_is_ours(link, prefix) else "conflict"}
     try:
         os.makedirs(os.path.dirname(link), exist_ok=True)
-        if os.path.lexists(link):
-            os.remove(link)
         if system() == "win32":
-            with open(link, "w", encoding="utf-8", newline="") as f:
-                f.write(f"@echo off\r\n{LINK_MARK}\r\n\"{command_path(prefix)}\" %*\r\n")
+            with open(link, "xb") as f:
+                f.write(windows_forwarder(prefix))
         else:
             os.symlink(command_path(prefix), link)
     except OSError as exc:
@@ -722,10 +751,13 @@ def link_command(prefix, home=None):
     return {"path": link, "status": "linked"}
 
 
-def unlink_command(record):
+def unlink_command(record, prefix=None, home=None):
     """Remove the PATH link an install recorded, when it is still ours."""
-    link = ((record or {}).get("command") or {}).get("link")
-    if link and os.path.lexists(link) and link_is_ours(link):
+    command = (record or {}).get("command") or {}
+    prefix = prefix or (record or {}).get("prefix")
+    link = link_location(home or command.get("home"), require_path=False)
+    if (prefix and link and command.get("link") and same_path(command["link"], link)
+            and link_is_ours(link, prefix)):
         try:
             os.remove(link)
             return link
@@ -1231,12 +1263,14 @@ def cmd_install(args, out, from_release=False):
             show_registrations(registrations, out)
         out.info("Linux client registration requires the native runtime. Run hoi4-live update to install it.")
     command = {"path": write_command(prefix)}
+    if args.home:
+        command["home"] = args.home
     link = {"path": None, "status": "not_requested"} if args.no_link else link_command(prefix, args.home)
     command["link"] = link["path"] if link["status"] == "linked" else None
     write_record(prefix, version, python, registrations, native, command)
     call = COMMAND if command["link"] else command["path"]
     if link["status"] == "conflict":
-        out.warn(f"{link['path']} belongs to another program; left unchanged")
+        out.warn(f"{link['path']} belongs to another command or installation. Left unchanged.")
     out.info(f"command: {call}" + ("  (no folder of your PATH could take a link)"
                                    if link["status"] == "no_path_folder" else ""))
     ready = None if args.skip_selftest else run_doctor(prefix, out)
@@ -1427,7 +1461,7 @@ def cmd_uninstall(args, out):
     for r in results:
         if r["status"] != "absent":
             out.info(f"{r['client']}: {r['status']}" + (f" - {r['detail']}" if r.get("detail") else ""))
-    link = unlink_command(read_record(prefix))
+    link = unlink_command(read_record(prefix), prefix, args.home)
     if link:
         out.info(f"removed {link}")
     for name in ("app", "app.new", "app.old", "venv", "native", "native.new", "native.old"):
@@ -1560,6 +1594,14 @@ def main(argv=None):
             parser.print_help()
             return EXIT_USAGE
         args.command = "install"
+    args.home = named_home(args.home)
+    args.prefix = os.path.abspath(args.prefix or default_prefix(args.home))
+    if not args.home:
+        # Installed launchers pass their prefix only. Keep the original home for
+        # later updates, client registrations and removal from a normal shell.
+        command = (read_record(args.prefix) or {}).get("command")
+        if isinstance(command, dict) and isinstance(command.get("home"), str):
+            args.home = command["home"]
     out = Output(args.quiet)
     handlers = {"install": cmd_install, "update": cmd_update, "doctor": cmd_doctor, "play": cmd_play,
                 "stop": cmd_stop, "report": cmd_report, "mcp": cmd_mcp, "start": cmd_start,

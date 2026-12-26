@@ -314,6 +314,12 @@ class SignatureTests(unittest.TestCase):
 
 
 class CommandTests(Sandbox):
+    def test_explicit_home_keeps_the_posix_install_out_of_inherited_data_folders(self):
+        os.environ["XDG_DATA_HOME"] = os.path.join(self.tmp, "other")
+        for system, parts in (("linux", (".local", "share")), ("darwin", ("Library", "Application Support"))):
+            with self.subTest(system=system), mock.patch.object(install.sys, "platform", system):
+                self.assertEqual(install.default_prefix(), os.path.join(self.home, *parts, install.APP_DIR_NAME))
+
     def test_the_command_runs_the_installed_installer_with_its_prefix(self):
         os.makedirs(self.prefix)
         path = install.write_command(self.prefix)
@@ -345,36 +351,103 @@ class CommandTests(Sandbox):
             self.assertEqual(linked, {"path": os.path.join(bin_dir, "hoi4-live"), "status": "linked"})
             self.assertEqual(os.readlink(linked["path"]), install.command_path(self.prefix))
             self.assertEqual(install.link_command(self.prefix, self.home)["status"], "linked")
-            self.assertEqual(install.unlink_command({"command": {"link": linked["path"]}}), linked["path"])
+            record = {"prefix": self.prefix, "command": {"link": linked["path"]}}
+            self.assertEqual(install.unlink_command(record), linked["path"])
             self.assertFalse(os.path.lexists(linked["path"]))
             with open(linked["path"], "w", encoding="utf-8") as f:
                 f.write("#!/bin/sh\necho another program\n")
             self.assertEqual(install.link_command(self.prefix, self.home)["status"], "conflict")
-            self.assertIsNone(install.unlink_command({"command": {"link": linked["path"]}}))
+            self.assertIsNone(install.unlink_command(record))
             self.assertTrue(os.path.exists(linked["path"]))
+            os.remove(linked["path"])
+            other = os.path.join(self.tmp, "other", install.COMMAND)
+            os.symlink(other, linked["path"])
+            self.assertEqual(install.link_command(self.prefix, self.home)["status"], "conflict")
+            self.assertIsNone(install.unlink_command(record))
+            self.assertEqual(os.readlink(linked["path"]), other)
 
     @unittest.skipUnless(os.name == "nt", "Windows link")
     def test_windows_link_is_a_marked_forwarder_in_the_users_path_folder(self):
+        os.environ.pop("HOI4_LIVE_HOME")
         apps = os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "WindowsApps")
         os.makedirs(self.prefix)
         install.write_command(self.prefix)
-        self.assertEqual(install.link_command(self.prefix, self.home)["status"], "no_path_folder")
+        self.assertEqual(install.link_command(self.prefix)["status"], "no_path_folder")
         os.makedirs(apps)
         with mock.patch.dict(os.environ, {"PATH": apps + os.pathsep + os.environ.get("PATH", "")}):
-            linked = install.link_command(self.prefix, self.home)
+            linked = install.link_command(self.prefix)
             self.assertEqual(linked["status"], "linked")
             with open(linked["path"], encoding="utf-8") as f:
                 self.assertIn(install.command_path(self.prefix), f.read())
-            self.assertEqual(install.unlink_command({"command": {"link": linked["path"]}}), linked["path"])
+            self.assertEqual(install.unlink_command({"prefix": self.prefix, "command": {"link": linked["path"]}}),
+                             linked["path"])
             with open(linked["path"], "w", encoding="utf-8") as f:
                 f.write("@echo another program\r\n")
-            self.assertEqual(install.link_command(self.prefix, self.home)["status"], "conflict")
+            self.assertEqual(install.link_command(self.prefix)["status"], "conflict")
+
+    @mock.patch.object(install.sys, "platform", "win32")
+    def test_a_marked_windows_forwarder_belongs_to_one_install_only(self):
+        apps = os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "WindowsApps")
+        os.makedirs(apps)
+        os.environ.pop("HOI4_LIVE_HOME")
+        os.environ["PATH"] = apps
+        link = install.link_command(self.prefix)["path"]
+        second = os.path.join(self.tmp, "second")
+        self.assertEqual(install.link_command(second)["status"], "conflict")
+        self.assertIsNone(install.unlink_command({"prefix": second, "command": {"link": link}}))
+        with open(link, encoding="utf-8") as f:
+            self.assertIn(install.command_path(self.prefix), f.read())
 
 
 class FlowTests(Sandbox):
     """Install from a release folder, update in place, check, uninstall."""
 
     ARGS = ("--skip-dependencies", "--skip-verify", "--skip-selftest", "--register", "claude")
+
+    @mock.patch.object(install.sys, "platform", "win32")
+    def test_private_home_keeps_its_command_and_clients_across_update_and_uninstall(self):
+        # Both WindowsApps directories are fixtures. The inherited one already serves another install.
+        os.environ.pop("HOI4_LIVE_HOME")
+        owner = os.environ["LOCALAPPDATA"]
+        private = os.path.join(self.home, "AppData", "Local")
+        folders = [os.path.join(d, "Microsoft", "WindowsApps") for d in (owner, private)]
+        for folder in folders:
+            os.makedirs(folder)
+        os.environ["PATH"] = os.pathsep.join(folders)
+        os.environ["CLAUDE_CONFIG_DIR"] = owner
+        alias = install.link_command(self.prefix)["path"]
+        with open(alias, "rb") as f:
+            original = f.read()
+        src = os.path.join(self.tmp, "source")
+        os.makedirs(os.path.join(src, "hoi4_live"))
+        with open(os.path.join(src, "hoi4_live", "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(f'__version__ = "{VERSION}"\n')
+        private_prefix = os.path.join(private, install.APP_DIR_NAME)
+        opts = [*self.ARGS, "--native", "skip", "--quiet"]
+        with mock.patch.object(install, "source_dir", return_value=src), \
+                mock.patch.object(install, "release_sums", return_value=({}, VERSION)), \
+                mock.patch.object(install, "fetch_payload", return_value=src):
+            self.assertEqual(install.main(["install", "--home", self.home, *opts]), install.EXIT_OK)
+            with open(alias, "rb") as f:
+                self.assertEqual(f.read(), original)
+            self.assertFalse(os.path.exists(os.path.join(owner, install.APP_DIR_NAME)))
+            scoped_alias = os.path.join(folders[1], "hoi4-live.cmd")
+            self.assertEqual(install.read_record(private_prefix)["command"]["link"], scoped_alias)
+            # The installed wrapper passes its prefix alone, from an ordinary shell.
+            self.assertEqual(install.main(["update", "--prefix", private_prefix, *opts]), install.EXIT_OK)
+            self.assertFalse(os.path.exists(os.path.join(owner, ".claude.json")))
+            os.environ["PATH"] = folders[0]
+            self.assertEqual(install.main(["uninstall", "--prefix", private_prefix, "--quiet"]), install.EXIT_OK)
+            self.assertFalse(os.path.lexists(scoped_alias))
+            with open(alias, "rb") as f:
+                self.assertEqual(f.read(), original)
+            with open(os.path.join(self.home, ".claude.json"), encoding="utf-8") as f:
+                self.assertNotIn(install.SERVER_ID, json.load(f).get("mcpServers", {}))
+        os.environ["HOI4_LIVE_HOME"] = self.home
+        os.environ["PATH"] = os.pathsep.join(folders)
+        self.assertEqual(install.link_location(), scoped_alias)
+        os.environ["PATH"] = folders[0]
+        self.assertIsNone(install.link_location())
 
     @mock.patch.object(install, "system", return_value="win32")
     @mock.patch.object(install, "host_machine", return_value="AMD64")
