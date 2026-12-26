@@ -1,6 +1,6 @@
 //! Independently recovered current Linux own Army list/handle/location getters.
 //! No native calls or action eligibility.
-use crate::xlayout::UNMAPPED;
+use crate::xlayout::{Class, UNMAPPED};
 use crate::{
     error::{Error, Result},
     game,
@@ -103,6 +103,11 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let r = Reader::new(&w);
     let base = process.image_base();
     let g = game::layout(&r);
+    const ARMY: Class = Class::new("CArmy", 0x34ace60);
+    let army_field = |key| match r.string_abi() {
+        crate::memory::StringAbi::LibCxx => crate::xlayout::mac_field(&ARMY, key),
+        _ => Ok(key),
+    };
     let l = layout(&r);
     let provinces = crate::construction::layout(&r).gs_provinces;
     let gs = r.u64(base + g.gs_global)?;
@@ -159,7 +164,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
             ));
         }
         exact(&r, army, base + l.division_vtable)?;
-        if r.i32(army + 0x1d8)? != tag {
+        if r.i32(army + army_field(0x1d8)?)? != tag {
             return Err(Error::new(
                 "invalid_army_owner",
                 "Own division owner required; alternate controller never expands scope",
@@ -174,7 +179,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
                 "Nonnull unique complete own division handle required",
             ));
         }
-        let location_pointer = r.u64(army + 0x1f0)?;
+        let location_pointer = r.u64(army + army_field(0x1f0)?)?;
         let location = if location_pointer == 0 {
             json!({"available":false,"reason":"location_absent"})
         } else {

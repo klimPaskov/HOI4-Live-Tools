@@ -18,7 +18,7 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
   # The macOS game build the released macOS runtime reads (see docs/GAME_VERSIONS.md): the runtime is generated from
   # the canonical sources and this migration map.
-  MACOS_MAP: native/layouts/migrations/macos-DFA875A5-to-A7252CC4.json
+  MACOS_MAP: native/layouts/migrations/macos-DFA875A5-to-159A46AC.json
 jobs:
   python:
     runs-on: ubuntu-latest

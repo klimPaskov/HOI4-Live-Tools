@@ -70,6 +70,37 @@ static int setter_store(navair_get get, const void *ctx, uint64_t fn, uint32_t *
     return 0;
 }
 
+/* bb4c inlines two setters. Require both reads to agree on the source
+ * and prove that both control-flow paths write the very same field. */
+static int repeated_payload(const uint8_t *b, size_t len, size_t first, size_t second, size_t load) {
+    if (load > len - second || memcmp(b + first, b + second, load)) return 0;
+    const uint8_t *p = b + first + load, *q = b + second + load;
+    size_t left = len - second - load;
+    /* Wing priority: the normal and null-object branches both copy edx
+     * to [rax+D]. Its clamp writes ecx to [rax+D] too. */
+    if (load == 3 && second >= first + 7 && left >= 12 && !memcmp(b + first, "\x8b\x53", 2) &&
+        !memcmp(p, "\x89\x50", 2) && !memcmp(p, q, 5) && p[3] == 0x85 && p[4] == 0xd2 &&
+        p[5] == 0x78 && q[5] == 0x79 && (int64_t)first + (int8_t)p[6] == (int64_t)second &&
+        (int64_t)second + (int8_t)q[6] == (int64_t)first &&
+        !memcmp(q + 7, "\x31\xc9\x89\x48", 4) && q[11] == p[2]) return 1;
+    /* Auto-reinforcement: a second movzx eax tests the flag. The zero
+     * branch clears eax and jumps directly to the first store of al.
+     * The nonzero path also branches to that store. */
+    if (load != 4 || left < 11 || memcmp(b + first, "\x0f\xb6\x43", 3) ||
+        memcmp(p, "\x41\x88\x85", 3) || memcmp(q, "\x84\xc0\x74", 3) || q[3] > left - 11) return 0;
+    size_t zero = 4 + q[3];
+    if (memcmp(q + zero, "\x31\xc0\xe9", 3)) return 0;
+    int32_t rel;
+    memcpy(&rel, q + zero + 3, 4);
+    if ((int64_t)(second + zero + 7) + rel != (int64_t)first) return 0;
+    for (size_t i = 4; i + 6 <= zero; ++i) {
+        if (q[i] != 0x0f || q[i + 1] != 0x85) continue;
+        memcpy(&rel, q + i + 2, 4);
+        if ((int64_t)(second + i + 6) + rel == (int64_t)first) return 1;
+    }
+    return 0;
+}
+
 static const uint8_t *im_get(const void *ctx, uint64_t a, size_t n) { return scan_ptr((const scan_image *)ctx, a, n); }
 int navair_store(const scan_image *im, uint64_t fn, uint32_t payload_off, uint32_t hint, uint32_t *disp, int *width) {
     return navair_store_with(im_get, im, fn, payload_off, hint, disp, width);
@@ -79,18 +110,22 @@ int navair_store_with(navair_get get, const void *ctx, uint64_t fn, uint32_t pay
     const uint8_t *b = fn ? get(ctx, fn, 0x200) : NULL;
     if (!b) return 0;
     size_t len = func_len(b, 0x200);
-    /* exactly one load of the payload */
+    /* One load unless a repeated load is proven to converge. */
     size_t at = 0, ll = 0; int reg = -1, lbase = -1, loads = 0;
     for (size_t i = 0; i + 4 < len; i++) {
         int r = -1, bs = -1; uint32_t d = 0;
         size_t l = memop(b + i, len - i, OP_LOAD, 1, &r, &bs, &d);
         if (!l || d != payload_off) l = memop(b + i, len - i, OP_MOVZX, 2, &r, &bs, &d);
         if (!l || d != payload_off || bs == 4 || bs == 5) continue;
-        if (loads++) return 0;
+        if (++loads > 1) {
+            if (loads != 2 || l != ll || !repeated_payload(b, len, at, i, ll)) return 0;
+            i += l - 1;
+            continue;
+        }
         at = i; ll = l; reg = r; lbase = bs;
         i += l - 1; /* past this instruction: its own bytes without the REX prefix decode as a load too */
     }
-    if (loads != 1) return 0;
+    if (!loads) return 0;
     int val = reg, shape = 0; uint32_t d = 0; int w = 0;
     for (size_t k = at + ll; k < at + ll + 0x24 && k + 2 < len; k++) {
         int r2 = -1, b2 = -1; uint32_t d2 = 0; int w2 = 0;

@@ -138,7 +138,12 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let g = game::layout(&r);
     let politics = r.u64(country + g.country_politics)?;
     exact(&r, politics, base + g.politics_vtable)?;
-    if r.u64(politics + 0xc8)? != country {
+    const POLITICS: crate::xlayout::Class = crate::xlayout::Class::new("CPoliticalStatus", 0);
+    let political_field = |offset| match r.string_abi() {
+        crate::memory::StringAbi::LibCxx => crate::xlayout::mac_field(&POLITICS, offset),
+        _ => Ok(offset),
+    };
+    if r.u64(politics + political_field(0xc8)?)? != country {
         return Err(Error::new(
             "invalid_economy_owner",
             "Own politics country join required",
@@ -191,7 +196,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
             .sum()
     });
     let idle = on_construction.map(|used| (project as i64 - used).max(0));
-    let pp = raw(&r, politics + 0xe0, true)?;
+    let pp = raw(&r, politics + political_field(0xe0)?, true)?;
     let (end_calls, end_bytes) = w.finish()?;
     process.check()?;
     Ok(

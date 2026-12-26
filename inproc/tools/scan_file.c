@@ -140,6 +140,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "speed_gs_global")) got = t.speed.ok ? t.speed.gs_global : 0;
         else if (!strcmp(argv[a], "forbid_desc")) got = t.forbid.ok ? t.forbid.desc : 0;
         else if (!strcmp(argv[a], "fields")) got = t.fields != NULL;
+        else if (!strcmp(argv[a], "date_table")) got = t.fields ? t.fields->date : 0;
+        else if (!strcmp(argv[a], "speed_table")) got = t.fields ? t.fields->speed : 0;
+        else if (!strcmp(argv[a], "player_table")) got = t.fields ? t.fields->player_tag : 0;
+        else if (!strcmp(argv[a], "tag_db")) got = t.fields ? t.fields->tag_db_global : 0;
+        else if (!strcmp(argv[a], "tag_stride")) got = t.fields ? t.fields->tag_stride : 0;
+        else if (!strcmp(argv[a], "country_index")) got = t.fields ? t.fields->country_index : 0;
+        else if (!strcmp(argv[a], "countries")) got = t.fields ? t.fields->countries : 0;
+        else if (!strcmp(argv[a], "dec_timed")) got = t.dec.ok ? t.dec.timed_off : 0;
+        else if (!strcmp(argv[a], "dec_instance")) got = t.dec.ok ? t.dec.instance_dec_off : 0;
+        else if (!strcmp(argv[a], "land_stride")) got = t.st2.land.ab_ok ? t.st2.land.ab_stride : 0;
         else if (!strcmp(argv[a], "pause_slot")) got = t.clock[0].ok ? t.clock[0].value : 0;
         else if (!strcmp(argv[a], "pause_byte")) got = t.clock[0].ok ? t.clock[0].extra : 0;
         else if (!strcmp(argv[a], "pause_table")) got = t.fields ? t.fields->paused : 0;

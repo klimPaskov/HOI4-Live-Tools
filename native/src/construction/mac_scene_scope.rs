@@ -130,9 +130,21 @@ pub(crate) fn from_reader(
     if r.i32(country + 8)? != tag {
         return Err(invalid("Own scene country tag must join before lists"));
     }
-    let armies = members(r, country + 0x250, LIMIT)?;
-    let fleets = members(r, country + 0x238, 1024)?;
-    let scene = members(r, gs + 0x5e0, LIMIT)?;
+    let armies = members(
+        r,
+        country + crate::xlayout::mac_field(&crate::xlayout::MAC_COUNTRY, 0x250)?,
+        LIMIT,
+    )?;
+    let fleets = members(
+        r,
+        country + crate::xlayout::mac_field(&crate::xlayout::MAC_COUNTRY, 0x238)?,
+        1024,
+    )?;
+    let scene = members(
+        r,
+        gs + crate::xlayout::mac_field(&crate::xlayout::MAC_GAME_STATE, 0x5e0)?,
+        LIMIT,
+    )?;
     if original.is_some_and(|b| {
         b.armies != armies
             || b.fleets != fleets

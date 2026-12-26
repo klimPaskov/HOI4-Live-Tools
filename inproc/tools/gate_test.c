@@ -44,7 +44,7 @@ static void gate(const char *label, const caps_table *t, const char *uuid, int w
 
 int main(int argc, char **argv) {
     caps_table t; all_stage1(&t);
-    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 5);
+    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 6);
     for (int i = 0; i < POST_BUILDS_COUNT; i++) {
         char why[160];
         check(POST_BUILDS[i].version, policy_build(POST_BUILDS[i].uuid, why, sizeof why) == &POST_BUILDS[i]);
@@ -71,6 +71,8 @@ int main(int argc, char **argv) {
           !bind_type_id("B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "CNoSuchCommand", 1, why, sizeof why) && strstr(why, "binding_unresolved"));
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA5", 1);
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA6", 0);
+    gate("synthetic", &t, "159A46AC-9085-3693-BBFF-51198B03538C", 1);
+    gate("synthetic", &t, "159A46AC-9085-3693-BBFF-51198B03538D", 0);
     gate("synthetic", &t, "", 0);
     /* bridge c9 (the research notes, Q3): whose event window may be answered. GER = 10, POL = 20 */
     char ew[200];

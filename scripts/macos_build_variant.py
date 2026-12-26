@@ -223,7 +223,7 @@ U64_CONST = re.compile(r'const\s+([A-Z0-9_]+)\s*:\s*u64\s*=\s*(0x[0-9a-fA-F_]+)\
 RAW_ALIASES = {'idler': 'CInGameIdler', 'gs': 'CCurrentGameState'}
 
 
-def raw_reads(src_root, tf, conf):
+def raw_reads(src_root, tf, conf, layout_fields=None):
     """Problems for struct fields the runtime reads with a raw offset where the build's table moves them.
 
     A field read through xlayout (fld, macos_field, mac_idler) is classed by field_check; a raw `idler + 0x4c0`
@@ -268,6 +268,10 @@ def raw_reads(src_root, tf, conf):
             if cls not in tf:
                 continue
             st, val = carry(tf, conf, cls, key)
+            if (m.group(2).startswith('l.') and st == 'verified'
+                    and (layout_fields or {}).get('game.rs', {}).get(m.group(2)[2:]) == cls):
+                # plan() rewrites this exact constant, including every l.* consumer.
+                continue
             if val != key:
                 out.append(f'{rel}:{i + 1}: raw read {m.group(0)} = {cls}+{key}, which this build reads at '
                            f'{val} ({st}): read it through the table (xlayout::fld / mac_idler)')
@@ -420,7 +424,13 @@ def field_check(mapping, src_root, sites=(), keys=None):
     if mapping.get('fields_default') == 'identity':
         problems.append('the map\'s fields_default is "identity": unmapped fields are claimed unchanged without '
                         'evidence; the build\'s table decides')
-    problems.extend(raw_reads(src_root, tf, conf))
+    static = mapping.get('variant', {}).get('layout_fields', {})
+    for site in sites:
+        if site.get('kind') == 'layout':
+            cls, key = site['class'], site['old']
+            if carry(tf, conf, cls, key) != ('verified', site['new']):
+                problems.append(f"{site['site']}: {cls}+{key} has no matching verified layout field")
+    problems.extend(raw_reads(src_root, tf, conf, static))
     problems.extend(unreviewed_raw_reads(src_root, mapping, tf, conf))
     if keys is None:
         gen = _load_script('gen_linux_layout', 'gen_linux_layout.py')
@@ -430,6 +440,8 @@ def field_check(mapping, src_root, sites=(), keys=None):
     for cls, d in sorted(keys['classes'].items()):
         for o in d['offsets']:
             st, _ = carry(tf, conf, cls, o)
+            if table.get('verified_fields_only') and st != 'verified':
+                st = 'refused'
             by[st].append(f'{cls}+{o}')
             if st in ('unverified', 'refused'):
                 for w in d.get('declared', [])[:1]:
@@ -485,6 +497,11 @@ def plan(src_root, mapping):
     disabled = v.get('disabled', {})
     not_macos = v.get('not_macos', {})
     image = {int(k, 16): e for k, e in mapping.get('image', {}).items()}
+    # Fields in the three fixed MACOS Layout constants are consumed directly
+    # (including by the startup probe). Bind by class and member, never by
+    # number alone. Fields already routed through fld/mac_field stay as keys.
+    static = v.get('layout_fields', {})
+    pending = {(file, member) for file, members in static.items() for member in members}
     old_id, new_id = mapping['from'], mapping['to']
     idents = [(old_id['build_id'], new_id['build_id'])]
     if old_id.get('sha256') and new_id.get('sha256'):
@@ -536,8 +553,25 @@ def plan(src_root, mapping):
                                  text=line.strip()[:120]))
             return m.group(0)
         new_line = LIT.sub(sub, new_line)
+        file = f.name
+        if rel == f'native/src/{file}' and file in static and item_name(lines, i) == 'MACOS':
+            member = re.match(r'^\s*(\w+):\s*(0x[0-9A-Fa-f_]+),', line)
+            if member and member[1] in static[file]:
+                cls = static[file][member[1]]
+                key = hex(int(member[2], 16))
+                row = mapping.get('fields', {}).get(cls, {}).get(key, {})
+                if ((file, member[1]) not in pending or not row.get('new')
+                        or row.get('confidence') not in OK_CONFIDENCE):
+                    problems.append(dict(site=site, old=key, confidence='unverified', text=line.strip()))
+                else:
+                    pending.remove((file, member[1]))
+                    new_line = line[:member.start(2)] + row['new'] + line[member.end(2):]
+                    sites.append({'site': site, 'kind': 'layout', 'class': cls, 'old': key,
+                                  'new': row['new'], 'member': member[1]})
         if new_line != line:
             edits.setdefault(f, {})[i] = new_line
+    for file, member in sorted(pending):
+        problems.append(dict(site=file, old=member, confidence='absent', text='missing MACOS Layout member'))
     return edits, sites, problems
 
 
@@ -676,7 +710,7 @@ def main(argv=None):
     if not summary['clean']:
         print(f"NOT CLEAN: on {mapping['to']['build_id'][:8]} {fields.get('unverified', 0)} field keys are unverified, "
               f"{fields.get('refused', 0)} refused, {len(fields.get('estimated_image', []))} image values estimated; "
-              f"reads through them refuse empty lists as unsupported_field", file=sys.stderr)
+              f"refused keys stop the read with unsupported_field", file=sys.stderr)
         for m, v in list(fields.get('modules_unverified', {}).items())[:60]:
             print(f'  {m}: {", ".join(v)}', file=sys.stderr)
         if a.check and not a.accept_unverified_fields:

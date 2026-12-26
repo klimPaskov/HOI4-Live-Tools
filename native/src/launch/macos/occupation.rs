@@ -85,8 +85,7 @@ struct Offsets {
     speed: usize,
     base_target: usize,
     target: usize,
-    added_from: usize,
-    added: usize,
+    additions: Option<(usize, usize)>,
     compliance: usize,
     compliance_speed: usize,
     country: usize,
@@ -100,8 +99,7 @@ impl Offsets {
         speed: R_SPEED as usize,
         base_target: R_BASE_TARGET as usize,
         target: R_TARGET as usize,
-        added_from: R_ADDED_FROM as usize,
-        added: R_ADDED as usize,
+        additions: Some((R_ADDED_FROM as usize, R_ADDED as usize)),
         compliance: R_COMPLIANCE as usize,
         compliance_speed: R_COMPLIANCE_SPEED as usize,
         country: R_COUNTRY as usize,
@@ -115,8 +113,13 @@ impl Offsets {
             speed: f(R_SPEED)?,
             base_target: f(R_BASE_TARGET)?,
             target: f(R_TARGET)?,
-            added_from: f(R_ADDED_FROM)?,
-            added: f(R_ADDED)?,
+            // The optional source and amount must be known together. A missing
+            // addition must not erase the independently mapped state totals.
+            additions: if crate::builds::READER_BUILD == "159A46AC-9085-3693-BBFF-51198B03538C" {
+                None
+            } else {
+                Some((f(R_ADDED_FROM)?, f(R_ADDED)?))
+            },
             compliance: f(R_COMPLIANCE)?,
             compliance_speed: f(R_COMPLIANCE_SPEED)?,
             country: f(R_COUNTRY)?,
@@ -129,8 +132,7 @@ impl Offsets {
             self.speed,
             self.base_target,
             self.target,
-            self.added_from,
-            self.added,
+            self.additions.map_or(0, |(from, amount)| from.max(amount)),
             self.compliance,
             self.compliance_speed,
             self.country,
@@ -151,7 +153,7 @@ struct Block {
     base_target: i64,
     target: i64,
     added_from: u64,
-    added: i64,
+    added: Option<i64>,
     compliance: i64,
     compliance_speed: i64,
     country: i32,
@@ -170,8 +172,14 @@ fn parse_block(bytes: &[u8], o: &Offsets) -> Option<Block> {
         speed: q(o.speed)? as i64,
         base_target: q(o.base_target)? as i64,
         target: q(o.target)? as i64,
-        added_from: q(o.added_from)?,
-        added: q(o.added)? as i64,
+        added_from: match o.additions {
+            Some((from, _)) => q(from)?,
+            None => 0,
+        },
+        added: match o.additions {
+            Some((_, amount)) => Some(q(amount)? as i64),
+            None => None,
+        },
         compliance: q(o.compliance)? as i64,
         compliance_speed: q(o.compliance_speed)? as i64,
         country: d(o.country)?,
@@ -375,7 +383,7 @@ pub(super) fn occupation(
                     "unconfirmed":{
                         "validated":false,
                         "resistance_target_before_additions":pct(b.base_target),
-                        "resistance_target_added":pct(b.added),
+                        "resistance_target_added":b.added.map(pct),
                         "resistance_target_added_from_state":row.added_from_state,
                         "resistance_country":if b.country > 0 { json!(tag(b.country)) } else { Value::Null },
                     },
@@ -393,6 +401,10 @@ pub(super) fn occupation(
             "truncated":total > rows.len(),
             "states":states,
             "unreadable":unreadable,
+            "unavailable_fields":if offsets.additions.is_none() {
+                json!({"resistance_target_added":"CResistance+0x38 is unverified on 9926",
+                       "resistance_target_added_from_state":"source withheld without a verified addition"})
+            } else { json!({}) },
             "units":"percent (resistance 14.8 means 14.8 %); speeds in percent per day",
             "player_occupation_law":{"key":law,"validated":true,
                 "note":"the default occupation law (Territory Management on the Occupied Territories view); checked live 5 Nov 2026 by changing it with hoi4_occupation_law"},
@@ -471,9 +483,11 @@ pub(super) fn debug_country(process: &dyn Process, tag: &str) -> Result<Value> {
             .country_of
             .get(&t)
             .ok_or_else(|| Error::new("unknown_country", "no country"))?;
-        let ds = r.u64(c + 0xd30)?;
+        let ds = diplomacy_state::diplomacy_status(r, image, c)?;
         let mut rels = Vec::new();
-        for p in r.pointer_array(ds + 0x20)? {
+        for p in r.pointer_array(
+            ds + crate::xlayout::mac_field(&diplomacy_state::DIPLOMACY_STATUS, 0x20)?,
+        )? {
             let vt = r.u64(p)?;
             rels.push(
                 json!({"ptr":format!("{p:#x}"),"vt":format!("{:#x}",vt.wrapping_sub(image)),

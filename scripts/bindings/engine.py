@@ -12,6 +12,7 @@ import json
 import os
 import re
 
+from command_paths import command_anchor
 from anchors import Missing, Resolver, STAGE2, h
 
 
@@ -204,6 +205,11 @@ def applies(item, fmt):
 
 
 def resolve_one(R, b, results, stage2=None):
+    # Inlining can change the callable contract. Select only on exact build
+    # identity. Variants reuse the original dependency graph.
+    variant = b.get("build_variants", {}).get(getattr(R.img, "uuid", None))
+    if variant:
+        b = dict(b, **variant)
     bid, kind = b["id"], b["kind"]
     fmt = getattr(R.img, "format", "macho")
     if not applies(b, fmt):
@@ -214,7 +220,15 @@ def resolve_one(R, b, results, stage2=None):
         return {"verdict": "missing", "evidence": "dependency not resolved: " + ", ".join(dep_bad)}
     dep_weak = [d for d in b["depends_on"] if d in live and results.get(d, {}).get("verdict") == "unpinned"]
     sets, notes, waits = [], [], False
-    for a in b["anchors"]:
+    path = command_anchor(R, b, results) if fmt == "macho" and bid.startswith("cmd.") else None
+    metadata = {}
+    if path:
+        candidates, label, metadata = path
+        notes.append(label + ": " + (",".join(map(h, candidates)) or "none"))
+        if not candidates:
+            return {"verdict": "missing", "evidence": notes[-1]}
+        sets.append(candidates)
+    for a in (b["anchors"] if not path or bid.endswith(".factory") else []):
         if not applies(a, fmt):
             continue
         try:
@@ -249,6 +263,12 @@ def resolve_one(R, b, results, stage2=None):
     R.values[bid] = v
     failed, ok, na = [], [], []
     for p in b.get("pins", []):
+        # The inline contract names the auth function. The former getter's
+        # size bound applies to its read sequence, not the enclosing function.
+        if "inline" in metadata and bid.endswith(".owner") and p["kind"] == "max_size":
+            length = metadata["inline"]["owner_bytes"]
+            (ok if length <= p["bytes"] else failed).append("owner_bytes:%d<=%d" % (length, p["bytes"]))
+            continue
         if not applies(p, fmt):
             continue
         try:
@@ -278,10 +298,18 @@ def resolve_one(R, b, results, stage2=None):
     c = contract_for(b, fmt)
     if c:
         r["contract"] = c
+    r.update(metadata)
     return r
 
 
 CONTRACTS = {
+    "inline_auth_resolver": "authorization function containing the lookup and optional typed cast",
+    "inline_auth_owner": "authorization function containing the owner load and sender control check",
+    "action_default": "default action constructor without sender, receiver or date arguments",
+    "action_raw_date": "action constructor taking a scalar date in the indicated register",
+    "embedded_trigger": "function(option + trigger offset, scope) after checking the optional flag",
+    "direct_constructor": "answer constructor itself, called directly",
+    "inline_close": "event update containing the close check, no standalone close function",
     "object_or_null": "function(handle) -> the object of the class, or null (a typed resolver)",
     "is_live_bool": "function(handle) -> whether the handle is a live object of the class; returns no object",
     "owner_of_object": "function(object) -> the owning country of the object",

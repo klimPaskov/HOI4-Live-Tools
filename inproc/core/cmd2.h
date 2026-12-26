@@ -202,6 +202,7 @@ typedef struct {
     const cmd_spec *spec;
     uint64_t factory, vtable, valid_fn, auth_fn, write_fn, ctor;   /* unslid */
     uint64_t resolve_fn, owner_fn, controls_fn, lookup_fn;        /* from the auth slot / the typed resolver */
+    uint32_t owner_path[3], owner_alt[3]; /* inline loads from the reference base, zero-terminated */
     uint32_t type_id, size, slots, target_hint;                   /* hint: offset of the reference base in the object */
     uint64_t ti_src, ti_dst;                                      /* AUTH_TAG: CReferenceObject -> obj_cast typeinfos */
     uint64_t vt_obj;                                              /* AUTH_TAG_PTR: the object's exact vtable */
@@ -210,6 +211,7 @@ typedef struct {
     /* engineer 78, AUTH_DIPLO: the action class's constructor, object size (from its own Clone), type id (its SetType),
      * the base constructor it calls, the sender field (from the command's auth slot); WAR: the war goal handle field and
      * the flag byte the constructor writes */
+    int act_default, act_tag_vector; /* bb4c: default-only action or vector of tags */
     uint64_t act_ctor, act_base; uint32_t act_size, act_type, act_sender_off, act_goal_off, act_flag_off;
     /* engineer 105, AUTH_ACTION: inside the unit action (at +auth_off): the unit handle the resolver reads, the path
      * (data, count) the province constructor fills, the second path array (data) that must be empty too, and the first
@@ -274,6 +276,7 @@ typedef struct {
     uint64_t thunk, avail_fn;           /* the constructor's thunk; option test (option, scope *, flag) (unslid) */
     uint64_t ti_reference, ti_event;    /* the auth slot's cast CReferenceObject -> CEvent */
     uint32_t win_id_off, win_event_off, win_country_off, win_scope_off, win_open_off, win_flag_off;
+    uint32_t opt_trigger_off, opt_guard_off, opt_flag_off; /* embedded trigger only when opt_trigger_off != 0 */
     uint32_t ev_handle_off, ev_opts_off, ev_nopts_off, opt_index_off;
     uint32_t pend_arr_off, pend_cnt_off, pend_size, pend_event_off;
     uint32_t cmd_id_off, cmd_country_off, cmd_option_off;
@@ -399,6 +402,7 @@ typedef struct {
  * from focus +name_off (a libc++ std::string). */
 typedef struct {
     int ok;
+    uint64_t country_index, countries, skip_prereq, skip_cap; /* inlined country lookup and rules */
     uint64_t can_start, country_of, progress_get, scope_ctor, scope_set, scope_dtor;
     uint64_t prereq_fn, mutex_fn, allowed_fn, trigger_fn, del_arr, sentinel_got, exec_fn, setter_fn;
     uint32_t start_slot, cache_lf, tag_off;

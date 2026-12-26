@@ -93,7 +93,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         view_root: fld(abi, &VIEW, m.view_root)?,
         template_window: fld(abi, &VIEW, m.template_window)?,
         window_rows: fld(abi, &TEMPLATE_WINDOW, m.window_rows)?,
-        row_container: fld(abi, &TEMPLATE_ROW, m.row_container)?,
+        row_container: m.row_container,
         country_templates: fld(abi, &COUNTRY, m.country_templates)?,
         template_name: fld(abi, &TEMPLATE, m.template_name)?,
         country_deployment: fld(abi, &COUNTRY, m.country_deployment)?,
@@ -231,13 +231,14 @@ pub(super) fn row_button(
     }
     // Rows follow the template list one to one unless the game hides
     // decommissioned templates; then each row is found by its drawn name.
+    let row_container = fld(r.string_abi(), &TEMPLATE_ROW, u.row_container)?;
     let row = if rows.len() == names.len() {
         rows[names.iter().position(|n| n == name).unwrap()]
     } else {
         let mut found = None;
         let mut shown = Vec::new();
         for &candidate in &rows {
-            let Some(frame) = gui_tree::container(r, r.u64(candidate + u.row_container)?, image)?
+            let Some(frame) = gui_tree::container(r, r.u64(candidate + row_container)?, image)?
             else {
                 continue;
             };
@@ -262,7 +263,7 @@ pub(super) fn row_button(
             )
         })?
     };
-    let frame = gui_tree::container(r, r.u64(row + u.row_container)?, image)?
+    let frame = gui_tree::container(r, r.u64(row + row_container)?, image)?
         .ok_or_else(|| Error::new("invalid_gui", "Template row window required"))?;
     let widget = gui_tree::child(r, image, frame, button)?
         .ok_or_else(|| Error::new("gui_target_unavailable", format!("{button} not found")))?;

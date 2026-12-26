@@ -113,7 +113,11 @@ static int dyn_type(uint64_t obj, char *out, size_t cap) {
         !plausible(nm) || !sread(nm, b, sizeof b))
         return 0;
     b[sizeof b - 1] = 0;
-    for (size_t i = 0; b[i]; i++) if ((unsigned char)b[i] < 0x20 || b[i] == '"' || b[i] == '\\') return 0;
+    /* The witness also walks untyped pointer slots. Random readable bytes
+       are not a type name and must not corrupt the channel's UTF-8 JSON. */
+    if (!b[0]) return 0;
+    for (size_t i = 0; b[i]; i++)
+        if ((unsigned char)b[i] < 0x20 || (unsigned char)b[i] > 0x7e || b[i] == '"' || b[i] == '\\') return 0;
     snprintf(out, cap, "%s", b);
     return 1;
 }
@@ -717,6 +721,30 @@ static int put_string(char *dst, const char *text) {
 /* fault-free read of a handle at obj+off; then the game's typed resolver must give back obj. For a type whose
  * authorisation is the country tag (AUTH_TAG), the object is checked the way its "can do" check reads it: the generic
  * lookup gives it back and the C++ cast to the class the check casts to accepts it. */
+/* bb4c: the authorisation slot takes the tag from the reference base,
+ * with a fallback country chain for wings whose own tag is not positive. */
+static int owner_path(uint64_t ref, const uint32_t path[3], int32_t *tag) {
+    for (int i = 0; i < 3 && path[i]; i++) {
+        if (!plausible(ref)) return 0;
+        if (i == 2 || !path[i+1]) return sread(ref + path[i], tag, sizeof *tag);
+        if (!sq(ref + path[i], &ref)) return 0;
+    }
+    return 0;
+}
+
+static int owned_by(const cmd_type *ct, uint64_t obj, int32_t player) {
+    if (!ct || !ct->ok || !plausible(obj) || player <= 0) return 0;
+    if (!ct->owner_path[0]) {
+        uint64_t fn = ct->owner_fn + (uint64_t)g_slide;
+        return ct->owner_fn && code_ptr(fn) && ((owner_fn2)(uintptr_t)fn)((void *)(uintptr_t)obj) == player;
+    }
+    int32_t tag;
+    uint64_t ref = obj + ct->target_hint;
+    if (!owner_path(ref, ct->owner_path, &tag)) return 0;
+    if (tag <= 0 && ct->owner_alt[0] && !owner_path(ref, ct->owner_alt, &tag)) return 0;
+    return tag == player;
+}
+
 static int roundtrip(const cmd_type *ct, uint64_t obj, uint64_t *handle) {
     const stage2_common *c = &g_t.st2.common;
     uint64_t h;
@@ -755,6 +783,16 @@ static int roundtrip(const cmd_type *ct, uint64_t obj, uint64_t *handle) {
                                               (void *)(uintptr_t)(c->ti_unit + (uint64_t)g_slide), c->unit_hint) == obj;
     }
     if (!plausible(obj) || !sq(obj + ct->target_hint + c->cref_handle_off, &h) || h == 0) return 0;
+    if (ct->owner_path[0]) {
+        uint64_t lk = ct->lookup_fn + (uint64_t)g_slide;
+        if (!g_dyncast) g_dyncast = (dyncast_fn)dlsym(RTLD_DEFAULT, "__dynamic_cast");
+        if (!g_dyncast || !ct->ti_src || !ct->ti_dst || !code_ptr(lk)) return 0;
+        void *ref = ((resolve_fn2)(uintptr_t)lk)(&h);
+        if ((uint64_t)(uintptr_t)ref != obj + ct->target_hint) return 0;
+        *handle = h;
+        return (uint64_t)(uintptr_t)g_dyncast(ref, (void *)(uintptr_t)(ct->ti_src + (uint64_t)g_slide),
+                                              (void *)(uintptr_t)(ct->ti_dst + (uint64_t)g_slide), ct->target_hint) == obj;
+    }
     uint64_t rf = ct->resolve_fn + (uint64_t)g_slide;
     if (!code_ptr(rf)) return 0;
     void *back = ((resolve_fn2)(uintptr_t)rf)(&h);
@@ -823,9 +861,9 @@ static const char *orders_prep(job2_t *j) {
         j->drawer = grp;
         if (j->obj2) { /* the drawing group (the UI's selected army or army group): a live own COrdersGroup */
             const cmd_type *dt = stage2_find(&g_t.st2, "orders.delete");
-            uint64_t h = 0, owner_f = dt ? dt->owner_fn + (uint64_t)g_slide : 0;
-            if (!dt || !dt->ok || !roundtrip(dt, j->obj2, &h) || !code_ptr(owner_f) ||
-                ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj2) != j->player_tag)
+            uint64_t h = 0;
+            if (!dt || !dt->ok || !roundtrip(dt, j->obj2, &h) ||
+                !owned_by(dt, j->obj2, j->player_tag))
                 return "obj2 (the drawing group) is not a live own army or army group";
             j->drawer = j->obj2;
         }
@@ -841,8 +879,8 @@ static const char *orders2_divisions(job2_t *j) {
     const cmd_type *dt = stage2_find(&g_t.st2, "orders.delete");
     static char why[160];
     if (!g_dyncast) g_dyncast = (dyncast_fn)dlsym(RTLD_DEFAULT, "__dynamic_cast");
-    uint64_t lk = dt ? dt->lookup_fn + (uint64_t)g_slide : 0, owner_f = dt ? dt->owner_fn + (uint64_t)g_slide : 0;
-    if (!dt || !dt->ok || !g_dyncast || !code_ptr(lk) || !code_ptr(owner_f) || !c->ti_unit) return "division facts unresolved";
+    uint64_t lk = dt ? dt->lookup_fn + (uint64_t)g_slide : 0;
+    if (!dt || !dt->ok || !g_dyncast || !code_ptr(lk) || !c->ti_unit) return "division facts unresolved";
     for (int i = 0; i < j->ndiv; i++) {
         uint64_t d = j->divs[i], h = 0, grp = 0, hg = 0;
         void *ref = NULL;
@@ -856,7 +894,7 @@ static const char *orders2_divisions(job2_t *j) {
         j->grp_before[i] = grp;
         /* units: a division in no army yet (its group 0) is legal: the game's own filter keeps only the country's */
         if (!(grp == 0 && j->allow_free) && (!roundtrip(dt, grp, &hg) ||
-            ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)grp) != j->player_tag)) {
+            !owned_by(dt, grp, j->player_tag))) {
             snprintf(why, sizeof why, "division %d is not in an own army", i); return why;
         }
         for (int k = 0; k < i; k++) if (j->divh[k] == h) { snprintf(why, sizeof why, "division %d listed twice", i); return why; }
@@ -905,10 +943,9 @@ static const char *units_theatre(job2_t *j) {
         if (!sq(j->divs[0] + c->unit_theatre_off, &th) || !plausible(th) || !sq(th, &v) || v != vth)
             return "the first division has no theatre (an exact CTheatre)";
     } else {
-        uint64_t owner_f = dt->owner_fn + (uint64_t)g_slide, h = 0;
-        if (!code_ptr(owner_f)) return "owner getter not game code";
+        uint64_t h = 0;
         for (int i = 0; i < j->ndiv; i++) {
-            if (!roundtrip(dt, j->divs[i], &h) || ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->divs[i]) != j->player_tag) {
+            if (!roundtrip(dt, j->divs[i], &h) || !owned_by(dt, j->divs[i], j->player_tag)) {
                 snprintf(why, sizeof why, "army %d (0x%llx) is not a live own army", i, (unsigned long long)j->divs[i]); return why;
             }
             uint64_t t2 = fronts_theatre_of(ff, sread, ff->vt_group + (uint64_t)g_slide, vth, j->divs[i]);
@@ -1069,7 +1106,15 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
         uint64_t opt = 0; int32_t idx = -1;
         if (!sq(arr + 8 * (uint64_t)i, &opt) || !plausible(opt) || !sread(opt + e->opt_index_off, &idx, 4) || idx != i)
             return "an option's own index differs from its place";
-        if (!((option_test_fn)(uintptr_t)tf)((void *)(uintptr_t)opt, (const void *)(uintptr_t)(w + e->win_scope_off), flag)) continue;
+        if (e->opt_trigger_off) {
+            typedef unsigned char (*embedded_trigger_fn)(void *, const void *);
+            uint8_t guarded, required;
+            if (!sread(opt + e->opt_guard_off, &guarded, 1) || !sread(opt + e->opt_flag_off, &required, 1))
+                return "the option guard is unreadable";
+            if (guarded && required != flag) continue;
+            if (!((embedded_trigger_fn)(uintptr_t)tf)((void *)(uintptr_t)(opt + e->opt_trigger_off),
+                                                      (const void *)(uintptr_t)(w + e->win_scope_off))) continue;
+        } else if (!((option_test_fn)(uintptr_t)tf)((void *)(uintptr_t)opt, (const void *)(uintptr_t)(w + e->win_scope_off), flag)) continue;
         if (shown == (int)j->val[0]) pick = i;
         shown++;
     }
@@ -1110,6 +1155,39 @@ static const char *licence_variants(job2_t *j, const cmd_type *ct) {
 }
 
 typedef void *(*country_of_fn)(const int32_t *);
+static int country_lookup_ok(uint64_t fn) {
+    return (g_t.fields && g_t.fields->country_index && g_t.fields->countries) || code_ptr(fn);
+}
+
+/* bb4c inlines the same tag->index lookup in the country, intelligence
+ * and naval dominance paths. Check the bounds of both CPdxArrays before
+ * exposing an index to a game getter or using it to access a country. */
+static int country_index_for_tag(int32_t tag, int32_t *id, uint64_t *countries) {
+    const caps_fields *f = g_t.fields;
+    uint64_t idx, arr, data;
+    int32_t n;
+    if (tag <= 0 || !f || !f->country_index || !f->countries ||
+        !sq(f->country_index + (uint64_t)g_slide, &idx) || !plausible(idx) ||
+        !sread(idx + 12, &n, 4) || tag >= n || !sq(idx, &data) || !plausible(data) ||
+        !sread(data + 4ull * (uint32_t)tag, id, 4) || *id < 0 ||
+        !sq(f->countries + (uint64_t)g_slide, &arr) || !plausible(arr) ||
+        !sread(arr + 12, &n, 4) || *id >= n || !sq(arr, &data) || !plausible(data)) return 0;
+    if (countries) *countries = data;
+    return 1;
+}
+
+static void *country_for_tag(uint64_t fn, int32_t tag) {
+    if (tag <= 0) return NULL;
+    const caps_fields *f = g_t.fields;
+    if (!f || !f->country_index || !f->countries)
+        return code_ptr(fn) ? ((country_of_fn)(uintptr_t)fn)(&tag) : NULL;
+    uint64_t data, country;
+    int32_t id;
+    if (!country_index_for_tag(tag, &id, &data) ||
+        !sq(data + 8ull * (uint32_t)id, &country) || !plausible(country)) return NULL;
+    return (void *)(uintptr_t)country;
+}
+
 typedef void (*act_simple_fn)(void *, const int32_t *, const int32_t *, const void *);
 /* engineer 145: the equipment pool's add (pool, CEquipmentVariant *, amount as a fixed point of 100000) */
 typedef void (*pool_add_fn)(void *, void *, int64_t);
@@ -1254,14 +1332,14 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
     int32_t target = (int32_t)j->val[0], date = 0;
     static new_fn nw;
     if (!nw) nw = (new_fn)dlsym(RTLD_DEFAULT, "_Znwm");
-    if (!nw || !code_ptr(d->country_of + sl) || !code_ptr(d->make_cmd + sl) || !code_ptr(ct->act_ctor + sl) || !code_ptr(post)) { j->unexplained = 1; return "diplomacy facts are not game code"; }
+    if (!nw || !country_lookup_ok(d->country_of + sl) || !code_ptr(d->make_cmd + sl) || !code_ptr(ct->act_ctor + sl) || !code_ptr(post)) { j->unexplained = 1; return "diplomacy facts are not game code"; }
     if (target == j->player_tag) { j->res[0] = R_BAD_OBJ; return "the target is the player's own country"; }
-    void *tc = ((country_of_fn)(uintptr_t)(d->country_of + sl))(&target);
+    void *tc = country_for_tag((d->country_of + sl), target);
     if (!tc) { j->res[0] = R_BAD_OBJ; return "the target tag is not a live country"; }
     if (!sread(gs + d->date_off, &date, 4) || date <= 0) { j->unexplained = 1; return "the game date is unreadable"; }
     uint64_t goal = 0;
     if (ct->spec->ctor == CTOR_DIPLO_WAR) { /* the player's own war goals whose target is the receiver: the first one */
-        void *pc = ((country_of_fn)(uintptr_t)(d->country_of + sl))(&j->player_tag);
+        void *pc = country_for_tag((d->country_of + sl), j->player_tag);
         uint64_t holder = 0, data = 0; int32_t cnt = -1;
         if (!pc || !sq((uint64_t)(uintptr_t)pc + d->wg_holder_off, &holder) || !plausible(holder) ||
             !sread(holder + d->wg_count_off, &cnt, 4) || cnt < 0 || cnt > 4096 || (cnt && (!sq(holder + d->wg_list_off, &data) || !plausible(data)))) {
@@ -1310,7 +1388,31 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
     if (!act) { j->unexplained = 1; return "allocation failed"; }
     memset(act, 0, ct->act_size);
     int32_t enemy = (int32_t)j->val[1];
-    if (ct->spec->ctor == CTOR_DIPLO_SIMPLE || vol || ct->spec->ctor == CTOR_DIPLO_DIVLIST || ct->spec->ctor == CTOR_DIPLO_LICENCE ||
+    if (!d->date_vt) {
+        /* bb4c passes the day by value. JoinAlly and GenerateWarGoal copy
+         * a CPdxArray range, CallAlly still takes a single tag. */
+        typedef void (*simple)(void *, const int32_t *, const int32_t *, int32_t);
+        typedef void (*tags)(void *, const int32_t *, const int32_t *, const void *, int32_t);
+        typedef void (*justify)(void *, const int32_t *, const int32_t *, const void *, const void *, int32_t);
+        typedef void (*war)(void *, const int32_t *, const int32_t *, const void *, int, int32_t);
+        struct { const int32_t *data; int32_t capacity, count; void *allocator; } range = {0};
+        uintptr_t ctor = (uintptr_t)(ct->act_ctor + sl);
+        if (ct->act_default) {
+            /* The default constructor has no tag or day arguments. Mirror
+             * the paired stores in the common initializer (0x101aac530). */
+            ((void (*)(void *))ctor)(act);
+            int32_t values[] = {j->player_tag, j->player_tag, target, target, date, date};
+            memcpy(act + ct->act_sender_off, values, sizeof values);
+        } else if (ct->spec->ctor == CTOR_DIPLO_TAGLIST) {
+            range.data = &enemy;
+            range.capacity = range.count = 1;
+            ((tags)ctor)(act, &j->player_tag, &target, ct->act_tag_vector ? (const void *)&range : &enemy, date);
+        } else if (ct->spec->ctor == CTOR_DIPLO_JUSTIFY)
+            ((justify)ctor)(act, &j->player_tag, &target, (const void *)(uintptr_t)wgt, &range, date);
+        else if (ct->spec->ctor == CTOR_DIPLO_WAR)
+            ((war)ctor)(act, &j->player_tag, &target, (const void *)(uintptr_t)goal, 0, date);
+        else ((simple)ctor)(act, &j->player_tag, &target, date);
+    } else if (ct->spec->ctor == CTOR_DIPLO_SIMPLE || vol || ct->spec->ctor == CTOR_DIPLO_DIVLIST || ct->spec->ctor == CTOR_DIPLO_LICENCE ||
         ct->spec->ctor == CTOR_DIPLO_LENDLEASE)
         ((act_simple_fn)(uintptr_t)(ct->act_ctor + sl))(act, &j->player_tag, &target, dobj);
     else if (ct->spec->ctor == CTOR_DIPLO_TAGLIST) /* engineer 132: (action, sender, receiver, const int *enemy tag, date) */
@@ -1369,11 +1471,11 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
         /* engineer 145: the three pools empty and the fuel amounts clear as the constructor left them; each design goes
          * into the pool of its kind through the pool's own add (as the dialog's Send fills them); each add must grow its
          * pool by exactly one entry (the designs are distinct) */
-        uint64_t a0 = (uint64_t)(uintptr_t)act, f70 = 1, f78 = 1;
+        uint64_t a0 = (uint64_t)(uintptr_t)act, fuel1 = 1, fuel2 = 1;
         uint32_t pool[3] = {ct->act_units_off, ct->act_units_inline, ct->act_units_cap};
         int32_t cnt[3] = {-1, -1, -1};
         uint64_t add = ct->act_fill_fn + sl;
-        ok = code_ptr(add) && sq(a0 + 0x70, &f70) && f70 == 0 && sq(a0 + 0x78, &f78) && f78 == 0;
+        ok = code_ptr(add) && pool[0] >= 16 && sq(a0 + pool[0] - 16, &fuel1) && fuel1 == 0 && sq(a0 + pool[0] - 8, &fuel2) && fuel2 == 0;
         for (int q = 0; ok && q < 3; q++) ok = sread(a0 + pool[q] + 0x14, &cnt[q], 4) && cnt[q] == 0;
         for (int i = 0; ok && i < j->ndiv; i++) {
             int kind = (int)j->val[1 + 2 * i];
@@ -1493,8 +1595,8 @@ static int mio_policy_cb(void *ctx, uint64_t org, uint64_t handle, int32_t polic
 static uint64_t mio_manager(int32_t tag) {
     const mio_facts *f = &g_t.st2.mio;
     uint64_t cf = f->country_of + (uint64_t)g_slide, mgr = 0;
-    if (!f->ok || !code_ptr(cf)) return 0;
-    void *pc = ((country_of_fn)(uintptr_t)cf)(&tag);
+    if (!f->ok || !country_lookup_ok(cf)) return 0;
+    void *pc = country_for_tag(cf, tag);
     if (!pc || !sq((uint64_t)(uintptr_t)pc + f->mgr_off, &mgr) || !plausible(mgr)) return 0;
     return mgr;
 }
@@ -1580,12 +1682,10 @@ static const char *holds_prep(job2_t *j, int i) {
 static const char *navy_task_forces(job2_t *j) {
     const cmd_type *tt = stage2_find(&g_t.st2, "navy.mission");
     if (!tt || !tt->ok) return "the task force resolver is not resolved on this build";
-    uint64_t of = tt->owner_fn + (uint64_t)g_slide;
-    if (!code_ptr(of)) return "the task force owner getter is not game code";
     for (int k = 0; k < j->ndiv; k++) {
         uint64_t h = 0;
         if (!roundtrip(tt, j->divs[k], &h)) return "a task force is not a live CTaskForce";
-        if (((owner_fn2)(uintptr_t)of)((void *)(uintptr_t)j->divs[k]) != j->player_tag) return "a task force is not the player's";
+        if (!owned_by(tt, j->divs[k], j->player_tag)) return "a task force is not the player's";
         j->divh[k] = h;
     }
     j->ndivh = j->ndiv;
@@ -1628,9 +1728,11 @@ static void focus_group_keys(uint64_t grp, int only_done, uint64_t progress, cha
  * another), the focus completed. Sets j->fblock; NULL, or why the module could not read it (nothing is guessed). */
 static const char *focus_pre(job2_t *j, uint64_t focus) {
     const focus_facts *ff = &g_t.st2.focus;
-    uint64_t cf = ff->country_of + (uint64_t)g_slide, cur = 0;
-    if (!ff->ok || !code_ptr(cf)) return "the focus facts are unresolved on this build";
-    void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->player_tag);
+    uint64_t cf = ff->country_of ? ff->country_of + (uint64_t)g_slide : 0, cur = 0;
+    if (!cf && (!g_t.fields || ff->country_index != g_t.fields->country_index || ff->countries != g_t.fields->countries))
+        return "the two focus country lookups disagree";
+    if (!ff->ok || !country_lookup_ok(cf)) return "the focus facts are unresolved on this build";
+    void *pcn = country_for_tag(cf, j->player_tag);
     j->fcountry = (uint64_t)(uintptr_t)pcn;
     if (!pcn || !sq(j->fcountry + ff->progress_off, &j->fprogress) || !plausible(j->fprogress) ||
         !sq(j->fprogress + ff->cur_off, &cur)) return "the player's focus progress is unreadable";
@@ -1650,6 +1752,25 @@ static const char *focus_pre(job2_t *j, uint64_t focus) {
 /* "can start" taken apart, in its own order, when the game's check said no (or a check-only request asks): the first
  * part that fails is the reason. Fills j->fwhy (unless the button's own rule already did) */
 static int dec_take_gate(uint64_t d, int32_t tag, char *why, size_t n); /* decisions.inc */
+/* The inlined group test first filters by allow_branch, then looks for
+ * any completed member. This only explains a refusal, never authorises it. */
+static int focus_prerequisite(const focus_facts *ff, uint64_t group, uint64_t progress, void *scope, void *cache) {
+    uint64_t sl = (uint64_t)g_slide, arr;
+    if (ff->prereq_fn)
+        return ((focus_grp_fn)(uintptr_t)(ff->prereq_fn + sl))((void *)(uintptr_t)group, (void *)(uintptr_t)progress, scope, cache);
+    int32_t count;
+    if (!sread(group + ff->grp_cnt_off, &count, 4) || count < 0 || count > 64 ||
+        !sq(group + ff->grp_arr_off, &arr) || (count && !plausible(arr))) return -1;
+    for (int32_t i = 0; i < count; ++i) {
+        uint64_t member;
+        if (!sq(arr + 8ull * i, &member) || !plausible(member)) return -1;
+        if (!((focus_allowed_fn)(uintptr_t)(ff->allowed_fn + sl))((void *)(uintptr_t)member, scope, cache)) continue;
+        int done = focus_done(progress, member);
+        if (done) return done;
+    }
+    return 0;
+}
+
 static void focus_parts(job2_t *j, uint64_t focus, int valid) {
     const focus_facts *ff = &g_t.st2.focus;
     const uint64_t sl = (uint64_t)g_slide;
@@ -1664,7 +1785,10 @@ static void focus_parts(job2_t *j, uint64_t focus, int valid) {
     if (sq(focus + ff->tree_off, &tree) && tree && sq(j->fcountry + ff->country_tree_off, &ctree) && ctree != tree) part = "not_in_tree";
     sread(focus + ff->cap_ok_off, &capok, 1);
     if (sq(j->fcountry + ff->cap_obj_off, &capobj) && plausible(capobj)) sread(capobj + ff->cap_flag_off, &capped, 1);
-    int capitulated = !capok && capped;
+    uint8_t skip_prereq = 0, skip_cap = 0;
+    if (ff->skip_prereq && (!sread(ff->skip_prereq + sl, &skip_prereq, 1) || !sread(ff->skip_cap + sl, &skip_cap, 1)))
+        part = "unread";
+    int capitulated = !capok && capped && !skip_cap;
     if (!part) {
         /* the game's scope of the player's country and a cache of the module's own, as the command's check builds them */
         uint64_t *scope = (uint64_t *)calloc(1, 0x400), *cache = (uint64_t *)calloc(1, 0x40), sentinel = 0;
@@ -1672,13 +1796,16 @@ static void focus_parts(job2_t *j, uint64_t focus, int valid) {
         if (!scope || !cache || !sq(ff->sentinel_got + sl, &sentinel)) { free(scope); free(cache); snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"FOCUS_CANNOT_START\",\"game_check\":false,\"part\":\"unread\"}"); return; }
         cache[0] = sentinel; memcpy((char *)cache + 0x14, &lf, 4);
         ((scope_ctor_fn)(uintptr_t)(ff->scope_ctor + sl))(scope);
-        ((scope_set_fn)(uintptr_t)(ff->scope_set + sl))(scope, (const void *)(uintptr_t)(j->fcountry + 8), 1);
+        if (ff->scope_set) ((scope_set_fn)(uintptr_t)(ff->scope_set + sl))(scope, (const void *)(uintptr_t)(j->fcountry + 8), 1);
+        else if (!sread(j->fcountry + 8, (char *)scope + 8, 4)) part = "unread";
         uint64_t garr = 0; int32_t gcnt = 0;
-        if (!part && sq(focus + ff->prereq_arr_off, &garr) && sread(focus + ff->prereq_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
+        if (!part && !skip_prereq && sq(focus + ff->prereq_arr_off, &garr) && sread(focus + ff->prereq_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
             for (int32_t g = 0; g < gcnt && !part; g++) {
                 uint64_t grp = 0;
                 if (!sq(garr + 8 * (uint64_t)g, &grp) || !plausible(grp)) continue;
-                if (!((focus_grp_fn)(uintptr_t)(ff->prereq_fn + sl))((void *)(uintptr_t)grp, (void *)(uintptr_t)j->fprogress, scope, cache)) {
+                int met = focus_prerequisite(ff, grp, j->fprogress, scope, cache);
+                if (met < 0) part = "unread";
+                else if (!met) {
                     char keys[300]; focus_group_keys(grp, 0, j->fprogress, keys, sizeof keys);
                     part = "prerequisites"; snprintf(detail, sizeof detail, ",\"group\":%d,\"needs_one_of\":[%s]", g, keys);
                 }
@@ -1750,7 +1877,7 @@ static void run_job2(void *ctx) {
         /* engineer 131: spymaster: the object is the player's own country; goal: the player's faction (country +holder ->
          * +faction, as the goal command's "can do" reads it) for the read-back. No faction: the game's own check refuses. */
         uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide, hold = 0;
-        void *pcn = g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&j->player_tag) : NULL;
+        void *pcn = country_lookup_ok(cf) ? country_for_tag(cf, j->player_tag) : NULL;
         if (!pcn) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the player's country is unreadable"); finish2(j); return; }
         if (!strcmp(ct->spec->op, "faction.spymaster")) j->obj[0] = (uint64_t)(uintptr_t)pcn;
         else if (g_t.st2.fg_got && sq((uint64_t)(uintptr_t)pcn + g_t.st2.fg_holder_off, &hold) && plausible(hold) &&
@@ -1761,7 +1888,7 @@ static void run_job2(void *ctx) {
         /* engineer 136: the player's faction for the read-back; intel_slot: the object is the player's own political
          * advisor whose character's key the request names (taken on the main thread from the country's own list) */
         uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
-        void *pcn = g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&j->player_tag) : NULL;
+        void *pcn = country_lookup_ok(cf) ? country_for_tag(cf, j->player_tag) : NULL;
         if (!pcn) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the player's country is unreadable"); finish2(j); return; }
         j->faction = f2_faction_of((uint64_t)(uintptr_t)pcn);
         if (!strcmp(ct->spec->op, "faction2.intel_slot")) {
@@ -1773,14 +1900,14 @@ static void run_job2(void *ctx) {
         /* engineer 159: railway.build too: the command carries only the tag and the path */
         /* engineer 144: the object is the player's own country (the command carries only the tag) */
         uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
-        void *pcn = g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&j->player_tag) : NULL;
+        void *pcn = country_lookup_ok(cf) ? country_for_tag(cf, j->player_tag) : NULL;
         if (!pcn) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the player's country is unreadable"); finish2(j); return; }
         j->obj[0] = (uint64_t)(uintptr_t)pcn;
     }
     if (!strcmp(ct->spec->op, "cfocus.drop")) {
         /* engineer 133: the object is the player's own country (the command carries only the tag) */
         uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
-        void *pcn = g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&j->player_tag) : NULL;
+        void *pcn = country_lookup_ok(cf) ? country_for_tag(cf, j->player_tag) : NULL;
         if (!pcn) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the player's country is unreadable"); finish2(j); return; }
         j->obj[0] = (uint64_t)(uintptr_t)pcn;
     }
@@ -1789,7 +1916,7 @@ static void run_job2(void *ctx) {
          * the target's tag (vals[0]) on the main thread; not ourselves (the game's own check refuses that too) */
         int32_t tt = (int32_t)j->val[0];
         uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
-        void *tc = tt > 0 && tt != j->player_tag && g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&tt) : NULL;
+        void *tc = tt > 0 && tt != j->player_tag && country_lookup_ok(cf) ? country_for_tag(cf, tt) : NULL;
         if (!tc) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the target country %d is not another live country", tt); finish2(j); return; }
         j->obj[0] = (uint64_t)(uintptr_t)tc;
     }
@@ -1888,10 +2015,10 @@ static void run_job2(void *ctx) {
     if (!strcmp(op, "training.create")) { /* engineer 82: the Train button's own check, can_train(deployment, body, 1, 0) */
         const training_facts *tf = &g_t.st2.train;
         uint64_t sl = (uint64_t)g_slide;
-        if (!tf->ok || !code_ptr(tf->can_train + sl) || !code_ptr(tf->country_of + sl)) {
+        if (!tf->ok || !code_ptr(tf->can_train + sl) || !country_lookup_ok(tf->country_of + sl)) {
             j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "training facts are not game code"); finish2(j); return;
         }
-        void *pc = ((country_of_fn)(uintptr_t)(tf->country_of + sl))(&j->player_tag);
+        void *pc = country_for_tag((tf->country_of + sl), j->player_tag);
         uint64_t dep = 0;
         if (!pc || !sq((uint64_t)(uintptr_t)pc + tf->deploy_off, &dep) || !plausible(dep)) {
             j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the player's deployment status is unreadable"); finish2(j); return;
@@ -1920,11 +2047,10 @@ static void run_job2(void *ctx) {
     uint64_t hs[J2_MAX] = {0};
     int good = 0;
     for (int i = 0; i < j->n; i++) {
-        uint64_t owner_f = ct->owner_fn + (uint64_t)g_slide;
         if (!roundtrip(ct, j->obj[i], &hs[i])) { j->res[i] = R_BAD_OBJ; j->refused++; continue; }
         /* AUTH_TAG: the command names the player's own tag; whether the country may use the object is the game's check */
         if ((ct->spec->auth_kind == AUTH_HANDLE || ct->spec->auth_kind == AUTH_ACTION) &&
-            (!code_ptr(owner_f) || ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != j->player_tag)) { j->res[i] = R_NOT_OWN; j->refused++; continue; }
+            (!owned_by(ct, j->obj[i], j->player_tag))) { j->res[i] = R_NOT_OWN; j->refused++; continue; }
         if (!strcmp(op, "training.create")) { /* engineer 82: a live own template: the Train button's can_train(deployment, body, 1, 0) */
             typedef unsigned char (*can_train_fn2)(void *, const void *, int32_t, int32_t);
             const training_facts *tf = &g_t.st2.train;
@@ -3522,8 +3648,7 @@ static void run_jobo(void *ctx) {
              !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0)
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else if (!roundtrip(dt, j->group, &h)) snprintf(j->reason, sizeof j->reason, "not a live army or army group");
-    else if (!code_ptr(dt->owner_fn + (uint64_t)g_slide) ||
-             ((owner_fn2)(uintptr_t)(dt->owner_fn + (uint64_t)g_slide))((void *)(uintptr_t)j->group) != tag)
+    else if (!owned_by(dt, j->group, tag))
         snprintf(j->reason, sizeof j->reason, "not an own army or army group");
     else if (j->fronts) {
         const fronts_facts *ff = &g_t.st2.fronts;
@@ -3670,11 +3795,10 @@ static void run_jobt(void *ctx) {
              !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0)
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else {
-        uint64_t owner_f = j->ct->owner_fn + (uint64_t)g_slide;
         for (int i = 0; i < j->n; i++) {
             uint64_t h = 0;
-            if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(owner_f) ||
-                ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != tag)
+            if (!roundtrip(j->ct, j->obj[i], &h) ||
+                !owned_by(j->ct, j->obj[i], tag))
                 continue; /* not one of the player's own objects of this class: no value */
             uint32_t v4 = 0; uint8_t v1 = 0;
             if (j->rb->width == 4 && sread(j->obj[i] + j->rb->disp, &v4, 4)) { j->val[i] = (int32_t)v4; j->got[i] = 1; }
@@ -3745,11 +3869,10 @@ static void run_jobl(void *ctx) {
     uint64_t gs = 0, vp = 0, t2c = f->tag2country + (uint64_t)g_slide; int32_t tag = 0;
     if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
     else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
-             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !code_ptr(t2c))
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !country_lookup_ok(t2c))
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else {
-        typedef void *(*t2c_fn)(const int32_t *);
-        uint64_t country = (uint64_t)(uintptr_t)((t2c_fn)(uintptr_t)t2c)(&tag);
+        uint64_t country = (uint64_t)(uintptr_t)country_for_tag(t2c, tag);
         if (!plausible(country)) snprintf(j->reason, sizeof j->reason, "the player's country did not resolve");
         else if (j->kind == 0) { /* scorched: is each state in the player's scorched list */
             uint64_t data = 0; int32_t cnt = 0;
@@ -3770,11 +3893,11 @@ static void run_jobl(void *ctx) {
             if (sq(country + f->tactic_off, &tp)) { j->ptr[0] = tp; land_name(tp, j->name[0], 64); j->got[0] = 1; j->n = 1; j->ok = 1; }
             else snprintf(j->reason, sizeof j->reason, "the country's tactic did not read");
         } else if (j->kind == 2) { /* generals' preferred tactics, own generals only */
-            uint64_t owner_f = j->ct->owner_fn + (uint64_t)g_slide, lk = j->ct->lookup_fn + (uint64_t)g_slide;
+            uint64_t lk = j->ct->lookup_fn + (uint64_t)g_slide;
             for (int i = 0; i < j->n; i++) {
                 uint64_t h = 0, tp = 0;
-                if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(owner_f) || !code_ptr(lk) ||
-                    ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != tag)
+                if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(lk) ||
+                    !owned_by(j->ct, j->obj[i], tag))
                     continue;
                 uint64_t ref = (uint64_t)(uintptr_t)((resolve_fn2)(uintptr_t)lk)(&h); /* the object the execution stores into */
                 if (!plausible(ref) || !sq(ref + f->leader_tactic_off, &tp)) continue;
@@ -3782,7 +3905,7 @@ static void run_jobl(void *ctx) {
             }
             j->ok = 1;
         } else if (j->kind == 4) { /* the abilities each own leader runs: the country's list, entries naming the leader */
-            uint64_t owner_f = j->ct->owner_fn + (uint64_t)g_slide, data = 0; int32_t cnt = 0;
+            uint64_t data = 0; int32_t cnt = 0;
             if (!sq(country + f->ab_data_off, &data) || !sread(country + f->ab_cnt_off, &cnt, 4) || cnt < 0 || cnt > 4096 ||
                 (cnt && !plausible(data)))
                 snprintf(j->reason, sizeof j->reason, "the running abilities did not read");
@@ -3790,16 +3913,16 @@ static void run_jobl(void *ctx) {
                 /* every running entry of the country (ability, the object its scope named): the runtime diffs it around
                  * its own post, so the read-back stands even where the entry names the leader by another object */
                 for (int k = 0; k < cnt && j->nall < LR_TACTICS; k++) {
-                    uint64_t e = data + 0x58ULL * (uint64_t)k, abp = 0, ld = 0;
+                    uint64_t e = data + (uint64_t)f->ab_stride * (uint64_t)k, abp = 0, ld = 0;
                     if (sq(e, &abp) && plausible(abp) && sq(e + 0x10, &ld)) { j->all[j->nall][0] = abp; j->all[j->nall][1] = ld; j->nall++; }
                 }
                 for (int i = 0; i < j->n; i++) {
                     uint64_t h = 0;
-                    if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(owner_f) ||
-                        ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != tag)
+                    if (!roundtrip(j->ct, j->obj[i], &h) ||
+                        !owned_by(j->ct, j->obj[i], tag))
                         continue;
                     for (int k = 0; k < cnt; k++) {
-                        uint64_t e = data + 0x58ULL * (uint64_t)k, abp = 0, ld = 0;
+                        uint64_t e = data + (uint64_t)f->ab_stride * (uint64_t)k, abp = 0, ld = 0;
                         if (!sq(e + 0x10, &ld) || ld != j->obj[i] || !sq(e, &abp) || !plausible(abp)) continue;
                         if (j->nab[i] < LR_AB) j->ab[i][j->nab[i]++] = abp;
                     }
@@ -3932,16 +4055,17 @@ static void run_jobc(void *ctx) {
     jobc_t *j = (jobc_t *)ctx;
     const crews_facts *g = &g_t.st2.typed.crews;
     uint64_t gs = 0, vp = 0, arr = 0; int32_t tag = 0, cnt = 0;
-    uint64_t cf = g->country_of + (uint64_t)g_slide, hf = g->has_crews + (uint64_t)g_slide;
+    uint64_t cf = g->country_of ? g->country_of + (uint64_t)g_slide : 0, hf = g->has_crews + (uint64_t)g_slide;
     if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!cf && (!g_t.fields || g->country_index != g_t.fields->country_index || g->countries != g_t.fields->countries))
+        snprintf(j->reason, sizeof j->reason, "the ground-crew country lookup disagrees with the build table");
     else if (!g_gs_glob || g->gs_glob != g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
-             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !code_ptr(cf) || !code_ptr(hf) ||
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !country_lookup_ok(cf) || !code_ptr(hf) ||
              !sread(gs + g->states_cnt_off, &cnt, 4) || !sq(gs + g->states_off, &arr) || cnt <= 0 || cnt > 100000)
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country and regions");
     else {
-        typedef void *(*cof_fn)(const int32_t *);
         typedef unsigned char (*has_fn)(void *, void *);
-        void *pc = ((cof_fn)(uintptr_t)cf)(&tag);
+        void *pc = country_for_tag(cf, tag);
         if (!pc) snprintf(j->reason, sizeof j->reason, "the player's country did not resolve");
         else {
             for (int i = 0; i < j->n; i++) {
@@ -4001,9 +4125,9 @@ static void run_joba(void *ctx) {
     else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
              !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
-    else if (!g_t.st2.diplo.country_of || !code_ptr(cf)) snprintf(j->reason, sizeof j->reason, "the country lookup is unresolved");
+    else if (!country_lookup_ok(cf)) snprintf(j->reason, sizeof j->reason, "the country lookup is unresolved");
     else {
-        void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->tag);
+        void *pcn = country_for_tag(cf, j->tag);
         army_vts vt = {af->vt_army + (uint64_t)g_slide, af->vt_group + (uint64_t)g_slide, g_t.st2.orders.vt_order + (uint64_t)g_slide,
                        af->vt_army_group ? af->vt_army_group + (uint64_t)g_slide : 0};
         j->n = pcn ? armies_read(af, &g_t.st2.orders, sread, vt, (uint64_t)(uintptr_t)pcn, j->tag, j->r) : -1;
@@ -4057,31 +4181,48 @@ static int be_armies(const char *epoch, int64_t since, char *out, size_t n) {
 typedef uint64_t (*intel_army_fn)(const int32_t *obs, const int32_t *tgt, int32_t zero, uint8_t *has);
 typedef uint64_t (*intel_level_fn)(const int32_t *obs, const int32_t *tgt, int32_t kind);
 typedef int32_t (*intel_index_fn)(const int32_t *tag);
+
+/* An inlined lookup is data, never a callable address. Match it to the
+ * independently verified country table before using its index. */
+static int tag_lookup_ok(const scan_cap *cap, uint64_t stride) {
+    if (!cap->ok) return 0;
+    if (!cap->extra) return code_ptr(cap->value + (uint64_t)g_slide);
+    return cap->extra == stride && g_t.fields && cap->value && cap->value == g_t.fields->country_index;
+}
+
+static int ledger_values(uint64_t army, uint64_t level, int32_t tag, int32_t other,
+                         uint8_t *has, int32_t *lo, int32_t *hi, int64_t levels[4]) {
+    const scan_cap *cap = &g_t.intel[2];
+    int32_t obs[2] = {tag, 0}, tgt[2] = {other, 0};
+    if (cap->extra) {
+        if (!country_index_for_tag(tag, obs + 1, NULL) || !country_index_for_tag(other, tgt + 1, NULL)) return 0;
+    } else {
+        intel_index_fn index = (intel_index_fn)(uintptr_t)(cap->value + (uint64_t)g_slide);
+        obs[1] = index(obs);
+        tgt[1] = index(tgt);
+    }
+    uint64_t r = ((intel_army_fn)(uintptr_t)army)(obs, tgt, 0, has);
+    *lo = (int32_t)(uint32_t)r; *hi = (int32_t)(uint32_t)(r >> 32);
+    for (int k = 0; k < 4; k++) {
+        uint64_t v = ((intel_level_fn)(uintptr_t)level)(obs, tgt, k);
+        levels[k] = v == 0xffffffffull ? -1 : (int64_t)v;
+    }
+    return 1;
+}
 typedef struct { int refs, ok; int32_t tag, target; uint8_t has; int32_t lo, hi; int64_t level[4]; char reason[160];
                  dispatch_semaphore_t done; } jobi_t;
 static void jobi_release(jobi_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
 static void run_jobi(void *ctx) {
     jobi_t *j = (jobi_t *)ctx;
-    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide,
-             x = g_t.intel[2].value + (uint64_t)g_slide;
+    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide;
     if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
-    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !code_ptr(x))
+    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !tag_lookup_ok(&g_t.intel[2], 4))
         snprintf(j->reason, sizeof j->reason, "the intelligence ledger's functions are unresolved on this build: %.100s", g_t.intel[0].evidence);
     else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
              !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
-    else {
-        int32_t obs[2] = {j->tag, 0}, tgt[2] = {j->target, 0};
-        uint64_t r = ((intel_army_fn)(uintptr_t)a)(obs, tgt, 0, &j->has);
-        j->lo = (int32_t)(uint32_t)r; j->hi = (int32_t)(uint32_t)(r >> 32);
-        obs[1] = ((intel_index_fn)(uintptr_t)x)(obs);
-        tgt[1] = ((intel_index_fn)(uintptr_t)x)(tgt);
-        for (int k = 0; k < 4; k++) {
-            uint64_t v = ((intel_level_fn)(uintptr_t)l)(obs, tgt, k);
-            j->level[k] = v == 0xffffffffull ? -1 : (int64_t)v;
-        }
-        j->ok = 1;
-    }
+    else if (!(j->ok = ledger_values(a, l, j->tag, j->target, &j->has, &j->lo, &j->hi, j->level)))
+        snprintf(j->reason, sizeof j->reason, "invalid intelligence country index");
     dispatch_semaphore_signal(j->done);
     jobi_release(j);
 }
@@ -4114,27 +4255,21 @@ typedef struct { int refs, ok, n; int32_t tag, target[INTEL_MAX]; uint8_t has[IN
 static void jobim_release(jobim_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
 static void run_jobim(void *ctx) {
     jobim_t *j = (jobim_t *)ctx;
-    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide,
-             x = g_t.intel[2].value + (uint64_t)g_slide;
+    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide;
     if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
-    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !code_ptr(x))
+    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !tag_lookup_ok(&g_t.intel[2], 4))
         snprintf(j->reason, sizeof j->reason, "the intelligence ledger's functions are unresolved on this build: %.100s", g_t.intel[0].evidence);
     else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
              !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else {
-        for (int i = 0; i < j->n; i++) {
-            int32_t obs[2] = {j->tag, 0}, tgt[2] = {j->target[i], 0};
-            uint64_t r = ((intel_army_fn)(uintptr_t)a)(obs, tgt, 0, &j->has[i]);
-            j->lo[i] = (int32_t)(uint32_t)r; j->hi[i] = (int32_t)(uint32_t)(r >> 32);
-            obs[1] = ((intel_index_fn)(uintptr_t)x)(obs);
-            tgt[1] = ((intel_index_fn)(uintptr_t)x)(tgt);
-            for (int k = 0; k < 4; k++) {
-                uint64_t v = ((intel_level_fn)(uintptr_t)l)(obs, tgt, k);
-                j->level[i][k] = v == 0xffffffffull ? -1 : (int64_t)v;
-            }
-        }
         j->ok = 1;
+        for (int i = 0; i < j->n; i++)
+            if (!ledger_values(a, l, j->tag, j->target[i], &j->has[i], &j->lo[i], &j->hi[i], j->level[i])) {
+                j->ok = 0;
+                snprintf(j->reason, sizeof j->reason, "invalid intelligence country index");
+                break;
+            }
     }
     dispatch_semaphore_signal(j->done);
     jobim_release(j);
@@ -4187,17 +4322,17 @@ static void run_jobs(void *ctx) {
              fc = g_t.st2.diplo.country_of + sl, pvt = 0;
     void *pc = NULL;
     if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
-    else if (!g_t.surrender[0].ok || !code_ptr(fp) || !code_ptr(fl) || !g_t.st2.diplo.country_of || !code_ptr(fc))
+    else if (!g_t.surrender[0].ok || !code_ptr(fp) || !code_ptr(fl) || !country_lookup_ok(fc))
         snprintf(j->reason, sizeof j->reason, "the surrender functions are unresolved on this build: %.100s", g_t.surrender[0].evidence);
     else if (!g_gs_glob || !sq(g_gs_glob + sl, &gs) || !sq(gs, &vp) || vp != g_vt_gs || !g_t.st2.common.ok ||
              !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0 ||
-             !(pc = ((country_of_fn)(uintptr_t)fc)(&j->tag)) || !sq((uint64_t)(uintptr_t)pc, &pvt))
+             !(pc = country_for_tag(fc, j->tag)) || !sq((uint64_t)(uintptr_t)pc, &pvt))
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else {
         j->pprog = ((sur_fn)(uintptr_t)fp)((uint64_t)(uintptr_t)pc);
         j->plim = ((sur_fn)(uintptr_t)fl)((uint64_t)(uintptr_t)pc);
         for (int i = 0; i < j->n; i++) {
-            void *c = ((country_of_fn)(uintptr_t)fc)(&j->tags[i]);
+            void *c = country_for_tag(fc, j->tags[i]);
             uint64_t v = 0;
             if (!c || !sq((uint64_t)(uintptr_t)c, &v) || v != pvt) continue;
             j->live[i] = 1;
@@ -4245,16 +4380,37 @@ static int be_surrender(const char *tags, char *out, size_t n) {
 typedef int64_t (*dom_own_fn)(uint64_t dom, const int32_t *tag, int32_t zero);
 typedef int64_t (*dom_enemy_fn)(uint64_t dom, const int32_t *tag);
 typedef uint64_t (*dom_lookup_fn)(uint64_t map, const int32_t *tag);
+/* The bb4c region tooltip probes a robin-hood table by canonical country
+ * index. +4 is the one-based probe distance, +8 the tag, +0x10 the record.
+ * The last bucket is followed by spill entries, then the end sentinel. */
+static uint64_t dominance_record(uint64_t dom, int32_t tag) {
+    const scan_cap *cap = &g_t.dominance[2];
+    if (!cap->extra)
+        return ((dom_lookup_fn)(uintptr_t)(cap->value + (uint64_t)g_slide))(dom + 0x28, &tag);
+    uint64_t buckets;
+    int32_t id, mask;
+    uint8_t spill;
+    if (!country_index_for_tag(tag, &id, NULL) || !sq(dom + 0x28, &buckets) || !plausible(buckets) ||
+        !sread(dom + 0x34, &mask, 4) || mask < 0 || !sread(dom + 0x38, &spill, 1)) return 0;
+    uint64_t start = (uint32_t)(id & mask), end = (uint64_t)mask + 1 + spill;
+    for (uint64_t i = start; i < end && i - start < 255; i++) {
+        uint64_t row = buckets + i * cap->extra;
+        int32_t key, alias;
+        uint8_t distance;
+        if (!sread(row + 4, &distance, 1) || distance <= i - start || !sread(row + 8, &key, 4)) break;
+        if (key == tag || (country_index_for_tag(key, &alias, NULL) && alias == id)) return row + 0x10;
+    }
+    return 0;
+}
 #define DOM_MAX 64
 typedef struct { int refs, ok, n; int32_t tag; uint64_t obj[DOM_MAX]; int st[DOM_MAX]; int64_t own[DOM_MAX], en[DOM_MAX], cur[DOM_MAX], tgt[DOM_MAX];
                  int rec[DOM_MAX]; char reason[160]; dispatch_semaphore_t done; } jobd_t;
 static void jobd_release(jobd_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
 static void run_jobd(void *ctx) {
     jobd_t *j = (jobd_t *)ctx;
-    uint64_t gs = 0, vp = 0, fo = g_t.dominance[0].value + (uint64_t)g_slide, fe = g_t.dominance[1].value + (uint64_t)g_slide,
-             fl = g_t.dominance[2].value + (uint64_t)g_slide;
+    uint64_t gs = 0, vp = 0, fo = g_t.dominance[0].value + (uint64_t)g_slide, fe = g_t.dominance[1].value + (uint64_t)g_slide;
     if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
-    else if (!g_t.dominance[0].ok || !code_ptr(fo) || !code_ptr(fe) || !code_ptr(fl))
+    else if (!g_t.dominance[0].ok || !code_ptr(fo) || !code_ptr(fe) || !tag_lookup_ok(&g_t.dominance[2], 0x58))
         snprintf(j->reason, sizeof j->reason, "the dominance tooltip's functions are unresolved on this build: %.100s", g_t.dominance[0].evidence);
     else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
              !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
@@ -4276,7 +4432,7 @@ static void run_jobd(void *ctx) {
             if (!found) { j->st[i] = 2; continue; }                                           /* no slot links back */
             j->own[i] = ((dom_own_fn)(uintptr_t)fo)(dom, &j->tag, 0);
             j->en[i] = ((dom_enemy_fn)(uintptr_t)fe)(dom, &j->tag);
-            uint64_t rec = ((dom_lookup_fn)(uintptr_t)fl)(dom + 0x28, &j->tag);
+            uint64_t rec = dominance_record(dom, j->tag);
             int64_t c = 0, g = 0;
             j->rec[i] = rec && sread(rec + 0x18, &c, 8) && sread(rec + 0x28, &g, 8);
             j->cur[i] = c; j->tgt[i] = g;
@@ -4750,6 +4906,16 @@ static int main_image(void) {
     return -1;
 }
 
+static int factory_matches(const char *symbol, uint64_t slot, uint64_t factory, const char *what) {
+    uint64_t expected = factory + (uint64_t)g_slide, observed = 0;
+    void *exported = dlsym(RTLD_DEFAULT, symbol);
+    int match = exported ? (uint64_t)(uintptr_t)exported == expected :
+                slot && sq(slot + (uint64_t)g_slide, &observed) && observed == expected;
+    logj("\"event\":\"%s\",\"what\":\"%s\",\"match\":%s",
+         !exported && slot ? "registration_check" : "dlsym_check", what, match ? "true" : "false");
+    return match;
+}
+
 static void *worker(void *arg) {
     (void)arg;
     pthread_setname_np("hoi4-live-inproc");
@@ -4788,16 +4954,17 @@ static void *worker(void *arg) {
         int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) { ssize_t w = write(fd, js, strlen(js)); (void)w; close(fd); }
     }
-    if (t->cap[CAP_RESEARCH_FACTORY].ok) { /* cross-check: the dynamic linker finds the same factory by name */
-        void *s = dlsym(RTLD_DEFAULT, "_ZN14CCommandHelperI19CSetResearchCommandE18CommandRegistrator6CreateEv");
-        logj("\"event\":\"dlsym_check\",\"dlsym\":\"%p\",\"scan\":\"0x%llx\",\"match\":%s", s,
-             (unsigned long long)(t->cap[CAP_RESEARCH_FACTORY].value + (uint64_t)g_slide),
-             (uint64_t)(uintptr_t)s == t->cap[CAP_RESEARCH_FACTORY].value + (uint64_t)g_slide ? "true" : "false");
+    /* bb4c hides Create. Compare the scanned factory with the live registry entry
+     * written by that class's initializer. Exported factories still require dlsym. */
+    if (t->cap[CAP_RESEARCH_FACTORY].ok) {
+        const scan_cap *f = &t->cap[CAP_RESEARCH_FACTORY];
+        int m = factory_matches("_ZN14CCommandHelperI19CSetResearchCommandE18CommandRegistrator6CreateEv",
+                                f->registration, f->value, "research_factory");
+        if (!m) t->cap[CAP_RESEARCH_FACTORY].ok = 0;
     }
     if (t->speed.ok) {
-        void *s = dlsym(RTLD_DEFAULT, "_ZN14CCommandHelperI20CSetGameSpeedCommandE18CommandRegistrator6CreateEv");
-        int m = (uint64_t)(uintptr_t)s == t->speed.factory + (uint64_t)g_slide;
-        logj("\"event\":\"dlsym_check\",\"what\":\"speed_factory\",\"match\":%s", m ? "true" : "false");
+        int m = factory_matches("_ZN14CCommandHelperI20CSetGameSpeedCommandE18CommandRegistrator6CreateEv",
+                                t->speed.registration, t->speed.factory, "speed_factory");
         if (!m) { t->speed.ok = 0; t->cap[CAP_SPEED_CMD].ok = 0; }
     }
     if (!t->cap[CAP_GAMESTATE_VTABLE].ok || !t->cap[CAP_IDLER_VTABLE].ok) {

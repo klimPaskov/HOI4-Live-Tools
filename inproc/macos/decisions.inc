@@ -23,10 +23,11 @@ static void decj_release(decj_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOM
 /* the status's object list at off (CPdxArray: data, count at +0xc): the entry naming decision d of exact class vt */
 static int dec_in_list(uint64_t status, uint32_t off, uint64_t vt, uint64_t d, int32_t *val) {
     uint64_t data = 0; int32_t cnt = 0; const dec_facts *f = &g_t.dec;
+    uint32_t decision_off = vt == f->vt_instance + (uint64_t)g_slide ? f->instance_dec_off : f->item_dec_off;
     if (!sq(status + off, &data) || !sread(status + off + 0xc, &cnt, 4) || cnt < 0 || cnt > 4096) return 0;
     for (int32_t i = 0; i < cnt; i++) {
         uint64_t e = 0, evt = 0, ed = 0;
-        if (!sq(data + 8 * (uint64_t)i, &e) || !sq(e, &evt) || evt != vt || !sq(e + f->item_dec_off, &ed)) continue;
+        if (!sq(data + 8 * (uint64_t)i, &e) || !sq(e, &evt) || evt != vt || !sq(e + decision_off, &ed)) continue;
         if (ed == d) { if (val) sread(e + f->cd_days_off, val, 4); return 1; }
     }
     return 0;
@@ -44,10 +45,10 @@ static void run_decisions(void *ctx) {
     if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
     else if (!f->ok) snprintf(j->reason, sizeof j->reason, "the decisions read is unresolved on this build: %.150s", f->evidence);
     else if (!ct || !ct->ok || ct->spec->nf < 2) snprintf(j->reason, sizeof j->reason, "the decisions.take row is off on this build");
-    else if (!code_ptr(f->is_available + sl) || !code_ptr(ct->factory + sl) || !g_t.st2.diplo.country_of || !code_ptr(fc))
+    else if (!code_ptr(f->is_available + sl) || !code_ptr(ct->factory + sl) || !country_lookup_ok(fc))
         snprintf(j->reason, sizeof j->reason, "the decision functions are not game code");
     else if (!g_gs_glob || !sq(g_gs_glob + sl, &gs) || !sq(gs, &vp) || vp != g_vt_gs || !c->ok ||
-             !sread(gs + c->player_tag_off, &j->tag, 4) || j->tag <= 0 || !(pc = ((country_of_fn)(uintptr_t)fc)(&j->tag)))
+             !sread(gs + c->player_tag_off, &j->tag, 4) || j->tag <= 0 || !(pc = country_for_tag(fc, j->tag)))
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else if (!sq((uint64_t)(uintptr_t)pc + f->status_off, &status) || !sq(status, &vp) || vp != f->vt_status + sl)
         snprintf(j->reason, sizeof j->reason, "the player's decision status is not a CDecisionStatus");
@@ -71,7 +72,8 @@ static void run_decisions(void *ctx) {
             { uint64_t td = 0; int32_t tc = 0;
               if (sq(status + f->taken_off, &td) && sread(status + f->taken_off + 0xc, &tc, 4) && tc >= 0 && tc <= 4096)
                   for (int32_t q = 0; q < tc; q++) { uint64_t e = 0; if (sq(td + 8 * (uint64_t)q, &e) && e == d) { taken = 1; break; } } }
-            running = (unsigned char)(dec_in_list(status, f->list_off[0], f->vt_instance + sl, d, NULL) ||
+            running = f->timed_off ? dec_in_list(status, f->timed_off, f->vt_instance + sl, d, NULL) :
+                      (unsigned char)(dec_in_list(status, f->list_off[0], f->vt_instance + sl, d, NULL) ||
                                       dec_in_list(status, f->list_off[1], f->vt_instance + sl, d, NULL));
             if (!dec_in_list(status, f->list_off[0], f->vt_cooldown + sl, d, &cd)) dec_in_list(status, f->list_off[1], f->vt_cooldown + sl, d, &cd);
             int visible = ((dec_avail_fn)(uintptr_t)(f->visible_fn + sl))((void *)(uintptr_t)d, &j->tag) ? 1 : 0;
@@ -141,8 +143,8 @@ static int dec_take_gate(uint64_t d, int32_t tag, char *why, size_t n) {
     uint64_t sl = (uint64_t)g_slide, fc = g_t.st2.diplo.country_of + sl, status = 0, vp = 0, data = 0;
     int32_t cnt = 0;
     void *pc = NULL;
-    if (!f->ok || !code_ptr(fc) || !code_ptr(f->visible_fn + sl)) { snprintf(why, n, "the decisions filter is unresolved on this build: refused"); return 0; }
-    if (tag <= 0 || !(pc = ((country_of_fn)(uintptr_t)fc)(&tag)) || !sq((uint64_t)(uintptr_t)pc + f->status_off, &status) ||
+    if (!f->ok || !country_lookup_ok(fc) || !code_ptr(f->visible_fn + sl)) { snprintf(why, n, "the decisions filter is unresolved on this build: refused"); return 0; }
+    if (tag <= 0 || !(pc = country_for_tag(fc, tag)) || !sq((uint64_t)(uintptr_t)pc + f->status_off, &status) ||
         !sq(status, &vp) || vp != f->vt_status + sl || !sq(status + f->allowed_off, &data) ||
         !sread(status + f->allowed_off + 0xc, &cnt, 4) || cnt < 0 || cnt > DEC_DB_MAX) {
         snprintf(why, n, "the player's allowed decisions are unreadable: refused"); return 0;

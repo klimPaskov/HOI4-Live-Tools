@@ -104,7 +104,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         item_container: fld(abi, &GRID_ITEM, m.item_container)?,
         grid_position: fld(abi, &GRID, m.grid_position)?,
         grid_slot: fld(abi, &GRID, m.grid_slot)?,
-        grid_screen: fld(abi, &GRID, m.grid_screen)?,
+        grid_screen: m.grid_screen,
         icon_position: fld(abi, &ICON, m.icon_position)?,
         text: fld(abi, &TEXT_BOX, m.text)?,
         manager: fld(abi, &IDLER, m.manager)?,
@@ -392,7 +392,7 @@ fn grid_centres(
     u: &Ui,
     count: usize,
 ) -> Result<Option<Vec<(f64, f64)>>> {
-    let raw = r.read(grid + u.grid_screen, 8)?;
+    let raw = r.read(grid + fld(r.string_abi(), &GRID, u.grid_screen)?, 8)?;
     let x = f64::from(f32::from_le_bytes(raw[..4].try_into().unwrap()));
     let y = -f64::from(f32::from_le_bytes(raw[4..].try_into().unwrap()));
     let (sw, sh) = pair(r, grid + u.grid_slot)?;

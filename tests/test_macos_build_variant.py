@@ -52,7 +52,7 @@ class VariantTest(unittest.TestCase):
         for rel, text in {**CRATE, **(extra or {})}.items():
             p = root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text, encoding='utf-8')
+            p.write_bytes(text.encode('utf-8'))     # the same line endings on every system
         return root, pathlib.Path(d.name)
 
     def generate(self, m, extra=None):
@@ -163,6 +163,33 @@ class VariantTest(unittest.TestCase):
 
 class FieldCheckTest(VariantTest):
     KEYS = dict(classes={'C': dict(offsets=['0x10', '0x30', '0x40', '0x8'], declared=['launch/macos/x.rs:3'])})
+
+    def test_fixed_fields_require_a_match_in_both_tables(self):
+        src = ('pub(crate) const MACOS: Layout = Layout {\n'
+               '    date: 0x10,\n'
+               '    other: 0x10,\n'
+               '};\n')
+        m = mapping(layout_fields={'game.rs': {'date': 'C'}})
+        row = dict(new='0x18', confidence='high')
+        m['fields'] = {'C': {'0x10': row}}
+        root, _ = self.crate({'src/game.rs': src})
+        edits, sites, problems = V.plan(root, m)
+        self.assertEqual(problems, [])
+        self.assertEqual(edits[root / 'src/game.rs'], {1: '    date: 0x18,'})
+        self.assertEqual(V.field_check(m, root, sites, self.KEYS)[0], [])
+        row['confidence'] = 'filled'
+        self.assertTrue(V.plan(root, m)[2])
+        row.update(new='0x20', confidence='high')
+        self.assertTrue(V.field_check(m, root, V.plan(root, m)[1], self.KEYS)[0])
+        m['variant']['layout_fields']['game.rs']['missing'] = 'C'
+        self.assertTrue(V.plan(root, m)[2])
+
+    def test_strict_table_refuses_inferred_and_missing_fields(self):
+        root, _ = self.crate({f'layouts/macos-{NEW}.json': json.dumps(dict(TABLE, verified_fields_only=True))})
+        problems, report = V.field_check(mapping(), root, keys=self.KEYS)
+        self.assertFalse(problems)
+        self.assertEqual((report['verified'], report['unverified'], report['refused']), (1, 0, 3))
+        self.assertIn('C+0x40', report['refused_keys'])
 
     def test_carry_follows_the_runtime_rules(self):
         f, c = TABLE['fields'], TABLE['confidence']['fields']

@@ -21,6 +21,11 @@ static const caps_fields FIELDS[] = {
      * field binding changed); the tag array root by the chained map (macos-DFA875A5-to-A7252CC4, signature, medium),
      * the same +0x28 from the scanned tactic database as on 1.20.2 */
     {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)", 0x428, 0x47c, 0x4d8, 0x691, 0x10387ad90, 24},
+    /* bb4c: raw date at +0x3dc (0x100f0eb10), speed setter 0x100f37cf0, player gate
+     * 0x100db9691, clock toggle, tag lookup 0x100670ab0. The inlined country lookup
+     * (0x1004444e0, 0x101eb6250) indexes the two vectors by tag, then by country id. */
+    {"159A46AC-9085-3693-BBFF-51198B03538C", "1.20.3.0 bb4c macOS (open beta)",
+     0x3dc, 0x410, 0x468, 0x691, 0x1047225a0, 24, 0x10472bce8, 0x10472bce0},
     /* (the idler grew 0x18 bytes before its pause byte on 1.20.3 (+0x679 -> +0x691, as the runtime's layout
      *  table already says); the row said +0x679. The pause byte now comes from the scanned pause toggle
      *  (core/clock.c) when it resolves, this column only when it does not.) */
@@ -76,6 +81,7 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     c->ok = scan_speed_command(im, &t->post, &t->speed);
     if (c->ok && !bind_type_id(im->uuid, "CSetGameSpeedCommand", t->speed.type_id, t->speed.evidence, sizeof t->speed.evidence))
         c->ok = t->speed.ok = 0;
+    if (t->speed.registration) snprintf(c->source, sizeof c->source, "registration+rtti+scan");
     c->value = t->speed.type_id; c->extra = t->speed.payload_off;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->speed.evidence);
     ok += c->ok;

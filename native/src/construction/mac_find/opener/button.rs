@@ -162,7 +162,8 @@ pub(super) fn observe(
     if base < 0x10000
         || base % 4096 != 0
         || base
-            .checked_add(0x384b760)
+            .checked_add(0x384b758)
+            .and_then(|v| v.checked_add(8))
             .is_none_or(|p| p > 0x7fff_ffff_0000)
     {
         return Err(changed("Bounded aligned image base required"));
@@ -230,7 +231,9 @@ pub(super) fn observe(
     own(r, app + 0x38, idler, &mut edges)?;
     let receiver = mouse_receiver(r, base, app, &mut edges)?;
     // Callback21459d0's precise blocked-manager path20ed8d0.
-    if r.byte(gs + 0x9b9)? != 1 || r.byte(idler + crate::xlayout::mac_idler(0x8c8)?)? != 0 {
+    if r.byte(gs + crate::xlayout::mac_field(&crate::xlayout::MAC_GAME_STATE, 0x9b9)?)? != 1
+        || r.byte(idler + crate::xlayout::mac_idler(0x8c8)?)? != 0
+    {
         return Err(changed("Find callback is currently blocked"));
     }
     let settings = edge(r, idler + crate::xlayout::mac_idler(0x778)?, &mut edges)?;

@@ -17,7 +17,7 @@ pub struct Build {
     pub sha256: &'static str,
 }
 
-pub const SUPPORTED: [Build; 6] = [
+pub const SUPPORTED: [Build; 7] = [
     Build {
         system: "macos",
         label: "macOS (the x86_64 game, under Rosetta on Apple silicon)",
@@ -52,6 +52,13 @@ pub const SUPPORTED: [Build; 6] = [
         game_version: "1.20.3.0",
         build_id: "A7252CC4-F9B2-3529-9F4A-48228933AE29",
         sha256: "e8408873289ec45cb5dab4b96c40e0d31a23e43db1e9fb22a1e956c631abc2b7",
+    },
+    Build {
+        system: "macos",
+        label: "macOS open beta (x86_64 under Rosetta on Apple silicon)",
+        game_version: "1.20.3.0",
+        build_id: "159A46AC-9085-3693-BBFF-51198B03538C",
+        sha256: "d4d12111890aa79b311fbfbe1a3ce2a97bf3e801a352edf69e5d0f57393ab0a0",
     },
     Build {
         system: "linux",
@@ -178,7 +185,7 @@ mod tests {
             .collect();
         assert_eq!(
             systems,
-            ["macos", "macos", "macos", "macos", "macos", "linux"]
+            ["macos", "macos", "macos", "macos", "macos", "macos", "linux"]
         );
         assert_eq!(report["disabled"].as_array().unwrap().len(), DISABLED.len());
         assert!(report["windows"]

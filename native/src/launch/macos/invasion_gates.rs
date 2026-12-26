@@ -94,7 +94,9 @@ pub(super) fn row(raw: &Raw) -> Result<Value> {
 }
 
 fn read_raw(r: &Reader<'_>, order: u64, id: i32, executing: bool, divisions: usize) -> Result<Raw> {
-    let (_, path, n) = r.array_header(order + PATH)?;
+    const ORDER: crate::xlayout::Class = crate::xlayout::Class::new("COrderInstance", 0x3512bf0);
+    let at = |key| crate::xlayout::mac_field(&ORDER, key).map(|offset| order + offset);
+    let (_, path, n) = r.array_header(at(PATH)?)?;
     let landing = if n > 0 && n <= 4096 {
         Some(r.i32(path + 4 * (n as u64 - 1))?)
     } else {
@@ -105,9 +107,9 @@ fn read_raw(r: &Reader<'_>, order: u64, id: i32, executing: bool, divisions: usi
         executing,
         divisions,
         convoys_reserved: r.i32(order + CONVOYS_RESERVED)?,
-        prep_hours_fp: r.u64(order + PREP_HOURS_FP)? as i64,
-        transfer_ok: r.read(order + TRANSFER_OK, 1)?[0],
-        source_province: r.i32(order + SOURCE_PROVINCE)?,
+        prep_hours_fp: r.u64(at(PREP_HOURS_FP)?)? as i64,
+        transfer_ok: r.read(at(TRANSFER_OK)?, 1)?[0],
+        source_province: r.i32(at(SOURCE_PROVINCE)?)?,
         landing_province: landing,
     })
 }
