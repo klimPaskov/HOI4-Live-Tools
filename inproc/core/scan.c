@@ -247,7 +247,39 @@ int scan_command_factory(const scan_image *im, const char *cls, scan_cap *factor
         if ((type & 0xe0) || (type & 0x0e) != 0x0e || strx + sl > im->strsize) continue;
         if (!memcmp(strs + strx, sym, sl)) { factory->value = rd64(e + 8); break; }
     }
-    if (!factory->value) { snprintf(factory->evidence, sizeof factory->evidence, "symbol %s absent", sym + 1); return 0; }
+    if (!factory->value) {
+        /* bb4c hides Create. Its static initializer loads the class-specific guard from
+         * the GOT, then stores Create in the registry and sets that guard. */
+        snprintf(sym, sizeof sym, "__ZGVN14CCommandHelperI%sE15_InternalDetailE", mangled);
+        uint64_t guard = 0;
+        sl = strlen(sym) + 1;
+        for (uint32_t k = 0; k < im->nsyms; k++) {
+            const uint8_t *e = syms + 16 * (size_t)k;
+            uint32_t strx = rd32(e);
+            if ((e[4] & 0xee) != 0x0e || strx + sl > im->strsize) continue;
+            if (!memcmp(strs + strx, sym, sl)) { guard = rd64(e + 8); break; }
+        }
+        const uint8_t *tx = scan_ptr(im, im->text_addr, im->text_size);
+        unsigned hits = 0;
+        for (size_t i = 0; tx && guard && i + 1 < im->nfstarts; i++) {
+            uint64_t a = im->fstarts[i], g;
+            if (im->fstarts[i+1] - a != 48 || a < im->text_addr || a + 37 > im->text_addr + im->text_size) continue;
+            const uint8_t *z = tx + (a - im->text_addr);
+            if (memcmp(z, "\x55\x48\x89\xe5\x48\x8b\x05", 7) ||
+                memcmp(z + 11, "\x80\x38\x00\x74\x02\x5d\xc3\x48\x8d\x0d", 10) ||
+                memcmp(z + 25, "\x48\x89\x0d", 3) || memcmp(z + 32, "\xc6\x00\x01\x5d\xc3", 5) ||
+                !scan_q(im, a + 11 + (int64_t)rds32(z + 7), &g) || g != guard) continue;
+            uint64_t fn = a + 25 + (int64_t)rds32(z + 21);
+            uint64_t slot = a + 32 + (int64_t)rds32(z + 28);
+            if (func_of(im, fn) == fn && slot >= im->data_lo && slot <= im->data_hi - 8 && !(slot & 7)) {
+                hits++;
+                factory->value = fn;
+                factory->registration = slot;
+            }
+        }
+        if (hits != 1) { snprintf(factory->evidence, sizeof factory->evidence, "%u registration sites for %.100s", hits, sym); return 0; }
+        snprintf(factory->source, sizeof factory->source, "registration");
+    }
     const uint8_t *f = scan_ptr(im, factory->value, 0xa0);
     if (!f) return 0;
     for (unsigned i = 0; i + 7 <= 0xa0; i++) {
@@ -387,6 +419,45 @@ const char *scan_cap_json(const scan_cap *c, char *buf, size_t n) {
     return buf;
 }
 
+/* bb4c inlines the two tag->index lookups. The ledger computes the level itself
+ * (kind 1) before the first of its three range getters. Require the same index
+ * vector in the ledger and the getter, and the same two tag/index arguments. */
+static int ledger_inline(const scan_image *im, const uint8_t *t, uint64_t ref,
+                         scan_cap *army, scan_cap *level, scan_cap *tagidx) {
+    uint64_t va = im->text_addr, fn = func_of(im, va + ref);
+    if (!fn || fn < va) return 0;
+    uint64_t start = fn - va, a = 0, l = 0, at = 0, lt = 0;
+    unsigned nr = 0, nl = 0;
+    for (uint64_t i = start; i + 17 <= ref; i++) {
+        /* lea rcx, [has]; mov rdi,r13; mov rsi,rbx; xor edx,edx; call getter */
+        if (!memcmp(t + i, "\x48\x8d\x4d", 3) &&
+            !memcmp(t + i + 4, "\x4c\x89\xef\x48\x89\xde\x31\xd2\xe8", 9)) {
+            if (!nr++) { at = i; a = va + i + 17 + rds32(t + i + 13); }
+        }
+        if (!nr && !memcmp(t + i, "\xba\x01\0\0\0\xe8", 6)) {
+            nl++; lt = i; l = va + i + 10 + rds32(t + i + 6);
+        }
+    }
+    if (nr != 3 || nl != 1 || lt >= at || lt < start + 0x60 ||
+        !a || !l || func_of(im, a) != a || func_of(im, l) != l) return 0;
+    const uint8_t *b = scan_ptr(im, a, 0x80), *v = scan_ptr(im, l, 0x20);
+    uint64_t x = 0, y = 0;
+    if (!b || !v || memcmp(v + 0x13, "\x48\x63\x47\x04", 4) || /* observer.index */
+        !riprel(b, 0x35, 0x80, a, 1, &x) || !riprel(b, 0x5a, 0x80, a, 1, &y) ||
+        x != y || x < im->data_lo || x >= im->data_hi ||
+        memcmp(b + 0x4b, "\x8b\x04\x88", 3) || memcmp(b + 0x6f, "\x46\x8b\x24\xa9", 4)) return 0;
+    unsigned hits = 0;
+    for (uint64_t i = lt - 0x60; i + 7 <= lt; i++)
+        if (riprel(t, i, ref, va, 1, &y) && y == x) hits++;
+    if (hits != 2) return 0;
+    army->value = a; level->value = l; tagidx->value = x; tagidx->extra = 4;
+    army->ok = level->ok = tagidx->ok = 1;
+    snprintf(army->evidence, sizeof army->evidence, "ledger 0x%llx, first range getter, same tag array as level", (unsigned long long)fn);
+    snprintf(level->evidence, sizeof level->evidence, "kind 1 before the three range getters");
+    snprintf(tagidx->evidence, sizeof tagidx->evidence, "two 32-bit indices in both ledger and range getter");
+    return 1;
+}
+
 /* bridge c9 F73 (10 Dec): the intelligence ledger's own estimate of an enemy's division count, and the intel level it
  * rests on. The ledger's army line (string "INTEL_LEDGER_ARMY_COUNT", 1.20.1 ledger 0x10209b080) asks its getters as
  * `lea rcx,[rbp-d]; mov rdi,r13; mov rsi,r14; xor edx,edx; call G`: the first such call before the string is the army
@@ -402,6 +473,8 @@ int scan_intel_ledger(const scan_image *im, scan_cap *army, scan_cap *level, sca
     uint64_t n = im->text_size, va = im->text_addr, ref = 0; unsigned nref = 0;
     for (uint64_t i = 0; i + 7 <= n; i++) { uint64_t tg; if (riprel(t, i, n, va, 1, &tg) && tg == s) { ref = i; nref++; } }
     if (nref != 1) { snprintf(army->evidence, sizeof army->evidence, "INTEL_LEDGER_ARMY_COUNT referenced %u times (1 wanted)", nref); return 0; }
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C"))
+        return ledger_inline(im, t, ref, army, level, tagidx);
     static const uint8_t pat[] = {0x4c, 0x89, 0xef, 0x4c, 0x89, 0xf6, 0x31, 0xd2, 0xe8};
     uint64_t lo = ref > 0x600 ? ref - 0x600 : 0, A = 0;
     for (uint64_t i = lo; i + 4 + sizeof pat + 4 <= ref; i++) {
@@ -466,6 +539,34 @@ int scan_naval_dominance(const scan_image *im, scan_cap *own, scan_cap *enemy, s
             if (nc < 8) { c[nc] = tg; at[nc] = i; }
             nc++;
         }
+    /* bb4c inlines the record search between the second side call and the
+     * formatter. Match the bucket mask, array, stride, tag array and the
+     * selected record, plus the two loads in the formatter itself. */
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        const uint8_t *b = scan_ptr(im, F, 0x33);
+        if (nc != 2 || c[0] == c[1] || at[0] < cs + 16 || at[1] < cs + 10 || site < at[1] + 30 ||
+            !b || memcmp(b + 0x2b, "\x48\x8b\x7e\x18\x48\x8b\x46\x28", 8) ||
+            memcmp(t + at[0] - 16, "\x48\x8b\xb8\xe8\0\0\0", 7) ||
+            memcmp(t + at[1] - 10, "\x48\x8b\xb8\xe8\0\0\0", 7) ||
+            memcmp(t + site - 25, "\x48\x8d\x79\x10", 4) ||
+            memcmp(t + site - 11, "\x48\x0f\x45\xf7", 4)) return 0;
+        uint64_t x = 0; unsigned hits = 0;
+        for (uint64_t k = at[1] + 5; k + 43 <= site; k++) {
+            uint64_t g;
+            if (riprel(t, k, n, va, 1, &g) && g >= im->data_lo && g < im->data_hi &&
+                !memcmp(t+k+21, "\x44\x8b\x04\xb0\x41\x8b\x7e\x34", 8) &&
+                !memcmp(t+k+32, "\x49\x8b\x46\x28", 4) && !memcmp(t+k+39, "\x48\x6b\xc9\x58", 4)) {
+                x = g; hits++;
+            }
+        }
+        if (hits != 1) return 0;
+        own->value = c[0]; enemy->value = c[1]; lookup->value = x; lookup->extra = 0x58;
+        own->ok = enemy->ok = lookup->ok = 1;
+        snprintf(own->evidence, sizeof own->evidence, "region+0xe8, first side call at 0x%llx", (unsigned long long)(va + at[0]));
+        snprintf(enemy->evidence, sizeof enemy->evidence, "second side call before inline record lookup");
+        snprintf(lookup->evidence, sizeof lookup->evidence, "tag index, buckets +0x28 stride 0x58, formatter +0x18/+0x28");
+        return 1;
+    }
     /* own side first, enemy side second, the record last: the record call is followed within 0x10 bytes by the
      * formatter's key argument (lea rsi,[rip+key]) */
     int rec = 0;

@@ -89,7 +89,14 @@ def check_build(facts):
         out.append(item(NOTE, "this native runtime cannot list the game builds it reads; a newer release can",
                         "hoi4-live update", NATIVE))
         return out
-    wanted = f"HOI4 {entry['game_version']} on {entry['label']}"
+    # The two Mac betas report the same version. The checksum in the menu
+    # distinguishes them, including when diagnosing the older 1.5.2 reader.
+    checksum = {
+        "A7252CC4-F9B2-3529-9F4A-48228933AE29": "7728",
+        "159A46AC-9085-3693-BBFF-51198B03538C": "9926",
+    }.get(entry.get("build_id"))
+    number = f" ({checksum})" if checksum else ""
+    wanted = f"HOI4 {entry['game_version']}{number} on {entry['label']}"
     if game.get("sha256") == entry["sha256"]:
         out.append(item(OK, f"the game is a build the native runtime reads ({wanted})", needs=NATIVE))
     else:

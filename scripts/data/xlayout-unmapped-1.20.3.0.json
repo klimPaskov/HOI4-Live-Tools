@@ -173,6 +173,9 @@
   "civilian.consumer+0xc": [
    "launch/macos/economy_detail.rs"
   ],
+  "decryption.record.size+0x38": [
+   "launch/macos/intel_live.rs"
+  ],
   "deployment.template_row+0x10": [
    "launch/macos/deployment.rs"
   ],

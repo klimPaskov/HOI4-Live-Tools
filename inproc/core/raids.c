@@ -34,6 +34,61 @@ static uint64_t text_one(const scan_image *im, const char *pat, uint32_t *caps, 
 
 static uint64_t rel(uint64_t at_next, uint32_t d) { return at_next + (uint64_t)(int64_t)(int32_t)d; }
 
+/* The create check and priority setter inline the manager lookup on 9926.
+ * Confirm both use the same game state, tag map, records and stride as the
+ * standalone (manager, &tag) accessor used by the reader. */
+static int raid_9926(const scan_image *im, uint64_t risk, uint64_t launch, uint64_t complete,
+                     uint64_t valid, raid_facts *o) {
+    scan_cap vt;
+    uint64_t create, priority;
+    uint32_t c[8], p[8], h[4];
+    if (!scan_class_vtable(im, "N6NRaids4NNet18CCreateRaidCommandE", &vt) ||
+        !scan_q(im, vt.value + 0x50, &create) || !in_text(im, create) ||
+        !scan_class_vtable(im, "31CSetCountryRaidsPriorityCommand", &vt) ||
+        !scan_q(im, vt.value + 0x58, &priority) || !in_text(im, priority)) return 0;
+    const uint8_t *a = scan_ptr(im, create + 0x6ad, 80), *b = scan_ptr(im, priority + 0x1af, 75);
+    if (!a || !b || !cmd_pmatch(a, 80,
+        "48 8d 05 D 48 8b 00 48 8b 80 D 48 63 0a 48 85 c9 74 17 48 8d 15 D "
+        "48 8b 12 48 85 d2 74 0a 48 8b 12 8b 0c 8a eb 02 31 c9 48 63 c9 4c 69 e1 D "
+        "4c 03 a0 D 4c 89 e7 4c 89 fe e8 D 84 c0", c, 6) ||
+        !cmd_pmatch(b, 75,
+        "48 8d 05 D 48 8b 00 48 8b 80 D 48 63 4b 24 48 85 c9 74 17 48 8d 15 D "
+        "48 8b 12 48 85 d2 74 0a 48 8b 12 8b 0c 8a eb 02 31 c9 48 8b 80 D "
+        "48 63 c9 8b 53 28 48 69 c9 D 89 54 08 B", p, 6)) return 0;
+    uint64_t state = rel(create + 0x6b4, c[0]), map = rel(create + 0x6cd, c[2]);
+    if (state != 0x10472abd0 || state != rel(priority + 0x1b6, p[0]) ||
+        map != 0x10472bce8 || map != rel(priority + 0x1d0, p[2]) ||
+        c[1] != p[1] || c[3] != p[4] || c[4] != p[3] || p[5] + 4 > c[3]) return 0;
+    o->per_country = 0x102284a00;
+    if (find_one(im, o->per_country, 55,
+        "55 48 89 e5 48 63 06 48 85 c0 74 17 48 8d 0d D 48 8b 09 48 85 c9 74 0a "
+        "48 8b 09 8b 04 81 eb 02 31 c0 48 98 48 69 c0 D 48 03 87 D 5d c3", h, 3) != 0 ||
+        rel(o->per_country + 19, h[0]) != map || h[1] != c[3] || h[2] != c[4]) return 0;
+    uint64_t against = rel(create + 0x6fb, c[5]);
+    if (!in_text(im, against) || find_one(im, against, 23, "48 63 87 D 48 85 c0 74 6e 48 8b 8f D", h, 2) != 4 ||
+        h[0] != h[1] + 12 || h[0] + 4 > c[3]) return 0;
+    o->mgr_off = c[1]; o->prio_off = p[5]; o->cnt_off = h[0]; o->list_off = h[1];
+
+    /* All three setters and the phase check resolve the same instance handle. */
+    const char *store = "e8 D 48 85 c0 74 07 41 8b 4e 2c 89 48 B";
+    if (!risk || !launch || !complete || !valid ||
+        find_one(im, risk, 0x40, store, c, 2) != 0x21 ||
+        find_one(im, launch, 0x40, store, c + 2, 2) != 0x21 ||
+        find_one(im, complete, 0x40, "e8 D 48 85 c0 74 14 41 0f b6 4e 2c 88 48 B 84 c9", c + 4, 2) != 0x21 ||
+        find_one(im, valid, 0x30, "e8 D 83 78 B 04 0f 92 c0", c + 6, 2) != 0x19) return 0;
+    uint64_t lookup = rel(risk + 0x26, c[0]);
+    if (!in_text(im, lookup) || lookup != rel(launch + 0x26, c[2]) ||
+        lookup != rel(complete + 0x26, c[4]) || lookup != rel(valid + 0x1e, c[6])) return 0;
+    o->risk_off = c[1]; o->al_off = c[3]; o->ac_off = c[5]; o->phase_off = c[7];
+    if (!scan_class_vtable(im, "N6NRaids13CRaidInstanceE", &vt) ||
+        !scan_q(im, vt.value + 0x18, &o->writer) || !in_text(im, o->writer)) return 0;
+    o->vt_inst = vt.value;
+    long k = find_one(im, o->writer, 0x400, "49 8b 86 D 48 85 c0 74 1a 8b 78 B e8 D 48 89 df be e1 00 00 00", c, 3);
+    if (k < 0) return 0;
+    o->type_off = c[0]; o->tok_off = c[1]; o->tok2str = rel(o->writer + (uint64_t)k + 20, c[2]);
+    return o->tok2str == 0x103bcec30;
+}
+
 void scan_raid_facts(const scan_image *im, uint64_t risk_exec, uint64_t al_exec, uint64_t ac_exec, uint64_t risk_valid,
                      raid_facts *o) {
     memset(o, 0, sizeof *o);
@@ -42,6 +97,10 @@ void scan_raid_facts(const scan_image *im, uint64_t risk_exec, uint64_t al_exec,
     char miss[160] = "";
     int bad = 0;
 #define RMISS(w) do { bad++; size_t l_ = strlen(miss); snprintf(miss + l_, sizeof miss - l_, "%s ", w); } while (0)
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        if (!raid_9926(im, risk_exec, al_exec, ac_exec, risk_valid, o)) RMISS("9926 raid code mismatch");
+        goto checked;
+    }
     /* (1) the raid-create "can do": mov rdi,[rax+MGR]; mov rsi,[rbp-X]; call PER_COUNTRY; mov r12,rax; mov rdi,rax;
      *     mov rsi,r15; call AGAINST; test al,al */
     uint64_t a = text_one(im, "48 8b b8 D 48 8b 75 ?? e8 D 49 89 c4 48 89 c7 4c 89 fe e8 D 84 c0", c, 8);
@@ -79,6 +138,7 @@ void scan_raid_facts(const scan_image *im, uint64_t risk_exec, uint64_t al_exec,
         } else RMISS("type-getter");
     } else RMISS("writer");
 #undef RMISS
+checked:
     o->ok = !bad && o->mgr_off && o->list_off && o->cnt_off && o->phase_off && o->risk_off && o->al_off && o->ac_off &&
             o->type_off && in_text(im, o->per_country) && in_text(im, o->tok2str);
     snprintf(o->evidence, sizeof o->evidence,

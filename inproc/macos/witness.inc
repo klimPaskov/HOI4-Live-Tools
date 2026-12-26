@@ -14,8 +14,8 @@
 #define WIT_MEMBERS 192
 
 /* The typed pointer members of obj in [0, span): "members":[{"o":"0x..","t":"name","p":"0x.."},...] (bounded). */
-static size_t wit_members(uint64_t obj, uint64_t span, char *out, size_t n) {
-    size_t at = (size_t)snprintf(out, n, "\"members\":[");
+static size_t wit_members(const char *key, uint64_t obj, uint64_t span, char *out, size_t n) {
+    size_t at = (size_t)snprintf(out, n, "\"%s\":[", key);
     int k = 0;
     for (uint64_t off = 8; off < span && k < WIT_MEMBERS && at < n; off += 8) {
         uint64_t p = 0; char ty[64];
@@ -98,8 +98,8 @@ static int be_witness(const char *objs, int64_t span, char *out, size_t n) {
         (unsigned long long)(g_t.speed.ok ? g_t.speed.speed_field : g_t.fields ? g_t.fields->speed : 0),
         g_t.speed.ok ? "scan" : g_t.fields ? "table" : "none");
     if (id_ok && at < n) {
-        at += (size_t)snprintf(out + at, n - at, ",\"idler_");
-        if (at < n) at += wit_members(idler, (uint64_t)span, out + at, n - at);
+        at += (size_t)snprintf(out + at, n - at, ",");
+        if (at < n) at += wit_members("idler_members", idler, (uint64_t)span, out + at, n - at);
     }
     if (at < n) at += (size_t)snprintf(out + at, n - at, ",\"objects\":[");
     for (int i = 0; i < nl && at < n; i++) {
@@ -107,7 +107,7 @@ static int be_witness(const char *objs, int64_t span, char *out, size_t n) {
         int typed = dyn_type(list[i], ty, sizeof ty);
         at += (size_t)snprintf(out + at, n - at, "%s{\"object\":\"0x%llx\",\"type\":%s%s%s,", i ? "," : "",
                                (unsigned long long)list[i], typed ? "\"" : "", typed ? ty : "null", typed ? "\"" : "");
-        if (at < n) at += wit_members(list[i], (uint64_t)span, out + at, n - at);
+        if (at < n) at += wit_members("members", list[i], (uint64_t)span, out + at, n - at);
         if (at < n) at += (size_t)snprintf(out + at, n - at, "}");
     }
     if (at < n) at += (size_t)snprintf(out + at, n - at, "]");

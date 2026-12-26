@@ -6,33 +6,40 @@ reading the game compare.
 
 ## Supported builds
 
-**On Windows, 1.6.0 targets 1.20.3.0.bb4c (9926).** The four-part version alone cannot identify the
-executable. Check the build and the platform archives listed in the [release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest).
-The Windows server can still use screen reads with an unfamiliar executable. The Linux reader must be
-the game's parent, so start it with [the launcher](OWNED_LINUX_LAUNCHER.md).
+**1.6.0 supports only the newest build of the game, 1.20.3.0.bb4c (9926).** Any other version is refused
+cleanly: the native reader answers `unsupported_build` before it attaches. The four-part version alone cannot
+identify the executable, so check the four characters in parentheses in the main menu. Check the platform
+archives listed in the [release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest).
 
-| System | Game version | Build id | Native runtime (memory) | Python runtime (screen) |
-|---|---|---|---|---|
-| macOS | 1.19.4.1 (checksum f584) | Mach-O UUID `DFA875A5-25BA-35E0-9736-627F8A5C4396` | the canonical build: the sources hold its values; a runtime built straight from the sources reads it (not the released one) | any version, limited |
-| Linux | 1.19.4.1 | GNU build ID `2265e6e7c1f527bf4b1f2c4b4ca3efd4371dc082` | no longer accepted (its table moved to 1.20.0.0) | not available |
-| Windows | any other | | none (`unsupported_build`, see [Windows](#windows)) | screen reader, last tested on 1.20.3.0 |
-| Windows | 1.20.3.0.bb4c (9926) | CodeView `C60CAB4693164102A5BD8CA6E25017611` | [Single-player reader](STATUS.md#platforms) | The desktop server controls the window. |
-| Windows | 1.20.3.0.ffbb (earlier beta) | CodeView `A78299FB51744BA292BBCFA02B3513211` | Earlier test build. The current reader refuses this image. | Screen controls |
-| Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet | supported |
-| macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed 24 Nov 2026 | |
-| macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module) | |
-| macOS | 1.20.2.0 (checksum 1ca0) | Mach-O UUID `AA9181B3-50A3-3503-86DE-218522A08B7A` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-AA9181B3.json` (code moved; [HOI4_1_20_2_UPDATE.md](HOI4_1_20_2_UPDATE.md)); offline checks pass, the live self-check is pending | |
-| macOS | 1.20.3.0 open beta (checksum e297) | Mach-O UUID `A7252CC4-F9B2-3529-9F4A-48228933AE29` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-A7252CC4.json` (code moved, a new linker layout, a Metal renderer, TrueType fonts; [HOI4_1_20_3_UPDATE.md](HOI4_1_20_3_UPDATE.md)); offline checks pass with the same field evidence as 1.20.2 but one key; the runtime of 1.5.0 is built from this map and played its test wars and campaigns on this build | supported |
-| Linux | 1.20.0.0 (checksum 0c4f) | GNU build ID `71806afa707a46fb72f0738a719c3f1c3f5e2e42` | no longer accepted; its table (generated and moved from 1.19.4.1) was checked live on 24 Nov 2026 and moved to 1.20.1.0 | not available |
-| Linux | 1.20.1.0 (checksum 724a) | GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458` | read by the releases up to 1.5.2; its table moved to 1.20.3.0 | not available |
-| Linux | 1.20.3.0.ffbb (earlier beta) | GNU build ID `937d4e0e60e4c9a60a87c01c5341313459286e38` | Core reads checked on 24 December 2026. This record covers only the earlier beta. | not available |
-| Windows | 1.20.1.0 (checksum 724a) | CodeView `BF781FCA70344BAC96568ED624D0FAE81` | vtables only (164 of 179), at the same addresses as 1.20.0.0; core game and army layouts read live on 1.20.0.0, not yet re-checked; no release attachment | supported |
+| System | Build id | Native runtime (memory) |
+|---|---|---|
+| macOS | Mach-O UUID `159A46AC-9085-3693-BBFF-51198B03538C` | Generated from `macos-DFA875A5-to-159A46AC.json`. A field without a proven location is rejected with `unsupported_field`. |
+| Windows | CodeView `C60CAB4693164102A5BD8CA6E25017611` | [Single-player reader](STATUS.md#platforms). The desktop server controls the window. |
+| Linux | GNU build ID `937d4e0e60e4c9a60a87c01c5341313459286e38` | The Linux reader accepts this one executable. Its core reads were checked on the earlier beta (ffbb) and have not been checked against 9926. Start the game with [the launcher](OWNED_LINUX_LAUNCHER.md). |
 
-`hoi4-live-native --supported-builds` prints the same list as JSON.
+### Earlier builds
+
+A record of the tables in the repository. These builds are not supported.
+
+| System | Game version | Build id | Record |
+|---|---|---|---|
+| macOS | 1.19.4.1 (checksum f584) | Mach-O UUID `DFA875A5-25BA-35E0-9736-627F8A5C4396` | the canonical build: the sources hold its values |
+| Linux | 1.19.4.1 | GNU build ID `2265e6e7c1f527bf4b1f2c4b4ca3efd4371dc082` | no longer accepted (its table moved to 1.20.0.0) |
+| Windows | 1.20.3.0.ffbb (earlier beta) | CodeView `A78299FB51744BA292BBCFA02B3513211` | Earlier test build. The current reader refuses this image. |
+| Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet |
+| macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed 24 Nov 2026 |
+| macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module) |
+| macOS | 1.20.2.0 (checksum 1ca0) | Mach-O UUID `AA9181B3-50A3-3503-86DE-218522A08B7A` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-AA9181B3.json` (code moved; [HOI4_1_20_2_UPDATE.md](HOI4_1_20_2_UPDATE.md)); offline checks pass, the live self-check is pending |
+| macOS | 1.20.3.0 (7728) | Mach-O UUID `A7252CC4-F9B2-3529-9F4A-48228933AE29` | Runtime for 1.5.2, generated from `macos-DFA875A5-to-A7252CC4.json`. See [the first 1.20.3 update](HOI4_1_20_3_UPDATE.md). |
+| Linux | 1.20.0.0 (checksum 0c4f) | GNU build ID `71806afa707a46fb72f0738a719c3f1c3f5e2e42` | no longer accepted; its table (generated and moved from 1.19.4.1) was checked live on 24 Nov 2026 and moved to 1.20.1.0 |
+| Linux | 1.20.1.0 (checksum 724a) | GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458` | read by the releases up to 1.5.2; its table moved to 1.20.3.0 |
+| Windows | 1.20.1.0 (checksum 724a) | CodeView `BF781FCA70344BAC96568ED624D0FAE81` | vtables only (164 of 179), at the same addresses as 1.20.0.0; core game and army layouts read live on 1.20.0.0, not yet re-checked; no release attachment |
+
+`hoi4-live-native --supported-builds` prints every build the sources know as JSON. A released binary attaches only to the builds in the first table.
 
 The optional in-game command module (`inproc/`, macOS only, off unless you start the game with it: [IN_GAME_MODULE.md](IN_GAME_MODULE.md))
-has its own per-build field row in `inproc/core/caps.c` `FIELDS`. It covers macOS 1.19.4.1, 1.20.0.0
-and 1.20.1.0. On any other build, or on Windows and Linux, every tool takes its mouse path. See
+has its own per-build field row in `inproc/core/caps.c` `FIELDS`. It covers macOS 1.19.4.1, 1.20.0.0,
+1.20.1.0, 1.20.2.0 and both Mac builds of 1.20.3.0, including 9926. On any other build, or on Windows and Linux, every tool takes its mouse path. See
 `inproc/README.md`.
 
 ## Why the native runtime is tied to builds

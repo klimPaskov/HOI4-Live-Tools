@@ -48,12 +48,59 @@ int land_list_setter(const uint8_t *code, size_t len, uint32_t *data_off, uint32
     return a >= 0 && b > a && *cnt_off == *data_off + 0xc && *data_off < 0x8000;
 }
 
+/* 9926 inlines the tag lookup, the tactic string access and the database lookup.
+ * Both executions must map the command's tag through the same pair of arrays. */
+static void inline_land(const scan_image *im, uint64_t sc, uint64_t tc, uint64_t lt, uint64_t reader, land_facts *o) {
+    const char *lookup = "48 85 c0 74 17 48 8d 0d D 48 8b 09 48 85 c9 74 0a 48 8b 09 8b 04 81 eb 02 31 c0 "
+                         "48 8d 0d D 48 8b 09 48 8b 09 48 98";
+    uint32_t c[4], d[4];
+    long i = find1(im, sc, 0x180, "48 8b 3c c1 49 8b 77 28 41 0f b6 57 30 e8 D", c, 4);
+    long j = find1(im, tc, 0x80, "4c 8b 3c c1 49 8b 46 28 49 89 87 D", d, 4);
+    if (i < 49 || j < 49) return;
+    uint64_t set = rel(sc + i + 18, c[0]), a = sc + i - 49, b = tc + j - 49;
+    o->tactic_off = d[0];
+    const uint8_t *sa = scan_ptr(im, a, 49), *tb = scan_ptr(im, b, 49);
+    if (!sa || !tb || memcmp(sa, "\x49\x63\x47\x24", 4) || memcmp(tb, "\x48\x63\x47\x24", 4) ||
+        !cmd_pmatch(sa + 4, 45, lookup, c, 4) || !cmd_pmatch(tb + 4, 45, lookup, d, 4)) return;
+    uint64_t map = rel(a + 16, c[0]), countries = rel(a + 41, c[1]);
+    if (map != rel(b + 16, d[0]) || countries != rel(b + 41, d[1]) || map != countries + 8 ||
+        countries < im->data_lo || map + 8 > im->data_hi) return;
+    const uint8_t *sb = in_text(im, set) ? scan_ptr(im, set, 0x40) : NULL;
+    o->scorched_ok = sb && land_list_setter(sb, 0x40, &o->sc_data_off, &o->sc_cnt_off);
+    /* Both payloads use the same libc++ short/long size branch. */
+    const char *name = "44 0f b6 41 B 4c 89 c0 48 d1 e8 48 89 c2 41 f6 c0 01 74 04 48 8b 51 B";
+    i = find1(im, tc, 0x100, "49 8b 4e 28 44 0f b6 41 B", c, 4);
+    j = find1(im, lt, 0x100, "49 8b 4e 30 44 0f b6 41 B", d, 4);
+    if (i < 0 || j < 0 || find1(im, tc + i + 4, 24, name, c, 4) != 0 ||
+        find1(im, lt + j + 4, 24, name, d, 4) != 0 || !c[0] || c[1] != c[0] + 8 || c[0] != d[0] || c[1] != d[1]) return;
+    o->name_off = c[0];
+    o->tactic_ok = o->tactic_off >= 8 && o->tactic_off < 0x8000;
+    const uint8_t *lb = scan_ptr(im, lt, 0x80);
+    o->leader_ok = lb && land_store_after_load(lb, 0x80, 0x30, &o->leader_tactic_off) &&
+                   o->leader_tactic_off >= 8 && o->leader_tactic_off < 0x8000;
+    /* Lazy DB load and its signed bounds check. Both the indexed and fallback
+     * paths end at the same store to the tactic command's +0x28 payload. */
+    i = find1(im, reader, 0x180, "4c 8d 3d D 4d 8b 37 4d 85 f6 74 09 8b 45 B 85 c0 79 B", c, 4);
+    j = find1(im, reader, 0x180, "4d 89 37 8b 45 B 85 c0 78 10 41 39 46 B 7e 0a 49 8b 4e B 48 8b 04 c1 eb 05 e8 D 48 89 43 28", d, 4);
+    if (i < 0 || j < 0 || i + 22 + c[2] != j + 10 || c[1] != d[0] || d[1] != d[2] + 12) return;
+    uint64_t db = rel(reader + i + 7, c[0]), get = rel(reader + j + 31, d[3]);
+    long u = in_text(im, get) ? find1(im, get, 0x20, "48 8b 1d D 48 85 db 75", c, 4) : -1;
+    if (u < 0) return;
+    uint64_t null = rel(get + u + 7, c[0]);
+    if (null < im->data_lo || null + 8 != db || db + 8 > im->data_hi) return;
+    o->db_glob = db; o->null_glob = null; o->db_data_off = d[2]; o->db_cnt_off = d[1]; o->db_ok = 1;
+}
+
 void scan_land_facts(const scan_image *im, uint64_t sc_exec, uint64_t tc_exec, uint64_t lt_exec, uint64_t tc_reader,
                      land_facts *o) {
     memset(o, 0, sizeof *o);
     uint32_t c[8];
     long k;
     uint64_t t2c_a = 0, t2c_b = 0;
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        inline_land(im, sc_exec, tc_exec, lt_exec, tc_reader, o);
+        goto evidence;
+    }
     /* scorched: mov rdi,r14; call T2C; mov rsi,[r12+0x28]; movzx edx,byte [r12+0x30]; mov rdi,rax; call SET */
     if ((k = find1(im, sc_exec, 0x100, "4c 89 f7 e8 D 49 8b 74 24 28 41 0f b6 54 24 30 48 89 c7 e8 D", c, 8)) >= 0) {
         t2c_a = rel(sc_exec + (uint64_t)k + 8, c[0]);
@@ -97,6 +144,7 @@ void scan_land_facts(const scan_image *im, uint64_t sc_exec, uint64_t tc_exec, u
             if (o->db_ok && u >= 0) o->null_glob = rel(ng + (uint64_t)u + 7, c[0]);
         }
     }
+evidence:
     snprintf(o->evidence, sizeof o->evidence, "t2c 0x%llx/0x%llx scorched %d +0x%x/+0x%x tactic %d +0x%x name +0x%x leader %d +0x%x db %d",
              (unsigned long long)t2c_a, (unsigned long long)t2c_b, o->scorched_ok, o->sc_data_off, o->sc_cnt_off, o->tactic_ok,
              o->tactic_off, o->name_off, o->leader_ok, o->leader_tactic_off, o->db_ok);
@@ -124,15 +172,43 @@ int land_ability_list(const uint8_t *code, size_t len, uint32_t *data_off, uint3
     return 0;
 }
 
+/* 9926: both execution paths call the same per-leader helper. Check that the
+ * append and copy agree on nine 8-byte words per entry and the leader at +0x10. */
+static int inline_abilities(const scan_image *im, uint64_t exec, land_facts *o) {
+    uint32_t c[4], d[4];
+    long i = find1(im, exec, 0x800, "48 8d bd D 4c 89 f6 e8 D", c, 4);
+    long j = find1(im, exec, 0x800, "48 8d bd D 48 8d b5 D e8 D 4c 89 a5 D", d, 4);
+    if (i < 0 || j < 0 || c[0] != d[0] || d[1] != d[3]) return 0;
+    uint64_t per = rel(exec + i + 15, c[1]);
+    if (!in_text(im, per) || per != rel(exec + j + 19, d[2])) return 0;
+    i = find1(im, per, 0x170, "48 8b 3c c8 49 8b 76 08 48 89 da b9 01 00 00 00 e8 D", c, 4);
+    if (i < 0) return 0;
+    uint64_t start = rel(per + i + 21, c[0]);
+    if (!in_text(im, start) ||
+        find1(im, start, 0x600, "41 8b 80 D 45 8b a0 D 41 8d 5c 24 01 44 39 e0 7e ?? 4d 8b a8 D", c, 4) < 0 ||
+        c[0] != c[2] + 8 || c[1] != c[2] + 12 || c[2] >= 0x8000 ||
+        find1(im, start, 0x600, "48 63 80 D 48 c1 e0 03 48 8d 14 c0", d, 4) < 0 || d[0] != c[1]) return 0;
+    i = find1(im, start, 0x600, "4d 8b a8 D 41 89 98 D 48 8d 1c c0 48 8b 45 ?? 49 89 44 dd 00", d, 4);
+    if (i < 0 || d[0] != c[2] || d[1] != c[1] ||
+        find1(im, start + i, 0xa0, "48 85 ff 74 ?? 49 89 7c dd 10", d, 4) < 0) return 0;
+    o->ab_data_off = c[2]; o->ab_cnt_off = c[1]; o->ab_stride = 9 * 8;
+    return 1;
+}
+
 void scan_land_abilities(const scan_image *im, uint64_t ab_exec, land_facts *o) {
     uint32_t c[2];
     long k;
     uint64_t per = 0, start = 0;
-    o->ab_ok = 0;
-    if (ab_exec && (k = find1(im, ab_exec, 0x200, "48 8d 7d b8 4c 89 ee e8 D", c, 2)) >= 0) per = rel(ab_exec + (uint64_t)k + 12, c[0]);
-    if (in_text(im, per) && (k = find1(im, per, 0xd0, "b9 01 00 00 00 e8 D", c, 2)) >= 0) start = rel(per + (uint64_t)k + 10, c[0]);
-    const uint8_t *b = in_text(im, start) ? scan_ptr(im, start, 0x600) : NULL;
-    if (b) o->ab_ok = land_ability_list(b, 0x600, &o->ab_data_off, &o->ab_cnt_off);
+    o->ab_ok = 0; o->ab_stride = 0;
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        o->ab_ok = ab_exec && inline_abilities(im, ab_exec, o);
+    } else {
+        if (ab_exec && (k = find1(im, ab_exec, 0x200, "48 8d 7d b8 4c 89 ee e8 D", c, 2)) >= 0) per = rel(ab_exec + (uint64_t)k + 12, c[0]);
+        if (in_text(im, per) && (k = find1(im, per, 0xd0, "b9 01 00 00 00 e8 D", c, 2)) >= 0) start = rel(per + (uint64_t)k + 10, c[0]);
+        const uint8_t *b = in_text(im, start) ? scan_ptr(im, start, 0x600) : NULL;
+        if (b) o->ab_ok = land_ability_list(b, 0x600, &o->ab_data_off, &o->ab_cnt_off);
+        if (o->ab_ok) o->ab_stride = 0x58;
+    }
     size_t at = strlen(o->evidence);
     if (at < sizeof o->evidence)
         snprintf(o->evidence + at, sizeof o->evidence - at, " abilities %d +0x%x", o->ab_ok, o->ab_data_off);

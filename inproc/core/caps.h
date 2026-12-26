@@ -31,6 +31,7 @@ typedef struct {
     uint64_t paused;                    /* CInGameIdler field */
     uint64_t tag_db_global;             /* unslid image address of the tag name array root */
     uint64_t tag_stride;
+    uint64_t country_index, countries; /* when the country lookup was inlined */
 } caps_fields;
 
 typedef struct {

@@ -13,7 +13,15 @@ V120=${3:-$HOI4_V120}
 V1201=${4:-$HOI4_V1201} # engineer 131: the 1.20.1.0 macOS executable (optional; its code sits at the 1.20.0.0 addresses)
 V1202=${5:-$HOI4_V1202} # 1.20.2.0 1ca0 (AA9181B3): code moved; the 1.20.1 expectations with each moved address
 V1203=${6:-$HOI4_V1203} # 1.20.3.0 e297 open beta (A7252CC4): code moved again; the 1.20.2 expectations with each moved address
-[ -f "$NEW" ] && [ -f "$OLD" ] || { echo "usage: test_offline.sh EXE_1_19_4_1 EXE_1_19_3 [EXE_1_20_0_0] (or set HOI4_VERSIONS)"; exit 2; }
+# --beta checks the two 1.20.3 images independently of the older fixtures.
+if [[ $1 == --beta ]]; then
+  [[ -f $2 && -f $3 ]] || { echo "usage: test_offline.sh --beta EXE_7728 EXE_9926"; exit 2; }
+  V1203=$2
+  V9926=$3
+else
+  V9926=${7:-$HOI4_V9926}
+  [ -f "$NEW" ] && [ -f "$OLD" ] || { echo "usage: test_offline.sh EXE_1_19_4_1 EXE_1_19_3 [EXE_1_20_0_0] (or set HOI4_VERSIONS)"; exit 2; }
+fi
 S1=(auth_slot=0x98 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10372b040 forbid_desc=0x103715808)
 # stage 2 (hand-found in the 1.19.4.1 disassembly, 23 Nov e68): 5 command types on; the UI's validity slot; Post's
 # executing byte; the per-frame gate's player-tag field; a line's factories; a region's id
@@ -220,6 +228,116 @@ IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7
 DEC=(dec_arr=0x28 dec_status=0xd48 dec_taken=0x40 dec_list0=0x58 dec_list1=0x70 dec_key=0x108 dec_item=0x8 dec_cooldown=0x10)
 CLK=(pause_slot=0x260 pause_byte=0x679 update_byte=0x480)
 fail=0
+if [[ -f "$V1203" || -f "$V9926" || -f "$V1202" ]]; then
+  # 1.20.2.0: the code moved and one vtable slot was inserted before the authorisation slot (0xa0 -> 0xa8). Every
+  # address below was checked against the 1.20.1 value by the binding ids pinned on both builds, aligned code
+  # (scripts/macos_resolve.py), the vtable's class or the call sites (docs/HOI4_1_20_2_UPDATE.md)
+  MOVED_1202=(0x1013f8530:0x1013fe0b0 0x1034b0eb0:0x1034b8f00 0x10351b5e8:0x1035240f0 0x1011e5490:0x1011eae20 0x100f8ddc0:0x100f93080 0x10347ad30:0x103482d30 0x10347aea8:0x103482ea8 0x10347aca8:0x103482ca8 0x101ed8bf0:0x101edeeb0 0x1014876a0:0x10148d290 0x1001f9e80:0x1001fb460 0x1035341c0:0x10353d028 0x100206130:0x100207710 0x100209df0:0x10020b8a0 0x100200640:0x100201c20 0x10094a330:0x10094d800 0x100f83c10:0x100f88ed0 0x10127b0c0:0x101280a90 0x1035074c0:0x10350fac0 0x100f9cf30:0x100fa21f0 0x100f8efb0:0x100f94270 0x1005ed6d0:0x1005f0c80 0x1035ead60:0x1035f3f00 0x1005f4d00:0x1005f82b0 0x1009297b0:0x10092cc80 0x100947af0:0x10094afc0 0x100927290:0x10092a760 0x10092aee0:0x10092e3b0 0x10092c600:0x10092fad0 0x10092d120:0x1009305f0 0x1035173b8:0x10351fce0 0x10095b520:0x10095e9f0 0x1009365b0:0x100939a80 0x100941c70:0x100945140 0x1001ef670:0x1001f0c50 0x100a25a80:0x100a28f10 0x100a28110:0x100a2b5a0 0x100a29950:0x100a2cde0 0x100a2a3c0:0x100a2d850 0x10351b6b0:0x1035241b8 0x100b2ed60:0x100b323f0 0x100b2c570:0x100b2fc00 0x10371cea8:0x1037260a8 0x10371cea0:0x1037260a0 0x10023a400:0x10023c2f0 0x100238820:0x10023a710 0x10127b7e0:0x1012811b0 0x1025f1ac0:0x1025f7fe0 0x1025f1bd0:0x1025f80f0 0x1025f1380:0x1025f78a0 0x10123f8a0:0x101245270 0x1012639e0:0x1012693b0)
+  E1202=($S2_120 $IN_120)
+  for p in $MOVED_1202; do E1202=(${E1202/%${p%%:*}/${p##*:}}); done  # each value ends its name=value element
+  # 1.20.3.0 open beta: a new linker layout (classic external relocations, which the scan applies) and moved code; the
+  # authorisation slot stays +0xa8. Every address below was checked against the 1.20.2 value by the binding ids pinned
+  # on both builds, aligned code (scripts/macos_resolve.py, all 'high') or one whole-body match at a function start.
+  # The pause gate's window members (+0x218, +0x180, +0x248) are as on 1.20.2: the gate predicate's twin
+  # (scripts/macos_disp_match.py --func 0x102260960 -> 0x10226ff00, its only moved displacement idler +0x8c8 -> +0x8e0)
+  MOVED_1203=(0x100a2b5a0:0x100a30e60 0x103723b88:0x103878788 0x1013fe0b0:0x101400400 0x1034b8f00:0x103601ab0 0x1035240f0:0x10366cbd8 0x1011eae20:0x1011ed170 0x100f93080:0x100f960b0 0x103482d30:0x1035d7528 0x103482ea8:0x1035d76a0 0x103482ca8:0x1035d74a0 0x101edeeb0:0x101eeeac0 0x10148d290:0x10148f560 0x1001fb460:0x1001fc950 0x10353d028:0x103685700 0x100207710:0x100208b60 0x10020b8a0:0x10020cc30 0x100201c20:0x1002030a0 0x10094d800:0x100953090 0x100f88ed0:0x100f8bf00 0x101280a90:0x101282dd0 0x10350fac0:0x1036585c0 0x100fa21f0:0x100fa5220 0x100f94270:0x100f972a0 0x1005f0c80:0x1005f1a10 0x1035f3f00:0x10373c970 0x1005f82b0:0x1005f9040 0x10092cc80:0x100932530 0x10094afc0:0x100950870 0x10092a760:0x100930010 0x10092e3b0:0x100933c60 0x10092fad0:0x100935380 0x1009305f0:0x100935ea0 0x10351fce0:0x1036687c8 0x10095e9f0:0x100964280 0x100939a80:0x10093f330 0x100945140:0x10094a9f0 0x1001f0c50:0x1001f21a0 0x100a28f10:0x100a2e7d0 0x100a2cde0:0x100a326a0 0x100a2d850:0x100a33110 0x1035241b8:0x10366cca0 0x100b323f0:0x100b37b40 0x100b2fc00:0x100b35350 0x1037260a8:0x10387ad68 0x1037260a0:0x10387ad60 0x10023c2f0:0x10023d530 0x10023a710:0x10023b950 0x1012811b0:0x1012834f0 0x1025f7fe0:0x102608180 0x1025f80f0:0x102608290 0x1025f78a0:0x102607a40 0x101245270:0x101247590 0x1012693b0:0x10126b6f0)
+  E1203=($E1202)
+  for p in $MOVED_1203; do E1203=(${E1203/%${p%%:*}/${p##*:}}); done
+  E7728=( command_post=0x102866db0 queue_root=0x10388e070 queue_slot=0x90 research_factory=0x10022f3e0 \
+    research_vtable=0x10360cf08 research_type_id=0x2f70 gamestate_vtable=0x103659aa0 idler_vtable=0x10365dfe0 fields=1 \
+    auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10388e0f8 \
+    forbid_desc=0x103878788 pause_slot=0x260 pause_byte=0x691 pause_table=0x691 update_byte=0x480 clock_fn=0x100706bf0 \
+    start_byte=0x9b9 gate_holder=0x688 gate_fn=0x10226ff00 gate_gs_global=0x10388e0f8 start_step=0x100624df0 \
+    gate_m0=0x218 gate_m1=0x180 gate_m2=0x248 \
+    $S2 $S2N $E1203 $DEC dec_db=0x1038685b0 dec_available=0x1013bb5d0 dec_allowed=0x10 dec_visible=0x1013b97f0
+    date_table=0x428 speed_table=0x47c player_table=0x4d8 tag_db=0x10387ad90 tag_stride=24
+    country_index=0 countries=0 dec_timed=0 dec_instance=8 land_stride=0x58
+    on:production.add_factories=1 type:production.add_factories=12149 on:production.remove_line=1
+    type:production.remove_line=15235 on:air.transfer=1 type:air.transfer=12230 on:air.set_mission=1
+    type:air.set_mission=12221 on:air.enable_mission=1 type:air.enable_mission=12222 type:diplomacy.guarantee=10545
+    type:diplomacy.military_access=10545 type:diplomacy.offer_military_access=10545
+    type:diplomacy.non_aggression=10545 type:diplomacy.improve_relations=10545 type:diplomacy.send_volunteers=10545
+    type:diplomacy.recall_volunteers=10545 type:diplomacy.send_attache=10545 type:diplomacy.lend_lease=10545
+    on:navyhq.admiral=1 type:navyhq.admiral=18857 on:plan.mode=1 type:plan.mode=13992 on:plan.clear=1
+    type:plan.clear=13297 on:plan.motorization=1 type:plan.motorization=13571 on:plan.halt=1 type:plan.halt=10415
+    on:division.disband=1 type:division.disband=12448 on:air.deploy=1 type:air.deploy=13091 on:navy.new_fleet=1
+    type:navy.new_fleet=15158 on:template.delete=1 type:template.delete=13574 on:template.obsolete=1
+    type:template.obsolete=19730 on:template.create=1 type:template.create=12197 on:template.edit=1
+    type:template.edit=12198 on:design.obsolete=1 type:design.obsolete=13225 on:design.rename=1
+    type:design.rename=12398 on:design.set_line=1 type:design.set_line=12142 on:intel.agency_create=1
+    type:intel.agency_create=15670 on:intel.dismiss_operative=1 type:intel.dismiss_operative=15637 on:peace.pass=1
+    type:peace.pass=12566 on:diplomacy2.air_base_access=1 type:diplomacy2.air_base_access=10545
+    on:diplomacy2.offer_air_base_access=1 type:diplomacy2.offer_air_base_access=10545 on:diplomacy2.docking_rights=1
+    type:diplomacy2.docking_rights=10545 on:diplomacy2.offer_docking_rights=1
+    type:diplomacy2.offer_docking_rights=10545 on:diplomacy2.naval_blockade=1 type:diplomacy2.naval_blockade=10545
+    type:diplomacy2.generate_war_goal=10545 on:diplomacy2.peace_proposal=1 type:diplomacy2.peace_proposal=10545
+    type:diplomacy2.call_ally=10545 type:diplomacy2.join_ally=10545 type:diplomacy2.send_expeditionary_force=10545
+    on:diplomacy2.return_all_expeditionary_forces=1 type:diplomacy2.return_all_expeditionary_forces=10545
+    on:diplomacy2.reduce_autonomy=1 type:diplomacy2.reduce_autonomy=10545 on:diplomacy2.increase_autonomy=1
+    type:diplomacy2.increase_autonomy=10545 on:diplomacy2.request_access_to_license_production=1
+    type:diplomacy2.request_access_to_license_production=10545 type:diplomacy2.request_licensed_production=10545
+    on:diplomacy2.cancel_licensed_production=1 type:diplomacy2.cancel_licensed_production=10545
+    type:diplomacy2.embargo=10545
+  )
+fi
+if [[ -f "$V1203" ]]; then
+  echo "== 1.20.3.0 e297 (7728)"
+  ${SCAN_BUILD_DIR:-./build}/scan_file "$V1203" $E7728 | grep -E "^expect|resolved" || fail=1
+  [ ${pipestatus[1]} = 0 ] || fail=1
+fi
+if [[ -f "$V9926" ]]; then
+  # The optimized build inlines tag lookup and uses a scalar date. Override by
+  # fact name: equal 7728 values need not have equal replacements on 9926.
+  typeset -A expected
+  for entry in $E7728; do expected[${entry%%=*}]=${entry#*=}; done
+  changes=(
+    command_post=0x1038f4570 queue_root=0x10472ab00 research_factory=0x1006683b0 research_vtable=0x1044b7648
+    gamestate_vtable=0x104504eb0 idler_vtable=0x104509358 speed_field=0x410 speed_gs_global=0x10472abd0
+    forbid_desc=0x10470b9c8 update_byte=0x414 clock_fn=0x100f37eb0 start_byte=0x949 gate_fn=0x1032423c0
+    gate_gs_global=0x10472abd0 start_step=0x100df27a0 gate_m0=0x180 gate_m1=0x218 player_tag=0x468 regions_arr=0x268
+    regions_cnt=0x274 order_id_off=0x1ec order_provs_off=0x48 order_divs_off=0x1b8 order_children_off=0x1a0
+    root_front_off=0x200 root_range_off=0x210 unit_theatre_off=0x258 focus_offs=0x13010d810e80188
+    focus_cap=0x52c0d1002cc win_flag_off=0xfe0 pend_arr_off=0x4a8 diplo_date_off=0x3dc diplo_act_date_off=0x24
+    wg_holder_off=0xd10 wg_list_off=0x60 wg_count_off=0x6c wg_target_off=0x24 act_size:diplomacy.guarantee=0x48
+    act_size:diplomacy.declare_war=0x50 act_goal_off:diplomacy.declare_war=0x44
+    act_units:diplomacy.send_volunteers=0x486802 act_units:diplomacy.recall_volunteers=0x486804
+    act_size:diplomacy.lend_lease=0x118 act_pools:diplomacy.lend_lease=0x58009800d8
+    act_goal_off:diplomacy2.generate_war_goal=0x60 act_units:diplomacy2.generate_war_goal=0x480000
+    act_units:diplomacy2.send_expeditionary_force=0x480000 act_units:diplomacy2.request_licensed_production=0x480000
+    act_goal_off:diplomacy2.request_licensed_production=0x60 act_offs:diplomacy2.request_licensed_production=0x78
+    act_units:diplomacy2.call_ally=0x480000 act_units:diplomacy2.join_ally=0x480000 holds_area_off=0xb8
+    holds_area_cnt=0xc4 holds_setting_off=0xd0 train_offs=0xcf80018 mio_list=0xcf00130013c crews=0x2740268
+    land_offs=0x131813100eb00010 navair_rb:typed_navair.engagement=0x4034c navair_rb:typed_navair.underway=0x10420
+    navair_rb:typed_navair.auto_reinforce=0x104af focus_can_start=0x1020ca9d0 army_scan=0x3d803e0013800c0
+    army_vt=0x1044abde0 army_group_vt=0x104517f00 act_fill:diplomacy.lend_lease=0x101de1a40
+    diplo_accept_fn=0x101ab4770 f2_adv=0xd78400c10140070 f2_slots=0x6b8009001600408 f2_prog=0x64800081408
+    cf_got=0x10448a650 fg_got=0x10448a7c8 fg_list=0xd1002b804f004fc fg_stride=0x430 trait_got=0x10448a5c8
+    mio_fns=0x102e6b080 train_can=0x10218bf20 ctor:construction.add=0x10061c860 build_ref_vt=0x104531248
+    ctor:politics.add=0x10062d890 ctor:politics.replace=0x100633440 ctor:research.start=0x100626280
+    ctor:holds.area_defense=0x101229900 diplo_make_cmd=0x101aa8a00 diplo_country_of=0x0 diplo_date_vt=0x0
+    ctor:diplomacy.guarantee=0x101acaed0 ctor:diplomacy.declare_war=0x101ab5de0 ctor:events.answer=0x100db0cd0
+    events_vt_window=0x1045e46b0 events_avail=0x102696aa0 ctor:units.new_army=0x1011fea60
+    ctor:units.leader=0x101225d80 ctor:units.rename=0x1011fc330 ctor:units.army_group_new=0x101200700
+    ctor:units.to_army_group=0x101202610 ctor:units.from_army_group=0x1012033b0 orders_vt=0x104513928
+    orders_lookup=0x10123da60 ctor:orders.set_path=0x10120e7c0 ctor:orders.new_front=0x10121e580
+    ctor:production2.add_line=0x10060eae0 ctor:airwing.merge=0x10134c2c0 ctor:airwing.disband=0x10134f5b0
+    ctor:airwing.attach=0x101351480 ctor:airwing.detach=0x101352340 ti_orders_group=0x1045182f0
+    ctor:move.division=0x1014973a0 act_ctor:move.division=0x1014939c0 land_abilities=0x130412f8 land_null=0x104722558
+    land_db=0x104722560 intel_army=0x100678e20 intel_level=0x100675540 intel_tag_index=0x10472bce8 dom_own=0x10362f580
+    dom_enemy=0x10362f7c0 dom_lookup=0x10472bce8 sur_progress=0x101e5b2d0 sur_limit=0x101e98550 dec_status=0xd28
+    dec_db=0x1046e1f40 dec_available=0x102063860 dec_visible=0x102061140
+    date_table=0x3dc speed_table=0x410 player_table=0x468 tag_db=0x1047225a0
+    country_index=0x10472bce8 countries=0x10472bce0 dec_timed=0xa0 dec_instance=0x10 land_stride=0x48
+    crews_fn=0x101e4af90
+  )
+  for entry in $changes; do expected[${entry%%=*}]=${entry#*=}; done
+  E9926=()
+  for name in ${(ok)expected}; do E9926+=("$name=$expected[$name]"); done
+  echo "== 1.20.3.0 bb4c (9926)"
+  ${SCAN_BUILD_DIR:-./build}/scan_file "$V9926" $E9926 | grep -E "^expect|resolved" || fail=1
+  [ ${pipestatus[1]} = 0 ] || fail=1
+fi
+if [[ $1 == --beta ]]; then exit $fail; fi
 echo "== 1.19.4.1 f584 ($NEW)"
 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
   research_factory=0x10022bb70 research_vtable=0x1034b7fa8 research_type_id=0x2f70 \
@@ -250,12 +368,6 @@ if [ -f "$V1201" ]; then
 fi
 
 if [ -f "$V1202" ]; then
-  # 1.20.2.0: the code moved and one vtable slot was inserted before the authorisation slot (0xa0 -> 0xa8). Every
-  # address below was checked against the 1.20.1 value by the binding ids pinned on both builds, aligned code
-  # (scripts/macos_resolve.py), the vtable's class or the call sites (docs/HOI4_1_20_2_UPDATE.md)
-  MOVED_1202=(0x1013f8530:0x1013fe0b0 0x1034b0eb0:0x1034b8f00 0x10351b5e8:0x1035240f0 0x1011e5490:0x1011eae20 0x100f8ddc0:0x100f93080 0x10347ad30:0x103482d30 0x10347aea8:0x103482ea8 0x10347aca8:0x103482ca8 0x101ed8bf0:0x101edeeb0 0x1014876a0:0x10148d290 0x1001f9e80:0x1001fb460 0x1035341c0:0x10353d028 0x100206130:0x100207710 0x100209df0:0x10020b8a0 0x100200640:0x100201c20 0x10094a330:0x10094d800 0x100f83c10:0x100f88ed0 0x10127b0c0:0x101280a90 0x1035074c0:0x10350fac0 0x100f9cf30:0x100fa21f0 0x100f8efb0:0x100f94270 0x1005ed6d0:0x1005f0c80 0x1035ead60:0x1035f3f00 0x1005f4d00:0x1005f82b0 0x1009297b0:0x10092cc80 0x100947af0:0x10094afc0 0x100927290:0x10092a760 0x10092aee0:0x10092e3b0 0x10092c600:0x10092fad0 0x10092d120:0x1009305f0 0x1035173b8:0x10351fce0 0x10095b520:0x10095e9f0 0x1009365b0:0x100939a80 0x100941c70:0x100945140 0x1001ef670:0x1001f0c50 0x100a25a80:0x100a28f10 0x100a28110:0x100a2b5a0 0x100a29950:0x100a2cde0 0x100a2a3c0:0x100a2d850 0x10351b6b0:0x1035241b8 0x100b2ed60:0x100b323f0 0x100b2c570:0x100b2fc00 0x10371cea8:0x1037260a8 0x10371cea0:0x1037260a0 0x10023a400:0x10023c2f0 0x100238820:0x10023a710 0x10127b7e0:0x1012811b0 0x1025f1ac0:0x1025f7fe0 0x1025f1bd0:0x1025f80f0 0x1025f1380:0x1025f78a0 0x10123f8a0:0x101245270 0x1012639e0:0x1012693b0)
-  E1202=($S2_120 $IN_120)
-  for p in $MOVED_1202; do E1202=(${E1202/%${p%%:*}/${p##*:}}); done  # each value ends its name=value element
   echo "== 1.20.2.0 macOS ($V1202): every scan, the moved addresses, the auth slot +0xa8"
   ./build/scan_file $V1202 command_post=0x1028571b0 queue_root=0x1037393c0 queue_slot=0x90 research_factory=0x10022e1a0 \
     research_vtable=0x1034c4358 research_type_id=0x2f70 gamestate_vtable=0x103510f88 idler_vtable=0x1035154c8 fields=1 \
@@ -266,25 +378,6 @@ if [ -f "$V1202" ]; then
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 
-if [ -f "$V1203" ] && [ -f "$V1202" ]; then
-  # 1.20.3.0 open beta: a new linker layout (classic external relocations, which the scan applies) and moved code; the
-  # authorisation slot stays +0xa8. Every address below was checked against the 1.20.2 value by the binding ids pinned
-  # on both builds, aligned code (scripts/macos_resolve.py, all 'high') or one whole-body match at a function start.
-  # The pause gate's window members (+0x218, +0x180, +0x248) are as on 1.20.2: the gate predicate's twin
-  # (scripts/macos_disp_match.py --func 0x102260960 -> 0x10226ff00, its only moved displacement idler +0x8c8 -> +0x8e0)
-  MOVED_1203=(0x100a2b5a0:0x100a30e60 0x103723b88:0x103878788 0x1013fe0b0:0x101400400 0x1034b8f00:0x103601ab0 0x1035240f0:0x10366cbd8 0x1011eae20:0x1011ed170 0x100f93080:0x100f960b0 0x103482d30:0x1035d7528 0x103482ea8:0x1035d76a0 0x103482ca8:0x1035d74a0 0x101edeeb0:0x101eeeac0 0x10148d290:0x10148f560 0x1001fb460:0x1001fc950 0x10353d028:0x103685700 0x100207710:0x100208b60 0x10020b8a0:0x10020cc30 0x100201c20:0x1002030a0 0x10094d800:0x100953090 0x100f88ed0:0x100f8bf00 0x101280a90:0x101282dd0 0x10350fac0:0x1036585c0 0x100fa21f0:0x100fa5220 0x100f94270:0x100f972a0 0x1005f0c80:0x1005f1a10 0x1035f3f00:0x10373c970 0x1005f82b0:0x1005f9040 0x10092cc80:0x100932530 0x10094afc0:0x100950870 0x10092a760:0x100930010 0x10092e3b0:0x100933c60 0x10092fad0:0x100935380 0x1009305f0:0x100935ea0 0x10351fce0:0x1036687c8 0x10095e9f0:0x100964280 0x100939a80:0x10093f330 0x100945140:0x10094a9f0 0x1001f0c50:0x1001f21a0 0x100a28f10:0x100a2e7d0 0x100a2cde0:0x100a326a0 0x100a2d850:0x100a33110 0x1035241b8:0x10366cca0 0x100b323f0:0x100b37b40 0x100b2fc00:0x100b35350 0x1037260a8:0x10387ad68 0x1037260a0:0x10387ad60 0x10023c2f0:0x10023d530 0x10023a710:0x10023b950 0x1012811b0:0x1012834f0 0x1025f7fe0:0x102608180 0x1025f80f0:0x102608290 0x1025f78a0:0x102607a40 0x101245270:0x101247590 0x1012693b0:0x10126b6f0)
-  E1203=($E1202)
-  for p in $MOVED_1203; do E1203=(${E1203/%${p%%:*}/${p##*:}}); done
-  echo "== 1.20.3.0 macOS open beta ($V1203): every scan, the moved addresses, the auth slot +0xa8"
-  ./build/scan_file $V1203 command_post=0x102866db0 queue_root=0x10388e070 queue_slot=0x90 research_factory=0x10022f3e0 \
-    research_vtable=0x10360cf08 research_type_id=0x2f70 gamestate_vtable=0x103659aa0 idler_vtable=0x10365dfe0 fields=1 \
-    auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10388e0f8 \
-    forbid_desc=0x103878788 pause_slot=0x260 pause_byte=0x691 pause_table=0x691 update_byte=0x480 clock_fn=0x100706bf0 \
-    start_byte=0x9b9 gate_holder=0x688 gate_fn=0x10226ff00 gate_gs_global=0x10388e0f8 start_step=0x100624df0 \
-    gate_m0=0x218 gate_m1=0x180 gate_m2=0x248 \
-    $S2 $S2N $E1203 $DEC dec_db=0x1038685b0 dec_available=0x1013bb5d0 dec_allowed=0x10 dec_visible=0x1013b97f0 | grep -E "^expect|resolved" || fail=1
-  [ ${pipestatus[1]} = 0 ] || fail=1
-fi
 
 echo "== battle-plan order reader (engineer 73) on a structure laid out with each build's scanned facts"
 ./build/orders_test $NEW | grep -E "FAIL|ALL PASS" || fail=1

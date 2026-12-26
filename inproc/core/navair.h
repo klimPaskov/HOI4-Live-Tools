@@ -1,7 +1,8 @@
 /* HOI4 Live Tools in-process module: read-backs of the `typed_navair` family (seat T2, 10 Dec).
  *
  * Each op's read-back is the field its own command's execution stores the payload into, found in that execution (never a
- * literal). The execution (the command's vtable +0x58) loads the payload once (mov / movzx from [cmd + payload_off]) and
+ * literal). The execution (the command's vtable +0x58) loads the payload (mov / movzx from [cmd + payload_off]) once, or twice on branches
+ * proven to converge on the same store offset, and
  * then, within a few instructions, either
  *   a. stores that register into the resolved object (mov [obj + D], reg),
  *   b. clamps it first (cmovg / cmovl other, reg) and stores the result (mov [obj + D], other), or

@@ -38,8 +38,7 @@ static void run_jobrdy(void *ctx) {
              !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0)
         snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
     else if (!roundtrip(dt, j->group, &h)) snprintf(j->reason, sizeof j->reason, "not a live army or army group");
-    else if (!code_ptr(dt->owner_fn + (uint64_t)g_slide) ||
-             ((owner_fn2)(uintptr_t)(dt->owner_fn + (uint64_t)g_slide))((void *)(uintptr_t)j->group) != tag)
+    else if (!owned_by(dt, j->group, tag))
         snprintf(j->reason, sizeof j->reason, "not an own army or army group");
     else if (!code_ptr(of->lookup_fn + (uint64_t)g_slide) || !code_ptr(g_oready.ready + (uint64_t)g_slide))
         snprintf(j->reason, sizeof j->reason, "the order lookup or the readiness check is not game code");
@@ -61,10 +60,11 @@ static void run_jobrdy(void *ctx) {
         j->kind = kind; j->executing = ex; j->ok = 1;
         /* the capacities, by the game's own getters on the order's country (a pure computation) */
         uint64_t sl = (uint64_t)g_slide, grp = 0; int32_t as = -1;
-        if (kind == 3 && g_oready.caps_ok && code_ptr(g_oready.country_of + sl) && code_ptr(g_oready.div_cap + sl) &&
+        if (kind == 3 && g_oready.caps_ok && country_lookup_ok(g_oready.country_of + sl) && code_ptr(g_oready.div_cap + sl) &&
             code_ptr(g_oready.plan_cap + sl) && code_ptr(g_oready.plan_full + sl) && sq(o + g_oready.group_off, &grp) && grp == j->group &&
             sread(o + g_oready.assigned_off, &as, 4) && as >= 0) {
-            void *c = ((rdy_country_fn)(uintptr_t)(g_oready.country_of + sl))((const int32_t *)(uintptr_t)(grp + g_oready.tag_off));
+            int32_t group_tag;
+            void *c = sread(grp + g_oready.tag_off, &group_tag, 4) ? country_for_tag(g_oready.country_of + sl, group_tag) : NULL;
             if (c) {
                 j->assigned = as;
                 j->div_cap = ((rdy_cap_fn)(uintptr_t)(g_oready.div_cap + sl))(c);

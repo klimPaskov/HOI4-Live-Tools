@@ -44,6 +44,7 @@ enum { GCTOR_BASE = 200,
        GCTOR_FLEET = 202,           /* (cmd, const CPdxArray<CTaskForce *> *, int 0), then the UI's "new fleet" bit */
        GCTOR_AIR_DEPLOY = 203,      /* (cmd, tag *, source tag *, CAirBase *, wing or NULL, equipment amounts *, NULL, byte, NULL) */
        GCTOR_LAST = 203 };
+const cmd_spec *gcmd_variant(const scan_image *im, const cmd_spec *s);
 int gcmd_is_ctor(int ctor);
 int gcmd_is_vlist(const char *op);
 /* the division designer's own functions, read from its confirm (the code both Save buttons run), the constructors the
@@ -56,6 +57,7 @@ typedef struct {
     uint64_t country_of;                            /* tag -> CCountry (the confirm's own call) */
     uint64_t subunit_inst;                          /* TGameItemDatabase<CSubUnitDatabase>::_pInstance (a global) */
     uint32_t list_off, cnt_off, data_off;           /* the country's templates (array, count); a template's data */
+    uint32_t part_off; /* bb4c inlines the third part getter */
     uint32_t grid_off[2];                           /* the data's combat and support grids */
     char evidence[320];
 } gcmd_tmpl_facts;

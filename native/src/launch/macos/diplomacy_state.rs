@@ -89,7 +89,8 @@ const WG_TYPE_KEY: u64 = 0x10;
 /// relation fields belong to the common base of the relation classes, whose
 /// vtable is not reviewed).
 const COUNTRY: xlayout::Class = xlayout::Class::new("CCountry", 0x357e388);
-const DIPLOMACY_STATUS: xlayout::Class = xlayout::Class::new("CDiplomacyStatus", DIPLOMACY_VTABLE);
+pub(super) const DIPLOMACY_STATUS: xlayout::Class =
+    xlayout::Class::new("CDiplomacyStatus", DIPLOMACY_VTABLE);
 const RELATION: xlayout::Class = xlayout::Class::new("diplomacy.relation", 0);
 const SUBJECT: xlayout::Class = xlayout::Class::new("CSubjectRelation", 0x354aa60);
 const AUTONOMY: xlayout::Class = xlayout::Class::new("CAutonomousState", AUTONOMY_VTABLE);
@@ -301,7 +302,7 @@ pub(super) fn world(r: &Reader<'_>, image: u64) -> Result<World> {
     })
 }
 
-fn diplomacy_status(r: &Reader<'_>, image: u64, country: u64) -> Result<u64> {
+pub(super) fn diplomacy_status(r: &Reader<'_>, image: u64, country: u64) -> Result<u64> {
     let abi = r.string_abi();
     let ds = r.u64(country + fld(abi, &COUNTRY, DIPLOMACY)?)?;
     if ds == 0 || r.u64(ds)? != image + img(abi, DIPLOMACY_VTABLE)? {

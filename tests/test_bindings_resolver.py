@@ -74,6 +74,28 @@ class Anchors(unittest.TestCase):
         self.img, self.ix, self.addr = load_image()
         self.R = anchors.Resolver(self.img, self.ix)
 
+    def test_build_variant_requires_both_option_paths(self):
+        image = bindings_synth.Image()
+        trigger = image.func([("const", 1)])
+        layout = image.func([bytes.fromhex(
+            "80 bf 55 00 00 00 00 74 13 0f b6 87 54 00 00 00 48 8b 4d a8 3a 81 20 00 00 00 "
+            "75 c8 48 81 c7 30 00 00 00 48 8b b5 f8 fe ff ff"), ("call", trigger), b"\x84\xc0"])
+        fire = image.func([bytes.fromhex("48 8d bb 30 00 00 00 4c 89 f6"), ("call", trigger), b"\x84\xc0"])
+        other = image.func([bytes.fromhex("48 8d bb 38 00 00 00 4c 89 f6"), ("call", trigger), b"\x84\xc0"])
+        img = macho.MachO(image.build())
+        r = anchors.Resolver(img, index.ImageIndex(img))
+        r.values.update({"ev.layout": layout, "ev.fire": fire})
+        b = B("ev.test", "function", [{"kind": "symbol", "name": "absent"}],
+              [{"kind": "function_start"}], build_variants={img.uuid: {
+                  "anchors": [{"kind": "option_trigger", "functions": ["ev.layout", "ev.fire"]}],
+                  "contract": {"macho": "embedded_trigger"}}})
+        self.assertEqual(engine.resolve_one(r, b, {})["contract"], "embedded_trigger")
+        r.values["ev.fire"] = other
+        self.assertEqual(engine.resolve_one(r, b, {})["verdict"], "missing")
+        r.values["ev.fire"] = fire
+        img.uuid = "other"
+        self.assertEqual(engine.resolve_one(r, b, {})["verdict"], "missing")
+
     def test_rtti_primary_vtable(self):
         self.assertEqual(self.R.anchor({"kind": "rtti", "name": "4CFoo"}), [self.addr["vt_foo"]])
 

@@ -183,7 +183,10 @@ pub(crate) fn from_reader(
     // Existing bounded/aligned pointer policy, plus space for every used RVA.
     // This does not replace the caller's exact Mach-O image/build validation.
     pointer(base)?;
-    if base.checked_add(0x3844d10).is_none_or(|v| v > MAX_ADDRESS)
+    if base
+        .checked_add(0x3844d08)
+        .and_then(|v| v.checked_add(8))
+        .is_none_or(|v| v > MAX_ADDRESS)
         || !(1..COUNTRY_LIMIT as i32).contains(&requested_state_id)
     {
         return Err(invalid(
@@ -229,7 +232,7 @@ pub(crate) fn from_reader(
     }
     let states = header(
         r,
-        gs + 0x290,
+        gs + crate::xlayout::mac_field(&crate::xlayout::MAC_GAME_STATE, 0x290)?,
         COUNTRY_LIMIT,
         8,
         original.map(|b| &b.catalogs[2]),
@@ -322,7 +325,11 @@ pub(crate) fn from_reader(
     let dimensions = dimensions(r, data + 0x40)?;
     same(&dimensions, original.map(|b| &b.dimensions))?;
     let height_object = edge(r, data + 0x130, original.map(|b| b.height.object))?;
-    let bitmap_object = edge(r, data + 0x7d0, original.map(|b| b.bitmap.object))?;
+    let bitmap_object = edge(
+        r,
+        data + crate::xlayout::mac_field(&crate::xlayout::Class::new("CMap", 0), 0x7d0)?,
+        original.map(|b| b.bitmap.object),
+    )?;
     // Neither grid is treated as a polymorphic object. Read only known fields.
     let height = Grid {
         object: height_object,
@@ -383,7 +390,7 @@ pub(crate) fn from_reader(
     }
     let provinces = header(
         r,
-        gs + 0x278,
+        gs + crate::xlayout::mac_field(&crate::xlayout::MAC_GAME_STATE, 0x278)?,
         PROVINCE_LIMIT,
         8,
         original.map(|b| &b.catalogs[3]),

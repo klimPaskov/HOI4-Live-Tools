@@ -162,9 +162,11 @@ pub(crate) struct Layout {
     pub(crate) province_status: u64,
     pub(crate) gs_provinces: u64,
     pub(crate) gs_states: u64,
-    /// CBuildingProductionLine fields from +0x70 (building, repairs, conversion, allied)
-    /// moved by this many bytes; 1.19.4 (macOS) inserted 8 bytes before them.
-    pub(crate) line_tail_shift: u64,
+    // Per-member offsets from the building serializer. The base counters are shared with railway lines.
+    pub(crate) line_building: u64,
+    pub(crate) line_repairs: u64,
+    pub(crate) line_conversion: u64,
+    pub(crate) line_allied: u64,
 }
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
@@ -196,7 +198,10 @@ const LINUX: Layout = Layout {
     province_status: 0x1b0,
     gs_provinces: 0x2b0,
     gs_states: 0x2c8,
-    line_tail_shift: 8,
+    line_building: 0x78,
+    line_repairs: 0x80,
+    line_conversion: 0x94,
+    line_allied: 0xa1,
 };
 /// macOS Mach-O 089EA519 (libc++), mapped live on 18 October 2026: vtables by
 /// RTTI name, the database by its sole global, keys/ordinals by catalog
@@ -233,7 +238,10 @@ const MACOS: Layout = Layout {
     province_status: 0x190,
     gs_provinces: 0x278,
     gs_states: 0x290,
-    line_tail_shift: 8,
+    line_building: 0x78,
+    line_repairs: 0x80,
+    line_conversion: 0x94,
+    line_allied: 0xa1,
 };
 /// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
@@ -264,7 +272,10 @@ const WINDOWS: Layout = Layout {
     province_status: 0x190,
     gs_provinces: 0x270,
     gs_states: 0x288,
-    line_tail_shift: 8,
+    line_building: 0x78,
+    line_repairs: 0x80,
+    line_conversion: 0x94,
+    line_allied: 0xa1,
 };
 pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {
@@ -340,9 +351,9 @@ pub(crate) fn lines_in(
         let mut building_identity = None;
         let details = if is_building {
             building_count += 1;
-            let repairs = r.i32(line + 0x78 + l.line_tail_shift)?;
-            let conversion = boolean(r, line + 0x8c + l.line_tail_shift)?;
-            let allied = boolean(r, line + 0x99 + l.line_tail_shift)?;
+            let repairs = r.i32(line + l.line_repairs)?;
+            let conversion = boolean(r, line + l.line_conversion)?;
+            let allied = boolean(r, line + l.line_allied)?;
             numeric_policy &= (0..=COUNTER_LIMIT).contains(&repairs);
             let building = buildings::observe(r, base, line, &mut catalog)?;
             canonical = building.key.clone();

@@ -50,6 +50,20 @@ int testload_scan(const scan_image *im, testload_facts *f) {
     const uint8_t *q = scan_ptr(im, sa, 0x300);
     for (uint64_t i = 0; q && i + 12 < 0x300 && !dtor; i++)
         if (cmd_pmatch(q + i, 12, "48 8d bd D e8 D", dd, 2) && (int32_t)dd[0] == desc) dtor = t_rel(sa + i + 8, dd[1]);
+    int optimized = !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
+    if (optimized) {
+        /* savecheck destroys Test_02, the loaded Test_01, then the original Test_01.
+         * All three calls must agree and their stack slots must be consecutive. */
+        uint32_t v[6];
+        const uint8_t *tail = scan_ptr(im, sa + 0x36c, 36);
+        if (!tail || !cmd_pmatch(tail, 36, "48 8d bd D e8 D 48 8d bd D e8 D 48 8d bd D e8 D", v, 6) ||
+            v[2] != b[0] || v[4] - v[2] != 0xb8 || v[0] - v[4] != 0xb8 ||
+            v[1] != v[3] + 12 || v[3] != v[5] + 12) {
+            snprintf(f->evidence, sizeof f->evidence, "savecheck description cleanup mismatch");
+            return 0;
+        }
+        dtor = t_rel(sa + 0x36c + 20, v[3]);
+    }
     if (!name || !dtor) {
         snprintf(f->evidence, sizeof f->evidence, "savecheck at 0x%llx: the description's name (+0x%x) or destructor (0x%llx) not found",
                  (unsigned long long)sa, name, (unsigned long long)dtor);
@@ -57,7 +71,7 @@ int testload_scan(const scan_image *im, testload_facts *f) {
     }
     f->load = load_a; f->desc_ctor = t_rel(sb + 8, b[1]); f->desc_dtor = dtor;
     f->ctrl_slot = a[0]; f->tag_off = a[1]; f->tag_alt_off = a[2]; f->name_off = name;
-    f->desc_size = 0xc8; /* FUN load's own copy of a description reads +0x00..+0xc0 (an 8-byte allocator at +0xc0) */
+    f->desc_size = optimized ? 0xb8 : 0xc8; /* final allocator at +0xb0 or +0xc0 */
     f->ok = f->ctrl_slot && f->ctrl_slot < 0x1000 && f->tag_off < 0x2000 && f->name_off == 0x18;
     snprintf(f->evidence, sizeof f->evidence, "savecheck 0x%llx and load window 0x%llx agree: load 0x%llx, controller slot 0x%x, player tag +0x%x/+0x%x, "
              "description ctor 0x%llx dtor 0x%llx name +0x%x", (unsigned long long)sa, (unsigned long long)sw, (unsigned long long)f->load,

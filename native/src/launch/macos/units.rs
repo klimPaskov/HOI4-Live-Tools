@@ -196,7 +196,7 @@ const VARIANT_STATS: &[(&str, u64)] = &[
     ("piercing", 0x2f0),
     ("reliability", 0x2f8),
     ("fuel_consumption", 0x318),
-    ("build_cost_ic", 0x3c0),
+    ("build_cost_ic", 0x358),
 ];
 
 /// Owners of the fields above (macOS 1.19.4.1 RTTI names and vtables). Classes
@@ -255,7 +255,11 @@ impl Layout {
             data_support: f(&TEMPLATE_DATA, self.data_support)?,
             data_priority: f(&TEMPLATE_DATA, self.data_priority)?,
             data_in_template: f(&TEMPLATE, self.data_in_template)?,
-            subunit_catalog: f(&TECHNOLOGY_STATUS, self.subunit_catalog)?,
+            // macOS resolves this catalog by checking every definition's vtable below.
+            subunit_catalog: match abi {
+                StringAbi::LibCxx => self.subunit_catalog,
+                _ => f(&TECHNOLOGY_STATUS, self.subunit_catalog)?,
+            },
             subunit_group: f(&SUBUNIT, self.subunit_group)?,
             subunit_vtable: img(abi, self.subunit_vtable)?,
             subunit_key: f(&SUBUNIT, self.subunit_key)?,
@@ -268,7 +272,7 @@ impl Layout {
             leader_vtable: img(abi, self.leader_vtable)?,
             leader_id: f(&LEADER, self.leader_id)?,
             leader_name: f(&LEADER, self.leader_name)?,
-            leader_template: f(&LEADER, self.leader_template)?,
+            leader_template: self.leader_template,
             leader_template_stats: f(&LEADER_TEMPLATE, self.leader_template_stats)?,
             leader_template_traits: f(&LEADER_TEMPLATE, self.leader_template_traits)?,
             status_offset: f(&STATE, self.status_offset)?,
@@ -1005,10 +1009,12 @@ fn read_pool(r: &Reader<'_>, image: u64, division: u64) -> Result<Pool> {
 /// stream game, read-only). 1.20.3.0 (A7252CC4) by its binary: the experience tooltip's twin (0x10008c680, aligned
 /// with 1.20.2's 0x10008d660 at ratio 1.00, scripts/macos_disp_match.py --fuzzy) reads +0x428 and +0x3c8 unchanged and
 /// calls the battalion sum (0x10009bba0, the same body as 1.20.2's 0x10009cb80, 27 callers through +0x3c8 in each
-/// build); its live value check is on the 1.20.3 live list. Every other build refuses the read (`unsupported_build`).
+/// build). On 159A46AC the tooltip (0x100432b80) inlines that sum from +0x398/+0x3a4 and divides
+/// the total at +0x3e8 by it. Every other build refuses the read (`unsupported_build`).
 pub(super) const EXPERIENCE_PROVEN: &[&str] = &[
     "AA9181B3-50A3-3503-86DE-218522A08B7A",
     "A7252CC4-F9B2-3529-9F4A-48228933AE29",
+    "159A46AC-9085-3693-BBFF-51198B03538C",
 ];
 /// CArmy (a division): its battalion list (count per sub-unit type, 8-byte entries, the count at +4; the list's
 /// data pointer at +0x10, its length at +0x1c) and its summed experience (fixed point). 1.20.2 binary-read: the
@@ -1248,7 +1254,7 @@ pub(super) struct Leader {
 /// The template part of a leader: (skill, attack, defense, planning, logistics, trait keys).
 type LeaderTemplate = ([i32; 5], Vec<String>);
 fn leader_template(r: &Reader<'_>, l: &Layout, leader: u64) -> Result<LeaderTemplate> {
-    let template = r.u64(leader + l.leader_template)?;
+    let template = r.u64(leader + fld(r.string_abi(), &LEADER, l.leader_template)?)?;
     if !is_ptr(template) {
         return Err(Error::new("invalid_type", "Leader template unavailable"));
     }
@@ -1361,6 +1367,7 @@ mod tests {
         assert_eq!(super::experience_of(12_345, 0), 0.0);
         assert!(super::experience_build("AA9181B3-50A3-3503-86DE-218522A08B7A").is_ok());
         assert!(super::experience_build("A7252CC4-F9B2-3529-9F4A-48228933AE29").is_ok());
+        assert!(super::experience_build("159A46AC-9085-3693-BBFF-51198B03538C").is_ok());
         for other in [
             "DFA875A5-25BA-35E0-9736-627F8A5C4396",
             "B8BF4554-DC8D-3381-B277-9F4E6230CBA5",

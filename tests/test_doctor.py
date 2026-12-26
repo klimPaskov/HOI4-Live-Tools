@@ -106,6 +106,17 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(dict((l, s) for l, s, _ in doctor.runtimes(f, items)),
                          {"Python server": 0, "native runtime": 1})
 
+    def test_mac_betas_name_the_checksum_of_the_installed_reader(self):
+        for reader, code in (("A7252CC4-F9B2-3529-9F4A-48228933AE29", "7728"),
+                             ("159A46AC-9085-3693-BBFF-51198B03538C", "9926")):
+            builds = copy.deepcopy(BUILDS)
+            builds["reader_build"] = reader
+            builds["builds"] = [dict(system="macos", label="macOS open beta", game_version="1.20.3.0",
+                                     build_id=reader, sha256="f" * 64)]
+            f = facts("macos", builds=builds, game={"sha256": "0" * 64, "version": "1.20.3.0"})
+            title = fixes(doctor.evaluate(f), doctor.NATIVE)[0]["title"]
+            self.assertIn(f"1.20.3.0 ({code}) on macOS open beta", title)
+
     def test_12030_screen_layouts_were_tried_on_windows(self):
         def notices(system, version):
             return [i["title"] for i in doctor.check_build(facts(system, game={"version": version}))
