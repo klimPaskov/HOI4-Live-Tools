@@ -169,6 +169,29 @@ struct Open {
     layout: String,
 }
 
+/// A failed Windows text read must not look like a genuinely empty widget.
+/// The other controllers still use the window and its input geometry without text.
+fn event_text(
+    r: &Reader<'_>,
+    widget: Option<u64>,
+    text_offset: u64,
+    field: &str,
+    limit: usize,
+) -> Result<String> {
+    let text = match widget {
+        Some(t) => r.string_bounded(t + text_offset, limit),
+        None => Err(Error::new(
+            "unsupported_field",
+            format!("The event window has no readable {field} widget."),
+        )),
+    };
+    if r.string_abi() == crate::memory::StringAbi::Msvc {
+        text
+    } else {
+        Ok(text.unwrap_or_default())
+    }
+}
+
 fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
     let u = ui(r)?;
     let observing_windows = r.string_abi() == crate::memory::StringAbi::Msvc;
@@ -214,21 +237,16 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
         // it made every read with an event open fail "Event options not found")
         let object = entry.wrapping_add_signed(to_top);
         let kind = gui_tree::name(r, base_of(r, image, root)?, image)?.unwrap_or_default();
-        let title = match find(r, image, window, "Title", 0)? {
-            Some(t) => r.string_bounded(t + u.text, 256).unwrap_or_default(),
-            None => String::new(),
+        let text_of = |name: &str, limit| {
+            event_text(r, find(r, image, window, name, 0)?, u.text, name, limit)
         };
-        let text_of = |name: &str| -> Result<Option<String>> {
-            Ok(match find(r, image, window, name, 0)? {
-                Some(t) => r
-                    .string_bounded(t + u.text, 4096)
-                    .ok()
-                    .map(|v| plain_text(&v)),
-                None => None,
-            })
+        let title = text_of("Title", 256)?;
+        let description = plain_text(&text_of("Description", 4096)?);
+        let leader = if observing_windows {
+            None
+        } else {
+            Some(plain_text(&text_of("leader_fullname", 4096)?)).filter(|v| !v.trim().is_empty())
         };
-        let description = text_of("Description")?.unwrap_or_default();
-        let leader = text_of("leader_fullname")?.filter(|v| !v.trim().is_empty());
         let grid = find(r, image, window, "options_grid", 0)?
             .ok_or_else(|| Error::new("gui_target_unavailable", "Event options not found"))?;
         let (_, items, n) = r.array_header(grid + u.grid_items)?;
@@ -244,10 +262,13 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             let entry = r.u64(item + u.item_container)?;
             let frame = gui_tree::container(r, base_of(r, image, entry)?, image)?
                 .ok_or_else(|| Error::new("invalid_gui", "Event option entry required"))?;
-            let text = match gui_tree::child(r, image, frame, "Name")? {
-                Some(t) => r.string_bounded(t + u.text, 256).unwrap_or_default(),
-                None => String::new(),
-            };
+            let text = event_text(
+                r,
+                gui_tree::child(r, image, frame, "Name")?,
+                u.text,
+                "Name",
+                256,
+            )?;
             options.push(text);
         }
         // The Windows observer needs only what the window says. Its input geometry
@@ -1410,6 +1431,52 @@ mod tests {
 
     use super::*;
     use crate::memory::StringAbi;
+
+    #[test]
+    fn windows_event_text_distinguishes_empty_missing_and_unreadable() {
+        struct Widget;
+        impl crate::memory::ReadMemory for Widget {
+            fn string_abi(&self) -> StringAbi {
+                StringAbi::Msvc
+            }
+            fn read(&self, address: u64, len: usize) -> Result<Vec<u8>> {
+                assert_eq!(len, 32);
+                let mut header = vec![0; len];
+                let (size, capacity): (u64, u64) = match address {
+                    0x10000 => (4097, 4097),
+                    0x11000 => {
+                        header[0] = 0xff;
+                        (1, 15)
+                    }
+                    0x12000 => (0, 15),
+                    _ => panic!("unexpected text read"),
+                };
+                header[16..24].copy_from_slice(&size.to_le_bytes());
+                header[24..32].copy_from_slice(&capacity.to_le_bytes());
+                Ok(header)
+            }
+        }
+        let r = Reader::new(&Widget);
+        assert_eq!(
+            event_text(&r, Some(0x10000), 0, "Description", 4096)
+                .unwrap_err()
+                .code,
+            "invalid_string"
+        );
+        for field in ["Title", "Description", "Name"] {
+            assert_eq!(
+                event_text(&r, None, 0, field, 256).unwrap_err().code,
+                "unsupported_field"
+            );
+            assert_eq!(
+                event_text(&r, Some(0x11000), 0, field, 256)
+                    .unwrap_err()
+                    .code,
+                "invalid_string"
+            );
+            assert_eq!(event_text(&r, Some(0x12000), 0, field, 256).unwrap(), "");
+        }
+    }
 
     fn refused() -> Result<()> {
         Err(Error::new(

@@ -295,7 +295,23 @@ fn observe(
         None => Reader::new(process),
     };
     let base = process.image_base();
+    // The read-only clients join bounded pages. Stamp each live page with the
+    // game hour only if that hour held throughout the membership scan.
+    let page_hour = (!include_context
+        && r.string_abi() != crate::memory::StringAbi::LibCxx
+        && process.identity().is_some())
+    .then(|| game::date_raw(process))
+    .transpose()?;
     let (mut value, context) = observe_from_reader(&r, base, offset, limit, include_context)?;
+    if let Some(raw) = page_hour {
+        if game::date_raw(process)? != raw {
+            return Err(Error::new(
+                "torn_read",
+                "The game hour changed during the research read.",
+            ));
+        }
+        value["date"] = json!(crate::calendar::decode(raw)?);
+    }
     let (end_calls, end_bytes) = observed
         .as_ref()
         .map(Witnesses::finish)

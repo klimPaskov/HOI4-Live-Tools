@@ -94,6 +94,47 @@ class NativeReaderTests(unittest.TestCase):
             self.reader.read("hoi4_overview")
         self.assertEqual(self.client.call.call_count, 4)
 
+    def test_completed_membership_joins_all_pages_in_one_tool_call(self):
+        for query, tool, field in (("research", "hoi4_research", "researched"),
+                                   ("focus", "hoi4_focus_completed", "completed")):
+            with self.subTest(query=query):
+                ids = [f"entry{i:03}" for i in range(121)]
+                rows = [{"id": key} for key in ids] if query == "research" else ids
+                base = {"date": overview()["date"], "build_id": "game", field + "_count": len(rows)}
+                first = dict(base, offset=0, next_offset=100, **{field: rows[:100]})
+                last = dict(base, offset=100, next_offset=None, **{field: rows[100:]})
+                self.client.call.side_effect = [(False, first), (False, last)]
+                data = call(self.session, "hoi4_memory", {"query": query})["structuredContent"]
+                self.assertEqual(data[field], rows)
+                self.assertIsNone(data["next_offset"])
+                self.assertEqual(self.client.call.call_args.args, (tool, {"offset": 100}))
+
+    def test_completed_membership_rejects_mixed_or_incomplete_pages(self):
+        base = dict(date=overview()["date"], build_id="game", researched_count=2)
+        first = dict(base, offset=0, next_offset=1, researched=[{"id": "a"}])
+        last = dict(base, offset=1, next_offset=None, researched=[{"id": "b"}])
+        for change in ({"date": {"raw": 60760297}}, {"build_id": "other"}, {"researched_count": 3},
+                       {"next_offset": 1}, {"offset": 2}, {"researched": []}, {"researched": [{"id": "a"}]}):
+            with self.subTest(change=change):
+                self.client.call.side_effect = [(False, first), (False, dict(last, **change))]
+                result = call(self.session, "hoi4_memory", {"query": "research"})
+                self.assertTrue(result["isError"])
+                self.assertEqual(result["structuredContent"]["error"], "torn_read")
+                self.assertNotIn("researched", result["structuredContent"])
+
+    def test_completed_membership_rejects_a_replaced_process_in_the_same_game_hour(self):
+        def replaced(tool, args, **kwargs):
+            offset = args.get("offset", 0)
+            if not offset:
+                self.bind_game(101)
+            return False, dict(date=overview()["date"], build_id="game", offset=offset,
+                               next_offset=None if offset else 1, completed_count=2, completed=[str(offset)])
+
+        self.client.call.side_effect = replaced
+        result = call(self.session, "hoi4_memory", {"query": "focus"})
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["error"], "torn_read")
+
     def test_refused_build_falls_back_on_screen_but_never_in_direct_reads(self):
         self.client.call.return_value = True, {"error": {"code": "unsupported_build", "message": "Unknown executable"}}
         self.session.grab = Mock()

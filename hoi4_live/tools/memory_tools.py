@@ -6,6 +6,51 @@ from .registry import ToolResult, tool
 
 READS = {"overview": "hoi4_overview", "economy": "hoi4_economy", "divisions": "hoi4_army",
          "research": "hoi4_research", "focus": "hoi4_focus_completed", "events": "hoi4_events"}
+MEMBERSHIP = {"research": "researched", "focus": "completed"}
+
+
+def _membership(reader, query):
+    """Return all completed IDs or refuse the whole read if successive pages disagree."""
+    field = MEMBERSHIP[query]
+    tool = READS[query]
+
+    def torn():
+        return ToolError(f"The completed {query} list changed or was incomplete. Pause the game and retry.",
+                         {"error": "torn_read", "source": "native"})
+
+    with reader._lock:
+        page = first = reader.read(tool)
+        key, client = reader._key, reader._client
+        count = first.get(field + "_count")
+        if type(count) is not int or count < 0:
+            raise torn()
+        rows, seen = [], set()
+        while True:
+            part = page.get(field)
+            if (not isinstance(part, list) or type(page.get("offset")) is not int or page["offset"] != len(rows)
+                    or key != reader._key or client is not reader._client
+                    or any(page.get(k) != first.get(k) for k in
+                           ("date", "build_id", "player", field + "_count", "research_slots", "slots", "active_key"))):
+                raise torn()
+            for row in part:
+                name = row.get("id") if field == "researched" and isinstance(row, dict) else row
+                if not isinstance(name, str) or not name or name in seen:
+                    raise torn()
+                seen.add(name)
+            rows.extend(part)
+            offset = page.get("next_offset")
+            if offset is None:
+                if len(rows) != count:
+                    raise torn()
+                result = dict(first, next_offset=None)
+                result[field] = rows
+                result.pop("limit", None)
+                return result
+            if (not part or type(offset) is not int or offset != len(rows) or offset >= count
+                    or not first.get("build_id") or not isinstance(first.get("date"), dict)
+                    or type(first["date"].get("raw")) is not int):
+                raise torn()
+            page = reader.read(tool, {"offset": offset})
 
 
 @tool("hoi4_memory",
@@ -17,7 +62,8 @@ READS = {"overview": "hoi4_overview", "economy": "hoi4_economy", "divisions": "h
 def hoi4_memory(session, args):
     query = args.get("query", "snapshot")
     if query in READS:
-        data = session.native_reader.read(READS[query])
+        data = (_membership(session.native_reader, query) if query in MEMBERSHIP
+                else session.native_reader.read(READS[query]))
         if query == "overview":
             data.update(clock(data))
         elif query == "economy":

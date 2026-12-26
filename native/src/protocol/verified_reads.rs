@@ -82,6 +82,7 @@ pub(super) fn project(os: &str, name: &str, mut v: Value) -> Result<Value> {
                     &[
                         "source",
                         "build_id",
+                        "date",
                         "freshness",
                         "owned",
                         "observation_paused_game",
@@ -227,8 +228,10 @@ pub(super) fn project(os: &str, name: &str, mut v: Value) -> Result<Value> {
 mod tests {
     use super::*;
 
+    // macOS registers events with its bound controller and has no script-flag
+    // provider. Its unbound catalogue cannot stand in for either observer.
     #[test]
-    fn public_reads_are_specific_to_the_platform_and_the_field() {
+    fn observation_catalogue_uses_only_reads_registered_by_the_host() {
         for os in ["linux", "windows"] {
             let list = catalogue(os, super::super::tools(None));
             let names: Vec<_> = list["tools"]
@@ -237,13 +240,16 @@ mod tests {
                 .iter()
                 .map(|t| t["name"].as_str().unwrap())
                 .collect();
-            for name in [
-                "hoi4_overview",
-                "hoi4_factories",
-                "hoi4_flags",
-                "hoi4_events",
-            ] {
-                assert!(names.contains(&name));
+            for name in ["hoi4_overview", "hoi4_factories"] {
+                assert!(names.contains(&name), "{name} missing from {os} catalogue");
+            }
+            for name in ["hoi4_flags", "hoi4_events"] {
+                assert_eq!(
+                    names.contains(&name),
+                    cfg!(not(target_os = "macos")),
+                    "wrong unbound provider for {name} on {}",
+                    std::env::consts::OS
+                );
             }
             assert!(!names.contains(&"hoi4_commanders"));
             assert_eq!(names.contains(&"hoi4_focus_completed"), os == "linux");
@@ -251,6 +257,16 @@ mod tests {
             assert!(!names.contains(&"hoi4_state_snapshot"));
             assert!(!names.contains(&"hoi4_orders"));
             assert!(names.iter().all(|n| available(os, n)));
+        }
+    }
+
+    #[test]
+    fn public_reads_are_specific_to_the_platform_and_the_field() {
+        for os in ["linux", "windows"] {
+            assert!(available(os, "hoi4_events"));
+            assert!(available(os, "hoi4_flags"));
+            assert!(!available(os, "hoi4_commanders"));
+            assert_eq!(available(os, "hoi4_focus_completed"), os == "linux");
             let army = project(
                 os,
                 "hoi4_army",
@@ -266,10 +282,11 @@ mod tests {
             let slots = project(
                 os,
                 "hoi4_research",
-                json!({"slots":[{"slot":0,"researching":"x","progress_raw":99}],"researched":[{"id":"done","level_raw":2}]}),
+                json!({"date":{"raw":60760296},"slots":[{"slot":0,"researching":"x","progress_raw":99}],"researched":[{"id":"done","level_raw":2}]}),
             )
             .unwrap();
             assert_eq!(slots["research_slots"], 1);
+            assert_eq!(slots["date"]["raw"], 60760296);
             assert_eq!(slots["researched"][0]["id"], "done");
             assert_eq!(
                 slots["researched"][0].get("level_raw").is_some(),
