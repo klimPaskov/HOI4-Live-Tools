@@ -109,8 +109,8 @@ pub fn disabled_message() -> String {
 pub const WINDOWS: &str =
     "The Windows Python server uses the native reader for the listed executable and keeps screen controls for game actions.";
 
-/// What works while the installed game is a build this runtime cannot read.
-pub const MEANWHILE: &str = "Until a release supports your build: (1) `hoi4-live update` installs a newer HOI4 Live Tools when one exists; (2) Steam can keep the game on an earlier version (Properties > Betas) when Paradox offers it; (3) the Python server (hoi4-live-tools) reads the screen instead of memory and has no build check: full on Windows, limited on macOS, not available on Linux; (4) a copy of a supported game kept outside Steam's folder keeps working (launch it with Steam closed; docs/GAME_VERSIONS.md).";
+/// The next step when the installed game is a build this runtime cannot read.
+pub const MEANWHILE: &str = "Switch Steam to the current open beta, then run `hoi4-live update`.";
 
 fn list() -> String {
     SUPPORTED
@@ -164,16 +164,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refusal_names_every_supported_build_and_what_works_meanwhile() {
+    fn refusal_names_every_supported_build_and_the_next_step() {
         let text = refusal("SHA-256 0123456789abcdef");
         assert!(text.contains("SHA-256 0123456789abcdef"));
         for build in &SUPPORTED {
             assert!(text.contains(build.game_version));
             assert!(text.contains(build.build_id));
         }
+        assert!(text.contains("current open beta"));
         assert!(text.contains("hoi4-live update"));
-        assert!(text.contains("Python server"));
-        assert!(text.contains("GAME_VERSIONS.md"));
         assert!(text.contains(env!("CARGO_PKG_VERSION")));
     }
 

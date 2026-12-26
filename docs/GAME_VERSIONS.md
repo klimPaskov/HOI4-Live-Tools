@@ -7,7 +7,8 @@ reading the game compare.
 ## Supported builds
 
 **1.6.0 supports one build of the game on Windows, macOS and Linux, the current open beta 1.20.3.0.bb4c (9926).**
-Every other build is refused with a message: the native reader answers `unsupported_build` before it attaches.
+The native reader refuses every other build with a message: it answers `unsupported_build`
+before it attaches. On Windows, the clock and state tools then use their other sources.
 The four-part version alone does not identify the executable, so check the four characters in parentheses in the
 main menu.
 

@@ -3,7 +3,7 @@
 ## 1.6.0 - 2026-12-26
 
 HOI4 Live Tools 1.6.0 comes for Windows, macOS and Linux. It reads one game build on all three, the current
-open beta **1.20.3.0.bb4c (9926)**. Every other build is refused with a message.
+open beta **1.20.3.0.bb4c (9926)**. The native reader refuses every other build with a message. On Windows, the clock and state tools then use their other sources.
 
 ### Windows: read the running game
 
@@ -805,7 +805,7 @@ macOS and Linux builds. The Windows Python server gains the new test-mode tools;
 - `hoi4_research_start` can replace the research in a busy slot (`replace: true`).
 - Orders that the game answers with a receipt now settle as errors when the receipt is a refusal, the camera
   is reset more reliably, error messages say what was missing, and the campaign playbook gained notes on army
-  organisation and the war operating loop. Details are in [the macOS tool list](docs/dev/TOOLS_MACOS.md).
+  organisation and the war operating loop. Details are in the macOS tool list.
 
 ### Launch check
 

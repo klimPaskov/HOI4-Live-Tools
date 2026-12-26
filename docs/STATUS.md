@@ -5,7 +5,8 @@ This page covers [HOI4 Live Tools 1.6.0](INSTALL.md) and the game records behind
 ## Platforms
 
 1.6.0 comes for Windows, macOS and Linux. All three read one game build, the current open beta
-1.20.3.0.bb4c (9926), and refuse every other build with a message ([Game versions](GAME_VERSIONS.md)).
+1.20.3.0.bb4c (9926). The native reader refuses every other build with a message
+([Game versions](GAME_VERSIONS.md)). On Windows, the clock and state tools then use their other sources.
 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |

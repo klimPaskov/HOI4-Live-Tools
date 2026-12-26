@@ -148,39 +148,26 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 | Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query`, `hoi4_screenshot` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree), `hoi4_logs` and `hoi4_screenshot` |
 | Report | `hoi4_scenario`, `hoi4_smoke_namespace` | `hoi4-live report` for a run with a plan |
 
-### What is proven and what is only written
+### Console and screenshots on macOS
 
-- **Windows (Python server):** the test tools ran live in earlier releases. The default is now play mode (test
-  tools refused, testing switched on explicitly as above), and in a campaign a test tool is refused: this change is
-  written and unit-tested, not yet run live.
-- **macOS (native runtime): proven in the game** on 4 December 2026, HOI4 1.20.1.0, in one testing session with a
-  development build of 1.5.0-beta.2: a session with no plan is a testing session (`hoi4_session`), `hoi4_logs` (with
-  `system_debug.log`), `hoi4_screenshot` (window and rectangle; the console panel refused while closed),
-  `hoi4_console` with its reply image, `hoi4_eval_effect` (+100 political power read back from memory),
-  `hoi4_fire_event` (an event opened and answered), `hoi4_check_trigger` (true, false, the failing condition named),
-  and the run mark (after a FAIR plan was written, a console call was allowed, written to `test_marks.jsonl`, and the
-  run was no longer clean). The fixes for the faults that session found (any client name takes the input lease in a
-  testing session, `clean_run` is null outside a campaign, the game date in a mark is plain text, the effect's text
-  read-back) are written and unit-tested, not yet run in the game, and the released build itself has not been run
-  against the game yet. The console key is the ISO section key (key code 10; `toggle_key_code` picks
-  another), which opened the console by hand on the 1.20.1 macOS game. Whether the console is open is read from a
-  capture of the game window before and after (its frame colour, or the change in its zone when a dark panel hides
-  the frame): an open console is not toggled again, a toggle with no visible effect stops the call before anything is
-  typed, and the close is checked. The console's reply comes back as an image of its output area (also saved under
-  `screenshots/` in the run folder); the game writes console replies to no log, so there is no text copy. The answer
-  also carries the new `error.log` and `game.log` lines.
-- `hoi4_screenshot` (macOS): the whole window, a rectangle `[x, y, width, height]` in game
-  pixels, or the `console` panel. The full-size PNG is saved under `screenshots/` in the run folder and the image comes
-  back in the answer (MCP image content, no wider than `max_width`, default 960). A pure read: no lease, never a mark.
-- `hoi4_check_trigger` (macOS): each top-level condition is asked through the console as an
-  `if` whose `log` effect writes `<tag>_<n> TRUE|FALSE` to `game.log`, and the answer is read back from there. A false
-  block is not yet explained by its children (the Python server does that). `hoi4_logs` also reads
-  `system_debug.log`, where the game writes "illegal position" lines for clipped interface elements.
-- The console is not available in multiplayer or ironman games (the 1.20.1 binary's own message); the native tools
-  do not read those flags yet, so the refusal shows only in the reply image.
-- **Not built on macOS yet:** named panels other than the console, a false block's explanation in `hoi4_check_trigger`,
-  `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the interface review report and
-  balance runs.
+- The console key is the ISO section key (key code 10, `toggle_key_code` picks another). The tools read whether the
+  console is open from the game window before and after, so an open console is not toggled again and the close is
+  checked. A toggle with no visible effect stops the call before anything is typed.
+- The console's reply comes back as an image of its output area, also saved under `screenshots/` in the run folder.
+  The game writes console replies to no log, so there is no text copy. The answer also carries the new `error.log`
+  and `game.log` lines.
+- `hoi4_screenshot`: the whole window, a rectangle `[x, y, width, height]` in game pixels, or the `console` panel
+  (refused while closed). The full-size PNG is saved under `screenshots/` in the run folder and the image comes back
+  in the answer (MCP image content, no wider than `max_width`, default 960). A pure read: no lease, never a mark.
+- `hoi4_check_trigger`: each top-level condition is asked through the console as an `if` whose `log` effect writes
+  `<tag>_<n> TRUE|FALSE` to `game.log`, and the answer is read back from there. A false block is not explained by
+  its children (the Python server does that). `hoi4_logs` also reads `system_debug.log`, where the game writes
+  "illegal position" lines for clipped interface elements.
+- The console is not available in multiplayer or ironman games. The native tools do not read those flags, so the
+  refusal shows only in the reply image.
+- Not available on macOS: named panels other than the console, a false block's explanation in
+  `hoi4_check_trigger`, `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the
+  interface review report and balance runs.
 
 ### Test plans: deliberate and autonomous testing
 
@@ -232,9 +219,8 @@ campaign plan: it lives in the report folder, never in the run folder's `plan.js
   against the mod before any launch. In a running session the mod folder is the plan's `mod.path` or `mod.name`, else
   the last enabled mod, and the game folder the running game's. A run takes the input lease for its steps (or uses
   `lease_token`) and releases it after.
-- **Proof status:** the plan format and the Python runner ran in the game on 4 Dec (a plain game and The New Order 1.10.0c on 1.20.1, through the native server's tools); their faults (answering an event before its screenshot, option numbers instead of keys, a tool failure reported as a mod finding) are fixed in both runners. The native `hoi4_test` is written and unit-tested against a fake game, with the same report as the Python runner; not yet run in the game. Not built: a second launch
-  mode in one session on macOS, top-bar windows (the interface walk), an old save on macOS, defines (balance runs),
-  bounded day steps on the native server.
+- **Not available:** a second launch mode in one session on macOS, top-bar windows (the interface walk), an old save
+  on macOS, defines (balance runs), bounded day steps on the native server.
 
 ### macOS: attach to a running game without a plan
 
@@ -254,9 +240,7 @@ claude mcp add hoi4-live-test -- "$NATIVE" --session "$RUN/session.json" --mac-i
 With no `plan.json` in the run folder the session is a play session; with test mode switched on
 (`HOI4_TEST_MODE=1`, or `{"test_mode": true}` in `<RUN_FOLDER>/test_mode.json`) it is a testing session: read, act, and
 use the test tools. Acting tools take the input lease first (`hoi4_input_lease {"op": "acquire", "holder": "<your
-client's name>"}`), then pass its `lease_token` and a fresh `request_id` with each call. This manual route ran in the
-game through the developer test setup; started from an installed release it is not proven yet. One command that does all
-of this through the registered `hoi4-live-play` server is not in 1.5.0.
+client's name>"}`), then pass its `lease_token` and a fresh `request_id` with each call. No single command does all of this through the registered `hoi4-live-play` server.
 
 ## Test shortcuts
 

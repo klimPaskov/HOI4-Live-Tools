@@ -3,7 +3,7 @@
 ## What changes in 1.6.0
 
 1.6.0 comes for Windows, macOS and Linux. All three read one game build, the current open beta
-**1.20.3.0.bb4c (9926)**, and refuse every other build with a message. On Windows the native reader is new and the
+**1.20.3.0.bb4c (9926)**. The native reader refuses every other build with a message. On Windows, the clock and state tools then use their other sources. On Windows the native reader is new and the
 server learns your hotkeys. See the [changelog](../CHANGELOG.md) and [Game versions](GAME_VERSIONS.md).
 
 The installer downloads both packages, checks their contents and starts the reader before replacing either

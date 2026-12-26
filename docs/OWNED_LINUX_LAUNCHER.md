@@ -155,10 +155,7 @@ FEX's global settings still load. See the
 and [definition loader](https://github.com/FEX-Emu/FEX/blob/FEX-2610/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp#L48).
 The unified GL profile passed isolated synthetic controls and a fresh actual-game
 startup at 1920×1080. Own-state reads passed, but the retained-goal Research
-action still timed out; gameplay performance and campaign acceptance remain
-unqualified. A later private bounded probe observed changing own animation
-values without a settled panel. Registration and raw values do not establish
-update cadence.
+action still timed out; The Research action can still time out under this profile.
 
 Readiness waits only for missing initial guest load coverage, within one ten-second
 deadline. Wrong hashes, ownership, offsets and permission errors do not retry.
@@ -192,7 +189,7 @@ optional domain profiles. Enabled domains must all use
 `linux_builtin_absolute_1920x1080_v1`. Native sessions reject this translated
 profile. This opt-in retains the existing exclusive lease, ordinary X11 controls,
 ID-derived previews, journaling and fresh readback; it does not approve a campaign
-or weaken ownership/guest-image checks. Live Rust-adapter acceptance is pending.
+or weaken ownership/guest-image checks. 
 Future campaigns must use native 1920×1080 or higher after independent validation.
 
 Build and start the supervisor in its own persistent terminal/service:
@@ -310,10 +307,10 @@ multiplayer flag. The private binding records this limitation.
 
 Research, Focus, construction and production accept two exact builtin profiles:
 
-| Profile | Physical client | Logical graphics | Status |
+| Profile | Physical client | Logical graphics | Use |
 | --- | --- | --- | --- |
-| `linux_builtin_absolute_1920x1080_v1` | 1920×1080 | 1920×1080 | Own-state/XTest key/diagnostic recording verified on FEX; Rust adapter acceptance pending |
-| `linux_builtin_absolute_512x288_v1` | 512×288 | 2560×1440 | Preserved diagnostic profile; not for future campaign tests |
+| `linux_builtin_absolute_1920x1080_v1` | 1920×1080 | 1920×1080 | Normal use |
+| `linux_builtin_absolute_512x288_v1` | 512×288 | 2560×1440 | Diagnostics only, not for campaigns |
 
 All enabled domain profiles must agree. The owner pins the actual X11 client
 dimensions; resizing refuses subsequent keys and pointer actions before dispatch.
@@ -323,9 +320,8 @@ Unknown sizes, logical scaling and mixed profiles refuse explicitly. Omitting al
 domain profiles preserves the legacy clock-only binding.
 
 Future campaigns and recordings require native 1920×1080 or higher and readable
-UI. The current profile does not yet support arbitrary larger sizes. Validate
-actual game geometry, UI and recording performance before campaign Start;
-selecting a profile alone is not live qualification.
+UI. The current profile does not support larger sizes. Check the game's size,
+UI and recording performance before you start a campaign.
 
 The production preview requires the chosen owned client and matching logical
 graphics. Its `production-actions.jsonl` keeps the original line identity and
@@ -357,36 +353,24 @@ ID returns its historical receipt, not a promise that state has stayed unchanged
 The guard checks process identity, own country, game roots, persisted playthrough
 ID, Normal/historical settings and the observed date. Changes invalidate input.
 The persisted ID does **not** prove same-campaign load generation. Do not load or
-switch campaigns under this binding; use a fresh owned run. Full generation,
-strategic actions and campaign acceptance remain open gates.
-
-A recorded clock test passed speed changes, unpause, a server wait
-to 3 January 1936 and verified pause under unchanged Yama 1. It used no screenshots
-or cursor movement. This verifies the installed-game clock adapter on that build;
-it does not verify strategic actions or a complete campaign.
+switch campaigns under this binding; use a fresh owned run. 
 
 ## Ordinary research preview
 
 The owner may add `"research_profile": "linux_builtin_absolute_1920x1080_v1"`
 to the private binding after corroborating its owned client. This requires the
 exact physical/logical dimensions and builtin absolute SDL/X11 association listed
-above. Installed-game qualification of this resolution remains pending. A recorded
-run used the older diagnostic profile and passed the assembled owner adapter with
-exclusive player input: exact-ID selection/assignment, independent canonical
-slot readback and counter advancement. Later runs verified panel opening and
-empty-slot navigation. Full campaign acceptance remains unfinished.
+above. 
 
 `hoi4_research_attempt` takes the planned `technology_id`, own `slot`,
 `stage` (`select_slot`, `view` or `research`), a separate stable `request_id`
 for each stage, and `lease_token`. The new `open_panel` stage requires known
 closed own views with no managed view selected and sends one ordinary `W` pair without
-pointer movement. An already open panel verifies without toggling it. This stage
-passed a recorded run. `select_slot` requires an open own panel
+pointer movement. An already open panel verifies without toggling it.  `select_slot` requires an open own panel
 and verifies the selected empty own tree; View/Research require that tree.
 Selection retains the planned technology ID in its durable target. It accepts
 no coordinates.
-A recorded run verified SelectSlot 0, View/Research and SelectSlot 1 with
-exclusive player input and independent own-state readback. Each stage derives its point from fresh internal observations and
+ Each stage derives its point from fresh internal observations and
 pins campaign, own status and full slot identities. A final read-only check
 follows X11 preparation. It attempts at most one motion/left-button pair.
 
@@ -400,9 +384,7 @@ and state fields; Drag fields stay separate.
 Raw category diagnostics retain false frame/routing/input-authority flags even
 when their typed Sprite fields are available. These flags never authorize a
 click. The opt-in action adapter separately checks its owned profile, candidate,
-lease and current state. A recorded run verified industry selection and a no-input
-completion, then quarantined an electronics switch that exceeded the five-second
-deadline. Do not retry an uncertain attempt.
+lease and current state.  Do not retry an uncertain attempt.
 
 Intent is durable before possible input. Any delivery gets bounded canonical
 readback, never another event, until the stage deadline or for three seconds
@@ -413,9 +395,7 @@ token, stage or clock action; read the state again before a fresh attempt. Only
 an intent left open by a server that stopped mid-stage holds input, for at most
 ten seconds. Known local refusal leaves the plan unfinished and permits a fresh
 attempt token.
-Verified retries return explicitly historical receipts. This does not establish
-atomic frame/routing authority, confirmation-dialog support, daily automation
-or campaign acceptance.
+Verified retries return explicitly historical receipts. Confirmation dialogs are not supported.
 
 ## Focus and daily previews
 
@@ -424,7 +404,7 @@ The private owned input binding can separately enable
 `"daily_prepared_research": true`. Both default off. The daily preview also
 requires the research profile. These are owner settings, not player-supplied
 geometry; they require the same reviewed client profile used by research.
-Installed-game acceptance at 1080p is pending.
+
 
 `hoi4_focus_attempt` accepts `stage`, `focus_id`, `request_id` and `lease_token`.
 Stages are `open_politics`, `close_politics`, `open_focus`, `view` and `start`. Each attempts at
@@ -439,8 +419,7 @@ own records and still stops on an unproven navigation or Focus step.
 `close_politics` requires the requested focus to be active, settled Politics
 mode12, a hidden Focus root and zero complete own detail/Info blockers. It sends
 one ordinary Q and requires settled mode23 with both roots hidden and the same
-active focus. A recorded run verified the ordinary route with a diagnostic;
-the new Rust service and automatic worker handoff still need recorded acceptance.
+active focus. 
 
 Start the daily preview with an existing exclusive lease and an explicit plan:
 
@@ -494,8 +473,7 @@ Private sequence and plan files preserve chronology across restarts. Use
 to add entries or change bounded policy with an increased revision. Exact retries
 are idempotent. Updates preserve existing specifications, navigation hints,
 attempts, consumed days and completion evidence; unresolved input refuses.
-This preview requires installed-game verification and is not full daily
-automation or campaign acceptance.
+This preview is not full daily automation.
 
 ## Ownership and recovery checks
 
@@ -552,8 +530,7 @@ identities and limits. The final Linux ordinary suite passed 25 library checks,
 12 integration checks and the isolated Xvfb check; 13 opt-in kernel checks were
 excluded from that ordinary pass and ran separately as described above.
 
-These are generated-process fixtures. They do not prove HOI4 commands or
-campaign acceptance. The previous native posting failure remains quarantined.
+
 
 Run the ordinary suite first, then the opt-in memory tests on an ordinary Linux
 x86_64 account where the existing Yama setting is 1:

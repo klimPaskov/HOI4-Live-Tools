@@ -176,7 +176,8 @@ Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://h
 ### From the command line
 
 You need Python 3.9 or newer and an MCP client. 1.6.0 comes for Windows, macOS and Linux. On all three it reads
-one game build, the current open beta **1.20.3.0.bb4c (9926)**, and refuses every other build with a message.
+one game build, the current open beta **1.20.3.0.bb4c (9926)**.
+The native reader refuses every other build with a message. On Windows, the clock and state tools then use their other sources.
 On Linux, 1.6.0 reads the same build, 9926.
 
 macOS and Linux:
@@ -257,7 +258,7 @@ and variables. The [Linux guide](docs/OWNED_LINUX_LAUNCHER.md) explains how to s
 
 > [!NOTE]
 > The native runtime reads the open beta 1.20.3.0.bb4c (9926) and refuses any other build with a message, so it
-> never reads wrong data. [Game versions](docs/GAME_VERSIONS.md) shows how to check your build.
+> never reads wrong data. On Windows, the clock and state tools then use their other sources. [Game versions](docs/GAME_VERSIONS.md) shows how to check your build.
 > [Status](docs/STATUS.md) lists what works on each system.
 
 ## Usage examples
