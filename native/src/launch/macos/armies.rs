@@ -7416,7 +7416,13 @@ pub(super) fn railway_guns(r: &Reader<'_>, image: u64) -> Result<Vec<RailGun>> {
             id,
             at,
             end,
-            r.u64(gun + RAILGUN_ARMY_LIST).unwrap_or(0),
+            r.u64(
+                gun + crate::xlayout::mac_field(
+                    &crate::xlayout::Class::new("CRailwayGun", 0),
+                    RAILGUN_ARMY_LIST,
+                )?,
+            )
+            .unwrap_or(0),
         ));
     }
     Ok(out)

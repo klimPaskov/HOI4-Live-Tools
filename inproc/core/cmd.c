@@ -62,20 +62,23 @@ static int in_text(const scan_image *im, uint64_t a) { return a >= im->text_addr
 int scan_post_layout(const scan_image *im, uint64_t post, post_layout *o) {
     memset(o, 0, sizeof *o);
     o->post = post;
-    const uint8_t *b = post ? scan_ptr(im, post, 0x300) : NULL;
+    const uint8_t *b = post ? scan_ptr(im, post, 0x400) : NULL;
     if (!b) { snprintf(o->evidence, sizeof o->evidence, "post function unresolved"); return 0; }
     uint32_t c[8];
     /* prologue: test edx (force); session gate byte; command gate slot; second slot; sender stamp into cmd+0xc */
-    const char *P = "55 48 89 e5 41 57 41 56 41 54 53 48 81 ec ?? ?? ?? ?? 48 89 f3 49 89 fe 85 d2 75 ?? "
+    const char *tail = "41 54 53 48 81 ec ?? ?? ?? ?? 48 89 f3 49 89 fe 85 d2 75 ?? "
                     "41 80 be D 00 75 ?? 48 8b 03 48 89 df ff 90 D 84 c0 75 ?? 48 8b 03 48 89 df ff 50 ?? 84 c0 "
                     "0f 84 ?? ?? ?? ?? 41 8b 86 D 89 43 0c";
-    if (!cmd_pmatch(b, 0x300, P, c, 8)) { snprintf(o->evidence, sizeof o->evidence, "post prologue differs from the known shape"); return 0; }
+    /* bb4c saves r13 between r14 and r12 before allocating its larger frame. */
+    size_t saved = cmd_pmatch(b, 10, "55 48 89 e5 41 57 41 56 41 55", c, 8) ? 10 : 8;
+    if (!cmd_pmatch(b, 8, "55 48 89 e5 41 57 41 56", c, 8) ||
+        !cmd_pmatch(b + saved, 0x300, tail, c, 8)) { snprintf(o->evidence, sizeof o->evidence, "post prologue differs from the known shape"); return 0; }
     o->gate_flag_off = c[0]; o->gate_slot = c[1]; o->sender_src = c[2];
     unsigned n1 = 0, n2 = 0;
-    long s = pfind(b, 0x300, "49 8b 7e B 48 8b 07 41 b6 01 48 89 de ff 50 B", c, 8, &n1);
+    long s = pfind(b, 0x400, "49 8b 7e B 48 8b 07 41 b6 01 48 89 de ff 50 B", c, 8, &n1);
     if (s < 0) { snprintf(o->evidence, sizeof o->evidence, "no server hand-over in post"); return 0; }
     o->server_off = c[0]; o->send_slot = c[1];
-    long a = pfind(b, 0x300, "48 8b 03 48 8d 75 ?? 48 89 df ff 90 D", c, 8, &n2);
+    long a = pfind(b, 0x400, "48 8b 03 48 8d 75 ?? 48 89 df ff 90 D", c, 8, &n2);
     if (a < 0 || n2 != 1) { snprintf(o->evidence, sizeof o->evidence, "authorisation call not unique in post (%u)", n2); return 0; }
     o->auth_slot = c[0];
     uint64_t sna = find_cstring(im, "Dropped (sender not authorized): ");
@@ -100,6 +103,7 @@ int scan_speed_command(const scan_image *im, const post_layout *pl, speed_cmd *o
         return 0;
     }
     o->factory = f.value; o->vtable = vt.value; o->type_id = (uint32_t)tid.value; o->size = (uint32_t)f.extra;
+    o->registration = f.registration;
     o->slots = (uint32_t)vt.extra;
     /* factory: operator new(size), the common 0x24-byte header, the vptr, then exactly ONE int32 default store */
     const uint8_t *fb = scan_ptr(im, o->factory, 0x60);
@@ -122,7 +126,7 @@ int scan_speed_command(const scan_image *im, const post_layout *pl, speed_cmd *o
     for (uint32_t k = 0; k < o->slots; k++) {
         uint64_t fn;
         if (!scan_q(im, o->vtable + 8 * k, &fn) || !in_text(im, fn)) continue;
-        const uint8_t *x = scan_ptr(im, fn, 0x100);
+        const uint8_t *x = scan_ptr(im, fn, 0x200);
         if (!x) continue;
         if (cmd_pmatch(x, 16, "55 48 89 e5 83 7f B B 0f 92 c0 5d c3", c, 8) && c[0] == o->payload_off) {
             nvalid++; o->range_max = c[1];
@@ -130,7 +134,7 @@ int scan_speed_command(const scan_image *im, const post_layout *pl, speed_cmd *o
         if (cmd_pmatch(x, 20, "55 48 89 e5 8b 57 B 48 89 f7 be D 5d e9", c, 8) && c[0] == o->payload_off) {
             nser++; o->field_id = c[1];
         }
-        for (size_t i = 0; i + 18 <= 0x100; i++) /* Execute: lea rax,[rip+G]; mov rdi,[rax]; mov esi,[rbx+off]; call S */
+        for (size_t i = 0; i + 18 <= 0x200; i++) /* Execute: lea rax,[rip+G]; mov rdi,[rax]; mov esi,[rbx+off]; call S */
             if (cmd_pmatch(x + i, 18, "48 8d 05 D 48 8b 38 8b 73 B e8 D", c, 8) && c[1] == o->payload_off) {
                 gs = fn + i + 7 + (int64_t)(int32_t)c[0];       /* lea ends at +7 */
                 setter = fn + i + 18 + (int64_t)(int32_t)c[2];  /* 7 + 3 + 3 + call(5) = 18 */
@@ -140,7 +144,8 @@ int scan_speed_command(const scan_image *im, const post_layout *pl, speed_cmd *o
     }
     if (nexec == 1) {
         const uint8_t *s = scan_ptr(im, setter, 0x30);
-        if (s && cmd_pmatch(s, 0x30, "55 48 89 e5 41 56 53 48 83 ec 10 83 fe B b8 D 0f 42 c6 31 c9 85 f6 0f 49 c8 89 8f D", c, 8)) {
+        if (s && (cmd_pmatch(s, 0x30, "55 48 89 e5 41 56 53 48 83 ec 10 83 fe B b8 D 0f 42 c6 31 c9 85 f6 0f 49 c8 89 8f D", c, 8) ||
+                  cmd_pmatch(s, 0x30, "55 48 89 e5 41 57 41 56 53 50 83 fe B b8 D 0f 42 c6 31 c9 85 f6 0f 49 c8 89 8f D", c, 8))) {
             clamp = c[0]; setter_field = c[2];
             if (c[1] != clamp) clamp = 0xffffffff;
         }
@@ -154,7 +159,13 @@ int scan_speed_command(const scan_image *im, const post_layout *pl, speed_cmd *o
         gate_true = g && cmd_pmatch(g, 8, "55 48 89 e5 b0 01 5d c3", c, 8);
     }
     if (scan_q(im, o->vtable + pl->auth_slot, &auth_fn) && in_text(im, auth_fn)) {
-        const uint8_t *a = scan_ptr(im, auth_fn, 16);
+        const uint8_t *a = scan_ptr(im, auth_fn, 0x80);
+        /* bb4c inlines the base sender comparison, repeated at the boolean return. */
+        if (a && cmd_pmatch(a, 0x80, "55 48 89 e5 41 56 53 44 8b 77 0c 48 85 f6 74 B 41 83 fe B 74 B", c, 8) &&
+            c[0] + 16 == c[2] + 22 && c[0] + 28 <= 0x80 &&
+            cmd_pmatch(a + 16 + c[0], 12, "41 83 fe B 0f 94 c0 5b 41 5e 5d c3", c+3, 5) && c[3] == c[1]) {
+            auth_ok = 1; o->required_sender = c[1];
+        }
         if (a && cmd_pmatch(a, 16, "55 48 89 e5 41 56 53 48 89 f3 e8 D", c, 8)) {
             base = auth_fn + 15 + (int64_t)(int32_t)c[0];
             const uint8_t *bb = scan_ptr(im, base, 16);
@@ -184,6 +195,30 @@ int scan_forbid_tlv(const scan_image *im, forbid_tlv *o) {
         if (va + i + 7 + (int64_t)rds32(t + i + 3) != s) continue;
         o->refs++;
         for (uint64_t j = i - 0x30; j < i; j++) {
+            /* bb4c inlines the descriptor call. Find the corresponding out-of-line
+             * accessor before accepting it, so callers still use the game's function. */
+            if (j + 12 <= n && !memcmp(t+j, "\x48\x8d\x3d", 3) &&
+                !memcmp(t+j+7, "\xff\x17\x83\x38\x00", 5)) {
+                uint64_t d = va + j + 7 + (int64_t)rds32(t+j+3);
+                unsigned k;
+                for (k = 0; k < nc && desc[k] != d; k++) {}
+                if (k == nc) {
+                    if (nc == 4) continue;
+                    desc[nc++] = d;
+                    for (size_t h = 0; h < im->nfstarts; h++) {
+                        uint64_t a = im->fstarts[h];
+                        if (a < va || a + 15 > va + n) continue;
+                        const uint8_t *z = t + (a - va);
+                        if (!memcmp(z, "\x55\x48\x89\xe5\x48\x8d\x3d", 7) &&
+                            !memcmp(z+11, "\xff\x17\x5d\xc3", 4) && a + 11 + (int64_t)rds32(z+7) == d) {
+                            if (cand[k]) return 0;
+                            cand[k] = a;
+                        }
+                    }
+                }
+                votes[k]++;
+                break;
+            }
             if (t[j] != 0xe8 || t[j + 5] != 0x83 || t[j + 6] != 0x38 || t[j + 7] != 0x00) continue; /* call F; cmp dword [rax],0 */
             uint64_t f = va + j + 5 + (int64_t)rds32(t + j + 1);
             const uint8_t *fb = scan_ptr(im, f, 16);
@@ -201,7 +236,7 @@ int scan_forbid_tlv(const scan_image *im, forbid_tlv *o) {
     for (unsigned k = 1; k < nc; k++) if (votes[k] > votes[best]) best = k;
     for (unsigned k = 0; k < nc; k++) if (k != best) other += votes[k];
     if (nc) { o->accessor = cand[best]; o->desc = desc[best]; o->votes = votes[best]; }
-    o->ok = nc && o->votes >= 100 && other == 0 && o->desc >= im->data_lo && o->desc < im->data_hi;
+    o->ok = nc && o->accessor && o->votes >= 100 && other == 0 && o->desc >= im->data_lo && o->desc < im->data_hi;
     snprintf(o->evidence, sizeof o->evidence, "%u of %u assertion sites call accessor 0x%llx (descriptor 0x%llx); %u disagree",
              o->votes, o->refs, (unsigned long long)o->accessor, (unsigned long long)o->desc, other);
     return o->ok;

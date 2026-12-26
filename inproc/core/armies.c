@@ -31,15 +31,16 @@ static int slot_fn(const scan_image *im, uint64_t vt, unsigned slot, const uint8
     return *body != NULL;
 }
 
-/* The builds whose field identity the layout migration verified (native/layouts/macos-<uuid>.json). The offsets are
- * the same on both: country +0x250; CArmy handle +0x18, tag +0x1d8, province +0x1f0, template +0x3b0; template name
- * +0x20 (the template's data object +0x18, its name +0x8); COrdersGroup handle +0x8 (live F18; +0x18 is an embedded vtable), commander +0x88, name +0x160,
- * army group +0x1b0; CArmyLeader name +0x38. */
-static const struct { const char *uuid, *name; } LAYOUT_BUILDS[] = {
-    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0 ED135FE5"},
-    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0 B8BF4554"},
-    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0 AA9181B3"},
-    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 A7252CC4 (open beta)"},
+/* Verified by the country serializer (division vector, token 0x1d7) and CArmy slots
+ * +0x18 (owner tag and template) and +0x10 (province). The template name is +0x20
+ * (data +0x18, name +0x8). Group handle +0x8, leader +0x88, name +0x160 and parent
+ * +0x1b0, and the leader name +0x38, remain common to these verified layouts. */
+static const struct { const char *uuid, *name; uint32_t divisions, tag, province, tmpl; } LAYOUT_BUILDS[] = {
+    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0 ED135FE5", 0x250, 0x1d8, 0x1f0, 0x3b0},
+    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0 B8BF4554", 0x250, 0x1d8, 0x1f0, 0x3b0},
+    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0 AA9181B3", 0x250, 0x1d8, 0x1f0, 0x3b0},
+    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 A7252CC4 (open beta)", 0x250, 0x1d8, 0x1f0, 0x3b0},
+    {"159A46AC-9085-3693-BBFF-51198B03538C", "1.20.3.0 159A46AC", 0x228, 0x19c, 0x1b0, 0x370},
 };
 
 int scan_army_facts(const scan_image *im, const orders_facts *of, const fronts_facts *ff, army_facts *f) {
@@ -77,7 +78,8 @@ int scan_army_facts(const scan_image *im, const orders_facts *of, const fronts_f
     for (unsigned k = 0; k < 0x120; k++) {
         const uint8_t *b; uint32_t g[2];
         if (!slot_fn(im, f->vt_army, k, &b)) continue;
-        if (pm(b, 48, "55 48 89 e5 41 57 41 56 41 54 53 48 89 fb 48 8b 87 D 4c 8b b8 ?? ?? ?? ?? 4c 03 b8 ?? ?? ?? ?? 48 8b bf D", g, 2) &&
+        if ((pm(b, 48, "55 48 89 e5 41 57 41 56 41 54 53 48 89 fb 48 8b 87 D 4c 8b b8 ?? ?? ?? ?? 4c 03 b8 ?? ?? ?? ?? 48 8b bf D", g, 2) ||
+             pm(b, 48, "55 48 89 e5 41 57 41 56 41 54 53 48 89 fb 48 8b 8f D 4c 8b b9 ?? ?? ?? ?? 4c 03 b9 ?? ?? ?? ?? 48 8b 87 D", g, 2)) &&
             g[0] == f->stats_off) { f->group_off = g[1]; nar++; }
     }
     if (nar != 1) { snprintf(f->evidence, sizeof f->evidence, "army pointer: %d sites (1 needed)", nar); return 0; }
@@ -86,11 +88,16 @@ int scan_army_facts(const scan_image *im, const orders_facts *of, const fronts_f
     f->prov_id_off = ff->province_id_off; f->group_tag_off = ff->group_tag_off;
     const char *lb = NULL;
     for (size_t i = 0; i < sizeof LAYOUT_BUILDS / sizeof LAYOUT_BUILDS[0]; i++)
-        if (!strcmp(im->uuid, LAYOUT_BUILDS[i].uuid)) lb = LAYOUT_BUILDS[i].name;
+        if (!strcmp(im->uuid, LAYOUT_BUILDS[i].uuid)) {
+            lb = LAYOUT_BUILDS[i].name;
+            f->country_divs_off = LAYOUT_BUILDS[i].divisions;
+            f->div_tag_off = LAYOUT_BUILDS[i].tag;
+            f->div_loc_off = LAYOUT_BUILDS[i].province;
+            f->div_tmpl_off = LAYOUT_BUILDS[i].tmpl;
+        }
     if (!lb) { snprintf(f->evidence, sizeof f->evidence, "no verified layout for build %.40s (fail closed)", im->uuid); return 0; }
     snprintf(f->layout_build, sizeof f->layout_build, "%s", lb);
-    f->country_divs_off = 0x250; f->div_handle_off = 0x18; f->div_tag_off = 0x1d8; f->div_loc_off = 0x1f0;
-    f->div_tmpl_off = 0x3b0; f->tmpl_name_off = 0x20;
+    f->div_handle_off = 0x18; f->tmpl_name_off = 0x20;
     f->grp_handle_off = 0x8; /* live F18: +0x18 is an embedded vtable, the same for every group */ f->grp_name_off = 0x160; f->grp_leader_off = 0x88; f->grp_parent_off = 0x1b0; f->leader_name_off = 0x38;
     snprintf(f->evidence, sizeof f->evidence, "scan: CArmy 0x%llx, triples at slots 0x%x/0x%x, army ptr +0x%x; layout %s",
              (unsigned long long)f->vt_army, f->str_slot, f->org_slot, f->group_off, lb);

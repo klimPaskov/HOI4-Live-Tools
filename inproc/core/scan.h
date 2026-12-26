@@ -45,6 +45,7 @@ typedef struct {
     int ok;
     uint64_t value;
     uint64_t extra;       /* e.g. vtable slot, type id, object size */
+    uint64_t registration; /* unslid registry slot when the factory is private */
     char source[24];      /* "scan", "export", "rtti", "table" */
     char evidence[160];
 } scan_cap;

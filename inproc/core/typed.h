@@ -26,6 +26,7 @@ typedef struct {
 typedef struct {
     int ok;
     uint64_t gs_glob, country_of, has_crews; /* unslid */
+    uint64_t country_index, countries; /* inlined country lookup */
     uint32_t states_off, states_cnt_off; /* the game state's strategic regions (array, count) */
 } crews_facts;
 

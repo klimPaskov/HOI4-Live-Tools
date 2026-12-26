@@ -52,6 +52,8 @@ pub(crate) struct Table {
     by_class: HashMap<String, Vec<(u64, u64)>>,
     /// Some field key maps to another offset on this build.
     moved: bool,
+    /// This build has no implicit field identity or interpolation.
+    verified_fields_only: bool,
 }
 
 /// How a macOS build other than the key build reads one field key.
@@ -86,6 +88,7 @@ impl Table {
                 .as_str()
                 .ok_or_else(|| bad("build_id missing"))?
                 .to_string(),
+            verified_fields_only: v["verified_fields_only"].as_bool().unwrap_or(false),
             ..Default::default()
         };
         for (k, val) in v["image"].as_object().into_iter().flatten() {
@@ -107,7 +110,9 @@ impl Table {
                     .or_default()
                     .push((a, b));
                 let conf = v["confidence"]["fields"][class.as_str()][k.as_str()].as_str();
-                if conf.is_some_and(|c| c != "high" && c != "medium") {
+                if !matches!(conf, Some("high" | "medium"))
+                    && (table.verified_fields_only || conf.is_some())
+                {
                     table.unverified.insert((class.clone(), a));
                 }
             }
@@ -115,11 +120,19 @@ impl Table {
         for pairs in table.by_class.values_mut() {
             pairs.sort_unstable();
         }
+        // A sparse table can be strict even if every proven key stayed in place.
+        table.moved |= table.verified_fields_only;
         Ok(table)
     }
     /// The value a macOS build other than the key build reads for `class`+`mac` ([`Carry`]).
     pub(crate) fn carry(&self, class: &str, mac: u64) -> Carry {
         let key = (class.to_string(), mac);
+        if self.verified_fields_only {
+            return match self.fields.get(&key) {
+                Some(&v) if !self.unverified.contains(&key) => Carry::Verified(v),
+                _ => Carry::Refused("no matched use of this field on this build"),
+            };
+        }
         let pairs = self.by_class.get(class).map(Vec::as_slice).unwrap_or(&[]);
         if let Some(&v) = self.fields.get(&key) {
             return if !self.unverified.contains(&key) {
@@ -242,7 +255,7 @@ pub(crate) const MACOS_KEY_BUILD: &str = "DFA875A5-25BA-35E0-9736-627F8A5C4396";
 /// lists of the classes that moved by 8 (CAirWing, CShip, CStrategicRegion, CSubUnitDefinition, CEquipment*)
 /// came back empty. Every macOS build in `builds::SUPPORTED` other than the key build must have its table here
 /// (test `every_macos_build_reads_its_own_field_table`; `scripts/macos_build_variant.py --check` too).
-const MACOS_TABLES: [(&str, &str); 4] = [
+const MACOS_TABLES: [(&str, &str); 5] = [
     (
         "ED135FE5-CDA8-38E8-8835-3F7381B79974",
         include_str!("../layouts/macos-ED135FE5-CDA8-38E8-8835-3F7381B79974.json"),
@@ -258,6 +271,10 @@ const MACOS_TABLES: [(&str, &str); 4] = [
     (
         "A7252CC4-F9B2-3529-9F4A-48228933AE29",
         include_str!("../layouts/macos-A7252CC4-F9B2-3529-9F4A-48228933AE29.json"),
+    ),
+    (
+        "159A46AC-9085-3693-BBFF-51198B03538C",
+        include_str!("../layouts/macos-159A46AC-9085-3693-BBFF-51198B03538C.json"),
     ),
 ];
 
@@ -610,6 +627,9 @@ type BuildKeyHasher = std::hash::BuildHasherDefault<KeyHasher>;
 /// Resolved keys per (build, class name, key): how the key reads and the table it came from.
 type Resolved = HashMap<(usize, usize, u64), (Carry, &'static Table), BuildKeyHasher>;
 
+pub(crate) const MAC_GAME_STATE: Class = Class::new("CCurrentGameState", 0x35044e8);
+pub(crate) const MAC_COUNTRY: Class = Class::new("CCountry", 0x357e388);
+
 /// CInGameIdler on macOS (the key build's vtable; the build variant rewrites it).
 pub(crate) const MAC_IDLER: Class = Class::new("CInGameIdler", 0x35089d8);
 /// Offset of CInGameIdler field `mac` (a key-build offset) on the running macOS build, through its table: every
@@ -826,6 +846,20 @@ mod tests {
 
     const AA: &str = "AA9181B3-50A3-3503-86DE-218522A08B7A";
     const WING: Class = Class::new("CAirWing", 0x34ac5f8);
+
+    #[test]
+    fn strict_layout_refuses_inferred_and_missing_fields() {
+        let t = Table::parse(
+            r#"{"build_id":"example","verified_fields_only":true,
+            "fields":{"A":{"0x8":"0x8","0x10":"0x10","0x18":"0x18"}},
+            "confidence":{"fields":{"A":{"0x8":"high","0x10":"filled"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(t.carry("A", 8), Carry::Verified(8));
+        for (class, key) in [("A", 0x10), ("A", 0x18), ("A", 0x20), ("B", 8)] {
+            assert!(matches!(t.carry(class, key), Carry::Refused(_)));
+        }
+    }
 
     #[test]
     fn every_macos_build_reads_its_own_field_table() {

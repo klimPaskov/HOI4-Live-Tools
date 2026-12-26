@@ -214,12 +214,18 @@ impl Model<'_, '_> {
                 "Canonical own technology join required",
             ));
         }
+        // The serialized progress field (tag 0x2e5c) follows the technology's date.
+        let progress = if r.string_abi() == crate::memory::StringAbi::LibCxx {
+            crate::xlayout::mac_field(&crate::xlayout::Class::new("CTechnology", 0), 0x198)?
+        } else {
+            0x198
+        };
         Ok(Head {
             id: id as usize,
             template,
             level: r.i32(pointer + 0x174)?,
             threshold: r.i32(template + l.template_threshold)?,
-            progress: i64::from_le_bytes(r.read(pointer + 0x198, 8)?.try_into().unwrap()),
+            progress: i64::from_le_bytes(r.read(pointer + progress, 8)?.try_into().unwrap()),
         })
     }
     fn keyed(&self, head: Head) -> Result<Technology> {

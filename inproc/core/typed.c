@@ -44,6 +44,24 @@ int typed_store_after_load(const uint8_t *code, size_t len, uint32_t payload_off
     return found == 1;
 }
 
+/* bb4c emits a second copy of the payload store on the null-handle
+ * branch after ret. Require the lookup branch, duplicate and child loop
+ * to write the same field. Other ambiguous stores still fail. */
+static int cohesion_store(const uint8_t *b, uint32_t payload, uint32_t *disp, int *width) {
+    uint32_t c[8];
+    if (!cmd_pmatch(b, 0x80,
+            "55 48 89 e5 53 50 48 89 fb 83 7f 24 00 75 06 83 7b 28 00 74 55 "
+            "48 8d 7b 24 e8 D 8b 4b B 89 88 D 80 78 B 00 74 36", c, 8) ||
+        c[1] != payload || c[2] < 8 || c[2] >= 0x4000) return 0;
+    uint32_t field = c[2], flag = c[3];
+    if (!cmd_pmatch(b + 0x50, 0x30,
+            "48 8b 3c 30 89 8f D 48 83 c6 08 48 39 f2 75 ed 48 83 c4 08 5b 5d c3 "
+            "31 c0 8b 4b B 89 88 D 80 78 B 00 75 b2 eb e6", c, 8) ||
+        c[0] != field || c[1] != payload || c[2] != field || c[3] != flag) return 0;
+    *disp = field; *width = 4;
+    return 1;
+}
+
 void scan_typed_facts(const scan_image *im, const char *const *ops, const uint64_t *execs, const uint32_t *payloads, int n,
                       typed_facts *out) {
     memset(out, 0, sizeof *out);
@@ -51,6 +69,10 @@ void scan_typed_facts(const scan_image *im, const char *const *ops, const uint64
         typed_rb *r = &out->rb[out->n++];
         r->op = ops[i]; r->payload_off = payloads[i]; r->exec = execs[i];
         const uint8_t *code = execs[i] ? scan_ptr(im, execs[i], 0x80) : NULL;
+        if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C") && !strcmp(ops[i], "typed.cohesion")) {
+            r->ok = code && cohesion_store(code, payloads[i], &r->disp, &r->width);
+            continue;
+        }
         r->ok = code && typed_store_after_load(code, 0x80, payloads[i], &r->disp, &r->width) && r->disp >= 8 && r->disp < 0x4000;
     }
 }
@@ -65,11 +87,42 @@ static long find_in(const scan_image *im, uint64_t a, size_t len, const char *pa
 }
 static uint64_t rel(uint64_t next, uint32_t d) { return next + (uint64_t)(int64_t)(int32_t)d; }
 
+/* bb4c keeps the region in rsi and the command flag in r14b. Both
+ * tag lookups use the same index and the table held in r15. */
+static int crews_inline(const scan_image *im, uint64_t valid, crews_facts *o) {
+    uint32_t c[8];
+    long k = find_in(im, valid, 0x60,
+        "48 89 fb 48 63 47 24 48 85 c0 74 17 48 8d 0d D 48 8b 09 48 85 c9 74 0a 48 8b 09 "
+        "8b 04 81 eb 02 31 c0 4c 8d 3d D 49 8b 0f 48 8b 09 48 98 48 8b 04 c1", c, 8);
+    if (k < 0) return 0;
+    o->country_index = rel(valid + k + 19, c[0]); o->countries = rel(valid + k + 44, c[1]);
+    k = find_in(im, valid, 0x2d0,
+        "8b 43 28 85 c0 7e 71 48 8d 0d D 48 8b 09 39 81 D 7e 5f 48 8b 89 D 48 8b 34 c1 "
+        "48 85 f6 74 4f 44 0f b6 73 2c 8b 43 24 48 63 c8 45 84 f6 74 4e", c, 8);
+    if (k < 0 || !c[2] || c[2] >= 0x4000 || c[1] != c[2] + 12) return 0;
+    o->gs_glob = rel(valid + k + 14, c[0]); o->states_cnt_off = c[1]; o->states_off = c[2];
+    /* Follow the flag's zero branch to the presence test. */
+    uint64_t at = valid + k + 57 + 0x4e;
+    const uint8_t *b = scan_ptr(im, at, 52);
+    if (!b || !cmd_pmatch(b, 52,
+        "85 c0 74 17 48 8d 15 D 48 8b 12 48 85 d2 74 0a 48 8b 02 8b 04 88 eb 02 31 c0 "
+        "49 8b 0f 48 8b 09 48 98 48 8b 3c c1 e8 D 41 38 c6 0f 95 c0", c, 8) ||
+        rel(at + 11, c[0]) != o->country_index) return 0;
+    o->has_crews = rel(at + 46, c[1]);
+    b = scan_ptr(im, o->has_crews, 23);
+    return o->has_crews >= im->text_addr && o->has_crews < im->text_addr + im->text_size && b &&
+        cmd_pmatch(b, 23, "55 48 89 e5 4c 8b 8f D 4d 85 c9 0f 84 D 48 89 f0", c, 8);
+}
+
 void scan_crews_facts(const scan_image *im, uint64_t valid, crews_facts *o) {
     memset(o, 0, sizeof *o);
     uint32_t c[8];
     long k;
     if (!valid) return;
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        o->ok = crews_inline(im, valid, o);
+        return;
+    }
     /* lea rcx,[rip+GS]; mov rcx,[rcx]; cmp [rcx+CNT],eax; jle; mov rcx,[rcx+ARR]; mov r15,[rcx+rax*8] */
     if ((k = find_in(im, valid, 0x200, "48 8d 0d D 48 8b 09 39 81 D 7e ?? 48 8b 89 D 4c 8b 3c c1", c, 8)) < 0) return;
     o->gs_glob = rel(valid + (uint64_t)k + 7, c[0]); o->states_cnt_off = c[1]; o->states_off = c[2];

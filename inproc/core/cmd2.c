@@ -1002,7 +1002,7 @@ int scan_stage2_common(const scan_image *im, const post_layout *pl, uint64_t gs_
         uint64_t st[8]; unsigned ns = lea_sites(im, vt.value, st, 8);
         for (unsigned i = 0; i < ns && i < 8 && !o->region_id_off; i++) {
             uint64_t fs = fn_start(im, st[i]);
-            if (fs && pfind_at(im, fs, 0x1a0, "4d 85 ff 74 ?? 41 8b 47 B eb ?? 31 c0 41 89 46 38", c, 8, &n) >= 0 && n == 1)
+            if (fs && pfind_at(im, fs, 0x300, "4d 85 ff 74 ?? 41 8b 47 B eb ?? 31 c0 41 89 46 38", c, 8, &n) >= 0 && n == 1)
                 o->region_id_off = c[0];
         }
     }
@@ -1012,7 +1012,7 @@ int scan_stage2_common(const scan_image *im, const post_layout *pl, uint64_t gs_
     if (scan_command_factory(im, "CStratAirEnableMissionCommand", &f, &vt, &tid)) {
         uint64_t valid;
         if (scan_q(im, vt.value + o->valid_slot, &valid) && in_text(im, valid)) {
-            long r = pfind_at(im, valid, 0x400, "8b 43 58 85 c0 7e ?? 48 8d 0d D 48 8b 09 39 81 D 7e ?? 48 8b 89 D 4c 8b 3c c1", c, 8, &n);
+            long r = pfind_at(im, valid, 0x500, "8b 43 58 85 c0 7e ?? 48 8d 0d D 48 8b 09 39 81 D 7e ?? 48 8b 89 D 4c 8b ?? c1", c, 8, &n);
             if (r >= 0 && n == 1 && valid + (uint64_t)r + 14 + (int64_t)(int32_t)c[0] == gs_global && c[1] < 0x4000 && c[2] < 0x4000) {
                 o->regions_cnt_off = c[1]; o->regions_arr_off = c[2];
             }
@@ -1050,8 +1050,17 @@ int scan_stage2_common(const scan_image *im, const post_layout *pl, uint64_t gs_
         uint64_t valid;
         if (scan_q(im, vt.value + o->valid_slot, &valid) && in_text(im, valid)) {
             long a = pfind_at(im, valid, 0x200, "b9 B 00 00 00 48 89 c7 48 8d 35 D 48 8d 15 D e8 D", c, 8, &n);
+            uint64_t hoisted = 0;
+            if (a < 0) { /* bb4c hoists the destination typeinfo in r12 outside the loop */
+                long h = pfind_at(im, valid, 0x80, "4c 8d 25 D", c, 8, &n);
+                if (h >= 0 && n == 1) {
+                    hoisted = valid + (uint64_t)h + 7 + (int64_t)(int32_t)c[0];
+                    a = pfind_at(im, valid, 0x200, "b9 B 00 00 00 48 89 c7 48 8d 35 D 4c 89 e2 e8 D", c, 8, &n);
+                }
+            }
             if (a >= 0 && n == 1) {
-                uint64_t at = valid + (uint64_t)a + 8, src = at + 7 + (int64_t)(int32_t)c[1], dst = at + 14 + (int64_t)(int32_t)c[2];
+                uint64_t at = valid + (uint64_t)a + 8, src = at + 7 + (int64_t)(int32_t)c[1];
+                uint64_t dst = hoisted ? hoisted : at + 14 + (int64_t)(int32_t)c[2];
                 char sn[64], dn[64];
                 uint32_t hint = c[0];
                 if (ti_name(im, src, sn, sizeof sn) && !strcmp(sn, "16CReferenceObject") && ti_name(im, dst, dn, sizeof dn) &&
@@ -1103,6 +1112,86 @@ static int serial_has2(const scan_image *im, uint64_t fn, uint32_t id, uint16_t 
 }
 
 /* the auth slot's shape: typed resolver, owner getter, "sender controls the country" check */
+/* bb4c inlines the resolver and country getter in each command's authorisation
+ * slot. Keep addresses of callable functions separate from the decoded loads.
+ * The final lookup returns the reference base (not necessarily the object). */
+static int inline_auth(const scan_image *im, const stage2_common *cm, const cmd_spec *s, cmd_type *o) {
+    const uint64_t fn = o->auth_fn;
+    const uint8_t *b = scan_ptr(im, fn, 0x180);
+    if (!b || strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) return 0;
+    uint32_t c[8], hint = 0, handle = 0;
+    uint64_t lookup = 0, controls = 0, src = 0, dst = 0;
+    unsigned count = 0, at = 0, call = 0;
+    for (unsigned i = 0; i + 5 <= 0x180; i++) {
+        if (b[i] != 0xe8) continue;
+        uint64_t f = fn + i + 5 + (int64_t)rds32(b+i+1);
+        const uint8_t *z = in_text(im,f) ? scan_ptr(im,f,48) : NULL;
+        if (!z || fn_start(im,fn+i) != fn || fn_start(im,f) != f) continue;
+        if (cmd_pmatch(z,48,"55 48 89 e5 8b 07 48 3d",c,8)) {
+            if (lookup && lookup != f) return 0;
+            lookup = f; count++; at = i+5;
+        } else if (lookup && cmd_pmatch(z,48,"55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec D 41 b4 01 83 3e 00 0f 8e D 49 89 f6 49 89 ff 8b 77 0c 83 fe 01",c,8)) {
+            controls = f; call = i; break;
+        }
+    }
+    if (!controls || !lookup || at+8 >= call) return 0;
+    if (s->auth_kind == AUTH_ACTION) {
+        if (count != 1 || !cm->ti_unit || !cm->unit_hint || at < 22 ||
+            !cmd_pmatch(b+at-22,22,"83 7f B 00 75 07 41 83 7e B 00 74 ?? 49 8d 7e B e8 D",c,8) ||
+            c[0] != c[2] || c[1] != c[0]+4 || c[0] <= s->auth_off) return 0;
+        handle = c[0]-s->auth_off;
+        hint = cm->unit_hint; src = cm->ti_reference; dst = cm->ti_unit;
+    } else {
+        /* Direct handle, or the data pointer of a handle array. */
+        int found = 0;
+        for (unsigned i = 0; i+4 <= at && !found; i++) {
+            if (s->auth_array) found = cmd_pmatch(b+i,4,"49 8b 46 B",c,8) && c[0] == s->auth_off;
+            else found = (cmd_pmatch(b+i,4,"4c 8d 7f B",c,8) || cmd_pmatch(b+i,4,"4d 8d 7e B",c,8)) && c[0] == s->auth_off;
+        }
+        if (!found || count != 3) return 0;
+        for (unsigned i = 8; i+19 <= at; i++) {
+            if (!cmd_pmatch(b+i,14,"48 8d 35 D 48 8d 15 D",c,8)) continue;
+            uint64_t from = fn+i+7+(int64_t)(int32_t)c[0], to = fn+i+14+(int64_t)(int32_t)c[1];
+            char sn[64], dn[96];
+            if (!ti_name(im,from,sn,sizeof sn) || strcmp(sn,"16CReferenceObject") ||
+                !ti_name(im,to,dn,sizeof dn) || strcmp(dn,s->target)) continue;
+            const uint8_t *z = b+i+14;
+            if (cmd_pmatch(z,9,"b9 D 48 89 c7 e8",c,8) ||
+                (z[0] == 0xe8 && cmd_pmatch(b+i-8,8,"b9 D 48 89 c7",c,8))) hint = c[0];
+            else if (!cmd_pmatch(z,9,"45 31 e4 48 89 c7 31 c9 e8",c,8) &&
+                     !cmd_pmatch(z,8,"31 db 48 89 c7 31 c9 e8",c,8) &&
+                     !cmd_pmatch(z,3,"31 c9 e8",c,8)) return 0;
+            src = from; dst = to; break;
+        }
+    }
+    if (!src || !dst || hint > 0x400 || !cmd_pmatch(b+at,5,"48 85 c0 74 B",c,8)) return 0;
+    unsigned end = at + 5 + c[0];
+    if (end > call) return 0;
+    const uint8_t *z = b+at+5;
+    size_t n = end-at-5;
+    uint32_t chain[3] = {0}, alt[3] = {0};
+    if (cmd_pmatch(z,n,"44 8b B D 45 85 ?? 7f ?? 48 8b 40 B 48 8b 40 B 44 8b ?? D",c,8)) {
+        if (strcmp(s->target,"8CAirWing") || (c[0]&0xc7)!=0x80) return 0;
+        chain[0]=c[1]; alt[0]=c[2]; alt[1]=c[3]; alt[2]=c[4];
+    } else if (cmd_pmatch(z,n,"48 8b 40 B 48 8b 80 D 44 8b 60 B",c,8)) {
+        chain[0]=c[0]; chain[1]=c[1]; chain[2]=c[2];
+    } else if (cmd_pmatch(z,n,"48 8b 80 D 48 85 c0 74 ?? 44 8b 60 B",c,8) ||
+               cmd_pmatch(z,n,"48 8b 80 D 48 85 c0 74 ?? 8b 58 B",c,8) ||
+               cmd_pmatch(z,n,"48 8b 40 B 44 8b 60 B",c,8) ||
+               cmd_pmatch(z,n,"48 8b 40 B 44 8b a0 D",c,8)) {
+        chain[0]=c[0]; chain[1]=c[1];
+    } else if (cmd_pmatch(z,n,"44 8b 60 B",c,8) || cmd_pmatch(z,n,"44 8b 70 B",c,8) ||
+               cmd_pmatch(z,n,"44 8b a0 D",c,8) || cmd_pmatch(z,n,"44 8b b0 D",c,8) ||
+               cmd_pmatch(z,n,"8b 58 B",c,8) || cmd_pmatch(z,n,"8b 80 D eb 02",c,8)) chain[0]=c[0];
+    else return 0;
+    if (!chain[0]) return 0;
+    for (int i=0;i<3;i++) if (chain[i]>=0x4000 || alt[i]>=0x4000) return 0;
+    memcpy(o->owner_path,chain,sizeof chain); memcpy(o->owner_alt,alt,sizeof alt);
+    o->lookup_fn=lookup; o->controls_fn=controls; o->ti_src=src; o->ti_dst=dst;
+    o->target_hint=hint; o->act_handle_off=handle;
+    return 1;
+}
+
 static int auth_shape(const scan_image *im, uint64_t fn, const cmd_spec *s, cmd_type *o) {
     uint32_t c[8]; unsigned n;
     uint64_t resolve = 0, owner = 0, controls = 0;
@@ -1199,6 +1288,24 @@ static int move_action_ctor(const scan_image *im, uint64_t call_target, const st
     uint32_t c[8];
     const uint8_t *th = scan_ptr(im, call_target, 10);
     if (th && cmd_pmatch(th, 10, "55 48 89 e5 5d e9 D", c, 8)) call_target = call_target + 10 + (int64_t)(int32_t)c[0];
+    if (!strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C")) {
+        unsigned n;
+        const uint8_t *b = scan_ptr(im,call_target,0x200);
+        if (!b || !cmd_pmatch(b,0x20,"55 48 89 e5 41 57 41 56 41 55 41 54 53 50 45 89 cf 45 89 c4 41 89 cd 41 89 d6 48 89 fb",c,8) ||
+            pfind_at(im,call_target,0x60,"48 8b 46 B 48 89 47 B",c,8,&n)<0 ||
+            c[0] != cm->unit_hint + cm->cref_handle_off || c[1] != o->act_handle_off ||
+            pfind_at(im,call_target,0x200,"66 0f 7e 43 B 88 43 B 88 4b B 44 89 63 B 44 88 7b B",c,8,&n)<0 ||
+            c[1]!=c[0]+4 || c[2]!=c[0]+5 || c[3]!=c[0]+8 || c[4]!=c[0]+12) return 0;
+        uint32_t flags = c[0];
+        if (pfind_at(im,call_target,0x200,"0f 57 c9 0f 11 4b B 48 8b 3d D 48 89 7b B 0f 11 4b B 48 89 7b B",c,8,&n)<0 ||
+            c[2]!=c[0]+16 || c[4]!=c[3]+16 || c[3]<=c[0] || c[3]>=flags) return 0;
+        uint32_t data = c[0], second = c[3];
+        if (pfind_at(im,call_target,0x200,"48 63 43 B 45 89 34 87 48 8b 73 B",c,8,&n)<0 ||
+            c[0]!=data+12 || c[1]!=data) return 0;
+        o->act_ctor=call_target; o->act_flag_off=flags; o->act_path_off=data;
+        o->act_path_cnt_off=c[0]; o->act_path2_off=second;
+        return 1;
+    }
     const uint8_t *a = scan_ptr(im, call_target, 0x180);
     if (!a || !cmd_pmatch(a, 0x20, "55 48 89 e5 41 57 41 56 41 55 41 54 53 50 45 89 cf 45 89 c4 41 89 cd 89 55 d0 49 89 f6 48 89 fb", c, 8))
         return 0;
@@ -1254,6 +1361,8 @@ static int move_ctor(const scan_image *im, const cmd_spec *s, const stage2_commo
     return found > 0;
 }
 
+#include "events9926.inc"
+
 /* the UI constructor for BUILD_CTOR types: stores the vptr and the arguments at the serializer's offsets */
 static int find_ctor(const scan_image *im, const cmd_spec *s, cmd_type *o) {
     if (gcmd_is_ctor(s->ctor)) return gcmd_find_ctor(im, s, o); /* command-row constructors: the GCTOR_* kinds (core/gcmds.c) */
@@ -1263,6 +1372,39 @@ static int find_ctor(const scan_image *im, const cmd_spec *s, cmd_type *o) {
         uint64_t fs = fn_start(im, st[i]);
         const uint8_t *pre = fs ? scan_ptr(im, fs, 0x40) : NULL, *body = scan_ptr(im, st[i], 0x60);
         if (!pre || !body || st[i] - fs > 0x60) continue;
+        if (s->ctor == CTOR_EVENT_OPTION && event_inline_build(im)) {
+            if (event_direct_ctor(im, fs, pre, body)) { o->ctor = fs; return 1; }
+            continue;
+        }
+        /* bb4c inlines the reference assertions and some array appends. Match
+         * constructor arguments at entry and their stores in this same function.
+         * st[i] references the exact RTTI command vtable (not the copy ctor). */
+        if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C") &&
+            cmd_pmatch(body,10,"48 8d 05 D 48 89 07",c,8)) {
+            static const struct { int kind; const char *args, *stores, *other; } forms[] = {
+                {CTOR_WING_I32_NULL, "49 89 cf 48 89 fb 48 89 75 d0 48 89 4d d8", "89 57 58 c6 47 5c 00", "48 89 47 50"},
+                {CTOR_OBJ, "48 89 fb c6 47 08 00", "48 8b 46 18", "48 89 47 38"},
+                {CTOR_TAGP_OBJ, "48 89 fb c6 47 08 00", "48 8b 42 18", "8b 06 89 47 40"},
+                {CTOR_OBJ_OBJ2, "49 89 f6 48 89 fb", "48 8b 42 08 48 89 07", "49 8b 46 18"},
+                {CTOR_ADDLINE, "44 89 45 d0 49 89 cf 49 89 fe", "8b 06 89 47 24", "48 8b 42 08 48 89 47 28"},
+                {CTOR_NEW_FRONT, "4c 89 45 b8 48 89 cb 49 89 d4 49 89 ff", "45 88 4f 6c 41 88 47 6d", "48 8b 46 08 48 89 07"},
+                {CTOR_DIVS_THEATRE, "49 89 cc 49 89 d6 49 89 f7 48 89 fb", "49 8b 46 08 48 89 07", "49 8b 44 24 08 48 89 07"},
+                {CTOR_LEADER, "89 cb 49 89 d7 49 89 fe", "41 88 5e 34", "49 8b 47 08 49 89 46 2c"},
+                {CTOR_GROUPS_OBJ, "49 89 f6 48 89 fb", "48 8b 42 08 48 89 07", "4d 8b 2e 4d 63 76 0c"},
+                {CTOR_GROUPS_OBJ_I32, "41 89 cf 48 89 75 c0 48 89 fb", "44 89 7b 48", "48 8b 42 08 48 89 07"},
+                {CTOR_AREA_STATE, "45 89 c7 41 89 ce 41 89 d5 49 89 f4", "44 89 6b 2c", "66 c7 43 48 00 01 44 89 7b 4c"},
+            };
+            for (size_t u = 0; u < sizeof forms / sizeof *forms; u++) {
+                if (s->ctor != forms[u].kind) continue;
+                unsigned n;
+                if (pfind_at(im,fs,st[i]-fs,forms[u].args,c,8,&n) < 0) continue;
+                long x = pfind_at(im,st[i],0x300,forms[u].stores,c,8,&n);
+                long y = pfind_at(im,st[i],0x300,forms[u].other,c,8,&n);
+                if (x >= 0 && y >= 0 && fn_start(im,st[i]+(uint64_t)x)==fs && fn_start(im,st[i]+(uint64_t)y)==fs) {
+                    o->ctor=fs; return 1;
+                }
+            }
+        }
         if (s->ctor == CTOR_WING_I32_U8 &&
             cmd_pmatch(pre, 0x40, "55 48 89 e5 41 57 41 56 53 50 48 89 75 e0", c, 8) &&
             cmd_pmatch(body, 0x60, "48 8d 05 D 48 89 07 0f 57 c0 0f 11 47 28 48 8b 05 D 48 89 47 38 89 57 40 88 4f 44 "
@@ -1429,7 +1571,13 @@ static int diplo_lendlease_facts(const scan_image *im, uint64_t fs, cmd_type *o)
  * already has): the action class's own constructor (the one taking the sender and receiver tags and the date, calling the
  * base constructor with (0, -1, 1) as every action of the diplomacy view does), its type id (the SetType call that ends the
  * constructor), its size (its own Clone allocates it); o->vt_obj is the class's exact vtable */
+#include "diplo9926.inc"
+
 static void diplo_action_facts(const scan_image *im, const cmd_spec *s, cmd_type *o) {
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        diplo_action_facts_9926(im, s, o);
+        return;
+    }
     uint32_t c[6];
     uint64_t st[16], clone = 0; unsigned ns = lea_sites(im, o->vt_obj, st, 16), found = 0;
     for (unsigned i = 0; i < ns && i < 16; i++) {
@@ -1577,6 +1725,7 @@ static void diplo_action_facts(const scan_image *im, const cmd_spec *s, cmd_type
 
 int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_common *cm, const cmd_spec *s, cmd_type *o) {
     memset(o, 0, sizeof *o);
+    s = gcmd_variant(im, s);
     o->spec = s;
     o->need = C_ALL_FIELDS | (s->build == BUILD_CTOR ? C_CTOR : 0);
     scan_cap f, vt, tid;
@@ -1601,8 +1750,12 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
          * rest of the slot (cast, option count, pending record) is read by scan_events_facts */
         uint32_t c[6];
         const uint8_t *ab = (o->conf & C_SLOTS) ? scan_ptr(im, o->auth_fn, 0x40) : NULL;
-        if (ab && cmd_pmatch(ab, 0x34, "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 18 48 89 f3 49 89 fe 4c 8d 67 B "
-                                       "4c 89 e6 48 89 da e8 D 84 c0 0f 84 D 4d 8d 6e B", c, 6) && c[0] == s->auth_off) {
+        const char *auth = event_inline_build(im)
+            ? "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 18 48 89 f3 49 89 ff 4c 8d 67 B "
+              "4c 89 e6 48 89 da e8 D 84 c0 0f 84 D 4d 8d 6f B"
+            : "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 18 48 89 f3 49 89 fe 4c 8d 67 B "
+              "4c 89 e6 48 89 da e8 D 84 c0 0f 84 D 4d 8d 6e B";
+        if (ab && cmd_pmatch(ab, 0x34, auth, c, 6) && c[0] == s->auth_off) {
             o->controls_fn = o->auth_fn + 0x26 + (int64_t)(int32_t)c[1];
             o->target_hint = c[3]; /* the event handle's offset in the command */
             o->conf |= C_AUTH;
@@ -1613,7 +1766,7 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
         /* engineer 78: the command's auth slot: if the action pointer at +A is set, controls(cmd, action + S, err):
          * mov rsi,[r14+A]; add rsi,S; mov rdi,r14; mov rdx,rbx; call controls */
         uint32_t c[6]; unsigned nn = 0;
-        long p = (o->conf & C_SLOTS) ? pfind_at(im, o->auth_fn, 0x100, "49 8b 76 B 48 83 c6 B 4c 89 f7 48 89 da e8 D", c, 6, &nn) : -1;
+        long p = (o->conf & C_SLOTS) ? pfind_at(im, o->auth_fn, 0x300, "49 8b 76 B 48 83 c6 B 4c 89 f7 48 89 da e8 D", c, 6, &nn) : -1;
         if (p >= 0 && c[0] == s->auth_off && c[1] < 0x40) {
             o->controls_fn = o->auth_fn + (uint64_t)p + 19 + (int64_t)(int32_t)c[2];
             o->act_sender_off = c[1];
@@ -1672,6 +1825,9 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
             if (ti_name(im, src, sn, sizeof sn) && !strcmp(sn, "16CReferenceObject") && ti_name(im, dst, dn, sizeof dn) &&
                 !strcmp(dn, s->obj_cast)) { o->ti_src = src; o->ti_dst = dst; o->conf |= C_RESOLVER; }
         }
+    } else if ((o->conf & C_SLOTS) && inline_auth(im, cm, s, o)) {
+        o->conf |= C_AUTH | C_RESOLVER;
+        if (s->auth_kind == AUTH_ACTION && s->ctor == CTOR_UNIT_PROVINCE && move_ctor(im, s, cm, o)) o->conf |= C_CTOR;
     } else if (s->auth_kind == AUTH_ACTION) {
         /* engineer 105: the generic auth slot over the command's unit action; its resolver; the province constructor */
         if ((o->conf & C_SLOTS) && auth_shape(im, o->auth_fn, s, o)) o->conf |= C_AUTH;
@@ -1785,26 +1941,31 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
     if (!calls || other) { snprintf(e, en, "auth: event resolves %u by the generic lookup, %u otherwise", calls, other); return 0; }
     if (pfind_at(im, a, 0x200, "83 b8 D 00 0f 84", c, 8, &n) < 0 || n != 1 || c[0] > 0x2000) { snprintf(e, en, "auth: option count check"); return 0; }
     o->ev_nopts_off = c[0];
-    k = pfind_at(im, a, 0x280, "48 8d 05 D 48 8b 38 41 8b 76 B e8 D 48 85 c0", c, 8, &n);
-    if (k < 0 || n != 1) { snprintf(e, en, "auth: pending lookup call"); return 0; }
-    uint64_t at = a + (uint64_t)k;
-    if (at + 7 + (int64_t)(int32_t)c[0] != gs_global) { snprintf(e, en, "auth: the pending lookup is not over the game state"); return 0; }
-    o->cmd_id_off = c[1];
-    uint64_t pend = at + 19 + (int64_t)(int32_t)c[2];
-    const uint8_t *pb = in_text(im, pend) ? scan_ptr(im, pend, 0x20) : NULL;
-    if (!pb || !cmd_pmatch(pb, 0x20, "55 48 89 e5 48 63 8f D 48 85 c9 74 ?? 48 8b 87 D 48 6b c9 B", c, 8) ||
-        c[0] > 0x4000 || c[1] > 0x4000 || c[2] < 0x10 || c[2] > 0x100) { snprintf(e, en, "pending lookup body"); return 0; }
-    o->pend_cnt_off = c[0]; o->pend_arr_off = c[1]; o->pend_size = c[2];
-    if (pfind_at(im, a, 0x280, "48 3b 47 B 74", c, 8, &n) < 0 || n != 1 || c[0] + 8 > o->pend_size) { snprintf(e, en, "auth: record's event"); return 0; }
-    o->pend_event_off = c[0];
-    /* bridge c9: the record's FROM, compared with the command's country (the country the click takes from the window) */
-    if (pfind_at(im, a, 0x100, "4c 8d 67 B", c, 8, &n) < 0 || n != 1 || c[0] != o->cmd_country_off) { snprintf(e, en, "auth: command country"); return 0; }
-    if (pfind_at(im, a, 0x300, "41 8b 04 24 8b 77 B 39 f0", c, 8, &n) < 0 || n != 1 || c[0] + 4 > o->pend_size || c[0] == o->pend_event_off) {
-        snprintf(e, en, "auth: record's FROM"); return 0;
+    if (event_inline_build(im)) {
+        if (!event_pending_inline(im, a, gs_global, generic_lookup, o)) { snprintf(e, en, "auth: inline pending lookup"); return 0; }
+        o->thunk = ev->ctor;
+    } else {
+        k = pfind_at(im, a, 0x280, "48 8d 05 D 48 8b 38 41 8b 76 B e8 D 48 85 c0", c, 8, &n);
+        if (k < 0 || n != 1) { snprintf(e, en, "auth: pending lookup call"); return 0; }
+        uint64_t at = a + (uint64_t)k;
+        if (at + 7 + (int64_t)(int32_t)c[0] != gs_global) { snprintf(e, en, "auth: the pending lookup is not over the game state"); return 0; }
+        o->cmd_id_off = c[1];
+        uint64_t pend = at + 19 + (int64_t)(int32_t)c[2];
+        const uint8_t *pb = in_text(im, pend) ? scan_ptr(im, pend, 0x20) : NULL;
+        if (!pb || !cmd_pmatch(pb, 0x20, "55 48 89 e5 48 63 8f D 48 85 c9 74 ?? 48 8b 87 D 48 6b c9 B", c, 8) ||
+            c[0] > 0x4000 || c[1] > 0x4000 || c[2] < 0x10 || c[2] > 0x100) { snprintf(e, en, "pending lookup body"); return 0; }
+        o->pend_cnt_off = c[0]; o->pend_arr_off = c[1]; o->pend_size = c[2];
+        if (pfind_at(im, a, 0x280, "48 3b 47 B 74", c, 8, &n) < 0 || n != 1 || c[0] + 8 > o->pend_size) { snprintf(e, en, "auth: record's event"); return 0; }
+        o->pend_event_off = c[0];
+        /* bridge c9: the record's FROM, compared with the command's country (the country the click takes from the window) */
+        if (pfind_at(im, a, 0x100, "4c 8d 67 B", c, 8, &n) < 0 || n != 1 || c[0] != o->cmd_country_off) { snprintf(e, en, "auth: command country"); return 0; }
+        if (pfind_at(im, a, 0x300, "41 8b 04 24 8b 77 B 39 f0", c, 8, &n) < 0 || n != 1 || c[0] + 4 > o->pend_size || c[0] == o->pend_event_off) {
+            snprintf(e, en, "auth: record's FROM"); return 0;
+        }
+        o->pend_from_off = c[0];
     }
-    o->pend_from_off = c[0];
     /* 2. the "can do": 0 <= option < count, the same count offset */
-    if (pfind_at(im, ev->valid_fn, 0x300, "41 8b 86 D 85 c0 78 ?? 41 3b 84 24 D", c, 8, &n) < 0 || n != 1 || c[1] != o->ev_nopts_off) {
+    if (pfind_at(im, ev->valid_fn, event_inline_build(im) ? 0x3d0 : 0x300, "41 8b 86 D 85 c0 78 ?? 41 3b 84 24 D", c, 8, &n) < 0 || n != 1 || c[1] != o->ev_nopts_off) {
         snprintf(e, en, "can-do: option range"); return 0;
     }
     o->cmd_option_off = c[0];
@@ -1849,6 +2010,10 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
     for (int sl = 0; sl < 80 && !o->avail_fn; sl++) {
         uint64_t f = 0;
         if (!scan_q(im, o->vt_window + 8 * (uint64_t)sl, &f) || !in_text(im, f)) continue;
+        if (event_inline_build(im)) {
+            event_update_inline(im, f, o);
+            continue;
+        }
         long r = pfind_at(im, f, 0x800, "4c 63 a8 D 4d 85 ed 74 ?? 4c 8b b0 D 49 83 c4 B 49 c1 e5 03 31 db 4d 8b 3c 1e "
                                         "48 8b 45 ?? 0f b6 90 D 4c 89 ff 4c 89 e6 e8 D 84 c0", c, 8, &n);
         if (r < 0 || n != 1) continue;
@@ -1879,11 +2044,17 @@ static int in_text_seg(const scan_image *im, uint64_t a) {
         if (!strcmp(im->segs[i].name, "__TEXT") && a >= im->segs[i].vmaddr && a < im->segs[i].vmaddr + im->segs[i].vmsize) return 1;
     return 0;
 }
+#include "focus9926.inc"
+
 static int scan_focus_facts(const scan_image *im, const cmd_type *ft, focus_facts *o) {
     memset(o, 0, sizeof *o);
     char *e = o->evidence; size_t en = sizeof o->evidence;
     uint32_t c[8]; unsigned n; long k;
     if (!ft || !(ft->conf & C_AUTH) || !ft->vt_obj || !ft->valid_fn || !ft->write_fn) { snprintf(e, en, "focus command unresolved"); return 0; }
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        if (!focus_inline(im, ft, o)) { snprintf(e, en, "inlined national focus checks disagree"); return 0; }
+        goto serializer;
+    }
     /* 1. the command's "can do": cache, tag, country_of, the focus's "can start" slot, the delete[] stub */
     uint64_t v = ft->valid_fn;
     k = pfind_at(im, v, 0x60, "48 8b 5f B 48 85 db 74 ?? 48 8b 05 D 48 89 45 e0 48 c7 45 e8 00 00 00 00 c6 45 f0 00 c7 45 f4 D "
@@ -1988,6 +2159,7 @@ static int scan_focus_facts(const scan_image *im, const cmd_type *ft, focus_fact
         }
         o->cur_off = c[0];
     }
+serializer:
     /* 4. the name the serializer writes for the focus field (mov rdx,[r14+FOCUS]; add rdx,NAME; ...; mov esi,id) */
     if (pfind_at(im, ft->write_fn, 0x60, "49 8b 56 B 48 83 c2 B 48 89 df be D", c, 8, &n) < 0 || n != 1 ||
         c[0] != ft->spec->f[1].off || c[2] != ft->spec->f[1].field_id) { snprintf(e, en, "serializer: focus name"); return 0; }
@@ -2030,10 +2202,38 @@ static void scan_diplo_facts(const scan_image *im, const stage2_table *t, diplo_
         return;
     }
     /* the date object the constructors build: lea rax,[rip+G]; lea rcx,[rax+0x10]; mov [rbp-X],rcx; add rax,0x60 */
-    long d = pfind_at(im, any->act_ctor, 0x60, "48 8d 05 D 48 8d 48 10 48 89 4d B 48 83 c0 60", c, 6, &m);
-    if (d < 0) { snprintf(o->evidence, sizeof o->evidence, "date layout not found in the action constructor"); return; }
-    o->date_vt = any->act_ctor + (uint64_t)d + 7 + (int64_t)(int32_t)c[0];
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        /* Date is an int. The maker stamps it from game state just before
+         * handing the action to the fresh command's constructor. */
+        if (o->date_off != 0x3dc || o->act_date_off != 0x24 ||
+            !scan_ptr(im,at-7,7) || !cmd_pmatch(scan_ptr(im,at-7,7),7,"48 8d 05 D",c,6) ||
+            at+(int64_t)(int32_t)c[0] != 0x10472abd0) return;
+    } else {
+        long d = pfind_at(im, any->act_ctor, 0x60, "48 8d 05 D 48 8d 48 10 48 89 4d B 48 83 c0 60", c, 6, &m);
+        if (d < 0) { snprintf(o->evidence, sizeof o->evidence, "date layout not found in the action constructor"); return; }
+        o->date_vt = any->act_ctor + (uint64_t)d + 7 + (int64_t)(int32_t)c[0];
+    }
     o->ok = 1;
+    if (!strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C")) {
+        /* bb4c inlines country_of in the declare-war handler. The sender's
+         * goals are indexed by the list length, then filtered by receiver. */
+        const uint64_t handler=0x10316f800, accept=0x101ab4770;
+        if (fn_start(im,accept)==accept &&
+            pfind_at(im,accept,0x40,"41 89 cc 41 89 d6 49 89 f7 49 89 fd 48 8b 07 ff 90 D 89 c3 45 85 e4",c,6,&m)==20 &&
+            c[0]%8==0 && c[0]<0x800) {
+            o->accept_fn=accept; o->accept_slot=c[0]; o->accept_ok=1;
+        }
+        if (war && fn_start(im,handler)==handler &&
+            pfind_at(im,handler,0x180,"4c 8b b8 D 41 8b 47 B 8b 8b D",c,6,&m)>=0 && m==1 &&
+            pfind_at(im,handler,0x260,"4c 8b 98 D 4d 8b 67 B 49 8d 04 cc",c+3,3,&m)>=0 && m==1 &&
+            c[0]==c[3] && c[4]+12==c[1] &&
+            pfind_at(im,handler,0x300,"4d 8b 04 24 41 8b 40 B 49 63 4f 18 39 c8",c+5,1,&m)>=0 && m==1) {
+            o->wg_holder_off=c[0]; o->wg_list_off=c[4]; o->wg_count_off=c[1]; o->wg_target_off=c[5]; o->war_ok=1;
+        }
+        snprintf(o->evidence,sizeof o->evidence,"scalar date, maker 0x%llx, inline country lookup, war goals %d, acceptance %d",
+                 (unsigned long long)o->make_cmd,o->war_ok,o->accept_ok);
+        return;
+    }
     /* engineer 134: the acceptance wrapper: mov r13d,ecx; mov r14d,edx; mov r12,rsi; mov r15,rdi; mov rax,[rdi];
      * call [rax+SLOT] (one function in 1.19.4.1, 1.20.0.0 and 1.20.1.0: 0x100f8ab04 / 0x100f8ddd4 / 0x100f8ddd4) */
     {
@@ -2100,6 +2300,12 @@ static void scan_holds_facts(const scan_image *im, const cmd_type *ad, holds_fac
         const uint8_t *fb = in_text(im, f) ? scan_ptr(im, f, 12) : NULL;
         if (fb && cmd_pmatch(fb, 12, "55 48 89 e5 89 b7 D 5d c3", c, 4) && c[0] < 0x400) o->setting_off = c[0];
     }
+    if (!strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C") &&
+        pfind_at(im,ex,0x800,"41 89 9f D 49 8b bf D 48 c1 e3 02",c,4,&m)>=0 && m==1 && c[0]==c[1]+12) {
+        o->area_cnt=c[0]; o->area_off=c[1];
+        if (pfind_at(im,ex,0x800,"8b 40 4c 41 89 87 D 4c 89 ff be D e8 D",c,4,&m)>=0 && m==1 &&
+            c[0]==o->area_off+24 && c[1] && c[1]<32) { o->setting_off=c[0]; o->kind_area=c[1]; }
+    }
     o->ok = o->kind_area && o->area_off && o->area_cnt && o->setting_off;
     snprintf(o->evidence, sizeof o->evidence, "exec 0x%llx: area kind %u, states +0x%x count +0x%x, settings +0x%x",
              (unsigned long long)ex, o->kind_area, o->area_off, o->area_cnt, o->setting_off);
@@ -2155,6 +2361,18 @@ static void scan_training_facts(const scan_image *im, const cmd_type *add, const
         o->tmpl_body_off = c[6];
         o->can_train = at + 83 + (int64_t)(int32_t)c[7];
     }
+    if (k < 0 && add && add->valid_fn && !strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C")) {
+        k = pfind_at(im,add->valid_fn,0xf0,
+            "48 8b 04 c1 4c 8b b8 D 4c 89 f7 e8 D 48 8b 70 B 48 83 c6 B 8b 53 2c 4c 89 ff 31 c9 48 83 c4 08 5b 41 5e 41 5f 5d e9 D",c,8,&m);
+        if (k >= 0 && m==1 && c[2]==add->owner_path[0]) {
+            uint64_t at=add->valid_fn+(uint64_t)k;
+            if (at+19+(int64_t)(int32_t)c[1]==add->lookup_fn) {
+                o->deploy_off=c[0]; o->tmpl_body_off=c[3];
+                o->can_train=at+50+(int64_t)(int32_t)c[4];
+                if (fn_start(im,o->can_train)!=o->can_train) k=-1;
+            }
+        }
+    }
     int agree = !dp || !dp->country_of || dp->country_of == o->country_of;
     o->ok = k >= 0 && m == 1 && agree && o->deploy_off && o->deploy_off < 0x4000 && o->tmpl_body_off && o->tmpl_body_off < 0x100;
     snprintf(o->evidence, sizeof o->evidence, "can_train 0x%llx (deployment +0x%x, template body +0x%x, template_of 0x%llx), "
@@ -2179,12 +2397,72 @@ static uint64_t text_unique(const scan_image *im, const char *pat, uint32_t *cap
 /* engineer 84: the organisation facts (see mio_facts in cmd2.h). Each read from the code that uses the field, anchored on
  * the MIO command types where one is (their "can do" checks and executions) and otherwise on a pattern that must occur
  * exactly once in the image; the country lookup must be the one the diplomacy scan found. */
+/* 9926 inlines both the country lookup and the queue/tree loops. Check the
+ * manager through independent consumers, and the template stride in both
+ * commands. country_of stays zero for the shared inline country resolver. */
+static int mio_9926(const scan_image *im, const cmd_type *qt, const cmd_type *ut, const cmd_type *pt, mio_facts *o) {
+    uint32_t c[8], d[8];
+    uint64_t ex = 0;
+    if (!qt || !ut || !pt || !(qt->conf & C_FACTORY) || !(pt->conf & C_FACTORY) ||
+        !scan_q(im, pt->vtable + 0x58, &ex) || !in_text(im, ex)) return 0;
+    const uint8_t *q = scan_ptr(im, qt->valid_fn, 0xfa), *u = scan_ptr(im, ut->valid_fn, 0x161);
+    if (!q || !u || !cmd_pmatch(q + 0x89, 26, "48 8b 88 D 8b 51 B 85 d2 7e 6a 48 8b 71 B 41 8b 4e 30 48 83 c6 08", c, 3) ||
+        !cmd_pmatch(q + 0xb0, 17, "39 0e 74 11 48 ff c7 48 81 c6 D 48 39 fa", c + 3, 1) ||
+        !cmd_pmatch(u + 0x8b, 26, "48 8b 88 D 8b 41 B 85 c0 0f 8e e1 00 00 00 4c 8b 71 B 41 8b 57 30", d, 3) ||
+        !cmd_pmatch(u + 0xb0, 16, "41 39 56 08 74 70 48 ff c1 49 81 c6 D", d + 3, 1) ||
+        memcmp(c, d, 4 * sizeof *c) || c[1] != c[2] + 12 || c[3] != 0x380) return 0;
+    o->tree_off = c[0]; o->tree_cnt = c[1]; o->tree_arr = c[2]; o->trait_stride = c[3];
+    if (!cmd_pmatch(q + 0xcd, 23, "8b 90 D b3 01 85 d2 7e 2a 48 8b 80 D 48 c1 e2 04", c, 2) ||
+        c[0] != c[1] + 12 || memcmp(q + 0xf0, "\x39\x4c\x30\x08\x74\x1a\x48\x83\xc6\x10", 10)) return 0;
+    o->queue_cnt = c[0]; o->queue_off = c[1];
+    if (!cmd_pmatch(u + 0x12e, 51, "4c 89 e2 48 81 c2 D 4c 89 e7 4c 89 f6 b9 01 00 00 00 45 31 c0 e8 D 89 c1 b0 01 84 c9 0f 85 D 41 8b 7c 24 B e8 D", c, 5)) return 0;
+    o->unlocked_off = c[0]; o->key_off = c[3];
+    o->can_unlock = ut->valid_fn + 0x14b + (int32_t)c[1];
+    o->tok2str = ut->valid_fn + 0x161 + (int32_t)c[4];
+    if (o->can_unlock != 0x102130bc0 || o->tok2str != 0x103bcec30) return 0;
+
+    /* Tag translation and the policy vector used by the attach execution. */
+    unsigned m = 0;
+    if (pfind_at(im, ex, 0x60, "48 89 c7 8b 73 28 e8 D", c, 1, &m) != 0x26 || m != 1) return 0;
+    uint64_t attach = ex + 0x31 + (int32_t)c[0];
+    const uint8_t *a = scan_ptr(im, attach, 0x9d), *collector = scan_ptr(im, 0x100dcd214, 21);
+    if (!a || !collector || !cmd_pmatch(a + 0x1a, 19, "48 63 87 D 48 85 c0 74 19 48 8d 0d D", c, 2) ||
+        !cmd_pmatch(a + 0x41, 7, "4c 8d 25 D", c + 2, 1) || attach + 0x2d + (int32_t)c[1] != 0x10472bce8 ||
+        attach + 0x48 + (int32_t)c[2] != 0x10472bce0 ||
+        !cmd_pmatch(a + 0x56, 36, "48 8b 91 D 48 8b 8a D 48 63 92 D 48 89 ce 48 85 d2 74 32 41 8b bd D", c + 3, 4) ||
+        memcmp(a + 0x90, "\x4c\x8b\x0e\x41\x39\x79\x08\x74\x0c\x48\x83\xc6\x08", 13) ||
+        !cmd_pmatch(collector, 21, "48 8b 88 D 48 8b 81 D 48 63 89 D", d, 3) ||
+        c[3] != d[0] || c[5] != c[4] + 12 || d[2] != d[1] + 12) return 0;
+    o->tag_off = c[0]; o->mgr_off = c[3]; o->pol_off = c[4]; o->pol_cnt = c[5]; o->policy_off = c[6];
+    o->orgs_off = d[1]; o->orgs_cnt = d[2];
+
+    /* The policy click checks its gate before comparing the selected token. */
+    const uint8_t *click = scan_ptr(im, 0x102e6c6e0, 32);
+    if (!click || !cmd_pmatch(click, 32, "4c 89 f7 e8 D 84 c0 0f 84 D 4d 8d 7e B 41 83 7e B 00 75 0b 41 83 7e B 00", c, 5) ||
+        c[2] != c[3] || c[4] != c[2] + 4) return 0;
+    o->gate_org_off = c[2]; o->policy_gate = 0x102e6c6e8 + (int32_t)c[0];
+    const uint8_t *gate = scan_ptr(im, o->policy_gate, 0x175);
+    if (!gate || !cmd_pmatch(gate + 0xd6, 10, "41 8b 4f B 39 88 D", c, 2) || c[1] != o->policy_off ||
+        !cmd_pmatch(gate + 0x160, 21, "48 8b 90 D 48 8b 82 D 48 63 92 D", d, 3) ||
+        d[0] != o->mgr_off || d[1] != o->pol_off || d[2] != o->pol_cnt) return 0;
+    o->gate_policy_off = c[0];
+    const uint8_t *points = scan_ptr(im, 0x10215222a, 21);
+    if (!points || !cmd_pmatch(points, 21, "41 ff 8d D 4d 8b be 40 01 00 00 49 63 8e 4c 01 00 00", c, 1)) return 0;
+    o->points_off = c[0];
+    return 1;
+}
+
 static void scan_mio_facts(const scan_image *im, const stage2_table *t, mio_facts *o) {
     memset(o, 0, sizeof *o);
     const cmd_type *qt = stage2_find(t, "mio.queue_trait"), *ut = stage2_find(t, "mio.unlock_trait"), *pt = stage2_find(t, "mio.policy");
     uint32_t c[8]; unsigned m = 0; int bad = 0;
     char miss[160] = "";
 #define MISS(w) do { bad++; size_t l_ = strlen(miss); snprintf(miss + l_, sizeof miss - l_, "%s ", w); } while (0)
+    int optimized = !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
+    if (optimized) {
+        if (!mio_9926(im, qt, ut, pt, o)) MISS("inline organisation checks");
+        goto scalars;
+    }
     /* (1) the "any organisation" trigger's collector: call country_of; mov rdi,[rbp-X]; mov rax,[rax+MGR];
      *     movsxd rcx,[rax+CNT]; test rcx,rcx; je; mov rax,[rax+ARR] */
     uint64_t a = text_unique(im, "e8 D 48 8b 7d ?? 48 8b 80 D 48 63 88 D 48 85 c9 0f 84 D 48 8b 80 D", c, 8);
@@ -2248,9 +2526,11 @@ static void scan_mio_facts(const scan_image *im, const stage2_table *t, mio_fact
     /* (6) the scalars: unspent points (the unlock routine decrements them), size (the size-up adds to size and points as one
      *     pair: points = size + 4), funds (the add-funds routine) */
     if (text_unique(im, "41 ff 8c 24 D 49 8d be D be 6c 02 00 00", c, 8)) o->points_off = c[0]; else MISS("points");
+scalars:
     if (text_unique(im, "f3 0f 7e 83 D 66 41 0f 6e ce 66 0f 70 c9 50 66 0f fe c8 66 0f d6 8b D", c, 8) && c[0] == c[1]) o->size_off = c[0]; else MISS("size");
     if (o->size_off && o->points_off != o->size_off + 4) MISS("size-points");
     if (text_unique(im, "48 03 b7 D e8 D 48 89 df e8 D 48 83 c3 18", c, 8)) o->funds_off = c[0]; else MISS("funds");
+    if (optimized) goto line;
     /* (7) the policy item's click: call GATE(item); test al,al; je; lea r14,[rbx+ORG]; ... and inside the gate:
      *     mov esi,[rbx+POLICY]; cmp [rax+ORG_POLICY],esi */
     uint64_t g = text_unique(im, "48 89 df e8 D 84 c0 0f 84 D 4c 8d 73 B 83 7b B 00 75 ?? 83 7b B 00", c, 8);
@@ -2260,6 +2540,7 @@ static void scan_mio_facts(const scan_image *im, const stage2_table *t, mio_fact
         if (pfind_at(im, o->policy_gate, 0x80, "8b 73 B 39 b0 D 75", d, 4, &m) >= 0 && m == 1 && d[1] == o->policy_off) o->gate_policy_off = d[0];
     }
     if (!o->gate_policy_off) MISS("gate");
+line:
     /* (8) a production line's organisation handle, from its setter: mov byte [rdi+X],1; lea r13,[rdi+ORG]; cmp [rdi+ORG],0 */
     if (text_unique(im, "c6 87 D 01 4c 8d af D 83 bf D 00 75", c, 8) && c[1] == c[2]) o->line_org_off = c[1]; else MISS("line");
     scan_cap vc;
@@ -2270,7 +2551,7 @@ static void scan_mio_facts(const scan_image *im, const stage2_table *t, mio_fact
     int agree = !t->diplo.country_of || t->diplo.country_of == o->country_of;
     if (!agree) MISS("country_of-disagrees");
 #undef MISS
-    o->ok = !bad && o->country_of && o->orgs_off && o->tag_off && o->tag_off < 0x1000 && o->key_off && o->unlocked_off &&
+    o->ok = !bad && (optimized || o->country_of) && o->orgs_off && o->tag_off && o->tag_off < 0x1000 && o->key_off && o->unlocked_off &&
             o->tree_off && o->trait_stride >= 0x10 && o->trait_stride < 0x2000 && o->policy_off && o->pol_off;
     snprintf(o->evidence, sizeof o->evidence,
              "country_of 0x%llx manager +0x%x orgs +0x%x/+0x%x policies +0x%x/+0x%x; org tag +0x%x key +0x%x funds +0x%x size +0x%x "
@@ -2326,9 +2607,10 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
         /* the raid priority read-back: the priority command's execution stores its payload into the country's raid record */
         const cmd_type *rp = stage2_find(t, "typed.raid_priority");
         uint64_t pe = 0; const uint8_t *pc = NULL; int w = 0;
-        if (rp && (rp->conf & C_FACTORY) && scan_q(im, rp->vtable + 0x58, &pe) && (pc = scan_ptr(im, pe, 0x180)) &&
-            typed_store_after_load(pc, 0x180, 0x28, &t->raids.prio_off, &w) && w == 4) {}
-        else t->raids.prio_off = 0;
+        /* The inlined raid scanner already verified the indexed priority store. */
+        if (!rp || !(rp->conf & C_FACTORY)) t->raids.prio_off = 0;
+        else if (!t->raids.prio_off && (!scan_q(im, rp->vtable + 0x58, &pe) || !(pc = scan_ptr(im, pe, 0x180)) ||
+                 !typed_store_after_load(pc, 0x180, 0x28, &t->raids.prio_off, &w) || w != 4)) t->raids.prio_off = 0;
     }
     { /* seat T, 10 Dec: the typed family's read-backs, each from its own command's execution (core/typed.c) */
         static const char *const ops[] = {"typed.cohesion", "typed.line_convert"};
@@ -2415,6 +2697,16 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
                     }
                 }
             }
+            /* bb4c: the constructor is called directly. The card loads its
+             * selected division, then passes that division's theatre in rdx. */
+            if (!strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C")) {
+                const uint64_t card = 0x101732362;
+                const uint8_t *site = scan_ptr(im,card,27);
+                if (site && cmd_pmatch(site,27,"49 8b 06 48 8b 90 D 4c 89 ff 48 8d b5 D 31 c9 e8 D",c,4) &&
+                    card+27+(int64_t)(int32_t)c[2] == na->ctor && c[0]<0x2000) {
+                    off=c[0]; votes=1; other=0;
+                }
+            }
             if (votes >= 1 && !other) t->common.unit_theatre_off = off;
         }
         if (as) {
@@ -2423,6 +2715,9 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
                 unsigned n2 = 0;
                 long r = pfind_at(im, ex, 0x100, "49 8b be D 48 85 ff 74 ?? 8b 73 48 e8", c, 4, &n2);
                 if (r >= 0 && n2 == 1 && c[0] < 0x1000) t->common.group_parent_ptr_off = c[0];
+                if (!strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C") &&
+                    t->orders.ok && pfind_at(im,t->orders.lookup_fn,0x100,"4d 8b b6 D 4d 85 f6 0f 85 D 31 c0",c,4,&n2)>=0 &&
+                    n2==1 && c[0]==t->army.grp_parent_off) t->common.group_parent_ptr_off=c[0];
             }
         }
     }
@@ -2531,13 +2826,18 @@ static void scan_wgt(const scan_image *im, uint64_t vt, uint32_t type_off, diplo
     d->wgt_got = 0; d->wgt_arr_off = d->wgt_cnt_off = d->wgt_tok_off = 0;
     if (!scan_q(im, vt + 0x28, &rd) || !in_text(im, rd)) return;
     long a = pfind_at(im, rd, 0xc0, "48 8b 05 D 48 8b 38 41 8b b6 D e8 D 48 89 83 D", c, 6, &m);
+    int scalar = !strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C");
+    if (scalar) a = pfind_at(im,rd,0x180,"48 8b 05 D 48 8b 38 41 8b b6 D e8 D 48 89 43 B",c,6,&m);
     if (a < 0 || m != 1 || c[3] != type_off) return;
     uint64_t at = rd + (uint64_t)a, got = at + 7 + (int64_t)(int32_t)c[0], fn = at + 22 + (int64_t)(int32_t)c[2];
     if (!in_text(im, fn)) return;
     uint32_t e[6]; unsigned me = 0, mt = 0;
-    if (pfind_at(im, fn, 0x80, "41 8b 46 B 49 8b 4e B 83 f8 02 7c B", e, 6, &me) < 0 || me != 1) return;
+    if (scalar) {
+        if (pfind_at(im,fn,0x30,"8b 47 B",e,6,&me)<0 || me!=1 ||
+            pfind_at(im,fn,0x100,"49 8b 4e B 83 f8 02 7c",e+1,5,&me)<0 || me!=1 || e[0]!=e[1]+12) return;
+    } else if (pfind_at(im, fn, 0x80, "41 8b 46 B 49 8b 4e B 83 f8 02 7c B", e, 6, &me) < 0 || me != 1) return;
     uint32_t t[2];
-    if (pfind_at(im, fn, 0xa0, "48 8b 04 f1 39 58 B 74 B", t, 2, &mt) < 0 || mt != 1) return;
+    if (pfind_at(im, fn, scalar ? 0x120 : 0xa0, "48 8b 04 f1 39 58 B 74 B", t, 2, &mt) < 0 || mt != 1) return;
     d->wgt_got = got; d->wgt_cnt_off = e[0]; d->wgt_arr_off = e[1]; d->wgt_tok_off = t[0];
 }
 
@@ -2549,6 +2849,7 @@ static void scan_wgt(const scan_image *im, uint64_t vt, uint32_t type_off, diplo
 static int scan_trait_db(const scan_image *im, const post_layout *pl, cmd_type *ct, stage2_table *t) {
     t->trait_got = 0; t->trait_arr_off = t->trait_cnt_off = t->trait_tok_off = 0;
     if (!ct || !(ct->conf & C_SLOTS)) return 0;
+    int optimized = !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
     uint32_t off = 0;
     for (int i = 0; i < ct->spec->nf; i++) if (ct->spec->f[i].kind == FK_PTR2) off = ct->spec->f[i].off;
     uint64_t rd = 0;
@@ -2568,8 +2869,8 @@ static int scan_trait_db(const scan_image *im, const post_layout *pl, cmd_type *
     }
     if (!fn) goto off;
     uint32_t e[6], tk[2]; unsigned me = 0, mt = 0;
-    if (pfind_at(im, fn, 0x80, "41 8b 46 B 49 8b 4e B 83 f8 02 7c B", e, 6, &me) < 0 || me != 1) goto off;
-    if (pfind_at(im, fn, 0xa0, "48 8b 04 f1 39 58 B 74 B", tk, 2, &mt) < 0 || mt != 1) goto off;
+    if (pfind_at(im, fn, optimized ? 0x110 : 0x80, "41 8b 46 B 49 8b 4e B 83 f8 02 7c B", e, 6, &me) < 0 || me != 1) goto off;
+    if (pfind_at(im, fn, optimized ? 0x110 : 0xa0, "48 8b 04 f1 39 58 B 74 B", tk, 2, &mt) < 0 || mt != 1) goto off;
     t->trait_got = got; t->trait_cnt_off = e[0]; t->trait_arr_off = e[1]; t->trait_tok_off = tk[0];
     snprintf(ct->evidence + strlen(ct->evidence), sizeof ct->evidence - strlen(ct->evidence),
              "; trait db got 0x%llx list +0x%x count +0x%x token +0x%x", (unsigned long long)got, t->trait_arr_off,
@@ -2591,6 +2892,7 @@ static int scan_faction_goals(const scan_image *im, const post_layout *pl, cmd_t
     int step = 0;
     t->fg_got = 0;
     if (!ct || !(ct->conf & C_SLOTS)) return 0;
+    int optimized = !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
     uint32_t off = 0;
     for (int i = 0; i < ct->spec->nf; i++) if (ct->spec->f[i].kind == FK_PTR) off = ct->spec->f[i].off;
     uint64_t rd = 0, fn = 0;
@@ -2605,16 +2907,16 @@ static int scan_faction_goals(const scan_image *im, const post_layout *pl, cmd_t
     if (!fn) { step = __LINE__; goto off; }
     uint32_t g[2], h[4], tk[2], st[2], pr[2], vl[2];
     unsigned m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 0, m6 = 0;
-    long p1 = pfind_at(im, fn, 0x180, "48 8b 05 D 48 8b 08", g, 2, &m1);
+    long p1 = pfind_at(im, fn, optimized ? 0x1b0 : 0x180, "48 8b 05 D 48 8b 08", g, 2, &m1);
     if (p1 < 0 || m1 != 1) { step = __LINE__; goto off; }
-    if (pfind_at(im, fn, 0x180, "8b 71 B 21 f2 48 8b 41 B 48 63 d2 48 8d 14 52 80 7c d0 B 00", h, 4, &m2) < 0 || m2 != 1) { step = __LINE__; goto off; }
-    if (pfind_at(im, fn, 0x180, "39 5a B 74 B", tk, 2, &m3) < 0 || m3 != 1) { step = __LINE__; goto off; }
-    if (pfind_at(im, fn, 0x180, "4c 8d 42 B 40 3a 7a B", st, 2, &m4) < 0 || m4 != 1 || st[1] != st[0] + h[2]) { step = __LINE__; goto off; }
-    if (pfind_at(im, fn, 0x180, "0f b6 49 B 01 f1 ff c1", pr, 2, &m5) < 0 || m5 < 1) { step = __LINE__; goto off; }
-    if (pfind_at(im, fn, 0x180, "48 39 c2 74 B 48 8b 42 B 48 85 c0", vl, 2, &m6) < 0 || m6 != 1) { step = __LINE__; goto off; }
+    if (pfind_at(im, fn, optimized ? 0x1b0 : 0x180, "8b 71 B 21 f2 48 8b 41 B 48 63 d2 48 8d 14 52 80 7c d0 B 00", h, 4, &m2) < 0 || m2 != 1) { step = __LINE__; goto off; }
+    if (pfind_at(im, fn, optimized ? 0x1b0 : 0x180, "39 5a B 74 B", tk, 2, &m3) < 0 || m3 != 1) { step = __LINE__; goto off; }
+    if (pfind_at(im, fn, optimized ? 0x1b0 : 0x180, "4c 8d 42 B 40 3a 7a B", st, 2, &m4) < 0 || m4 != 1 || st[1] != st[0] + h[2]) { step = __LINE__; goto off; }
+    if (pfind_at(im, fn, optimized ? 0x1b0 : 0x180, "0f b6 49 B 01 f1 ff c1", pr, 2, &m5) < 0 || m5 < 1) { step = __LINE__; goto off; }
+    if (pfind_at(im, fn, optimized ? 0x1b0 : 0x180, "48 39 c2 74 B 48 8b 42 B 48 85 c0", vl, 2, &m6) < 0 || m6 != 1) { step = __LINE__; goto off; }
     uint32_t v1[2], v2[2], v3[2], v4[2];
     unsigned n1 = 0, n2 = 0, n3 = 0, n4 = 0;
-    if (pfind_at(im, ct->valid_fn, 0x400, "48 8b 80 D 4c 8b b8 D", v1, 2, &n1) < 0 || n1 != 1) { step = __LINE__; goto off; }
+    if (pfind_at(im, ct->valid_fn, 0x400, optimized ? "48 8b 89 D 4c 8b b9 D" : "48 8b 80 D 4c 8b b8 D", v1, 2, &n1) < 0 || n1 != 1) { step = __LINE__; goto off; }
     if (pfind_at(im, ct->valid_fn, 0x400, "41 8b 87 D 85 c0", v2, 2, &n2) < 0 || n2 != 1) { step = __LINE__; goto off; }
     if (pfind_at(im, ct->valid_fn, 0x400, "49 8b bf D 31 c9 48 39 17", v3, 2, &n3) < 0 || n3 != 1) { step = __LINE__; goto off; }
     if (pfind_at(im, ct->valid_fn, 0x400, "48 81 c7 D 48 39 c8", v4, 2, &n4) < 0 || n4 != 1) { step = __LINE__; goto off; }
@@ -2650,6 +2952,21 @@ static int scan_cfocus_db(const scan_image *im, const post_layout *pl, cmd_type 
     uint64_t rd = 0, fn = 0;
     long call_at = -1;
     if (!off || !scan_q(im, ct->vtable + pl->auth_slot + 0x18, &rd) || !in_text(im, rd)) { step = __LINE__; goto off; }
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
+        /* The reader inlines the FNV-1a loop, array walk and string comparison. */
+        const uint8_t *r = scan_ptr(im, rd, 0x313);
+        uint32_t g[1], list[3], item[2], field[1];
+        if (!r || !cmd_pmatch(r + 0x209, 7, "48 8b 05 D", g, 1) ||
+            memcmp(r + 0x22a, "\x48\x8b\x00\x0f\xb6\x17", 6) ||
+            memcmp(r + 0x256, "\x44\x69\xea\x93\x01\x00\x01", 7) ||
+            !cmd_pmatch(r + 0x27d, 19, "8b 48 B 48 89 4d a0 85 c9 0f 8e D 48 8b 40 B", list, 3) ||
+            !cmd_pmatch(r + 0x2b1, 15, "45 39 6e B 75 e9 45 0f b6 7e B 41 f6 c7 01", item, 2) ||
+            !cmd_pmatch(r + 0x30f, 4, "4c 89 70 B", field, 1) || field[0] != off ||
+            list[2] + 12 != list[0] || item[1] < item[0] + 4) { step = __LINE__; goto off; }
+        t->cf_got = rd + 0x210 + (int32_t)g[0];
+        t->cf_arr_off = list[2]; t->cf_cnt_off = list[0]; t->cf_hash_off = item[0]; t->cf_name_off = item[1];
+        goto resolved;
+    }
     const uint8_t *b = scan_ptr(im, rd, 0x180);
     for (size_t k = 0; b && k + 9 <= 0x180 && !fn; k++) {
         uint32_t d[2];
@@ -2669,6 +2986,7 @@ static int scan_cfocus_db(const scan_image *im, const post_layout *pl, cmd_type 
     if (a[0] + 0xc != c[0] || nm[0] < h[0] + 4) { step = __LINE__; goto off; }
     t->cf_got = rd + (uint64_t)p1 + 7 + (int64_t)(int32_t)g[0];
     t->cf_arr_off = a[0]; t->cf_cnt_off = c[0]; t->cf_hash_off = h[0]; t->cf_name_off = nm[0];
+resolved:
     snprintf(ct->evidence + strlen(ct->evidence), sizeof ct->evidence - strlen(ct->evidence),
              "; continuous focus db got 0x%llx items +0x%x count +0x%x hash +0x%x name +0x%x",
              (unsigned long long)t->cf_got, t->cf_arr_off, t->cf_cnt_off, t->cf_hash_off, t->cf_name_off);
@@ -2774,6 +3092,24 @@ static void scan_diplo_catalog(const scan_image *im, const post_layout *pl, stag
             const uint8_t *fb = fs ? scan_ptr(im, fs, 0xa0) : NULL;
             uint32_t c[6]; unsigned m = 0;
             if (!fb) continue;
+            if (!strcmp(im->uuid,"159A46AC-9085-3693-BBFF-51198B03538C")) {
+                /* Same supported commands as 7728. A matching prefix alone does
+                 * not prove the dialog payload for these other action classes. */
+                if (!strcmp(dc->key,"ask_for_state_control") || !strcmp(dc->key,"request_foreign_manpower") ||
+                    !strcmp(dc->key,"cancel_foreign_manpower")) continue;
+                int shape = diplo_shape_9926(im,fs,vts[k]);
+                if (shape == CTOR_DIPLO_SIMPLE) kmask |= 1;
+                if (shape == CTOR_DIPLO_DIVLIST) kmask |= 2;
+                if (shape == CTOR_DIPLO_JUSTIFY || shape == CTOR_DIPLO_TAGLIST) kmask |= 8;
+                if (shape == CTOR_DIPLO_LICENCE) kmask |= 16;
+                /* These simple actions have only a default constructor in bb4c.
+                 * The action scanner must still verify both pairs of tags, date
+                 * stores, type id, vtable and clone size. */
+                if (!strcmp(dc->key,"cancel_licensed_production") || !strcmp(dc->key,"increase_autonomy") ||
+                    !strcmp(dc->key,"reduce_autonomy") || !strcmp(dc->key,"request_access_to_license_production") ||
+                    !strcmp(dc->key,"peace_proposal")) kmask |= 1;
+                continue;
+            }
             long b = pfind_at(im, fs, 0xa0, "c7 04 24 01 00 00 00 48 8d 4d B 45 31 c0 41 b9 ff ff ff ff e8 D 48 8d 05 D", c, 6, &m);
             if (b < 0 || m != 1 || fs + (uint64_t)b + 25 + (int64_t)(int32_t)c[1] != ref->act_base) continue;
             int r = diplo_date_reg(fb), rank = r == 1 ? 3 : r == 2 ? 2 : r == 3 ? 1 : 0;
@@ -2933,12 +3269,40 @@ static void f2_off(cmd_type *ct, int step) {
 static int scan_faction2(const scan_image *im, const post_layout *pl, stage2_table *t) {
     int off = 0, step = 0;
     cmd_type *is = (cmd_type *)stage2_find(t, "faction2.intel_slot"), *pg = (cmd_type *)stage2_find(t, "faction2.program");
+    int optimized = !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
     t->f2_slot_ok = t->f2_prog_ok = 0;
     if (is && (is->conf & C_SLOTS)) {
-        uint32_t c[8], d[2]; unsigned m = 0;
+        uint32_t c[9], d[2]; unsigned m = 0;
         uint64_t rd = 0, ex = 0;
         const uint8_t *b;
         if (!scan_q(im, is->vtable + pl->auth_slot + 0x18, &rd) || !in_text(im, rd)) { step = __LINE__; goto slot_off; }
+        if (optimized) {
+            /* The reader indexes the advisor list directly. Check slot addressing
+             * in both the validator and the setter before publishing either. */
+            const uint8_t *r = scan_ptr(im, rd, 0x1cc), *v = scan_ptr(im, is->valid_fn, 0x81);
+            if (!r || !v || !cmd_pmatch(r + 0x14b, 26, "48 8b 3c c1 e8 D 4c 63 60 B 4d 85 e4 0f 84 D 4c 8b 68 B", c, 4) ||
+                c[1] != c[3] + 12) { step = __LINE__; goto slot_off; }
+            uint64_t chars = rd + 0x154 + (int32_t)c[0];
+            t->f2_adv_list_off = c[3]; t->f2_adv_cnt_off = c[1] - c[3];
+            if (pfind_at(im, chars, 0xe2, "48 8b 83 D 48 83 c4 10 5b 41 5e 5d c3", d, 1, &m) < 0 || m != 1 ||
+                !cmd_pmatch(r + 0x1a5, 10, "48 8b 47 B 44 39 70 B 75 2e", c, 2) ||
+                !cmd_pmatch(r + 0x1c7, 5, "f6 47 B 01 75", c + 2, 1)) { step = __LINE__; goto slot_off; }
+            t->f2_chars_off = d[0]; t->f2_adv_char_off = c[0]; t->f2_char_tok_off = c[1]; t->f2_adv_slot_off = c[2];
+            if (!cmd_pmatch(v + 0x40, 14, "48 8b 92 D 48 8b 92 D", c, 2) ||
+                !t->fg_holder_off || c[0] != t->fg_holder_off || c[1] != t->fg_faction_off ||
+                !cmd_pmatch(v + 0x57, 8, "48 63 77 30 48 83 fe B", c, 1) ||
+                !cmd_pmatch(v + 0x65, 7, "48 8b 92 D", c + 1, 1) ||
+                !cmd_pmatch(v + 0x75, 12, "48 69 f6 D 48 63 54 32 B", c + 2, 2)) { step = __LINE__; goto slot_off; }
+            if (!scan_q(im, is->vtable + 0x58, &ex) || !in_text(im, ex) ||
+                pfind_at(im, ex, 0x300, "49 8d be D 8b 73 30 48 8b 4b 28 e8 D", d, 2, &m) != 0x2d5 || m != 1) { step = __LINE__; goto slot_off; }
+            uint64_t set = ex + 0x2e8 + (int32_t)d[1];
+            b = scan_ptr(im, set, 55);
+            if (!b || !cmd_pmatch(b + 14, 41, "83 fe B 0f 84 D 89 d3 41 89 f6 4c 8b af D 48 63 c6 4c 69 f8 D 4b 89 4c 3d 00 47 8b 64 3d B", c + 4, 5) ||
+                c[4] != c[0] || d[0] + c[6] != c[1] || c[7] != c[2] || c[8] != c[3]) { step = __LINE__; goto slot_off; }
+            t->f2_slots_off = d[0]; t->f2_recs_off = c[6]; t->f2_nslots = c[0];
+            t->f2_rec_stride = c[2]; t->f2_rec_tag_off = c[3];
+            goto slot_check;
+        }
         long p = pfind_at(im, rd, 0x180, "e8 D 48 89 c7 e8 D 48 89 c7 e8 D 4c 63 60 B 4d 85 e4", c, 4, &m);
         if (p < 0 || m != 1) { step = __LINE__; goto slot_off; }
         uint64_t chars = rd + (uint64_t)p + 13 + (int64_t)(int32_t)c[1], lst = rd + (uint64_t)p + 21 + (int64_t)(int32_t)c[2];
@@ -2976,6 +3340,7 @@ static int scan_faction2(const scan_image *im, const post_layout *pl, stage2_tab
         uint64_t set = ex + (uint64_t)e + 18 + (int64_t)(int32_t)c[3];
         if (pfind_at(im, set, 0x60, "4c 8b a7 D 48 63 c6 4c 69 e8 D 4b 89 0c 2c 43 8b 44 2c B", c, 3, &m) < 0 || m != 1 ||
             c[0] != t->f2_recs_off || c[1] != t->f2_rec_stride || c[2] != t->f2_rec_tag_off) { step = __LINE__; goto slot_off; }
+slot_check:
         if (t->f2_nslots < 2 || t->f2_nslots > 16 || t->f2_rec_stride < 0x10 || t->f2_rec_stride > 0x1000) { step = __LINE__; goto slot_off; }
         t->f2_slot_ok = 1;
         snprintf(is->evidence + strlen(is->evidence), sizeof is->evidence - strlen(is->evidence),
@@ -2996,7 +3361,8 @@ static int scan_faction2(const scan_image *im, const post_layout *pl, stage2_tab
         if (e < 0 || m != 1 || !t->fg_holder_off || c[0] != t->fg_faction_off) { step = __LINE__; goto prog_off; }
         t->f2_prog_off = c[1];
         uint64_t add = ex + (uint64_t)e + 22 + (int64_t)(int32_t)c[2];
-        if (pfind_at(im, add, 0x100, "41 8b 44 24 B 85 c0 7e B 49 8b 4c 24 B 41 8b 76 B 41 8b 7e B", c, 5, &m) < 0 || m != 1 ||
+        if (pfind_at(im, add, 0x100, optimized ? "8b 43 B 85 c0 7e B 48 8b 4b B 41 8b 76 B 41 8b 7e B" :
+                     "41 8b 44 24 B 85 c0 7e B 49 8b 4c 24 B 41 8b 76 B 41 8b 7e B", c, 5, &m) < 0 || m != 1 ||
             c[4] != c[3] + 4) { step = __LINE__; goto prog_off; }
         t->f2_prog_cnt_off = c[0]; t->f2_prog_data_off = c[2]; t->f2_prog_handle_off = c[3];
         t->f2_prog_ok = 1;

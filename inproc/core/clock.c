@@ -222,8 +222,13 @@ int scan_start_step(const scan_image *im, uint64_t gs_global, scan_cap *st) {
 int clock_match_gate_members(const uint8_t *code, size_t n, uint32_t *out, int max) {
     int k = 0;
     for (size_t i = 0; i + 7 <= n && k < max; i++) {
-        /* 49 8b be / 49 8b 86 disp32: mov rdi / rax, [r14 + disp32] */
-        if (code[i] != 0x49 || code[i + 1] != 0x8b || (code[i + 2] != 0xbe && code[i + 2] != 0x86)) continue;
+        /* The predicate retains its receiver in r14. The optimized form also uses
+         * rdi immediately after saving it, and loads members into r15 and rcx. */
+        int first = i >= 3 && !memcmp(code + i - 3, "\x49\x89\xfe\x48\x8b\x87", 6);
+        int saved = code[i + 1] == 0x8b &&
+                    ((code[i] == 0x49 && (code[i + 2] == 0xbe || code[i + 2] == 0x86 || code[i + 2] == 0x8e)) ||
+                     (code[i] == 0x4d && code[i + 2] == 0xbe));
+        if (!first && !saved) continue;
         uint32_t o = d32(code + i + 3), seen = 0;
         if (o < 0x8 || o > 0x4000) continue;
         for (int e = 0; e < k; e++) if (out[e] == o) seen = 1;

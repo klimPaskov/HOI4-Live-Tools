@@ -29,7 +29,11 @@ int main(int argc, char **argv) {
         if (!ok || f.ready != want) fails++;
         check("invasion and paradrop checks after the dispatcher", f.invasion > f.ready && f.paradrop > f.invasion && f.paradrop - f.ready < 0x40000);
         printf("     %s\n", f.cap_evidence);
-        check("invasion caps found (group +0x38, tag +0x3c, assigned +0x1ec)", f.caps_ok && f.group_off == 0x38 && f.tag_off == 0x3c && f.assigned_off == 0x1ec);
+        int bb4c = !strcmp(im.uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
+        check("invasion group, country tag and assigned division count", f.caps_ok && f.group_off == 0x38 &&
+              f.tag_off == 0x3c && f.assigned_off == (bb4c ? 0x1c4 : 0x1ec));
+        if (bb4c) check("inlined country lookup and verified capacity getters", !f.country_of &&
+            f.div_cap == 0x101e94200 && f.plan_cap == 0x101e51460 && f.plan_full == 0x101e51870);
         check("plan cap getters are neighbours", f.plan_full > f.plan_cap && f.plan_full - f.plan_cap < 0x1000);
         scan_image_free(&im);
         munmap(map, (size_t)st.st_size);

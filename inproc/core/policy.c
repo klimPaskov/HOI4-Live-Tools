@@ -17,6 +17,8 @@ const post_build POST_BUILDS[] = {
      "offline scan expectations (inproc/test_offline.sh, 131 of 131 types); the live caps cross-check is the next gate"},
     {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)",
      "offline scan expectations (inproc/test_offline.sh, every stage-2 type); the live caps cross-check is the next gate"},
+    {"159A46AC-9085-3693-BBFF-51198B03538C", "1.20.3.0 bb4c macOS (open beta)",
+     "offline scan expectations (inproc/test_offline.sh --beta, every stage-2 type); the live caps cross-check is the next gate"},
 };
 const int POST_BUILDS_COUNT = (int)(sizeof POST_BUILDS / sizeof POST_BUILDS[0]);
 

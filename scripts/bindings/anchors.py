@@ -8,6 +8,8 @@ See docs/dev/BINDINGS.md for the meaning of every kind.
 import re
 import struct
 
+from macho_uses import MachOUses
+
 STAGE2 = "stage2"
 
 
@@ -79,7 +81,7 @@ def msvc_to_itanium(dec):
     return "N%sE" % enc if len(parts) > 1 else enc
 
 
-class Resolver:
+class Resolver(MachOUses):
     def __init__(self, img, ix):
         self.img = img
         self.ix = ix

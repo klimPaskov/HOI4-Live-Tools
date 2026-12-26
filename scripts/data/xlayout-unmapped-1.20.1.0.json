@@ -157,6 +157,9 @@
    "launch//macos//air.rs",
    "launch//macos//airui.rs"
   ],
+  "decryption.record.size+0x38": [
+   "launch/macos/intel_live.rs"
+  ],
   "diplomacy.action_controller+0x8d8": [
    "launch//macos//diplomacy.rs"
   ],

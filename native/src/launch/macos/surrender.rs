@@ -281,7 +281,9 @@ pub(super) fn capitulated(r: &Reader<'_>, country: u64) -> Result<bool> {
             "the country's capitulation data pointer is null",
         ));
     }
-    match r.byte(data + CAPITULATED)? {
+    match r
+        .byte(data + xlayout::mac_field(&super::diplomacy_state::DIPLOMACY_STATUS, CAPITULATED)?)?
+    {
         0 => Ok(false),
         1 => Ok(true),
         b => Err(Error::new(
