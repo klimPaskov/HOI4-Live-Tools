@@ -452,7 +452,7 @@ class FlowTests(Sandbox):
 
     @mock.patch.object(install, "system", return_value="win32")
     @mock.patch.object(install, "host_machine", return_value="AMD64")
-    def test_windows_upgrade_keeps_one_server_and_disables_skipped_or_stale_reader(self, *_):
+    def test_windows_upgrade_removes_an_opted_out_reader_but_preserves_one_on_failed_update(self, *_):
         # Use the installed app as the source, so only the runtime changes between passes.
         app = os.path.join(self.prefix, "app")
         os.makedirs(os.path.join(app, "hoi4_live"))
@@ -477,7 +477,11 @@ class FlowTests(Sandbox):
             self.assertEqual(code, expected, text)
             if option == stale:
                 self.assertIn("0.0.1", text)
-            self.assertFalse(os.path.exists(binary))
+                with open(binary, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), VERSION)
+                self.assertEqual(self.record()["native"]["status"], "installed")
+            else:
+                self.assertFalse(os.path.exists(binary))
             with open(os.path.join(self.home, ".claude.json"), encoding="utf-8") as f:
                 servers = json.load(f)["mcpServers"]
             self.assertEqual(list(servers), ["hoi4-live"])
@@ -628,7 +632,7 @@ class FlowTests(Sandbox):
         self.assertIn("does not match its checksum", text)
         self.assertFalse(os.path.exists(os.path.join(self.prefix, "app")))
 
-    def test_a_tampered_native_archive_is_refused_and_reported_while_the_rest_installs(self):
+    def test_a_tampered_native_archive_installs_nothing(self):
         target, _reason = install.native_target()
         if not target:
             self.skipTest("no native runtime is built for this computer")
@@ -638,9 +642,58 @@ class FlowTests(Sandbox):
         code, text = self.run_main("update", *self.ARGS)
         self.assertEqual(code, install.EXIT_NATIVE, text)
         self.assertIn("does not match its checksum", text)
-        self.assertEqual(self.record()["native"]["status"], "failed")
         self.assertFalse(os.path.exists(install.native_binary(self.prefix)))
-        self.assertTrue(os.path.isdir(os.path.join(self.prefix, "app")))
+        self.assertFalse(os.path.exists(os.path.join(self.prefix, "app")))
+        self.assertFalse(os.path.exists(os.path.join(self.prefix, "install.json")))
+
+    def test_an_archive_listed_in_checksums_but_missing_on_the_server_keeps_the_whole_install(self):
+        target, _ = install.native_target()
+        if not target:
+            self.skipTest("no native runtime is built for this computer")
+        self.publish()
+        code, text = self.run_main("update", *self.ARGS)
+        self.assertEqual(code, install.EXIT_OK, text)
+        marker = os.path.join(self.prefix, "app", "previous")
+        install.atomic_write(marker, "previous")
+        previous = self.record()
+        client = install.client_files(self.home)["claude"]
+        with open(client, "rb") as f:
+            registration = f.read()
+        os.remove(os.path.join(self.release, f"hoi4-live-native-{VERSION}-{target}.tar.gz"))
+        with mock.patch.object(install, "ensure_venv", return_value=sys.executable) as venv, \
+                mock.patch.object(install, "install_requirements"):
+            code, text = self.run_main("update", "--skip-verify", "--skip-selftest", "--register", "claude")
+        self.assertEqual(code, install.EXIT_NATIVE, text)
+        self.assertIn(target, text)
+        venv.assert_not_called()
+        self.assertTrue(os.path.exists(marker))
+        self.assertTrue(os.path.isfile(install.native_binary(self.prefix)))
+        self.assertEqual(self.record(), previous)
+        with open(client, "rb") as f:
+            self.assertEqual(f.read(), registration)
+
+    @mock.patch.object(install, "system", return_value="win32")
+    @mock.patch.object(install, "host_machine", return_value="AMD64")
+    def test_failed_launcher_check_restores_both_packages(self, *_):
+        self.publish()
+        code, text = self.run_main("update", *self.ARGS)
+        self.assertEqual(code, install.EXIT_OK, text)
+        previous = self.record()
+        markers = [os.path.join(self.prefix, name, "previous") for name in ("app", "native")]
+        for marker in markers:
+            install.atomic_write(marker, "previous")
+
+        def fail_check(prefix, version, out):
+            self.assertFalse(any(os.path.exists(marker) for marker in markers))
+            self.assertTrue(os.path.isfile(install.native_binary(prefix)))
+            raise install.InstallError("launcher failed")
+
+        with mock.patch.object(install, "verify_server", side_effect=fail_check):
+            code, text = self.run_main("update", "--skip-dependencies", "--skip-selftest")
+        self.assertEqual(code, install.EXIT_UNVERIFIED, text)
+        self.assertTrue(all(os.path.isfile(marker) for marker in markers))
+        self.assertEqual(self.record(), previous)
+        self.assertFalse(any(name.startswith((".new-", ".previous-")) for name in os.listdir(self.prefix)))
 
     def test_a_release_without_this_computers_native_build_says_so(self):
         target, _reason = install.native_target()

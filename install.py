@@ -60,16 +60,17 @@ HOI4_LIVE_HOME scopes the default install folder, client files and command link 
 HOI4_LIVE_RELEASE_BASE names another release location:
 an https address shaped like the GitHub releases page, or a local folder holding the release files.
 
-Exit codes: 0 done, 1 install failed, 2 usage or unsupported platform, 3 installed but verification failed,
-4 installed and verified but a client registration failed or conflicts, 5 installed but the native runtime could
-not be installed.
+Exit codes: 0 done, 1 install failed, 2 usage or unsupported platform, 3 server verification failed,
+4 installed and verified but a client registration failed or conflicts, 5 native runtime unavailable or invalid.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -252,35 +253,71 @@ def run_process(args, out, what, timeout=1800, env=None):
     return text
 
 
-def stage_app(src, prefix, out):
-    """Copy the payload into prefix\\app, replacing the previous app folder. Returns the app folder."""
+def stage_app(src, prefix, stage, version, out):
+    """Prepare a separate copy. Only a local reinstall can already be in the right place."""
     app = os.path.join(prefix, "app")
     if os.path.abspath(src) == os.path.abspath(app):
         out.info("source is the installed app folder; keeping it")
         return app
-    staging, old = app + ".new", app + ".old"
-    for leftover in (staging, old):
-        shutil.rmtree(leftover, ignore_errors=True)
+    staging = os.path.join(stage, "app")
     files = payload_files(src)
-    if not any(name == "hoi4_live/__init__.py" for name, _ in files):
-        raise InstallError(f"{src} has no hoi4_live package", EXIT_USAGE)
+    required = {"hoi4_live/__init__.py", "hoi4_live/__main__.py", "install.py", "config.json",
+                "requirements.txt", launcher_name()}
+    if version_key(version) >= version_key("1.6.0"):
+        if system() == "win32":
+            required.add("hoi4_live/platform/native_reader.py")
+        elif system() == "linux":
+            required.add("hoi4_live/platform/linux_start.py")
+    missing = required.difference(name for name, _ in files)
+    if missing:
+        raise InstallError("incomplete app archive, missing " + ", ".join(sorted(missing)))
     for name, path in files:
         target = os.path.join(staging, *name.split("/"))
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(path, target)
     if sys.platform != "win32":
         os.chmod(os.path.join(staging, POSIX_LAUNCHER), 0o755)
+    out.info(f"prepared {len(files)} files for {app}")
+    return staging
+
+
+@contextlib.contextmanager
+def activate_packages(prefix, stage, remove_reader=False):
+    """Keep both previous packages until the installed launcher starts successfully."""
+    backup = tempfile.mkdtemp(prefix=".previous-", dir=prefix)
+    undo = []
+
+    def move(src, dst):
+        os.replace(src, dst)
+        undo.append((dst, src))
+
     try:
-        if os.path.isdir(app):
-            os.replace(app, old)
-        os.replace(staging, app)
-    except OSError as exc:
-        if os.path.isdir(old) and not os.path.isdir(app):
-            os.replace(old, app)
-        raise InstallError(f"could not replace {app}: {exc}. Close the clients that run HOI4 Live Tools and retry")
-    shutil.rmtree(old, ignore_errors=True)
-    out.info(f"installed {len(files)} files to {app}")
-    return app
+        for name in ("app", "native"):
+            staged = os.path.join(stage, name)
+            current = os.path.join(prefix, name)
+            if os.path.isdir(staged):
+                if os.path.isdir(current):
+                    move(current, os.path.join(backup, name))
+                move(staged, current)
+            elif name == "native" and remove_reader and os.path.isfile(native_binary(prefix)):
+                move(native_binary(prefix), os.path.join(backup, name))
+        yield
+    except BaseException as exc:
+        failures = []
+        for src, dst in reversed(undo):
+            try:
+                os.replace(src, dst)
+            except OSError as error:
+                failures.append(str(error))
+        if failures:
+            raise InstallError(f"could not restore the previous installation. Backup kept at {backup}. "
+                               + " ".join(failures)) from exc
+        shutil.rmtree(backup, ignore_errors=True)
+        if isinstance(exc, OSError):
+            raise InstallError(f"could not replace {name}: {exc}. Close clients using HOI4 Live Tools and retry",
+                               EXIT_NATIVE if name == "native" else EXIT_FAILED) from exc
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
 
 
 def venv_python(prefix):
@@ -426,7 +463,7 @@ def fetch_url(location, timeout=180):
             raise ValueError("only https addresses and local folders are accepted")
         with open(location, "rb") as f:
             return f.read()
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         raise InstallError(f"could not download {location}: {exc}. Check the connection and run the install again")
 
 
@@ -613,8 +650,8 @@ def verify_native(binary, target, version, out):
     return record
 
 
-def install_native(prefix, version, sums, out, archive=None):
-    """Download, check, unpack, sign (macOS) and start-test the native runtime. Returns its record."""
+def stage_native(stage, version, sums, out, archive=None):
+    """Download and start-test the runtime without disturbing the current installation."""
     target, reason = native_target()
     if not target:
         out.info(f"native runtime: not installed ({reason})")
@@ -625,30 +662,11 @@ def install_native(prefix, version, sums, out, archive=None):
     else:
         sums = sums if sums is not None else release_sums(version)[0]
         data = fetch_checked(version, f"{NATIVE_BINARY}-{version}-{target}.tar.gz", sums, out)
-    folder = os.path.join(prefix, "native")
-    staging, old = folder + ".new", folder + ".old"
-    for leftover in (staging, old):
-        shutil.rmtree(leftover, ignore_errors=True)
-    os.makedirs(staging)
-    binary = native_binary(prefix)
-    executable = os.path.basename(binary)
-    try:
-        unpack_native(data, staging, executable)
-        record = verify_native(os.path.join(staging, executable), target, version, out)
-    except (InstallError, OSError, tarfile.TarError, EOFError):
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    try:
-        if os.path.isdir(folder):
-            os.replace(folder, old)
-        os.replace(staging, folder)
-    except OSError as exc:
-        if os.path.isdir(old) and not os.path.isdir(folder):
-            os.replace(old, folder)
-        raise InstallError(f"could not replace {folder}: {exc}. Close the game session that uses it and retry",
-                           EXIT_NATIVE)
-    shutil.rmtree(old, ignore_errors=True)
-    record["path"] = binary
+    folder = os.path.join(stage, "native")
+    os.makedirs(folder)
+    binary = native_binary(stage)
+    unpack_native(data, folder, os.path.basename(binary))
+    record = verify_native(binary, target, version, out)
     out.info(f"native runtime {version} ({target}): {record['tools']} tools"
              + (f", signature {record['signature']}" if "signature" in record else ""))
     return record
@@ -1194,7 +1212,7 @@ def cmd_install(args, out, from_release=False):
     prefix = os.path.abspath(args.prefix or default_prefix())
     clients = resolve_clients(args.register, args.home)
     previous = read_record(prefix)
-    work = None
+    work = stage = None
     try:
         src, sums = source_dir(), None
         local = os.path.isfile(os.path.join(src, "hoi4_live", "__init__.py"))
@@ -1227,36 +1245,39 @@ def cmd_install(args, out, from_release=False):
         out.info(f"HOI4 Live Tools {version} -> {prefix}"
                  + (f" (upgrading from {previous.get('version')})" if previous else ""))
         os.makedirs(prefix, exist_ok=True)
-        app = stage_app(src, prefix, out)
+        stage = tempfile.mkdtemp(prefix=".new-", dir=prefix)
+        app = stage_app(src, prefix, stage, version, out)
+        native = {"status": "skipped"}
+        if args.native != "skip":
+            try:
+                native = stage_native(stage, version, sums, out, None if args.native == "auto" else args.native)
+            except (InstallError, OSError, tarfile.TarError, EOFError) as exc:
+                raise InstallError(f"native runtime: {exc}. No packages were replaced.", EXIT_NATIVE) from exc
+            if native["status"] == "installed":
+                native["path"] = native_binary(prefix)
+
+        # A checksum entry alone does not mean the file is available. Both
+        # packages must be here and verified before even updating dependencies.
+        python = venv_python(prefix) if has_server() else None
+        if has_server() and not args.skip_dependencies:
+            python = ensure_venv(prefix, out, args.system_site_packages)
+            install_requirements(python, app, out)
+        remove_reader = previous and system() in ("win32", "linux") and native["status"] != "installed"
+        count = None
+        with activate_packages(prefix, stage, remove_reader):
+            if has_server() and not args.skip_verify:
+                try:
+                    count = verify_server(prefix, version, out)
+                except (InstallError, OSError) as exc:
+                    raise InstallError(f"the server did not start: {exc}", EXIT_UNVERIFIED) from exc
+    except (OSError, EOFError, zipfile.BadZipFile) as exc:
+        raise InstallError(f"could not install HOI4 Live Tools: {exc}") from exc
     finally:
         if work:
             shutil.rmtree(work, ignore_errors=True)
-    python = venv_python(prefix) if has_server() else None
-    if has_server() and not args.skip_dependencies:
-        python = ensure_venv(prefix, out, args.system_site_packages)
-        install_requirements(python, app, out)
-    native = {"status": "skipped"}
-    if args.native != "skip":
-        try:
-            native = install_native(prefix, version, sums, out, None if args.native == "auto" else args.native)
-        except (InstallError, OSError, tarfile.TarError, EOFError) as exc:
-            native = {"status": "failed", "detail": str(exc)}
-            out.warn(f"native runtime: {exc}")
-    if previous and system() in ("win32", "linux") and native["status"] != "installed":
-        # A previous release must not remain callable by path after an opt-out or failed upgrade.
-        try:
-            os.remove(native_binary(prefix))
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            native = {"status": "failed", "detail": f"could not remove the previous runtime: {exc}"}
-            out.warn(native["detail"])
-    count, registrations = None, []
-    if has_server() and not args.skip_verify:
-        try:
-            count = verify_server(prefix, version, out)
-        except InstallError as exc:
-            raise InstallError(f"installed to {prefix}, but the server did not start: {exc}", EXIT_UNVERIFIED)
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+    registrations = []
     server = has_server() or native["status"] == "installed"
     if server:
         if clients:
@@ -1295,9 +1316,6 @@ def cmd_install(args, out, from_release=False):
     if failed:
         out.warn("installed and verified, but not every client is registered")
         return EXIT_REGISTRATION
-    if native["status"] == "failed":
-        out.warn(f"installed, but without the native runtime; run `{call} update` to try again")
-        return EXIT_NATIVE
     if ready is False:
         out.info(f"Installed. Do the steps listed above, then check again with: {call} doctor")
     elif has_server():
