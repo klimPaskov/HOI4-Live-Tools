@@ -137,7 +137,7 @@ an event answer appeared immediately. The open event itself was missed by that b
 location can look empty, so the reader now requires a verified location before reporting any result.
 Commander reads failed on both dates and remain unavailable. This check used a development build.
 
-- The Python server (`hoi4_live/`, 59 tools) reads the screen with Windows OCR, handles ordinary
+- The Python server (`hoi4_live/`, 60 tools) reads the screen with Windows OCR, handles ordinary
   input and starts the installed reader for the selected game window. The reader's
   `--windows-read` mode verifies the user's identity, exact process start time, image file and
   supported 1.20.3.0 build. It requires positive evidence of a single-player game before and
