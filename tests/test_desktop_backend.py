@@ -109,6 +109,37 @@ class DesktopBackendTests(unittest.TestCase):
                     native.post_key(KEYS["esc"], True, 0)
                 self.assertEqual(posted, [(code, True), (code, False), (53, True)])
 
+    def test_console_retries_an_unresponsive_mac_key_and_reuses_the_working_one(self):
+        from hoi4_live.game import console
+
+        for layout, first, working in ((b"ANSI", 50, 10), (b"ISO ", 10, 50), (None, 50, 10)):
+            with self.subTest(layout=layout):
+                native, posted = Native(), []
+                native._modules = SimpleNamespace(
+                    CGEventCreateKeyboardEvent=lambda _, key, down: (key, down),
+                    CGEventSetFlags=lambda *_: None, kCGHIDEventTap=0,
+                    CGEventPost=lambda _, event: posted.append(event)), None, None
+                keys = Input(self.window, native=native, key_delay=0)
+                frame = np.zeros((300, 400, 3), dtype=np.uint8)
+                session = SimpleNamespace(input=keys, grab=lambda: frame, sleep=lambda _: None,
+                                          cfg={"console": {"toggle_key": "grave", "slide_seconds": 0}})
+
+                def visible(_):
+                    return posted.count((working, True)) % 2 == 1
+
+                with patch.object(native, "permission"), patch.object(native, "_keyboard_layout", return_value=layout), \
+                        patch.object(console.screen_mod, "console_open", visible), patch("time.sleep"):
+                    for _ in range(2):
+                        self.assertEqual(console.open_console(session), "frame")
+                        self.assertTrue(console.close_console(session))
+                    # An ordinary grave press and a custom binding still use their own codes.
+                    keys.key("grave")
+                    session.cfg["console"]["toggle_key"] = "f9"
+                    with self.assertRaises(ToolError):
+                        console.open_console(session)
+                expected = [first, first, working, working, working, working, first] + [KEYS["f9"]] * 3
+                self.assertEqual(posted, [(code, down) for code in expected for down in (True, False)])
+
     def test_facades_import_without_loading_windows_native_modules(self):
         script = """
 import ctypes, importlib, sys

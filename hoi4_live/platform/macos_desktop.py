@@ -8,6 +8,7 @@ window, a bounded Accessibility content element, or a fresh game resolution
 corroborated by the standard title bar must establish it.
 """
 
+import logging
 import math
 import os
 import re
@@ -62,6 +63,7 @@ class Native:
         self._modules = None
         self._process_manager = None
         self._grave_code = KEYS["grave"]
+        self.console_code = None
         from .. import perf
         for method, key in (("geometry", "mac_geometry"), ("_shareable_window", "mac_sck_enumeration"),
                             ("_screenkit", "mac_sck_capture"), ("_rgb", "mac_rgb")):
@@ -477,13 +479,16 @@ class Native:
         except (OSError, AttributeError):
             return None
 
+    def grave_position(self):
+        return ISO_SECTION if self._keyboard_layout() == b"ISO " else KEYS["grave"]
+
     def post_key(self, code, down, flags):
         q, _, _ = self._load()
         # The game's console key is left of 1. On ISO keyboards this is
         # kVK_ISO_Section. Keep the same code for key down and key up.
         if code == KEYS["grave"]:
             if down:
-                self._grave_code = 0x0A if self._keyboard_layout() == b"ISO " else code
+                self._grave_code = self.console_code or self.grave_position()
             code = self._grave_code
         event = q.CGEventCreateKeyboardEvent(None, code, down)
         if event is None:
@@ -727,6 +732,7 @@ class Capturer:
 
 # Apple virtual key codes are physical keys. Unicode entry below does not assume
 # a US keyboard layout; game hotkeys intentionally use these physical positions.
+ISO_SECTION = 0x0A
 KEYS = {
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
     "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
@@ -760,6 +766,7 @@ class Input:
         self._held_keys = set()
         self._held_buttons = set()
         self._position = None
+        self._console_code = None
 
     @property
     def flags(self):
@@ -867,6 +874,20 @@ class Input:
     def park(self, fx, fy):
         """Legacy no-op: never move the user's cursor to an automatic edge."""
         return None
+
+    def toggle_console(self, alternate=False):
+        """Keep the same position for closing. The reported layout can change during a game."""
+        code = self._console_code or self.native.grave_position()
+        if alternate:
+            other = ISO_SECTION if code == KEYS["grave"] else KEYS["grave"]
+            logging.getLogger(__name__).info("Console did not respond to key %d, trying %d", code, other)
+            code = other
+        self.native.console_code = code
+        try:
+            self.key("grave")
+            self._console_code = code
+        finally:
+            self.native.console_code = None
 
     def key_down(self, name):
         name = self._key_name(name)
