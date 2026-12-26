@@ -52,7 +52,7 @@ class VariantTest(unittest.TestCase):
         for rel, text in {**CRATE, **(extra or {})}.items():
             p = root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text, encoding='utf-8')
+            p.write_bytes(text.encode('utf-8'))     # the same line endings on every system
         return root, pathlib.Path(d.name)
 
     def generate(self, m, extra=None):
