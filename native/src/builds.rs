@@ -8,16 +8,16 @@ use serde_json::{json, Value};
 /// One game executable the runtime's address tables were made for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Build {
-    /// `macos` or `linux`, as `std::env::consts::OS` spells it.
+    /// `macos`, `linux` or `windows`, as `std::env::consts::OS` spells it.
     pub system: &'static str,
     pub label: &'static str,
     pub game_version: &'static str,
-    /// Mach-O UUID or GNU build ID of the executable.
+    /// Mach-O UUID, GNU build ID or CodeView GUID and age of the executable.
     pub build_id: &'static str,
     pub sha256: &'static str,
 }
 
-pub const SUPPORTED: [Build; 6] = [
+pub const SUPPORTED: [Build; 8] = [
     Build {
         system: "macos",
         label: "macOS (the x86_64 game, under Rosetta on Apple silicon)",
@@ -54,11 +54,25 @@ pub const SUPPORTED: [Build; 6] = [
         sha256: "e8408873289ec45cb5dab4b96c40e0d31a23e43db1e9fb22a1e956c631abc2b7",
     },
     Build {
+        system: "macos",
+        label: "macOS open beta (x86_64 under Rosetta on Apple silicon)",
+        game_version: "1.20.3.0",
+        build_id: "159A46AC-9085-3693-BBFF-51198B03538C",
+        sha256: "d4d12111890aa79b311fbfbe1a3ce2a97bf3e801a352edf69e5d0f57393ab0a0",
+    },
+    Build {
         system: "linux",
         label: "Linux x86_64",
-        game_version: "1.20.1.0",
+        game_version: "1.20.3.0",
         build_id: crate::game::BUILD_ID,
         sha256: crate::game::SHA256,
+    },
+    Build {
+        system: "windows",
+        label: "Windows open beta (x86_64)",
+        game_version: "1.20.3.0",
+        build_id: "C60CAB4693164102A5BD8CA6E25017611",
+        sha256: crate::game::WINDOWS_SHA256,
     },
 ];
 
@@ -93,10 +107,10 @@ pub fn disabled_message() -> String {
 }
 
 pub const WINDOWS: &str =
-    "the native runtime's Windows adapter is unfinished; on Windows the Python server is the supported path and has no build check";
+    "The Windows Python server uses the native reader for the listed executable and keeps screen controls for game actions.";
 
-/// What works while the installed game is a build this runtime cannot read.
-pub const MEANWHILE: &str = "Until a release supports your build: (1) `hoi4-live update` installs a newer HOI4 Live Tools when one exists; (2) Steam can keep the game on an earlier version (Properties > Betas) when Paradox offers it; (3) the Python server (hoi4-live-tools) reads the screen instead of memory and has no build check: full on Windows, limited on macOS, not available on Linux; (4) a copy of a supported game kept outside Steam's folder keeps working (launch it with Steam closed; docs/GAME_VERSIONS.md).";
+/// The next step when the installed game is a build this runtime cannot read.
+pub const MEANWHILE: &str = "Switch Steam to the current open beta, then run `hoi4-live update`.";
 
 fn list() -> String {
     SUPPORTED
@@ -150,16 +164,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refusal_names_every_supported_build_and_what_works_meanwhile() {
+    fn refusal_names_every_supported_build_and_the_next_step() {
         let text = refusal("SHA-256 0123456789abcdef");
         assert!(text.contains("SHA-256 0123456789abcdef"));
         for build in &SUPPORTED {
             assert!(text.contains(build.game_version));
             assert!(text.contains(build.build_id));
         }
+        assert!(text.contains("current open beta"));
         assert!(text.contains("hoi4-live update"));
-        assert!(text.contains("Python server"));
-        assert!(text.contains("GAME_VERSIONS.md"));
         assert!(text.contains(env!("CARGO_PKG_VERSION")));
     }
 
@@ -178,7 +191,7 @@ mod tests {
             .collect();
         assert_eq!(
             systems,
-            ["macos", "macos", "macos", "macos", "macos", "linux"]
+            ["macos", "macos", "macos", "macos", "macos", "macos", "linux", "windows"]
         );
         assert_eq!(report["disabled"].as_array().unwrap().len(), DISABLED.len());
         assert!(report["windows"]

@@ -186,12 +186,31 @@ fn stdio_is_json_and_notifications_have_no_reply() {
     assert_eq!(replies.len(), 5);
     assert_eq!(replies[0]["error"]["code"], -32700);
     assert_eq!(replies[1]["id"], 1);
-    let names: Vec<_> = replies[2]["result"]["tools"]
+    let mut names: Vec<_> = replies[2]["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
+    // Linux and Windows add the reads that need no input adapter
+    if !cfg!(target_os = "macos") {
+        let mut reads = names.split_off(names.len() - 9);
+        reads.sort_unstable();
+        assert_eq!(
+            reads,
+            [
+                "hoi4_armies",
+                "hoi4_commanders",
+                "hoi4_country_status",
+                "hoi4_events",
+                "hoi4_flags",
+                "hoi4_research_extras",
+                "hoi4_states",
+                "hoi4_template_get",
+                "hoi4_wars",
+            ]
+        );
+    }
     assert_eq!(
         names,
         [
@@ -225,6 +244,7 @@ fn stdio_is_json_and_notifications_have_no_reply() {
             "hoi4_state_snapshot",
             "hoi4_autopilot",
             "hoi4_wait_change",
+            "hoi4_factories",
             "hoi4_focus_input_probe",
             "hoi4_session",
             "hoi4_construction_controls",

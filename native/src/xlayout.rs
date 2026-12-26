@@ -44,7 +44,7 @@ pub(crate) struct Table {
     pub build_id: String,
     image: HashMap<u64, u64>,
     fields: HashMap<(String, u64), u64>,
-    /// Field entries whose confidence is neither high nor medium (`filled`: bracketed or
+    /// Field entries without a high, medium or reviewed confidence (`filled`: bracketed or
     /// low-consistent, no matched function reads them on the build's binary).
     unverified: HashSet<(String, u64)>,
     /// Each class's mapped (key, value) pairs in key order: the evidence [`Table::carry`] weighs
@@ -52,6 +52,8 @@ pub(crate) struct Table {
     by_class: HashMap<String, Vec<(u64, u64)>>,
     /// Some field key maps to another offset on this build.
     moved: bool,
+    /// This build has no implicit field identity or interpolation.
+    verified_fields_only: bool,
 }
 
 /// How a macOS build other than the key build reads one field key.
@@ -79,6 +81,10 @@ impl Table {
     /// Parse the generated JSON: {"build_id", "image": {mac: elf},
     /// "fields": {class: {mac: elf}}} with hexadecimal strings.
     pub(crate) fn parse(text: &str) -> Result<Self> {
+        Self::parse_table(text, false)
+    }
+
+    fn parse_table(text: &str, require_confidence: bool) -> Result<Self> {
         let bad = |m: &str| Error::new("layout_invalid", m.to_string());
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| bad(&e.to_string()))?;
         let mut table = Table {
@@ -86,6 +92,7 @@ impl Table {
                 .as_str()
                 .ok_or_else(|| bad("build_id missing"))?
                 .to_string(),
+            verified_fields_only: v["verified_fields_only"].as_bool().unwrap_or(false),
             ..Default::default()
         };
         for (k, val) in v["image"].as_object().into_iter().flatten() {
@@ -107,7 +114,9 @@ impl Table {
                     .or_default()
                     .push((a, b));
                 let conf = v["confidence"]["fields"][class.as_str()][k.as_str()].as_str();
-                if conf.is_some_and(|c| c != "high" && c != "medium") {
+                if !matches!(conf, Some("high" | "medium" | "reviewed"))
+                    && (require_confidence || table.verified_fields_only || conf.is_some())
+                {
                     table.unverified.insert((class.clone(), a));
                 }
             }
@@ -115,11 +124,19 @@ impl Table {
         for pairs in table.by_class.values_mut() {
             pairs.sort_unstable();
         }
+        // A sparse table can be strict even if every proven key stayed in place.
+        table.moved |= table.verified_fields_only;
         Ok(table)
     }
     /// The value a macOS build other than the key build reads for `class`+`mac` ([`Carry`]).
     pub(crate) fn carry(&self, class: &str, mac: u64) -> Carry {
         let key = (class.to_string(), mac);
+        if self.verified_fields_only {
+            return match self.fields.get(&key) {
+                Some(&v) if !self.unverified.contains(&key) => Carry::Verified(v),
+                _ => Carry::Refused("no matched use of this field on this build"),
+            };
+        }
         let pairs = self.by_class.get(class).map(Vec::as_slice).unwrap_or(&[]);
         if let Some(&v) = self.fields.get(&key) {
             return if !self.unverified.contains(&key) {
@@ -160,7 +177,7 @@ impl Table {
         self.image.get(&mac).copied().ok_or_else(|| {
             Error::new(
                 "layout_unmapped",
-                format!("Address 0x{mac:x} is not mapped for this Linux build"),
+                format!("Address 0x{mac:x} is not mapped for this game build"),
             )
         })
     }
@@ -205,7 +222,42 @@ impl Table {
         }
         guess
     }
+    /// Development builds only: every field key asked for, once, into `HOI4_LIVE_DEV_USED`.
+    #[cfg(feature = "dev-table")]
+    fn dev_used(class: &Class, mac: u64) {
+        use std::{io::Write, sync::Mutex};
+        static SEEN: Mutex<BTreeSet<(&'static str, u64)>> = Mutex::new(BTreeSet::new());
+        let Some(log) = std::env::var_os("HOI4_LIVE_DEV_USED") else {
+            return;
+        };
+        if !SEEN
+            .lock()
+            .is_ok_and(|mut seen| seen.insert((class.name, mac)))
+        {
+            return;
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = writeln!(f, "{} 0x{mac:x}", class.name);
+        }
+    }
+    fn checked_list(&self, class: &Class, mac: u64) -> Result<u64> {
+        let key = (class.name.to_string(), mac);
+        if !self.fields.contains_key(&key) || self.unverified.contains(&key) {
+            return Err(Error::new(
+                "unsupported_field",
+                "The list location has not been verified for this game build. An empty list would be unreliable.",
+            ));
+        }
+        self.field(class, mac)
+    }
+
     fn field(&self, class: &Class, mac: u64) -> Result<u64> {
+        #[cfg(feature = "dev-table")]
+        Self::dev_used(class, mac);
         #[cfg(feature = "dev-table")]
         if !self.fields.contains_key(&(class.name.to_string(), mac)) {
             if let Some(guess) = self.dev_missing(class, mac) {
@@ -219,7 +271,7 @@ impl Table {
                 Error::new(
                     "layout_unmapped",
                     format!(
-                        "Field {}+0x{mac:x} is not mapped for this Linux build",
+                        "Field {}+0x{mac:x} is not mapped for this game build",
                         class.name
                     ),
                 )
@@ -242,7 +294,7 @@ pub(crate) const MACOS_KEY_BUILD: &str = "DFA875A5-25BA-35E0-9736-627F8A5C4396";
 /// lists of the classes that moved by 8 (CAirWing, CShip, CStrategicRegion, CSubUnitDefinition, CEquipment*)
 /// came back empty. Every macOS build in `builds::SUPPORTED` other than the key build must have its table here
 /// (test `every_macos_build_reads_its_own_field_table`; `scripts/macos_build_variant.py --check` too).
-const MACOS_TABLES: [(&str, &str); 4] = [
+const MACOS_TABLES: [(&str, &str); 5] = [
     (
         "ED135FE5-CDA8-38E8-8835-3F7381B79974",
         include_str!("../layouts/macos-ED135FE5-CDA8-38E8-8835-3F7381B79974.json"),
@@ -258,6 +310,10 @@ const MACOS_TABLES: [(&str, &str); 4] = [
     (
         "A7252CC4-F9B2-3529-9F4A-48228933AE29",
         include_str!("../layouts/macos-A7252CC4-F9B2-3529-9F4A-48228933AE29.json"),
+    ),
+    (
+        "159A46AC-9085-3693-BBFF-51198B03538C",
+        include_str!("../layouts/macos-159A46AC-9085-3693-BBFF-51198B03538C.json"),
     ),
 ];
 
@@ -610,6 +666,9 @@ type BuildKeyHasher = std::hash::BuildHasherDefault<KeyHasher>;
 /// Resolved keys per (build, class name, key): how the key reads and the table it came from.
 type Resolved = HashMap<(usize, usize, u64), (Carry, &'static Table), BuildKeyHasher>;
 
+pub(crate) const MAC_GAME_STATE: Class = Class::new("CCurrentGameState", 0x35044e8);
+pub(crate) const MAC_COUNTRY: Class = Class::new("CCountry", 0x357e388);
+
 /// CInGameIdler on macOS (the key build's vtable; the build variant rewrites it).
 pub(crate) const MAC_IDLER: Class = Class::new("CInGameIdler", 0x35089d8);
 /// Offset of CInGameIdler field `mac` (a key-build offset) on the running macOS build, through its table: every
@@ -716,12 +775,12 @@ pub(crate) fn macos_field(build: &str, class: &Class, mac: u64) -> Result<u64> {
     }
 }
 
-/// Table for the Linux build (HOI4 1.20.1.0, GNU build ID 8e7ff8b3): `scripts/game_migrate.py` against
+/// Table for the Linux build (HOI4 1.20.3.0, GNU build ID 937d4e0e): `scripts/game_migrate.py` against
 /// the macOS key build, joined with the 1.20.0.0 table moved by `scripts/linux_build_migrate.py --table`
 /// (the move wins where they differ: its values are the 1.20.0.0 ones, several confirmed live); entries
 /// neither could confirm are left out.
 const LINUX_TABLE: Option<&str> = Some(include_str!(
-    "../layouts/linux-8e7ff8b3de4402d28ada7f7c976e7464e1fbe458.json"
+    "../layouts/linux-937d4e0e60e4c9a60a87c01c5341313459286e38.json"
 ));
 
 /// Development builds only (`--features dev-table`, never in releases): the
@@ -764,18 +823,39 @@ fn linux() -> Result<&'static Table> {
         .map_err(|m| Error::new("layout_unmapped", m.clone()))
 }
 
-/// No Windows table ships yet: the vtables are mapped by RTTI
-/// (`scripts/pe_rtti_map.py`), globals and fields need live reads. A development build reads
-/// its working table from `HOI4_LIVE_DEV_TABLE` like on Linux.
+/// Windows bb4c. Only exact RTTI matches and fields checked on this image are included.
+const WINDOWS_TABLE: &str =
+    include_str!("../layouts/windows-C60CAB4693164102A5BD8CA6E25017611.json");
+
+fn windows_table(text: &str) -> Result<Table> {
+    let table = Table::parse_table(text, true)?;
+    let metadata: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| Error::new("layout_invalid", e.to_string()))?;
+    if !crate::builds::SUPPORTED.iter().any(|b| {
+        b.system == "windows"
+            && b.build_id == table.build_id
+            && metadata["system"] == b.system
+            && metadata["sha256"] == b.sha256
+    }) {
+        return Err(Error::new(
+            "unsupported_build",
+            "Windows layout and game identity disagree",
+        ));
+    }
+    Ok(table)
+}
+
+/// The Windows table. A development build reads its working table from `HOI4_LIVE_DEV_TABLE` like on Linux.
 fn windows() -> Result<&'static Table> {
     #[cfg(feature = "dev-table")]
     if let Some(table) = dev_table() {
         return table;
     }
-    Err(Error::new(
-        "layout_unmapped",
-        "No verified Windows layout ships for the management tools",
-    ))
+    static TABLE: OnceLock<std::result::Result<Table, String>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| windows_table(WINDOWS_TABLE).map_err(|e| e.message))
+        .as_ref()
+        .map_err(|m| Error::new("layout_unmapped", m.clone()))
 }
 
 /// The management tools may bind on Linux: a generated table ships and was
@@ -804,6 +884,15 @@ pub(crate) fn img(abi: StringAbi, mac: u64) -> Result<u64> {
     }
 }
 
+/// A guessed array header can look exactly like a real list with zero elements.
+/// Check the Windows field before either the event reader or its change detector uses it.
+pub(crate) fn list_field(abi: StringAbi, class: &Class, mac: u64) -> Result<u64> {
+    if abi == StringAbi::Msvc {
+        return windows()?.checked_list(class, mac);
+    }
+    fld(abi, class, mac)
+}
+
 /// Field offset in `class` for this build.
 pub(crate) fn fld(abi: StringAbi, class: &Class, mac: u64) -> Result<u64> {
     match abi {
@@ -813,10 +902,45 @@ pub(crate) fn fld(abi: StringAbi, class: &Class, mac: u64) -> Result<u64> {
     }
 }
 
+/// What `fld` found, for a part an answer can do without. Linux and Windows only: a field their table does not place
+/// becomes `UNMAPPED`, so the read that needs it fails with `read_bound` and the others go on.
+pub(crate) fn optional(abi: StringAbi, found: Result<u64>) -> Result<u64> {
+    match found {
+        Err(e) if abi != StringAbi::LibCxx && e.code == "layout_unmapped" => Ok(UNMAPPED),
+        found => found,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     const VIEW: Class = Class::new("CCountryPoliticsView", 0x36511f0);
+
+    #[test]
+    fn windows_layout_requires_the_executable_digest_as_well_as_the_version() {
+        let current = windows_table(WINDOWS_TABLE).unwrap();
+        assert_eq!(
+            current.image(0x35044e8).unwrap(),
+            crate::game::WINDOWS.gs_vtable
+        );
+        let altered = WINDOWS_TABLE.replace(crate::game::WINDOWS_SHA256, "different");
+        assert!(matches!(windows_table(&altered), Err(e) if e.code == "unsupported_build"));
+    }
+
+    #[test]
+    fn windows_popup_list_must_be_verified_before_reading_even_an_empty_header() {
+        let table = Table::parse_table(WINDOWS_TABLE, true).unwrap();
+        assert_eq!(table.checked_list(&MAC_GUI, 0xa70).unwrap(), 0xd48);
+        for conf in [serde_json::json!("filled"), serde_json::Value::Null] {
+            let raw = serde_json::json!({"build_id":"fixture","fields":{"idler.gui":{"0xa70":"0x7c8"}},
+                "confidence":{"fields":{"idler.gui":{"0xa70":conf}}}});
+            let table = Table::parse_table(&raw.to_string(), true).unwrap();
+            assert_eq!(
+                table.checked_list(&MAC_GUI, 0xa70).unwrap_err().code,
+                "unsupported_field"
+            );
+        }
+    }
 
     #[test]
     fn macos_values_are_the_keys() {
@@ -826,6 +950,20 @@ mod tests {
 
     const AA: &str = "AA9181B3-50A3-3503-86DE-218522A08B7A";
     const WING: Class = Class::new("CAirWing", 0x34ac5f8);
+
+    #[test]
+    fn strict_layout_refuses_inferred_and_missing_fields() {
+        let t = Table::parse(
+            r#"{"build_id":"example","verified_fields_only":true,
+            "fields":{"A":{"0x8":"0x8","0x10":"0x10","0x18":"0x18"}},
+            "confidence":{"fields":{"A":{"0x8":"high","0x10":"filled"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(t.carry("A", 8), Carry::Verified(8));
+        for (class, key) in [("A", 0x10), ("A", 0x18), ("A", 0x20), ("B", 8)] {
+            assert!(matches!(t.carry(class, key), Carry::Refused(_)));
+        }
+    }
 
     #[test]
     fn every_macos_build_reads_its_own_field_table() {

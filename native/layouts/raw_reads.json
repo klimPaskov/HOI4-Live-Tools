@@ -299,13 +299,6 @@
   },
   {
    "file": "native/src/construction/mac_find/opener/button.rs",
-   "base": "gs",
-   "offset": "0x9b9",
-   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCurrentGameState"
-  },
-  {
-   "file": "native/src/construction/mac_find/opener/button.rs",
    "base": "hidden_find",
    "offset": "0x88",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
@@ -812,12 +805,6 @@
   },
   {
    "file": "native/src/construction/mac_map_point.rs",
-   "base": "data",
-   "offset": "0x7d0",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/construction/mac_map_point.rs",
    "base": "definition",
    "offset": "0xbc",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
@@ -827,20 +814,6 @@
    "base": "definition",
    "offset": "0xca",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/construction/mac_map_point.rs",
-   "base": "gs",
-   "offset": "0x278",
-   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCurrentGameState"
-  },
-  {
-   "file": "native/src/construction/mac_map_point.rs",
-   "base": "gs",
-   "offset": "0x290",
-   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCurrentGameState"
   },
   {
    "file": "native/src/construction/mac_map_point.rs",
@@ -1703,20 +1676,6 @@
   {
    "file": "native/src/construction/mac_scene_scope.rs",
    "base": "country",
-   "offset": "0x238",
-   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCountry"
-  },
-  {
-   "file": "native/src/construction/mac_scene_scope.rs",
-   "base": "country",
-   "offset": "0x250",
-   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCountry"
-  },
-  {
-   "file": "native/src/construction/mac_scene_scope.rs",
-   "base": "country",
    "offset": "8",
    "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
    "class": "CCountry"
@@ -1738,13 +1697,6 @@
    "base": "fleet",
    "offset": "0xb0",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/construction/mac_scene_scope.rs",
-   "base": "gs",
-   "offset": "0x5e0",
-   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCurrentGameState"
   },
   {
    "file": "native/src/construction/mac_ui.rs",
@@ -2215,12 +2167,6 @@
   },
   {
    "file": "native/src/game.rs",
-   "base": "template",
-   "offset": "8",
-   "reason": "technology template: +8 its name; ON THE START PATH (clock context snapshot); no table class, unchanged 1.19.4.1-1.20.2; an estimate on 1.20.3.0 until read live"
-  },
-  {
-   "file": "native/src/game.rs",
    "base": "token",
    "offset": "0x158",
    "reason": "CTechnology field at the key build offset; ON THE START PATH (clock context snapshot); the check compares it with the build table",
@@ -2354,12 +2300,6 @@
   },
   {
    "file": "native/src/launch/macos/armies.rs",
-   "base": "gun",
-   "offset": "RAILGUN_ARMY_LIST",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/armies.rs",
    "base": "gun + p",
    "offset": "0xc",
    "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
@@ -2429,6 +2369,12 @@
    "base": "e.window",
    "offset": "WINDOW_RECIPIENT",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
+  },
+  {
+   "file": "native/src/launch/macos/events.rs",
+   "base": "locator",
+   "offset": "4",
+   "reason": "MSVC's complete object locator (Windows only), part of the C++ ABI: not a game class field"
   },
   {
    "file": "native/src/launch/macos/events.rs",
@@ -2524,13 +2470,6 @@
   },
   {
    "file": "native/src/launch/macos/intel_live.rs",
-   "base": "country",
-   "offset": "OPERATION_MANAGER",
-   "reason": "CCountry field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCountry"
-  },
-  {
-   "file": "native/src/launch/macos/intel_live.rs",
    "base": "e",
    "offset": "4",
    "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
@@ -2604,12 +2543,6 @@
   {
    "file": "native/src/launch/macos/intel_live.rs",
    "base": "inst",
-   "offset": "INSTANCE_OPERATIVES",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/intel_live.rs",
-   "base": "inst",
    "offset": "INSTANCE_OWNER",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
   },
@@ -2624,12 +2557,6 @@
    "base": "leader",
    "offset": "0xc",
    "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
-  },
-  {
-   "file": "native/src/launch/macos/intel_live.rs",
-   "base": "leader",
-   "offset": "LEADER_OPERATION",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
   },
   {
    "file": "native/src/launch/macos/intel_live.rs",
@@ -2689,12 +2616,6 @@
   },
   {
    "file": "native/src/launch/macos/intel_live.rs",
-   "base": "politics",
-   "offset": "RULING_PARTY",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/intel_live.rs",
    "base": "strategic",
    "offset": "STRATEGIC_NETWORKS",
    "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
@@ -2710,30 +2631,6 @@
    "base": "order",
    "offset": "CONVOYS_RESERVED",
    "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
-  },
-  {
-   "file": "native/src/launch/macos/invasion_gates.rs",
-   "base": "order",
-   "offset": "PATH",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/invasion_gates.rs",
-   "base": "order",
-   "offset": "PREP_HOURS_FP",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/invasion_gates.rs",
-   "base": "order",
-   "offset": "SOURCE_PROVINCE",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/invasion_gates.rs",
-   "base": "order",
-   "offset": "TRANSFER_OK",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
   },
   {
    "file": "native/src/launch/macos/mgmt.rs",
@@ -2781,18 +2678,6 @@
    "file": "native/src/launch/macos/navalui.rs",
    "base": "widget",
    "offset": "LINUX_EDIT_WIDE",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/occupation.rs",
-   "base": "c",
-   "offset": "0xd30",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/occupation.rs",
-   "base": "ds",
-   "offset": "0x20",
    "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
   },
   {
@@ -2917,12 +2802,6 @@
   },
   {
    "file": "native/src/launch/macos/surrender.rs",
-   "base": "data",
-   "offset": "CAPITULATED",
-   "reason": "game object field at the key build offset; class not in the field table; off the start and input paths (14 Dec review); unverified on builds whose fields moved"
-  },
-  {
-   "file": "native/src/launch/macos/surrender.rs",
    "base": "e",
    "offset": "0x10",
    "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
@@ -2986,13 +2865,6 @@
    "base": "list + i * 8",
    "offset": "4",
    "reason": "container or entry layout (libc++ vector/list/map node, array stride, record word): not a game class field"
-  },
-  {
-   "file": "native/src/launch/macos/weather.rs",
-   "base": "gs",
-   "offset": "GS_WEATHER",
-   "reason": "CCurrentGameState field at the key build offset; the check compares it with the build table (a moved key fails)",
-   "class": "CCurrentGameState"
   },
   {
    "file": "native/src/launch/macos/weather.rs",

@@ -306,7 +306,7 @@ fn queue_edges(r: &Reader<'_>, anchor: &Anchor) -> Result<()> {
         if r.u64(row.address + 0x20)? != b.production
             || r.u64(row.address + 8)? != row.handle
             || r.i32(row.address + 0x48)? != row.amount
-            || r.u64(row.address + 0x70 + l.line_tail_shift)? != building
+            || r.u64(row.address + l.line_building)? != building
         {
             return Err(changed(
                 "Original row owner/handle/amount/building changed before payload",

@@ -1,9 +1,8 @@
 """Side panels and full-screen views on the map: which one is open, open one by its key, close it, and get back to
 the bare map without ever pressing Esc there (Esc on the bare map opens the pause menu).
 
-Panels are named from their title, read by OCR in the strip under the top bar (perception.screen.PANELS). The
-vanilla keys toggle them (screen.PANEL_KEYS). The focus tree and the tech tree have no key: they close with their
-close button or Esc (Esc is safe while a view is open: it closes the topmost window).
+Panels are named from their title, read by OCR in the strip under the top bar (perception.screen.PANELS).
+The active playset supplies shortcuts. A title check decides whether a button fallback is still needed.
 
 Also: colour helpers that tell red (unmet, unaffordable) from green (met) text in tooltips and lists.
 """
@@ -13,9 +12,25 @@ import time
 
 import numpy as np
 
+from .. import hotkeys
 from ..errors import ToolError
 from ..perception import screen as screen_mod
-from . import menu
+from . import mapmodes_layout, menu
+
+
+PANEL_WIDGETS = {
+    "politics": "player_flag", "decisions": "decisionview_button", "intelligence": "intel_agency_button",
+    "research": "technology_button_shortcut", "trade": "trade_button", "construction": "construction_button",
+    "production": "production_button", "deployment": "deployment_button", "logistics": "logistics_button",
+    "officer_corps": "officer_corp_button", "faction": "faction_button", "army_overview": "army_button",
+    "navy_overview": "navy_button", "air_overview": "air_button", "focus_tree": "national_focus_shortcut",
+    "diplomacy": "diplomacy_button",
+}
+
+
+def panel_key(session, name):
+    if name in PANEL_WIDGETS:
+        return hotkeys.resolve(session, "topbar", PANEL_WIDGETS[name], fallback_key=screen_mod.PANEL_KEYS.get(name))
 
 
 def title_region(session):
@@ -57,9 +72,12 @@ def wait_panel(session, name, timeout=4.0, present=True):
 
 def open_panel(session, name, settle=1.2):
     """Open a panel by its key (closing another first) and wait until its title shows. Returns the title."""
-    key = screen_mod.PANEL_KEYS.get(name)
-    if not key:
-        raise ToolError(f"the {name} view has no key; open it through its button")
+    if name not in PANEL_WIDGETS:
+        raise ToolError(f"unknown panel: {name}")
+    if name == "focus_tree":
+        from . import focusview
+        focusview.open_tree(session)
+        return name
     cur = current(session)
     if cur is None:
         dismiss_notices(session)             # a "National Focus Completed" window takes the keys
@@ -70,13 +88,22 @@ def open_panel(session, name, settle=1.2):
             break
         close(session, cur)
         cur = current(session)
-    session.input.key(key)
-    time.sleep(settle)                       # panels slide in
-    got = wait_panel(session, name, timeout=4.0)
-    if got != name:
-        session.input.key(key)               # a busy game can drop the first key
-        time.sleep(settle)
-        got = wait_panel(session, name, timeout=4.0)
+    if cur == name:
+        return name
+
+    def opened():
+        time.sleep(settle)                   # panels slide in
+        return wait_panel(session, name, timeout=hotkeys.patience(session)) == name
+
+    widget = PANEL_WIDGETS[name]
+    verified = not cur and hotkeys.try_action(session, "topbar", widget, opened,
+                                               fallback_key=screen_mod.PANEL_KEYS.get(name))
+    got = name if verified else current(session)
+    if got is None:
+        # Research carries its key on a separate, off-screen button.
+        button = "technology_button" if name == "research" else widget
+        if mapmodes_layout.click_button(session, "topbar", "topbar", button):
+            got = name if opened() else current(session)
     if got != name:
         img = session.grab()
         from ..desktop import images
@@ -100,11 +127,18 @@ def close(session, name=None):
     cur = current(session)
     if cur is None:
         return None
-    key = screen_mod.PANEL_KEYS.get(cur)
     w, h = session.window.size()
-    if key:
-        session.input.key(key)
-    elif CLOSE_BUTTONS.get(cur):
+
+    def closed():
+        time.sleep(0.8)
+        return wait_panel(session, cur, timeout=hotkeys.patience(session), present=False) != cur
+
+    # The full-screen tree's search field can hold keyboard focus.
+    if cur in PANEL_WIDGETS and cur not in CLOSE_BUTTONS:
+        if hotkeys.try_action(session, "topbar", PANEL_WIDGETS[cur], closed,
+                              fallback_key=screen_mod.PANEL_KEYS.get(cur)) or current(session) != cur:
+            return cur
+    if CLOSE_BUTTONS.get(cur):
         dx, dy = CLOSE_BUTTONS[cur]
         session.input.click(w + dx, dy)
         session.park_cursor()
@@ -115,8 +149,7 @@ def close(session, name=None):
         session.input.key("esc")
     time.sleep(0.8)
     if menu.esc_menu_open(session)[0]:      # Esc reached the bare map: close the pause menu again
-        session.input.key("esc")
-        time.sleep(0.6)
+        menu.close_esc_menu(session)
     return cur
 
 

@@ -89,7 +89,14 @@ def check_build(facts):
         out.append(item(NOTE, "this native runtime cannot list the game builds it reads; a newer release can",
                         "hoi4-live update", NATIVE))
         return out
-    wanted = f"HOI4 {entry['game_version']} on {entry['label']}"
+    # The two Mac betas report the same version. The checksum in the menu
+    # distinguishes them, including when diagnosing the older 1.5.2 reader.
+    checksum = {
+        "A7252CC4-F9B2-3529-9F4A-48228933AE29": "7728",
+        "159A46AC-9085-3693-BBFF-51198B03538C": "9926",
+    }.get(entry.get("build_id"))
+    number = f" ({checksum})" if checksum else ""
+    wanted = f"HOI4 {entry['game_version']}{number} on {entry['label']}"
     if game.get("sha256") == entry["sha256"]:
         out.append(item(OK, f"the game is a build the native runtime reads ({wanted})", needs=NATIVE))
     else:
@@ -292,7 +299,8 @@ def runtimes(facts, items):
 
 
 def ready(facts, items):
-    return all(steps == 0 for _label, steps, _why in runtimes(facts, items) if steps is not None)
+    needed = [steps for _label, steps, _why in runtimes(facts, items) if steps is not None]
+    return bool(needed) and not any(needed)
 
 
 def play_summary(facts):
@@ -302,10 +310,11 @@ def play_summary(facts):
         return ("attaches to the game you start from Steam and runs the campaign on the native runtime, with the "
                 "plan's executor and a supervisor; your coding client plays through the hoi4-live-play tools")
     if system == "linux":
-        return ("cannot start a campaign here yet: the Linux runtime plays only games its own launcher started under "
-                "its own X display (docs/OWNED_LINUX_LAUNCHER.md)")
-    return ("hands the campaign to your coding client through the Python server"
-            + (" (the native runtime has no Windows adapter yet)" if system == "windows" else ""))
+        return ("cannot start a campaign here yet. Use hoi4-live start to read a game on your local X display "
+                "(docs/OWNED_LINUX_LAUNCHER.md)")
+    if system == "windows" and native.get("installed"):
+        return ("uses the Windows Python server for actions and the native reader for supported game builds")
+    return "hands the campaign to your coding client through the Python server"
 
 
 def render(facts, items):
@@ -465,16 +474,21 @@ def gather(prefix):
     windows = system == "windows"
     launcher = os.path.join(prefix, "app", "hoi4-live-tools" + (".cmd" if windows else ""))
     venv = os.path.join(prefix, "venv", "Scripts" if windows else "bin", "python" + (".exe" if windows else ""))
-    binary = os.path.join(prefix, "native", "hoi4-live-native")
+    binary = os.path.join(prefix, "native", "hoi4-live-native" + (".exe" if windows else ""))
     recorded = record.get("native") or {}
+    installed = os.path.isfile(binary)
+    if system in ("windows", "linux"):
+        from .platform.native_reader import installed_binary
+        installed = bool(installed_binary(prefix, system))
     facts = {
         "system": system, "version": record.get("version") or __version__, "prefix": prefix,
         "server": {"expected": system != "linux", "installed": os.path.isfile(launcher) and os.path.isfile(venv),
                    "reason": "the Python server does not drive the game on Linux" if system == "linux" else None},
-        "native": {"expected": recorded.get("status") != "unavailable" and not windows,
-                   "installed": os.path.isfile(binary), "path": binary, "version": recorded.get("version"),
+        "native": {"expected": recorded.get("status") != "unavailable"
+                   and (system == "linux" or recorded.get("status") != "skipped"),
+                   "installed": installed, "path": binary, "version": recorded.get("version"),
                    "reason": recorded.get("detail") if recorded.get("status") == "unavailable" else (
-                       "the native runtime's Windows adapter is unfinished" if windows else None)},
+                       "skipped during installation" if recorded.get("status") == "skipped" else None)},
     }
     cfg = config.load(os.path.join(prefix, "config.json") if os.path.isfile(os.path.join(prefix, "config.json"))
                       else None)

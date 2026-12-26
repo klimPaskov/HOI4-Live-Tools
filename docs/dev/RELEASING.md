@@ -1,9 +1,8 @@
 # Releasing
 
-A release is built by `.github/workflows/release.yml` from a tag: the Python package and installer archive, the
-native runtime for macOS and Linux, the one-line installers and their checksums. Offline tests and CI are necessary
-but not sufficient: a release is published only after its candidate ran against the game. Before anything is pushed,
-audit the full reachable history of the exact branch and tag.
+The release workflow packages the Python server, the selected native readers, the one-line installers and their
+checksums. Run the candidate against the game on each platform you intend to ship. Before pushing, audit the
+full reachable history of the exact branch and tag.
 
 ## Docs on master never link an unpublished release
 
@@ -67,22 +66,27 @@ raw file copies them too). On that day remove the "not published yet" lines and 
 
 ## What the release workflow builds
 
-`.github/workflows/release.yml` runs when a tag `v<version>` is pushed, or by hand (Actions > Release > Run
-workflow, with the tag name as input) from a branch. It builds:
+`.github/workflows/release.yml` creates a Windows draft on a tag push. 1.6.0 ships Windows, macOS and Linux
+together: use **Actions > Release > Run workflow** on the branch, enter the tag and choose `all`. Check the
+selected archives against the proof records before publishing. The installer downloads and verifies both the
+app and the matching reader before replacing either package. Publish 1.6.0 as Latest and verify it.
+
+The draft contains the shared files and only the selected runtime archives.
 
 - `hoi4-live-tools-<version>.zip`: the Python server and the `hoi4-live` command (every system);
 - `hoi4-live-native-<version>-macos-arm64.tar.gz`: the native runtime for the current macOS game build, generated
   from the canonical sources and the migration map named in the workflow (`MACOS_MAP`), signed ad hoc with the
   debugger entitlement, plus the experimental in-game command module (`libhoi4live_inproc.dylib`, x86_64 like the
   game under Rosetta) and its README (`MODULE.md`);
-- `hoi4-live-native-<version>-linux-x86_64.tar.gz`: the native runtime for Linux (it reads every build that has a
-  table in `native/layouts/`);
+- `hoi4-live-native-<version>-linux-x86_64.tar.gz` contains the Linux reader for supported builds.
+- `hoi4-live-native-<version>-windows-x86_64.tar.gz` contains the Windows reader, `hoi4-live-native.exe`.
 - `install.py`, `install.sh`, `install.ps1`: the one-line installers. The attached copies of `install.sh` and
   `install.ps1` are pinned to the release they came from (`scripts/pin_installer_version.py`), because a
   pre-release is never GitHub's "latest";
 - `SHA256SUMS.txt` over all of them, and a build attestation for each file.
 
-It installs the release from those files with `install.sh` as a last check and then creates the GitHub release as a
+The workflow tests the packaged Windows reader with the Python server. When Linux is included it also installs the
+release from the assembled files with `install.sh`. It then creates the GitHub release as a
 **draft**. A version with a pre-release identifier (`1.5.0-beta.1`) is also flagged as a pre-release. Nothing is
 public until a maintainer reads the draft and presses Publish; a draft made by hand from a branch creates its tag
 only then. The version in `hoi4_live/__init__.py`, `pyproject.toml` and `native/Cargo.toml` must equal the tag.

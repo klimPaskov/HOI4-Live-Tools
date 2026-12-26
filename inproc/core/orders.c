@@ -41,6 +41,48 @@ static uint64_t fn_start(const scan_image *im, uint64_t a) {
 /* the target of a rel32 call/jmp whose 4-byte displacement starts at `at` */
 static uint64_t rel_target(uint64_t at, uint32_t disp) { return at + 4 + (int64_t)(int32_t)disp; }
 
+/* 9926 inlines the group search in SetPath. Match all three loops to a standalone
+ * lookup with the same recursive callee. The mutable overload calls a different subtree. */
+static int inline_lookup(const scan_image *im, uint64_t valid, orders_facts *f) {
+    uint32_t c[8]; unsigned n;
+    long q = find_in(im, valid, 0x100, "48 89 c3 45 8b 76 2c 44 8b bb D", c, 8, &n);
+    if (q < 0 || n != 1) return 0;
+    uint64_t at = valid + q + 7;
+    for (int i = 0; i < 3; i++) {
+        if (find_in(im, at, 0x20, "44 8b bb D 45 85 ff 7e B 4c 8b a3 D 45 31 ed", c, 8, &n) != 0 || n != 1) return 0;
+        f->list_cnt[i] = c[0]; f->list_off[i] = c[2];
+        unsigned len = 12 + c[1];
+        if (len > 0x40 || c[0] != c[2] + 12) return 0;
+        q = find_in(im, at, len, "4b 8b 3c ec 44 89 f6 e8 D 48 85 c0 75", c, 8, &n);
+        if (q < 0 || n != 1) return 0;
+        uint64_t sub = rel_target(at + q + 8, c[0]);
+        if (i && f->subtree_fn != sub) return 0;
+        f->subtree_fn = sub;
+        at += len;
+    }
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    for (size_t j = 0; t && j < im->nfstarts; j++) {
+        uint64_t start = im->fstarts[j];
+        if (!in_text(im, start) || start + 0x100 > im->text_addr + im->text_size ||
+            !cmd_pmatch(t + (start - im->text_addr), 0x100, "55 48 89 e5 41 57 41 56 41 55 41 54 53 50 89 f3 49 89 fe", c, 8)) continue;
+        at = start + 19;
+        int i = 0;
+        for (; i < 3; i++) {
+            if (find_in(im, at, 0x20, "45 8b be D 45 85 ff 7e B 4d 8b a6 D 45 31 ed", c, 8, &n) != 0 ||
+                c[0] != f->list_cnt[i] || c[2] != f->list_off[i] || c[1] > 0x34) break;
+            unsigned len = 12 + c[1];
+            q = find_in(im, at, len, "4b 8b 3c ec 89 de e8 D 48 85 c0 75", c, 8, &n);
+            if (q < 0 || n != 1 || rel_target(at + q + 7, c[0]) != f->subtree_fn) break;
+            at += len;
+        }
+        if (i != 3 || find_in(im, at, 0x20, "4d 8b b6 D 4d 85 f6 0f 85 D 31 c0", c, 8, &n) != 0 ||
+            rel_target(at + 12, c[1]) != start + 19) continue;
+        if (f->lookup_fn) return 0;
+        f->lookup_fn = start;
+    }
+    return f->lookup_fn != 0;
+}
+
 int scan_orders_facts(const scan_image *im, orders_facts *f) {
     memset(f, 0, sizeof *f);
     char *ev = f->evidence; size_t evn = sizeof f->evidence;
@@ -68,24 +110,29 @@ int scan_orders_facts(const scan_image *im, orders_facts *f) {
         snprintf(ev, evn, "SetPath slots unreadable"); return 0;
     }
     long p = find_in(im, valid, 0x100, "8b 73 2c 48 89 c7 e8 D 48 85 c0", c, 8, &n);
-    if (p < 0 || n != 1) { snprintf(ev, evn, "order lookup call not found in SetPath's check"); return 0; }
-    f->lookup_fn = rel_target(valid + (uint64_t)p + 7, c[0]);
-    if (find_in(im, valid, 0x100, "8b 90 D 48 8d 0d D 3b 51 04 75 ?? 8b 80 D 3b 01", c, 8, &n) >= 0 && n == 1 && c[0] == c[2] + 4)
-        f->lock_off = c[2];
-    /* 3. the lookup: three lists, each "cmp [r14+CNT],0 ; jle ; xor r15d,r15d" then "mov rax,[r14+DATA]; mov rdi,
-     *    [rax+8*r15]; mov esi,ebx; call subtree" */
-    const uint8_t *lb = scan_ptr(im, f->lookup_fn, 0x100);
-    int nl = 0;
-    for (size_t k = 0; lb && k + 9 < 0x100 && nl < 3; k++) {
-        if (!cmd_pmatch(lb + k, 0x100 - k, "41 83 be D 00 7e ?? 45 31 ff", c, 8)) continue;
-        uint32_t cnt = c[0];
-        long q = find_in(im, f->lookup_fn + k, 0x30, "49 8b 86 D 4a 8b 3c f8 89 de e8 D", c, 8, &n);
-        if (q < 0) break;
-        uint64_t sub = rel_target(f->lookup_fn + k + (uint64_t)q + 14, c[1]);
-        if (f->subtree_fn && sub != f->subtree_fn) break;
-        f->subtree_fn = sub; f->list_cnt[nl] = cnt; f->list_off[nl] = c[0]; nl++;
+    int inlined = p < 0 && !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
+    if (inlined) {
+        if (!inline_lookup(im, valid, f)) { snprintf(ev, evn, "inlined SetPath lookup unresolved"); return 0; }
+    } else {
+        if (p < 0 || n != 1) { snprintf(ev, evn, "order lookup call not found in SetPath's check"); return 0; }
+        f->lookup_fn = rel_target(valid + (uint64_t)p + 7, c[0]);
+        /* 3. the lookup: three lists, each "cmp [r14+CNT],0 ; jle ; xor r15d,r15d" then "mov rax,[r14+DATA]; mov rdi,
+         *    [rax+8*r15]; mov esi,ebx; call subtree" */
+        const uint8_t *lb = scan_ptr(im, f->lookup_fn, 0x100);
+        int nl = 0;
+        for (size_t k = 0; lb && k + 9 < 0x100 && nl < 3; k++) {
+            if (!cmd_pmatch(lb + k, 0x100 - k, "41 83 be D 00 7e ?? 45 31 ff", c, 8)) continue;
+            uint32_t cnt = c[0];
+            long q = find_in(im, f->lookup_fn + k, 0x30, "49 8b 86 D 4a 8b 3c f8 89 de e8 D", c, 8, &n);
+            if (q < 0) break;
+            uint64_t sub = rel_target(f->lookup_fn + k + (uint64_t)q + 14, c[1]);
+            if (f->subtree_fn && sub != f->subtree_fn) break;
+            f->subtree_fn = sub; f->list_cnt[nl] = cnt; f->list_off[nl] = c[0]; nl++;
+        }
+        if (nl != 3) { snprintf(ev, evn, "the lookup's three order lists not found (%d)", nl); return 0; }
     }
-    if (nl != 3) { snprintf(ev, evn, "the lookup's three order lists not found (%d)", nl); return 0; }
+    if (find_in(im, valid, inlined ? 0x190 : 0x100, "8b 90 D 48 8d 0d D 3b 51 04 75 ?? 8b 80 D 3b 01", c, 8, &n) >= 0 && n == 1 && c[0] == c[2] + 4)
+        f->lock_off = c[2];
     /* 4. the subtree search: id compare, then the two child lists searched recursively */
     if (find_in(im, f->subtree_fn, 0x30, "39 b7 D 0f 84 D", c, 8, &n) < 0 || c[0] != f->id_off) {
         snprintf(ev, evn, "the subtree search does not compare the constructor's id field"); return 0;
@@ -96,35 +143,58 @@ int scan_orders_facts(const scan_image *im, orders_facts *f) {
         if (cmd_pmatch(sb + k, 0xa0 - k, "44 8b bb D 45 85 ff 7e ?? 4c 8b a3 D", c, 8)) { f->child_cnt[nc] = c[0]; f->child_off[nc] = c[1]; nc++; }
     if (nc != 2) { snprintf(ev, evn, "the subtree search's child lists not found (%d)", nc); return 0; }
     /* 5. the path setter (SetPath's execution tail-calls it): the order's province list and its divisions */
-    p = find_in(im, exec, 0x60, "41 b8 01 00 00 00 5b 41 5e 5d e9 D", c, 8, &n);
-    if (p < 0) { snprintf(ev, evn, "SetPath's execution does not jump to the path setter"); return 0; }
-    f->path_fn = rel_target(exec + (uint64_t)p + 11, c[0]);
-    if (find_in(im, f->path_fn, 0x600, "83 7a B 00 7e ?? 48 ff c1 48 8b 72 B", c, 8, &n) >= 0) { f->provs_cnt = c[0]; f->provs_off = c[1]; }
+    p = inlined ? find_in(im, exec, 0x120, "41 b8 01 00 00 00 48 83 c4 18 5b 41 5c 41 5d 41 5e 41 5f 5d e9 D", c, 8, &n) :
+        find_in(im, exec, 0x60, "41 b8 01 00 00 00 5b 41 5e 5d e9 D", c, 8, &n);
+    if (p < 0 || n != 1) { snprintf(ev, evn, "SetPath's execution does not jump to the path setter"); return 0; }
+    f->path_fn = rel_target(exec + (uint64_t)p + (inlined ? 21 : 11), c[0]);
+    if (find_in(im, f->path_fn, inlined ? 0x900 : 0x600, "83 7a B 00 7e ?? 48 ff c1 48 8b 72 B", c, 8, &n) >= 0) { f->provs_cnt = c[0]; f->provs_off = c[1]; }
     if (find_in(im, f->path_fn, 0x300, "49 63 85 D 48 39 c3 7d ?? 49 8b 85 D", c, 8, &n) >= 0) { f->divs_cnt = c[0]; f->divs_off = c[1]; }
     /* 6. COrderNewFrontCommand's execution: the flags and the drawing group it writes into each new order */
     if (scan_command_factory(im, "COrderNewFrontCommand", &fac, &cvt, &tid) && scan_q(im, cvt.value + 0x58, &exec) && in_text(im, exec)) {
-        if (find_in(im, exec, 0x400, "41 0f b6 46 6d 88 81 D 41 0f b6 46 6e 88 81 D", c, 8, &n) >= 0) { f->blitz_off = c[0]; f->withdraw_off = c[1]; }
-        if (find_in(im, exec, 0x400, "48 8b 45 ?? 48 89 81 D", c, 8, &n) >= 0) f->drawer_off = c[0];
-        /* 6b. the line builder (the execution's call right after it keeps the provinces and the parent) and its
-         *     choice of the front it draws from (the byte, the parts flag, the parts list read with the parent's own
-         *     group); then the front tool's "the order this part belongs to" (+id read, looked up in the same group) */
-        long q = find_in(im, exec, 0x100, "0f 94 c1 48 8d b5 D 48 89 bd D 48 89 95 D e8 D", c, 8, &n);
-        if (q >= 0) {
-            uint64_t bld = rel_target(exec + (uint64_t)q + 25, c[3]);
-            uint32_t c2[8]; unsigned n2 = 0;
-            if (in_text(im, bld) &&
-                find_in(im, bld, 0x200, "41 80 bc 24 D 00 75 ?? 45 84 ed 74 ?? 41 80 bc 24 D 00 0f 84 D 41 83 bc 24 D 00 0f 8e D", c2, 8, &n2) >= 0 &&
-                n2 == 1) {
-                uint32_t c3[8]; unsigned n3 = 0;
-                if (find_in(im, bld, 0x200, "49 8b 7c 24 B 49 8b 84 24 D 8b 34 98", c3, 8, &n3) >= 0 && n3 == 1 && c3[0] == f->owner_off &&
-                    c2[3] == c3[1] + 0xc) {
-                    f->nf_builder = bld; f->nf_own_line_off = c2[0]; f->nf_parts_off = c2[1]; f->nf_parts_list_off = c3[1];
-                    /* the part's owner order: a small function near the builder, id at +X, the group at +owner, a tail jump
-                     * to the group's own lookup */
-                    uint32_t c4[8]; unsigned n4 = 0;
-                    long r4 = find_in(im, bld - 0x800, 0x800, "55 48 89 e5 8b b7 D 85 f6 74 ?? 48 8b 7f B 5d e9 D", c4, 8, &n4);
-                    if (r4 >= 0 && n4 == 1 && c4[1] == f->owner_off && rel_target(bld - 0x800 + (uint64_t)r4 + 20, c4[2]) == f->lookup_fn)
-                        f->nf_part_of_off = c4[0];
+        if (inlined) {
+            if (find_in(im, exec, 0x600, "0f b6 43 6d 88 81 D 0f b6 43 6e 88 81 D", c, 8, &n) >= 0 && n == 1) {
+                f->blitz_off = c[0]; f->withdraw_off = c[1];
+            }
+            if (find_in(im, exec, 0x600, "80 bd D 00 48 8b 85 D 75 07 4c 89 b8 D", c, 8, &n) >= 0 && n == 1)
+                f->drawer_off = c[2];
+            long q = find_in(im, exec, 0x200, "0f 94 c1 48 8d b5 D 48 89 bd D 48 8b 9d D 48 89 da e8 D", c, 8, &n);
+            if (q >= 0 && n == 1) {
+                uint64_t bld = rel_target(exec + q + 28, c[3]);
+                if (in_text(im, bld) && find_in(im, bld, 0x300,
+                    "80 ba D 00 0f 85 D 45 84 e4 0f 84 D 80 ba D 00 0f 84 D 8b b2 D 85 f6 0f 8e D", c, 8, &n) >= 0 && n == 1) {
+                    uint32_t own = c[0], parts = c[3], cnt = c[5];
+                    if (find_in(im, bld, 0x300, "4c 8b 7a B 48 8b 82 D 48 89 4d B 44 8b 24 88", c, 8, &n) >= 0 &&
+                        n == 1 && c[0] == f->owner_off && c[1] + 12 == cnt) {
+                        f->nf_builder = bld; f->nf_own_line_off = own; f->nf_parts_off = parts; f->nf_parts_list_off = c[1];
+                        q = find_in(im, bld - 0x800, 0x800, "44 8b b7 D 45 85 f6 0f 84 D 4c 8b 7f B 45 8b a7 D", c, 8, &n);
+                        if (q >= 0 && n == 1 && c[2] == f->owner_off && c[3] == f->list_cnt[0]) f->nf_part_of_off = c[0];
+                    }
+                }
+            }
+        } else {
+            if (find_in(im, exec, 0x400, "41 0f b6 46 6d 88 81 D 41 0f b6 46 6e 88 81 D", c, 8, &n) >= 0) { f->blitz_off = c[0]; f->withdraw_off = c[1]; }
+            if (find_in(im, exec, 0x400, "48 8b 45 ?? 48 89 81 D", c, 8, &n) >= 0) f->drawer_off = c[0];
+            /* 6b. the line builder (the execution's call right after it keeps the provinces and the parent) and its
+             *     choice of the front it draws from (the byte, the parts flag, the parts list read with the parent's own
+             *     group); then the front tool's "the order this part belongs to" (+id read, looked up in the same group) */
+            long q = find_in(im, exec, 0x100, "0f 94 c1 48 8d b5 D 48 89 bd D 48 89 95 D e8 D", c, 8, &n);
+            if (q >= 0) {
+                uint64_t bld = rel_target(exec + (uint64_t)q + 25, c[3]);
+                uint32_t c2[8]; unsigned n2 = 0;
+                if (in_text(im, bld) &&
+                    find_in(im, bld, 0x200, "41 80 bc 24 D 00 75 ?? 45 84 ed 74 ?? 41 80 bc 24 D 00 0f 84 D 41 83 bc 24 D 00 0f 8e D", c2, 8, &n2) >= 0 &&
+                    n2 == 1) {
+                    uint32_t c3[8]; unsigned n3 = 0;
+                    if (find_in(im, bld, 0x200, "49 8b 7c 24 B 49 8b 84 24 D 8b 34 98", c3, 8, &n3) >= 0 && n3 == 1 && c3[0] == f->owner_off &&
+                        c2[3] == c3[1] + 0xc) {
+                        f->nf_builder = bld; f->nf_own_line_off = c2[0]; f->nf_parts_off = c2[1]; f->nf_parts_list_off = c3[1];
+                        /* the part's owner order: a small function near the builder, id at +X, the group at +owner, a tail jump
+                         * to the group's own lookup */
+                        uint32_t c4[8]; unsigned n4 = 0;
+                        long r4 = find_in(im, bld - 0x800, 0x800, "55 48 89 e5 8b b7 D 85 f6 74 ?? 48 8b 7f B 5d e9 D", c4, 8, &n4);
+                        if (r4 >= 0 && n4 == 1 && c4[1] == f->owner_off && rel_target(bld - 0x800 + (uint64_t)r4 + 20, c4[2]) == f->lookup_fn)
+                            f->nf_part_of_off = c4[0];
+                    }
                 }
             }
         }
@@ -137,10 +207,14 @@ int scan_orders_facts(const scan_image *im, orders_facts *f) {
         unsigned sites = 0; uint32_t cc[8];
         for (uint64_t i = 8; t && i + 0x50 < im->text_size; i++) {
             if (t[i] != 0x4a || memcmp(t + i, key, sizeof key)) continue;
-            if (!cmd_pmatch(t + i - 8, 0x50, "49 8b 84 24 D 4a 8b 3c e8 48 8b 07 ff 50 B 48 89 85 D 80 78 B 00 74 ?? "
-                                              "49 63 94 24 D 48 85 d2 74 ?? 49 8b 8c 24 D 48 8d 14 d1 48 8d b0 D", cc, 8)) continue;
+            const char *loop = inlined ?
+                "49 8b 84 24 D 4a 8b 3c e8 48 8b 07 ff 50 B 49 89 c7 80 78 B 00 41 b9 D 74 ?? "
+                "49 63 84 24 D 48 85 c0 0f 84 ?? ?? ?? ?? 49 8b 8c 24 D 48 8d 04 c1 49 8d 97 D" :
+                "49 8b 84 24 D 4a 8b 3c e8 48 8b 07 ff 50 B 48 89 85 D 80 78 B 00 74 ?? "
+                                              "49 63 94 24 D 48 85 d2 74 ?? 49 8b 8c 24 D 48 8d 14 d1 48 8d b0 D";
+            if (!cmd_pmatch(t + i - 8, 0x50, loop, cc, 8)) continue;
             if (cc[0] != f->divs_off || cc[4] != f->child_cnt[0] || cc[5] != f->child_off[0]) continue;
-            if (!sites++) { f->div_get_slot = cc[1]; f->div_alive_off = cc[3]; f->div_sub_off = cc[6]; f->div_ui_site = im->text_addr + i - 8; }
+            if (!sites++) { f->div_get_slot = cc[1]; f->div_alive_off = cc[inlined ? 2 : 3]; f->div_sub_off = cc[6]; f->div_ui_site = im->text_addr + i - 8; }
         }
         if (sites != 1) { f->div_get_slot = f->div_alive_off = f->div_sub_off = 0; f->div_ui_site = 0; }
     }
@@ -331,48 +405,87 @@ int scan_fronts_facts(const scan_image *im, fronts_facts *f) {
             f->theatre_fronts_cnt = c[0]; f->theatre_fronts_off = c[0] - 0xc;
         }
     }
-    /* 3. the root's front link, from COrderNewRootCommand's execution: [cmd+0x48] (the front handle) and [cmd+0x50]
-     *    (the section id) into the new root */
-    if (scan_command_factory(im, "COrderNewRootCommand", &fac, &cvt, &tid)) {
+    /* 9926 inlines both EditRoot's clamp and the section lookup. Follow its success
+     * branch to the range updater, then the section's province-vector copy. */
+    if (!strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C")) {
         uint64_t exec = 0;
-        if (scan_q(im, cvt.value + 0x58, &exec) && in_text(im, exec) &&
-            find_in(im, exec, 0x120, "41 8b 47 50 49 8b 4f 48 49 89 8e D 41 89 86 D", c, 8, &n) >= 0 && n == 1 && c[1] == c[0] + 8) {
+        if (scan_command_factory(im, "COrderNewRootCommand", &fac, &cvt, &tid) && scan_q(im, cvt.value + 0x58, &exec) &&
+            in_text(im, exec) && find_in(im, exec, 0x180, "41 8b 4f 50 49 8b 47 48 49 89 86 D 41 89 8e D", c, 8, &n) >= 0 &&
+            n == 1 && c[1] == c[0] + 8) {
             f->root_front_off = c[0]; f->root_section_off = c[1];
         }
-    }
-    /* 4. the section lookup every root path update calls with [root + section]: all call sites must agree */
-    if (f->root_section_off) {
-        char pat[80];
-        snprintf(pat, sizeof pat, "8b b3 %02x %02x 00 00 48 89 c7 e8 D", f->root_section_off & 0xff, (f->root_section_off >> 8) & 0xff);
-        const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
-        uint64_t tgt = 0; int agree = 1, sites = 0;
-        for (uint64_t i = 0; t && i + 16 <= im->text_size; i++) {
-            if (!cmd_pmatch(t + i, 16, pat, c, 8)) continue;
-            uint64_t x = rel_target(im->text_addr + i + 10, c[0]);
-            if (tgt && x != tgt) agree = 0;
-            tgt = x; sites++;
-        }
-        if (sites && agree && find_in(im, tgt, 0x30, "55 48 89 e5 8b 4f B 85 c9 7e ?? 48 8b 57 B 31 ff", c, 8, &n) == 0 && c[0] == c[1] + 0xc) {
-            uint32_t cnt = c[0], off = c[1];
-            if (find_in(im, tgt, 0x40, "48 8b 04 fa 39 70 B 74", c, 8, &n) >= 0) {
-                f->section_lookup_fn = tgt; f->front_sections_cnt = cnt; f->front_sections_off = off; f->section_id_off = c[0];
+        if (scan_command_factory(im, "COrderEditRootCommand", &fac, &cvt, &tid) && scan_q(im, cvt.value + 0x58, &exec) &&
+            in_text(im, exec) && find_in(im, exec, 0x180, "48 8b 43 30 48 8b 4b 38 48 3d a0 86 01 00 ba a0 86 01 00", c, 8, &n) >= 0 &&
+            n == 1 && find_in(im, exec, 0x180, "49 89 87 D 49 89 bf D 49 8d bf D", c, 8, &n) >= 0 && n == 1 &&
+            c[1] == c[0] + 8 && c[2] == f->root_front_off) {
+            f->root_range_off = c[0];
+            long q = find_in(im, exec, 0x220, "8b 48 B 85 c9 7e B 41 8b 97 D 48 8b 40 B 31 ff", c, 8, &n);
+            if (q >= 0 && n == 1 && c[2] == f->root_section_off && c[0] == c[3] + 12) {
+                f->front_sections_cnt = c[0]; f->front_sections_off = c[3];
+                q = find_in(im, exec, 0x220, "48 8b 34 f8 39 56 B 0f 84 D 48 ff c7 48 39 f9 75", c, 8, &n);
+                if (q >= 0 && n == 1) {
+                    f->section_id_off = c[0];
+                    uint64_t hit = rel_target(exec + q + 9, c[1]);
+                    if (find_in(im, hit, 12, "4c 89 ff e8 D 80 7b 40 00", c, 8, &n) == 0) {
+                        uint64_t update = rel_target(hit + 4, c[0]);
+                        if (in_text(im, update) && find_in(im, update, 0x90, "49 63 46 B 48 69 f0 a0 86 01 00 48 81 c6 60 79 fe ff", c, 8, &n) >= 0 && n == 1)
+                            f->section_provs_cnt = c[0];
+                        q = find_in(im, update, 0x1a0, "4c 89 f7 4c 89 ce 44 89 da 4c 8b 45 B 4c 8b 4d B e8 D", c, 8, &n);
+                        if (q >= 0 && n == 1) {
+                            uint64_t copy = rel_target(update + q + 18, c[2]);
+                            if (in_text(im, copy) && find_in(im, copy, 0x200, "48 8b 40 B 48 8b 04 d8 44 8b a0 D", c, 8, &n) >= 0 &&
+                                n == 1 && c[0] + 12 == f->section_provs_cnt) {
+                                f->section_provs_off = c[0]; f->province_id_off = c[1];
+                            }
+                        }
+                    }
+                }
             }
         }
-    }
-    /* 5. a section's provinces: the range-to-index arithmetic reads the count, the copy reads pointer -> id */
-    if (find_in(im, im->text_addr, im->text_size, "48 63 47 B 48 ff c8 48 0f af c2 48 69 c0 a0 86 01 00", c, 8, &n) >= 0 && n == 1)
-        f->section_provs_cnt = c[0];
-    if (find_in(im, im->text_addr, im->text_size, "48 8b 47 B 4a 8b 04 f0 44 8b a0 D", c, 8, &n) >= 0 && n == 1 && c[0] + 0xc == f->section_provs_cnt) {
-        f->section_provs_off = c[0]; f->province_id_off = c[1];
-    }
-    /* 6. the root's range [from, to] (the setter EditRoot's execution calls first, clamping both to 0..100000) */
-    if (scan_command_factory(im, "COrderEditRootCommand", &fac, &cvt, &tid)) {
-        uint64_t exec = 0;
-        long p;
-        if (scan_q(im, cvt.value + 0x58, &exec) && in_text(im, exec) &&
-            (p = find_in(im, exec, 0x80, "48 8b 73 30 48 8b 53 38 48 89 c7 e8 D", c, 8, &n)) >= 0) {
-            uint64_t setter = rel_target(exec + (uint64_t)p + 12, c[0]);
-            if (find_in(im, setter, 0x60, "48 89 b7 D 4c 89 87 D 5d c3", c, 8, &n) >= 0 && c[1] == c[0] + 8) f->root_range_off = c[0];
+    } else {
+        /* 3. the root's front link, from COrderNewRootCommand's execution: [cmd+0x48] (the front handle) and [cmd+0x50]
+         *    (the section id) into the new root */
+        if (scan_command_factory(im, "COrderNewRootCommand", &fac, &cvt, &tid)) {
+            uint64_t exec = 0;
+            if (scan_q(im, cvt.value + 0x58, &exec) && in_text(im, exec) &&
+                find_in(im, exec, 0x120, "41 8b 47 50 49 8b 4f 48 49 89 8e D 41 89 86 D", c, 8, &n) >= 0 && n == 1 && c[1] == c[0] + 8) {
+                f->root_front_off = c[0]; f->root_section_off = c[1];
+            }
+        }
+        /* 4. the section lookup every root path update calls with [root + section]: all call sites must agree */
+        if (f->root_section_off) {
+            char pat[80];
+            snprintf(pat, sizeof pat, "8b b3 %02x %02x 00 00 48 89 c7 e8 D", f->root_section_off & 0xff, (f->root_section_off >> 8) & 0xff);
+            const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+            uint64_t tgt = 0; int agree = 1, sites = 0;
+            for (uint64_t i = 0; t && i + 16 <= im->text_size; i++) {
+                if (!cmd_pmatch(t + i, 16, pat, c, 8)) continue;
+                uint64_t x = rel_target(im->text_addr + i + 10, c[0]);
+                if (tgt && x != tgt) agree = 0;
+                tgt = x; sites++;
+            }
+            if (sites && agree && find_in(im, tgt, 0x30, "55 48 89 e5 8b 4f B 85 c9 7e ?? 48 8b 57 B 31 ff", c, 8, &n) == 0 && c[0] == c[1] + 0xc) {
+                uint32_t cnt = c[0], off = c[1];
+                if (find_in(im, tgt, 0x40, "48 8b 04 fa 39 70 B 74", c, 8, &n) >= 0) {
+                    f->section_lookup_fn = tgt; f->front_sections_cnt = cnt; f->front_sections_off = off; f->section_id_off = c[0];
+                }
+            }
+        }
+        /* 5. a section's provinces: the range-to-index arithmetic reads the count, the copy reads pointer -> id */
+        if (find_in(im, im->text_addr, im->text_size, "48 63 47 B 48 ff c8 48 0f af c2 48 69 c0 a0 86 01 00", c, 8, &n) >= 0 && n == 1)
+            f->section_provs_cnt = c[0];
+        if (find_in(im, im->text_addr, im->text_size, "48 8b 47 B 4a 8b 04 f0 44 8b a0 D", c, 8, &n) >= 0 && n == 1 && c[0] + 0xc == f->section_provs_cnt) {
+            f->section_provs_off = c[0]; f->province_id_off = c[1];
+        }
+        /* 6. the root's range [from, to] (the setter EditRoot's execution calls first, clamping both to 0..100000) */
+        if (scan_command_factory(im, "COrderEditRootCommand", &fac, &cvt, &tid)) {
+            uint64_t exec = 0;
+            long p;
+            if (scan_q(im, cvt.value + 0x58, &exec) && in_text(im, exec) &&
+                (p = find_in(im, exec, 0x80, "48 8b 73 30 48 8b 53 38 48 89 c7 e8 D", c, 8, &n)) >= 0) {
+                uint64_t setter = rel_target(exec + (uint64_t)p + 12, c[0]);
+                if (find_in(im, setter, 0x60, "48 89 b7 D 4c 89 87 D 5d c3", c, 8, &n) >= 0 && c[1] == c[0] + 8) f->root_range_off = c[0];
+            }
         }
     }
     f->ok = f->group_parent_off && f->group_parent_off < 0x200 && f->group_tag_off && f->theatre_fronts_off && f->front_sections_off &&

@@ -20,7 +20,7 @@
 
 typedef struct {
     int scorched_ok, tactic_ok, leader_ok, db_ok;
-    uint64_t tag2country;            /* unslid: tag -> CCountry * */
+    uint64_t tag2country;            /* unslid: tag -> CCountry *, zero when both commands inline the country tables */
     uint32_t sc_data_off, sc_cnt_off;/* the country's scorched states */
     uint32_t tactic_off;             /* the country's preferred tactic (a const CCombatTactic *) */
     uint32_t name_off;               /* a tactic's name (libc++ std::string) */
@@ -28,9 +28,9 @@ typedef struct {
     uint64_t db_glob;                /* unslid: the global holding the tactic database pointer */
     uint32_t db_data_off, db_cnt_off;
     uint64_t null_glob;              /* unslid: the global holding the null tactic ("no preferred tactic"); 0 = unproven */
-    /* the country's running commander abilities (an array of 0x58-byte entries: the ability +0, the leader +0x10) */
+    /* the country's running commander abilities (an array of ab_stride-byte entries: the ability +0, the leader +0x10) */
     int ab_ok;
-    uint32_t ab_data_off, ab_cnt_off;
+    uint32_t ab_data_off, ab_cnt_off, ab_stride;
     char evidence[240];
 } land_facts;
 

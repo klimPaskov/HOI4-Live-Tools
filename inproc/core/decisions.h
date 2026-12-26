@@ -26,7 +26,8 @@ typedef struct {
     uint64_t vt_decision, vt_instance, vt_cooldown, vt_status; /* unslid primary vtables */
     uint64_t is_available;   /* unslid: bool (CDecision *, const CCountryTag *) */
     uint32_t key_off;        /* the decision's key (libc++ std::string) */
-    uint32_t item_dec_off;   /* an instance's / a cooldown's CDecision pointer */
+    uint32_t item_dec_off;   /* a cooldown's CDecision pointer */
+    uint32_t instance_dec_off, timed_off; /* running decision pointer and separate timed list, if present */
     uint32_t cd_days_off;    /* the cooldown's int (days left, as the take creates it: max(1, cooldown)) */
     uint32_t status_off;     /* the country's CDecisionStatus pointer */
     uint32_t taken_off;      /* status: CPdxArray<CDecision*> of the decisions in effect (count at +0xc) */

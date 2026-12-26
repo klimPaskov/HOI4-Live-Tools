@@ -6,9 +6,8 @@ something stops. Everything here is what the `hoi4-live` command does today.
 
 ## What you need
 
-- A Mac with Apple silicon (M1 or later). This is the only system where a campaign is played end to end today:
-  Linux and Windows have runtimes in the install, but neither has played a campaign on 1.20.3.0.
-- Hearts of Iron IV from Steam, version 1.20.3.0. `hoi4-live doctor` tells you if your version is not the one the
+- A Mac with Apple silicon (M1 or later). `hoi4-live play` runs campaigns on macOS.
+- Hearts of Iron IV from Steam, open beta 1.20.3.0.bb4c (9926). `hoi4-live doctor` tells you if your version is not the one the
   runtime reads.
 - A coding client with a model that can use tools, for example Claude Code. The agent in your client is the
   player; it follows a written plan and the program does the routine work.
@@ -16,7 +15,7 @@ something stops. Everything here is what the `hoi4-live` command does today.
 
 ## 1. Install and check
 
-This guide needs 1.5.0 or later (1.4.2 does not read HOI4 1.20 on macOS):
+This guide is for 1.6.0:
 
 ```sh
 curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh

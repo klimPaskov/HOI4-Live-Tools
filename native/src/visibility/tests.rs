@@ -66,7 +66,7 @@ fn every_declared_tool_has_a_class() {
 /// Review 1210 finding 7: every tool of the offline catalogue (common, macOS and test tools) has a class.
 #[test]
 fn every_listed_tool_has_a_class() {
-    let list = crate::protocol::list_tools_offline();
+    let list = crate::protocol::full_catalogue();
     let missing: Vec<String> = list["tools"]
         .as_array()
         .unwrap()
@@ -306,6 +306,25 @@ fn a_failed_tag_read_keeps_the_same_process_tag() {
     let mut v = serde_json::json!({"tag":"POL","states":[]});
     assert_eq!(
         reduce("hoi4_states", &mut v, None).unwrap_err().code,
+        "torn_read"
+    );
+}
+
+#[test]
+fn factories_keep_only_the_players_row_outside_testing() {
+    let world = json!({"count": 2, "countries": [{"tag": "GER"}, {"tag": "POL"}]});
+    let mut out = world.clone();
+    reduce("hoi4_factories", &mut out, Some("GER")).unwrap();
+    assert_eq!(out["countries"], json!([{"tag": "GER"}]));
+    assert_eq!(
+        (&out["count"], &out["visibility"]["countries_hidden"]),
+        (&json!(1), &json!(1))
+    );
+    assert!(needs_player("hoi4_factories"));
+    assert_eq!(
+        reduce("hoi4_factories", &mut world.clone(), None)
+            .unwrap_err()
+            .code,
         "torn_read"
     );
 }

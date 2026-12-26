@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.6.0 - 2026-12-26
+
+HOI4 Live Tools 1.6.0 comes for Windows, macOS and Linux. It reads one game build on all three, the current
+open beta **1.20.3.0.bb4c (9926)**. The native reader refuses every other build with a message. On Windows, the clock and state tools then use their other sources.
+
+### Windows: read the running game
+
+Start a single-player game as usual. On x86_64 Windows, the installer puts a new native reader beside the
+desktop server. The server reads the game directly and uses the keyboard and mouse for actions. If you have
+1.5.2, run the Windows installer again.
+
+- Ask for the player, date, pause state, speed, factory counts, political power, stability, war support,
+  division count or number of research slots. The server labels the source of each observation.
+- In test mode you can compare countries and read script flags and variables. Ask for
+  `hoi4_memory {"query":"events"}` while an event is open to see its text and choices.
+- A change during a read can make the reader refuse a sample. The clock and state tools then use their other
+  sources. A direct native query explains a refusal.
+- A private Windows installation with `--home` keeps its command shortcut in that home.
+- The updater checks both downloads and starts the reader before replacing any installed package. If the
+  desktop server fails to start during verification, the installer restores the previous packages.
+
+### Windows: learned hotkeys
+
+The desktop server looks up shortcuts in your active playset and keyboard profile. It checks the result before
+it remembers a key. Test runs can assign unused keys in a private profile.
+
+### macOS: the current open beta
+
+The macOS runtime now reads 1.20.3.0.bb4c (9926). Reads, orders, saving and reloading were checked in the
+running game. Some windows and fields are not available on this build yet:
+[limits on macOS](docs/STATUS.md#limits-on-macos).
+
+### Linux
+
+On Linux, 1.6.0 reads the same build, 9926. Start the game with `hoi4-live start`.
+
 ## 1.5.2 - 2026-12-25
 
 The Windows Python server can now graph your test run. This release also fixes problems with loading saves,
@@ -769,7 +805,7 @@ macOS and Linux builds. The Windows Python server gains the new test-mode tools;
 - `hoi4_research_start` can replace the research in a busy slot (`replace: true`).
 - Orders that the game answers with a receipt now settle as errors when the receipt is a refusal, the camera
   is reset more reliably, error messages say what was missing, and the campaign playbook gained notes on army
-  organisation and the war operating loop. Details are in [the macOS tool list](docs/dev/TOOLS_MACOS.md).
+  organisation and the war operating loop. Details are in the macOS tool list.
 
 ### Launch check
 

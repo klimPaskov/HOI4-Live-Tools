@@ -97,9 +97,11 @@ def _meta(raw):
 
 
 def _session(raw, ov):
-    """The session kind from hoi4_session (testing or campaign), the campaign's rules and its run
-    marks. A server without hoi4_session (or a failed read) falls back to the overview's
-    default_mode, which cannot tell a campaign from a testing session (session_known false)."""
+    """Prefer the session record for its mode, campaign rules and marks.
+
+    An overview alone can report the current mode. Older recordings only name the default.
+    In either case the run's marks and cleanliness remain unknown.
+    """
     s = raw.get("session")
     if ok(s) and s.get("session"):
         marks = s.get("marks") if isinstance(s.get("marks"), list) else []
@@ -113,7 +115,7 @@ def _session(raw, ov):
             # LT-3: the loaded save is an edited copy (hoi4_save_edit): never clean campaign evidence
             "edited_save": s.get("edited_save"),
         }
-    return {"mode": ov.get("default_mode"), "rules": None, "session_known": False,
+    return {"mode": ov.get("session_mode") or ov.get("default_mode"), "rules": None, "session_known": False,
             "clean_run": None, "test_marks": None, "test_mark_tools": [], "edited_save": None}
 
 

@@ -32,6 +32,7 @@ typedef struct {
 typedef struct {
     int ok;
     uint64_t factory, vtable;  /* unslid */
+    uint64_t registration;     /* unslid registry slot for a private factory */
     uint32_t type_id, size, slots;
     uint32_t payload_off;      /* the one int32 field the UI fills (speed index) */
     uint32_t range_max;        /* exclusive: valid values 0 .. range_max-1 */

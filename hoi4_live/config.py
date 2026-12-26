@@ -2,7 +2,7 @@
 
 Lookup order for the file: $HOI4_LIVE_CONFIG, then config.json next to the package (the repository root).
 Every key is optional; missing keys fall back to DEFAULTS. Environment overrides:
-    HOI4_LIVE_GAME_DIR, HOI4_LIVE_USER_DIR, HOI4_LIVE_DLC_SOURCE_DIR, HOI4_LIVE_ARTIFACTS, HOI4_LIVE_MODE (test|campaign),
+    HOI4_LIVE_GAME_DIR, HOI4_LIVE_USER_DIR, HOI4_LIVE_DLC_SOURCE_DIR, HOI4_LIVE_ARTIFACTS, HOI4_LIVE_MODE (play|test|campaign),
     HOI4_LIVE_CALL_LOG (a .jsonl file that records every tool call)
 Agent overrides (the `agents` section, see `agents_settings`):
     HOI4_LIVE_AGENT_PROVIDER, HOI4_LIVE_AGENT_BINARY, HOI4_LIVE_AGENT_<ROLE>_MODEL, HOI4_LIVE_AGENT_<ROLE>_EFFORT,

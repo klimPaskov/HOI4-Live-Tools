@@ -162,41 +162,46 @@ pub(crate) struct Layout {
     pub(crate) province_status: u64,
     pub(crate) gs_provinces: u64,
     pub(crate) gs_states: u64,
-    /// CBuildingProductionLine fields from +0x70 (building, repairs, conversion, allied)
-    /// moved by this many bytes; 1.19.4 (macOS) inserted 8 bytes before them.
-    pub(crate) line_tail_shift: u64,
+    // Per-member offsets from the building serializer. The base counters are shared with railway lines.
+    pub(crate) line_building: u64,
+    pub(crate) line_repairs: u64,
+    pub(crate) line_conversion: u64,
+    pub(crate) line_allied: u64,
 }
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
-    building_line_vtable: 0x43a13d8,
-    railway_line_vtable: 0x448b8e8,
+    building_line_vtable: 0x45ce0c0,
+    railway_line_vtable: 0x46b9430,
     // not mapped on Linux yet (the in-process railway route is macOS only)
     railway_path: UNMAPPED,
     railway_levels: UNMAPPED,
-    building_vtable: 0x434f3f0,
+    building_vtable: 0x457bec0,
     building_status: 0x1b8,
     building_template: 0x1c0,
-    database_global: 0x453d360,
-    database_vtable: 0x434f468,
-    template_vtable: 0x434ff58,
-    null_template_vtable: 0x434f638,
+    database_global: 0x4779d10,
+    database_vtable: 0x457bf38,
+    template_vtable: 0x457ca28,
+    null_template_vtable: 0x457c108,
     template_key: 0x248,
     template_ordinal: 0x2b8,
-    status_vtable: 0x434fcf8,
-    state_vtable: 0x43979e8,
+    status_vtable: 0x457c7c8,
+    state_vtable: 0x45c4678,
     state_owner: 0xc8,
     state_controller: 0xcc,
     state_id: 0x48,
     state_status: 0x120,
     state_extra_slots: 0,
-    province_vtable: 0x4397678,
+    province_vtable: 0x45c4308,
     province_owner: 0x1a8,
     province_state: 0xe0,
     province_id: 0xa4,
     province_status: 0x1b0,
     gs_provinces: 0x2b0,
     gs_states: 0x2c8,
-    line_tail_shift: 8,
+    line_building: 0x78,
+    line_repairs: 0x80,
+    line_conversion: 0x94,
+    line_allied: 0xa1,
 };
 /// macOS Mach-O 089EA519 (libc++), mapped live on 18 October 2026: vtables by
 /// RTTI name, the database by its sole global, keys/ordinals by catalog
@@ -233,39 +238,44 @@ const MACOS: Layout = Layout {
     province_status: 0x190,
     gs_provinces: 0x278,
     gs_states: 0x290,
-    line_tail_shift: 8,
+    line_building: 0x78,
+    line_repairs: 0x80,
+    line_conversion: 0x94,
+    line_allied: 0xa1,
 };
-/// Windows: no reviewed layout yet. Every offset and address is past the readable range, so
-/// each read through it fails with `read_bound` instead of reading a guessed place.
+/// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
-    building_line_vtable: UNMAPPED,
-    railway_line_vtable: UNMAPPED,
+    building_line_vtable: 0x2d7a380,
+    railway_line_vtable: 0x2d7b7a0,
     railway_path: UNMAPPED,
     railway_levels: UNMAPPED,
-    building_vtable: UNMAPPED,
-    building_status: UNMAPPED,
-    building_template: UNMAPPED,
-    database_global: UNMAPPED,
-    database_vtable: UNMAPPED,
-    template_vtable: UNMAPPED,
-    null_template_vtable: UNMAPPED,
-    template_key: UNMAPPED,
-    template_ordinal: UNMAPPED,
-    status_vtable: UNMAPPED,
-    state_vtable: UNMAPPED,
-    state_owner: UNMAPPED,
-    state_controller: UNMAPPED,
-    state_id: UNMAPPED,
-    state_status: UNMAPPED,
-    state_extra_slots: UNMAPPED,
-    province_vtable: UNMAPPED,
-    province_owner: UNMAPPED,
-    province_state: UNMAPPED,
-    province_id: UNMAPPED,
-    province_status: UNMAPPED,
-    gs_provinces: UNMAPPED,
-    gs_states: UNMAPPED,
-    line_tail_shift: UNMAPPED,
+    building_vtable: 0x2ce5f10,
+    building_status: 0x1d8,
+    building_template: 0x1e0,
+    database_global: 0x3847708,
+    database_vtable: 0x2ce6630,
+    template_vtable: 0x2ce65a0,
+    null_template_vtable: 0x2ce6450,
+    template_key: 0x270,
+    template_ordinal: 0x2e0,
+    status_vtable: 0x2ce6dd8,
+    state_vtable: 0x2d63cb0,
+    state_owner: 0xc8,
+    state_controller: 0xcc,
+    state_id: 0x58,
+    state_status: 0x120,
+    state_extra_slots: 0,
+    province_vtable: 0x2d62aa0,
+    province_owner: 0x188,
+    province_state: 0xc0,
+    province_id: 0xa4,
+    province_status: 0x190,
+    gs_provinces: 0x270,
+    gs_states: 0x288,
+    line_building: 0x78,
+    line_repairs: 0x80,
+    line_conversion: 0x94,
+    line_allied: 0xa1,
 };
 pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {
@@ -282,6 +292,7 @@ pub(crate) fn lines_in(
     include_location: bool,
 ) -> Result<Lines> {
     let l = layout(r);
+    let counts = crate::production_lines::line_counts(r);
     let entries = members(r, production + 0x70, LINE_LIMIT)?;
     let mut rows = Vec::new();
     let mut known = Vec::new();
@@ -317,8 +328,8 @@ pub(crate) fn lines_in(
         if handle == 0 || (is_building && handle as u32 != 0x3b) || !handles.insert(handle) {
             return Err(invalid("Unique nonzero full construction handle required"));
         }
-        let active = r.i32(line + 0x14)?;
-        let damaged = r.i32(line + 0x18)?;
+        let active = r.i32(line + counts)?;
+        let damaged = r.i32(line + counts + 4)?;
         let cost = signed(r, line + 0x28)?;
         let speed = signed(r, line + 0x30)?;
         let produced = signed(r, line + 0x38)?;
@@ -340,9 +351,9 @@ pub(crate) fn lines_in(
         let mut building_identity = None;
         let details = if is_building {
             building_count += 1;
-            let repairs = r.i32(line + 0x78 + l.line_tail_shift)?;
-            let conversion = boolean(r, line + 0x8c + l.line_tail_shift)?;
-            let allied = boolean(r, line + 0x99 + l.line_tail_shift)?;
+            let repairs = r.i32(line + l.line_repairs)?;
+            let conversion = boolean(r, line + l.line_conversion)?;
+            let allied = boolean(r, line + l.line_allied)?;
             numeric_policy &= (0..=COUNTER_LIMIT).contains(&repairs);
             let building = buildings::observe(r, base, line, &mut catalog)?;
             canonical = building.key.clone();

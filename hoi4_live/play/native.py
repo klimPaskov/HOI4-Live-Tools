@@ -22,7 +22,11 @@ class NativeError(Exception):
 class Native:
     def __init__(self, args, stderr_path, popen=subprocess.Popen):
         self._stderr = open(stderr_path, "ab")
-        self.process = popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr)
+        try:
+            self.process = popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr)
+        except BaseException:
+            self._stderr.close()
+            raise
         self._lock = threading.Lock()
         self._seq = 0
         self._waiting = {}

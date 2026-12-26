@@ -5,10 +5,11 @@ import difflib
 import re
 import time
 
+from .. import hotkeys
 from ..errors import ToolError
 from ..perception import screen as screen_mod
 from ..perception import uiprofile
-from . import ui
+from . import mapmodes_layout, ui
 
 ESC_RX = re.compile(r"resume|save\s*game|load\s*game|game\s*options|playthrough|exit\s*to\s*menu|exit\s*game|"
                     r"^\W*close\W*$|settings|quit|surrender", re.I)
@@ -32,14 +33,40 @@ def _center(session, img=None):
 
 
 def open_esc_menu(session, max_presses=6):
-    """Press Esc until the pause menu shows (each press first closes an open window)."""
-    for _ in range(max_presses):
-        ok, hits = esc_menu_open(session)
-        if ok:
-            return hits
-        session.input.key("esc")
-        session.sleep(0.9)
+    """Open the pause menu. Escape can dismiss a panel or window on the way there."""
     ok, hits = esc_menu_open(session)
+    if ok:
+        return hits
+    screen, action, fallback = "topbar", "menu_button", None
+    if not hotkeys.resolve(session, screen, action):
+        screen, action, fallback = "@engine", "menu", "esc"
+
+    def opened():
+        nonlocal ok, hits
+        session.sleep(0.9)
+        ok, hits = esc_menu_open(session)
+        return ok
+
+    def press(key):
+        session.input.key(key)
+        # A further Escape is safe only while a different, recognised child layer still covers the map.
+        seen = set()
+        if key == "esc" and screen == "@engine":
+            for _ in range(max_presses - 1):
+                if opened():
+                    return
+                state, _ = ui.classify(session)
+                child = (state.get("panel"), (state.get("window") or {}).get("title"), state.get("console_open"))
+                if not any(child) or child in seen:
+                    return
+                seen.add(child)
+                session.input.key(key)
+
+    if hotkeys.try_action(session, screen, action, lambda: ok or hotkeys.confirm(session, opened), press=press, fallback_key=fallback):
+        return hits
+    ok, hits = esc_menu_open(session)
+    if not ok and mapmodes_layout.click_button(session, "topbar", "topbar", "menu_button"):
+        opened()
     if not ok:
         prof = uiprofile.active()
         labels = [v[2] for v in uiprofile.ANCHORS["pause_menu"].values()] + prof.section_extras("pause_menu")
@@ -51,12 +78,19 @@ def open_esc_menu(session, max_presses=6):
 
 def close_esc_menu(session):
     ok, _ = esc_menu_open(session)
-    if ok:
-        session.input.key("esc")
-        session.sleep(0.8)
+    if not ok:
+        return
+
+    def closed():
+        return hotkeys.confirm(session, lambda: not esc_menu_open(session)[0])
+
+    if hotkeys.try_action(session, "ingamemenu", "menu_close_button", closed, fallback_key="esc"):
+        return
     ok, hits = esc_menu_open(session)
     if ok:
-        raise ToolError("the pause menu did not close", {"seen": hits})
+        ui.click_text(session, r"^\W*(close|resume)\W*$", region=_center(session))
+        if not closed():
+            raise ToolError("the pause menu did not close", {"seen": hits})
 
 
 def clear_windows(session, max_presses=8):
@@ -65,14 +99,36 @@ def clear_windows(session, max_presses=8):
     close_esc_menu(session)
 
 
+def _navigate(session, screen, action, label, arrived, **click):
+    """Only for reversible navigation. Validate against the destination before finding a fresh source label."""
+    def verified():
+        return hotkeys.confirm(session, arrived)
+
+    if hotkeys.try_action(session, screen, action, verified):
+        return {"shortcut": action}
+    return ui.click_text(session, label, **click)
+
+
+def _single_player(session):
+    return _navigate(session, "mainmenu_panel_bottom", "single_player_button",
+                     _rx("main_menu", "single_player", r"single\s*player"),
+                     lambda: ui.classify(session)[0]["screen"] == "single_player_menu")
+
+
+def open_load_dialog(session):
+    _navigate(session, "ingamemenu", "menu_load_button", _rx("pause_menu", "load_game", r"load\s*game"),
+              lambda: ui.classify(session)[0]["screen"] == "load_screen")
+
+
 def main_menu_load(session):
     """Main menu -> Single Player -> Load (button labels found by OCR)."""
     load_rx = _rx("main_menu", "load", r"^\W*load(\s*game)?\W*$", anchored=True)
     img, lines, res = ui.find_text(session, load_rx)
     if not lines:
-        ui.click_text(session, _rx("main_menu", "single_player", r"single\s*player"))
+        _single_player(session)
         session.sleep(2.5)
-    ui.click_text(session, load_rx, retries=4)
+    _navigate(session, "mainmenu_single_player", "sp_load_button", load_rx,
+              lambda: ui.classify(session)[0]["screen"] == "load_screen", retries=4)
     session.sleep(3.0)
 
 
@@ -317,9 +373,12 @@ def save_via_dialog(session, name):
         panels.dismiss_notices(session)         # a "National Focus Completed" window ignores Esc
         open_esc_menu(session)
         try:
-            ui.click_text(session, _rx("pause_menu", "save_game", r"save\s*game"))
+            _navigate(session, "ingamemenu", "menu_save_button", _rx("pause_menu", "save_game", r"save\s*game"),
+                      find_label)
         except ToolError:
             # OCR missed the label of the open pause menu (seen live, twice): the button sits at a fixed place
+            if not esc_menu_open(session)[0]:
+                raise
             w, h = session.window.size()
             session.input.click(w // 2, int(h * 0.35))
         session.sleep(1.5)
@@ -347,10 +406,7 @@ def save_via_dialog(session, name):
 
 
 def close_esc_menu_if_open(session):
-    ok, _ = esc_menu_open(session)
-    if ok:
-        session.input.key("esc")
-        session.sleep(0.8)
+    close_esc_menu(session)
 
 
 CONFIRM_RX = r"^\W*(yes|[o0]k|confirm|exit|quit|exit\s*game|exit\s*to\s*menu)\W*$"
@@ -698,18 +754,22 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
         st = stage()
     steps.append({"stage": st})
     if st == "main_menu":
-        steps.append(ui.click_text(session, _rx("main_menu", "single_player", r"single\s*player")))
+        steps.append(_single_player(session))
         session.sleep(2.5)
         st = "single_player_menu"
     if st == "single_player_menu":
-        steps.append(ui.click_text(session, _rx("main_menu", "new_game", r"new\s*game")))
+        steps.append(_navigate(session, "mainmenu_single_player", "sp_new_button",
+                               _rx("main_menu", "new_game", r"new\s*game"),
+                               lambda: stage() in ("select_scenario", "select_country", "custom_country", "ready")))
         st = _wait_first_pregame_stage(session, 90)
         steps.append({"stage": st})
     if st == "select_scenario":
         if bookmark:
             steps.append(ui.click_text(session, bookmark, retries=3))
             session.sleep(1.0)
-        steps.append(ui.click_text(session, _rx("setup", "select_scenario", r"select\s*scenario"), prefer="bottom"))
+        steps.append(_navigate(session, "gamesetup_scenario_window", "select_button",
+                               _rx("setup", "select_scenario", r"select\s*scenario"),
+                               lambda: stage() in ("select_country", "custom_country", "ready"), prefer="bottom"))
         st = _wait_country_stage(session, 120)
     selected = None
     if st == "select_country":
@@ -718,7 +778,9 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
             steps.append(ui.click_text(session, rx, retries=3))
             selected = country
             session.sleep(1.0)
-        steps.append(ui.click_text(session, _rx("setup", "select_country", r"select\s*country"), prefer="bottom"))
+        steps.append(_navigate(session, "gamesetup_interesting_countries_window", "select_button",
+                               _rx("setup", "select_country", r"select\s*country"),
+                               lambda: stage() == "ready", prefer="bottom"))
         _wait_text(session, _rx("setup", "start", r"start"), 120, exact=True)
         st = "ready"
     if st == "custom_country":

@@ -160,6 +160,70 @@ static uint64_t g_symbol(const scan_image *im, const char *name) {
 }
 uint64_t gcmds_symbol(const scan_image *im, const char *name) { return g_symbol(im, name); }
 
+static int bb4c(const scan_image *im) { return !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C"); }
+
+/* bb4c: the embedded CDivisionTemplateData ends at +0x248, confirmed independently
+ * by both constructors and the serializers (keys 0x87, 0x3142, 0x289a and 0x2853). */
+const cmd_spec *gcmd_variant(const scan_image *im, const cmd_spec *s) {
+    static const cmd_spec create = {"template_build", "template.create", "CCreateDivisionTemplateCommand", 0x268,
+        BUILD_CTOR, GCTOR_TEMPLATE_CREATE, 0, 0x248, "27CReferencedDivisionTemplate", 2,
+        {{"base", 0x24c, FK_REF, 0, 0x87, 0}, {"cost", 0x258, FK_I64, 0, 0x2853, 0}},
+        OBJ2_NONE, 0, AUTH_TAG_PTR, "27CReferencedDivisionTemplate"};
+    static const cmd_spec update = {"template_build", "template.edit", "CUpdateDivisionTemplateCommand", 0x260,
+        BUILD_CTOR, GCTOR_TEMPLATE_UPDATE, 0, 0x250, "27CReferencedDivisionTemplate", 3,
+        {{"template", 0x248, FK_REF, 0, 0x3142, 0}, {"tag", 0x250, FK_TAG, 0, 0x289a, 0}, {"cost", 0x258, FK_I64, 0, 0x2853, 0}},
+        OBJ2_NONE, 0, AUTH_TAG_PTR, "27CReferencedDivisionTemplate"};
+    if (!bb4c(im)) return s;
+    return s->ctor == GCTOR_TEMPLATE_CREATE ? &create : s->ctor == GCTOR_TEMPLATE_UPDATE ? &update : s;
+}
+
+/* Pinned call sites are checked in the image, including their argument setup.
+ * Read every destination from the call, never from another build. */
+static uint64_t g_call(const scan_image *im, uint64_t pc) {
+    const uint8_t *p = scan_ptr(im, pc, 5);
+    if (!p || *p != 0xe8) return 0;
+    uint64_t a = g_rel(pc + 1, g_rd32(p + 1));
+    return a >= im->text_addr && a < im->text_addr + im->text_size ? a : 0;
+}
+static int g_at(const scan_image *im, uint64_t pc, const char *pat) {
+    const uint8_t *p = scan_ptr(im, pc, 0x80);
+    uint32_t tmp[8];
+    return p && cmd_pmatch(p, 0x80, pat, tmp, 8);
+}
+
+static int tmpl_bb4c(const scan_image *im, gcmd_tmpl_facts *f) {
+    /* Both Save paths pass the same three old/new grid pairs and the country tag. */
+    f->confirm = 0x100da6136;
+    if (!g_at(im, f->confirm,
+        "48 8d 7b 38 49 8d 77 38 4c 89 e2 e8 D 49 89 c6 48 8d 7b 58 49 8d 77 58 4c 89 e2 e8 D "
+        "49 89 c5 48 83 c3 78 49 8d 77 78 48 89 df 4c 89 e2 e8 D 4d 01 f5") ||
+        !g_at(im, 0x100da61d9,
+        "49 8d 7d 38 49 8d 74 24 38 4c 89 fa e8 D 48 89 c3 49 8d 7d 58 49 8d 74 24 58 4c 89 fa e8 D "
+        "49 89 c6 49 83 c5 78 49 8d 74 24 78 4c 89 ef 4c 89 fa e8 D 49 01 de 49 01 c6 "
+        "48 8b 45 c8 4c 8b 80 88 08 00 00 48 8b 7d d0 4c 89 e6 4c 89 f2 4c 89 f9 e8 D")) return 0;
+    f->grid_off[0] = 0x38; f->grid_off[1] = 0x58; f->part_off = 0x78;
+    f->cost_grid = g_call(im, 0x100da6141); f->cost_support = g_call(im, 0x100da6154); f->cost_part = g_call(im, 0x100da616a);
+    if (!f->cost_grid || !f->cost_support || !f->cost_part || f->cost_grid != g_call(im, 0x100da61e5) ||
+        f->cost_support != g_call(im, 0x100da61f9) || f->cost_part != g_call(im, 0x100da6210)) return 0;
+    if (!g_at(im, 0x100da62e0, "48 8b 14 c8 48 63 82 8c 01 00 00 48 85 c0 74 3d 48 8b 4d c8 48 8b 89 90 08 00 00 48 8b 92 80 01 00 00") ||
+        !g_at(im, 0x100da6319, "4c 8b 04 32 4d 85 c0 74 ee 4d 8d 48 18 49 39 c9 75 e5 eb 03 45 31 c0 4c 89 fe 4c 89 ea 4c 89 e1 e8 D")) return 0;
+    f->list_off = 0x180; f->cnt_off = 0x18c; f->data_off = 0x18;
+    uint64_t cr = f->create_ctor = g_call(im, 0x100da6339), up = f->update_ctor = g_call(im, 0x100da6233);
+    if (!cr || !up || !g_at(im, cr+0x41, "48 8d 05 D 48 89 07 4c 8d 7f 28 4c 89 ff e8 D 41 8b 45 00 89 83 48 02 00 00") ||
+        !g_at(im, up+0x41, "48 8d 05 D 48 89 07 4c 8d 67 28 4c 89 e7 e8 D") ||
+        !g_at(im, cr+0x6c, "48 89 83 4c 02 00 00") || !g_at(im, up+0x6c, "49 89 87 48 02 00 00") ||
+        !g_at(im, cr+0x173, "4c 89 b3 58 02 00 00") || !g_at(im, up+0x162, "41 8b 06 41 89 87 50 02 00 00 49 89 9f 58 02 00 00") ||
+        !g_at(im, cr+0x19e, "4c 89 ff e8 D 48 89 df e8 D") || !g_at(im, up+0x18c, "4c 89 e7 e8 D 48 89 df e8 D")) return 0;
+    f->copy = g_call(im, cr+0x52); f->dtor = g_call(im, cr+0x1a1);
+    if (!f->copy || f->copy != g_call(im, up+0x52) || !f->dtor || f->dtor != g_call(im, up+0x18f)) return 0;
+    uint32_t v[1];
+    long k = g_find(im, f->copy, 0x30, "48 8d 05 D 48 83 c0 10 48 89 07", v, 1);
+    if (k < 0) return 0;
+    f->data_vt = g_rel(f->copy + (uint64_t)k + 3, v[0]) + 0x10;
+    f->subunit_inst = g_symbol(im, "__ZN17TGameItemDatabaseI16CSubUnitDatabaseE10_pInstanceE");
+    return f->subunit_inst != 0;
+}
+
 /* The designer's confirm (1.19.4.1 to 1.20.3.0, the same code): the create branch computes the experience cost from the old
  * and new data (combat grid +0x38, support grid +0x58, a third part through a getter), finds the base template in the
  * player's country (array, count) by its data (+data_off), then calls the create constructor's thunk; the edit branch the
@@ -168,6 +232,12 @@ static void scan_tmpl(const scan_image *im) {
     gcmd_tmpl_facts *f = &g_tmpl;
     char *ev = f->evidence; size_t en = sizeof f->evidence;
     memset(f, 0, sizeof *f); g_tmpl_im = im;
+    if (bb4c(im)) {
+        f->ok = tmpl_bb4c(im, f);
+        snprintf(ev, en, "bb4c designer %s: create 0x%llx update 0x%llx copy 0x%llx dtor 0x%llx", f->ok ? "verified" : "unresolved",
+                 (unsigned long long)f->create_ctor, (unsigned long long)f->update_ctor, (unsigned long long)f->copy, (unsigned long long)f->dtor);
+        return;
+    }
     static const char COST[] =
         "49 8d 7e 38 48 89 45 d0 48 8d 70 38 4c 89 e2 e8 D 48 89 45 a8 49 8d 7e 58 48 8b 45 d0 48 8d 70 58 4c 89 e2 e8 D "
         "49 89 c5 4c 89 f7 e8 D 49 89 c6 48 8b 7d d0 e8 D 4c 89 f7 48 89 c6 4c 89 e2 e8 D 49 89 c6 4c 8b bb ?? ?? 00 00 "
@@ -243,6 +313,22 @@ static uint64_t g_fn_start(const scan_image *im, uint64_t a) {
 static int scan_fleet(const scan_image *im, uint64_t vtable) {
     gcmd_fleet_facts *f = &g_fleet;
     memset(f, 0, sizeof *f);
+    if (bb4c(im)) {
+        /* Only the three-argument constructor selected by the fleet view. The
+         * second overload reads three more arguments, including another array. */
+        uint64_t ex = 0;
+        uint32_t v[1];
+        f->ctor = g_call(im, 0x1031d8ecf);
+        if (!f->ctor || !g_at(im, 0x1031d8ec4, "48 89 c3 48 89 c7 4c 89 f6 31 d2 e8 D 80 4b 64 08") ||
+            g_find(im, f->ctor, 0x60, "48 8d 05 D 48 89 07 c7 47 24 00 00 00 00 48 8d 05", v, 1) != 0x3e ||
+            g_rel(f->ctor+0x41, v[0]) != vtable || !g_at(im, f->ctor+0x86, "89 57 64 0f 11 47 68 48 89 4f 78") ||
+            !g_at(im, f->ctor+0xa8, "49 8b 17 48 8b 12 8b b2 9c 01 00 00 89 73 24") ||
+            !scan_q(im, vtable + 0x58, &ex) || !g_at(im, ex+0x112,
+            "4d 8d a7 68 04 00 00 80 3d D 00 41 8b 87 68 04 00 00 74 27 85 c0 75 0e 41 83 bf 6c 04 00 00 00")) return 0;
+        f->owner_off = 0x19c; f->flags_off = 0x64; f->new_bit = 8; f->fleet_off = 0x468;
+        snprintf(f->evidence, sizeof f->evidence, "fleet view -> 0x%llx: owner +0x19c, flags +0x64 bit 8, fleet +0x468", (unsigned long long)f->ctor);
+        return f->ok = 1;
+    }
     const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
     uint32_t c[4]; unsigned hits = 0; uint64_t site = 0;
     for (uint64_t i = 0; t && i + 0x20 < im->text_size; i++)
@@ -289,13 +375,29 @@ static int scan_deploy(const scan_image *im, uint64_t vtable) {
     gcmd_deploy_facts *f = &g_deploy;
     memset(f, 0, sizeof *f);
     uint32_t b[1], a[3], c[2], v[1]; uint64_t sb = 0, sa = 0, sc = 0;
-    unsigned nb = g_find_once(im, "e8 D 41 0f b6 ?? dd 0d 00 00 48 8d ?? ?? ?? ?? ?? 4c 89 ?? e8 ?? ?? ?? ?? 49 8d ?? 60 0d 00 00", 0x30, &sb, b, 1);
-    unsigned na = g_find_once(im, "48 89 da e8 D 4c 89 ef 4c 89 fe e8 D 48 89 85 ?? ?? ?? ?? 4c 89 ad ?? ?? ?? ?? 4c 89 ef 4c 89 fe 48 89 da e8 D", 0x40, &sa, a, 3);
-    unsigned nc = g_find_once(im, "45 31 c0 4d 89 f9 e8 D 4c 89 f7 4c 89 ee 31 d2 e8 D", 0x20, &sc, c, 2);
-    if (nb != 1 || na != 1 || nc != 1) { snprintf(f->evidence, sizeof f->evidence, "air deploy anchors: container %u, add %u, deploy %u (want 1 each)", nb, na, nc); return 0; }
-    f->cont_ctor = g_thunk_target(im, g_rel(sb + 1, b[0]));
-    f->add = g_rel(sa + 43, a[2]);
-    f->ctor = g_thunk_target(im, g_rel(sc + 7, c[0]));
+    if (bb4c(im)) {
+        /* Deploy-window entry, transfer between its two containers (opposite
+         * amounts sent to the same function), then the actual command post. */
+        if (!g_at(im, 0x102b6923c, "4c 8d bb 10 0d 00 00 4c 89 ff e8 D 4c 8d a3 50 0d 00 00") ||
+            !g_at(im, 0x102b6f0a2, "48 f7 da 4c 89 ff 48 89 de e8 D 41 8b 4d 14") ||
+            !g_at(im, 0x102b6f1ab, "4c 89 ef 48 89 de 4c 89 e2 e8 D 41 8b 4f 14") ||
+            !g_at(im, 0x102b69a3e, "41 0f b6 4f 40 89 4c 24 08 48 89 04 24 48 c7 44 24 10 00 00 00 00 "
+                "4c 89 f7 4c 89 e6 48 8d 55 c0 48 8b 4d a8 45 31 c0 4d 89 f9 e8 D 4c 89 ef 4c 89 f6 31 d2 e8 D 49 83 c7 50")) return 0;
+        f->cont_ctor = g_call(im, 0x102b69246);
+        f->add = g_call(im, 0x102b6f1b4);
+        f->ctor = g_call(im, 0x102b69a68);
+        if (!f->cont_ctor || !f->ctor || !f->add || f->add != g_call(im, 0x102b6f0ab) ||
+            !g_at(im, f->cont_ctor+0x14, "48 8d 05 D 48 89 07 0f 57 c0 0f 11 47 08 48 8b 3d D 48 89 7b 18 0f 11 43 20 48 89 7b 30 c6 43 38 00") ||
+            !g_at(im, f->add+0x1b, "48 8b 86 f8 03 00 00 48 8b b0 10 05 00 00 8b 4f 14 85 c9")) return 0;
+    } else {
+        unsigned nb = g_find_once(im, "e8 D 41 0f b6 ?? dd 0d 00 00 48 8d ?? ?? ?? ?? ?? 4c 89 ?? e8 ?? ?? ?? ?? 49 8d ?? 60 0d 00 00", 0x30, &sb, b, 1);
+        unsigned na = g_find_once(im, "48 89 da e8 D 4c 89 ef 4c 89 fe e8 D 48 89 85 ?? ?? ?? ?? 4c 89 ad ?? ?? ?? ?? 4c 89 ef 4c 89 fe 48 89 da e8 D", 0x40, &sa, a, 3);
+        unsigned nc = g_find_once(im, "45 31 c0 4d 89 f9 e8 D 4c 89 f7 4c 89 ee 31 d2 e8 D", 0x20, &sc, c, 2);
+        if (nb != 1 || na != 1 || nc != 1) { snprintf(f->evidence, sizeof f->evidence, "air deploy anchors: container %u, add %u, deploy %u (want 1 each)", nb, na, nc); return 0; }
+        f->cont_ctor = g_thunk_target(im, g_rel(sb + 1, b[0]));
+        f->add = g_rel(sa + 43, a[2]);
+        f->ctor = g_thunk_target(im, g_rel(sc + 7, c[0]));
+    }
     long k = g_find(im, f->cont_ctor, 0x30, "48 8d 05 D 48 89 07", v, 1);
     if (k >= 0) f->cont_vt = g_rel(f->cont_ctor + (uint64_t)k + 3, v[0]);
     long q = g_find(im, f->ctor, 0x60, "48 8d 05 D 48 89 07 8b 06 89 47 24 8b 02 89 47 28", v, 1);
@@ -327,6 +429,14 @@ int gcmd_auth(const scan_image *im, const cmd_spec *s, cmd_type *o) {
     uint32_t c[2];
     if (!gcmd_is_ctor(s->ctor)) return 0;
     long q = g_find(im, o->auth_fn, 0x30, "48 89 f3 49 89 ff 4c 8d a7 D 4c 89 e6 48 89 da e8 D", c, 2);
+    if (q < 0 && bb4c(im) && s->ctor == GCTOR_TEMPLATE_UPDATE)
+        q = g_find(im, o->auth_fn, 0x30, "48 89 f3 49 89 fe 4c 8d bf D 4c 89 fe 48 89 da e8 D", c, 2);
+    if (q < 0 && bb4c(im) && s->ctor == GCTOR_FLEET) {
+        q = g_find(im, o->auth_fn, 0x30, "49 89 f6 48 89 fb 48 8d 77 B 4c 89 f2 e8 D 84 c0", c, 2);
+        if (q < 0 || c[0] != s->auth_off) return 0;
+        o->controls_fn = g_rel(o->auth_fn + (uint64_t)q + 14, c[1]);
+        return o->controls_fn >= im->text_addr && o->controls_fn < im->text_addr + im->text_size;
+    }
     if (q < 0 || c[0] != s->auth_off) return 0;
     o->controls_fn = g_rel(o->auth_fn + (uint64_t)q + 20, c[1]);
     return o->controls_fn >= im->text_addr && o->controls_fn < im->text_addr + im->text_size;

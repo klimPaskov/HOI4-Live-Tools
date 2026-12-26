@@ -31,9 +31,9 @@ def hoi4_status(session, args):
     data = {
         "server_version": __version__,
         "mode": session.mode,
-        "session_kind": "campaign" if session.mode == "campaign" else "testing",
+        "session_kind": "testing" if session.mode == "test" else session.mode,
         "test_marks": list(getattr(session, "test_marks", [])),
-        # a clean FAIR/META run is a campaign's property: None (not applicable) in testing
+        # A clean FAIR/META run applies only to a campaign.
         "clean_run": (not getattr(session, "test_marks", [])) if session.mode == "campaign" else None,
         "play_policy": session.play_policy.summary() if hasattr(session, "play_policy") else None,
         "game": {"running": bool(hwnd), "pids": process.running_pids(cfg["window"]["process_name"]),
@@ -271,13 +271,38 @@ def _ui_profile(session):
           "prepare_dlc": {"type": "boolean", "default": False,
                           "description": "copy launcher-v2.sqlite and dlc_signature into the run's user folder first "
                                          "(see hoi4_prepare); hoi4_shutdown puts the folder back"},
+          "test_hotkeys": {
+              "type": "array", "minItems": 1,
+              "description": "Windows TESTING only. Start in a private profile with temporary shortcuts for "
+                             "unbound buttons. Supply screen and action names from the GUI. Omit key to choose "
+                             "a free letter or chord. For a saved map place, use screen hoi4_live_places and "
+                             "action state_<id>. The temporary mod is removed after exit.",
+              "items": {"type": "object", "required": ["screen", "action"], "additionalProperties": False,
+                        "properties": {"screen": {"type": "string"}, "action": {"type": "string"},
+                                       "key": {"type": "string"}}}},
           "timeout_s": {"type": "integer", "minimum": 30, "maximum": 1800, "default": 900},
           "mode": MODE}},
       family="session", lock="acting",
       examples=[{"args": {}, "note": "normal launch"}, {"args": {"debug": True}, "note": "debug build"},
                 {"args": {"debug": True, "prepare_dlc": True}, "note": "scratch user folder: keep the DLC without Steam"}])
 def hoi4_launch(session, args):
+    from ..platform import windows_shortcuts
+    if not windows_shortcuts.finish(session):
+        raise ToolError("A private test is still using its shortcuts. Wait for that game to exit.")
     apply_mode(session, args)
+    if "test_hotkeys" not in args:
+        return _launch(session, args)
+    try:
+        run = windows_shortcuts.Run(session, args)
+    except (OSError, KeyError, ValueError) as exc:
+        raise ToolError(f"Could not prepare temporary shortcuts. {exc}", {"error": "test_hotkeys"}) from exc
+    try:
+        return _launch(session, args, run)
+    finally:
+        windows_shortcuts.finish(session)
+
+
+def _launch(session, args, shortcut_run=None):
     cfg = session.cfg
     prof = _ui_profile(session)
     if process.running_pids(cfg["window"]["process_name"]) and not session.window.find():
@@ -330,7 +355,11 @@ def hoi4_launch(session, args):
             session.restore_dlc_after_exit()
         raise
     session.launched_pid = pid
+    if shortcut_run:
+        shortcut_run.pid = pid
     session.launched_identity = session.platform.capture_process_identity(pid, cfg.game_exe)
+    if shortcut_run:
+        shortcut_run.lease.watch(session.launched_identity)
     if backup:
         backup.mark_game_started(session.config_owner_id)
     if hasattr(session.window, "bind_identity"):
@@ -347,6 +376,8 @@ def hoi4_launch(session, args):
             "user_dir_check": mismatch,
             "owned_launch": {"pid": pid, "creation_time": session.launched_identity.creation_time,
                              "executable_path": session.launched_identity.executable_path}}
+    if shortcut_run:
+        data["test_hotkeys"] = shortcut_run.describe()
     if display_warning:
         data["display_warning"] = display_warning
     # window
@@ -514,6 +545,14 @@ def hoi4_save(session, args):
       family="session", lock="acting",
       examples=[{"args": {"confirm": True}, "note": "graceful quit"}])
 def hoi4_shutdown(session, args):
+    from ..platform import windows_shortcuts
+    try:
+        return _shutdown(session, args)
+    finally:
+        windows_shortcuts.finish(session)
+
+
+def _shutdown(session, args):
     if not args["confirm"]:
         raise ToolError("confirm must be true to quit the game", {"field": "confirm"})
     if not session.window.find():

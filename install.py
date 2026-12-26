@@ -26,7 +26,7 @@ needs PyPI for the Python server's dependencies (numpy, Pillow, OpenCV, and PyOb
 What is installed where a build exists for the computer:
 
     Python server    Windows and macOS: the MCP server the clients start
-    native runtime   macOS on Apple silicon and Linux x86_64: hoi4-live-native, the memory-reading runtime;
+    native runtime   macOS on Apple silicon, Windows and Linux x86_64: hoi4-live-native, the memory reader;
                      on macOS its signature and debugger entitlement are verified, and it is signed when missing
 
 Layout of an install (default prefix %LOCALAPPDATA%\\hoi4-live-tools on Windows,
@@ -35,7 +35,7 @@ Layout of an install (default prefix %LOCALAPPDATA%\\hoi4-live-tools on Windows,
     hoi4-live      the command: doctor, play, stop, report, mcp, update, uninstall, status, game-dir (hoi4-live.cmd on
                    Windows)
     app\\            the program (hoi4-live-tools.cmd on Windows, hoi4-live-tools elsewhere: what clients start)
-    native\\         hoi4-live-native and its entitlements file
+    native\\         hoi4-live-native (.exe on Windows) and platform files
     venv\\           the private Python environment with the dependencies
     config.json    optional user settings (the launcher passes it as HOI4_LIVE_CONFIG when it exists)
     artifacts\\     screenshots, scenario reports, the server log, journals, state caches
@@ -55,19 +55,22 @@ tools of a campaign started with `hoi4-live play` (docs/PLAY_FLOW.md).
     opencode  ~/.config/opencode/opencode.json
 
 When a folder of the user's PATH is available (~/.local/bin, or %LOCALAPPDATA%\\Microsoft\\WindowsApps) the command
-is linked there as `hoi4-live`; uninstall removes the link. HOI4_LIVE_RELEASE_BASE names another release location:
+is linked there as `hoi4-live`. Uninstall removes only this install's link. A home named by --home or
+HOI4_LIVE_HOME scopes the default install folder, client files and command link to that home, including on update.
+HOI4_LIVE_RELEASE_BASE names another release location:
 an https address shaped like the GitHub releases page, or a local folder holding the release files.
 
-Exit codes: 0 done, 1 install failed, 2 usage or unsupported platform, 3 installed but verification failed,
-4 installed and verified but a client registration failed or conflicts, 5 installed but the native runtime could
-not be installed.
+Exit codes: 0 done, 1 install failed, 2 usage or unsupported platform, 3 server verification failed,
+4 installed and verified but a client registration failed or conflicts, 5 native runtime unavailable or invalid.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -143,16 +146,27 @@ class Output:
 # paths and source
 
 
-def default_prefix():
+def named_home(home=None):
+    """An explicit install home must not borrow the calling user's data or PATH folders."""
+    home = home or os.environ.get("HOI4_LIVE_HOME")
+    return os.path.abspath(home) if home else None
+
+
+def windows_local(home):
+    return os.path.join(home, "AppData", "Local") if home else os.environ.get("LOCALAPPDATA")
+
+
+def default_prefix(home=None):
     override = os.environ.get("HOI4_LIVE_PREFIX")
     if override:
         return os.path.abspath(override)
+    home = named_home(home)
     if sys.platform == "darwin":
-        return os.path.join(os.path.expanduser("~"), "Library", "Application Support", APP_DIR_NAME)
+        return os.path.join(home_dir(home), "Library", "Application Support", APP_DIR_NAME)
     if sys.platform != "win32":
-        data = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        data = (None if home else os.environ.get("XDG_DATA_HOME")) or os.path.join(home_dir(home), ".local", "share")
         return os.path.join(data, APP_DIR_NAME)
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    base = windows_local(home) or os.path.join(os.path.expanduser("~"), "AppData", "Local")
     return os.path.join(base, APP_DIR_NAME)
 
 
@@ -239,35 +253,71 @@ def run_process(args, out, what, timeout=1800, env=None):
     return text
 
 
-def stage_app(src, prefix, out):
-    """Copy the payload into prefix\\app, replacing the previous app folder. Returns the app folder."""
+def stage_app(src, prefix, stage, version, out):
+    """Prepare a separate copy. Only a local reinstall can already be in the right place."""
     app = os.path.join(prefix, "app")
     if os.path.abspath(src) == os.path.abspath(app):
         out.info("source is the installed app folder; keeping it")
         return app
-    staging, old = app + ".new", app + ".old"
-    for leftover in (staging, old):
-        shutil.rmtree(leftover, ignore_errors=True)
+    staging = os.path.join(stage, "app")
     files = payload_files(src)
-    if not any(name == "hoi4_live/__init__.py" for name, _ in files):
-        raise InstallError(f"{src} has no hoi4_live package", EXIT_USAGE)
+    required = {"hoi4_live/__init__.py", "hoi4_live/__main__.py", "install.py", "config.json",
+                "requirements.txt", launcher_name()}
+    if version_key(version) >= version_key("1.6.0"):
+        if system() == "win32":
+            required.add("hoi4_live/platform/native_reader.py")
+        elif system() == "linux":
+            required.add("hoi4_live/platform/linux_start.py")
+    missing = required.difference(name for name, _ in files)
+    if missing:
+        raise InstallError("incomplete app archive, missing " + ", ".join(sorted(missing)))
     for name, path in files:
         target = os.path.join(staging, *name.split("/"))
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(path, target)
     if sys.platform != "win32":
         os.chmod(os.path.join(staging, POSIX_LAUNCHER), 0o755)
+    out.info(f"prepared {len(files)} files for {app}")
+    return staging
+
+
+@contextlib.contextmanager
+def activate_packages(prefix, stage, remove_reader=False):
+    """Keep both previous packages until the installed launcher starts successfully."""
+    backup = tempfile.mkdtemp(prefix=".previous-", dir=prefix)
+    undo = []
+
+    def move(src, dst):
+        os.replace(src, dst)
+        undo.append((dst, src))
+
     try:
-        if os.path.isdir(app):
-            os.replace(app, old)
-        os.replace(staging, app)
-    except OSError as exc:
-        if os.path.isdir(old) and not os.path.isdir(app):
-            os.replace(old, app)
-        raise InstallError(f"could not replace {app}: {exc}. Close the clients that run HOI4 Live Tools and retry")
-    shutil.rmtree(old, ignore_errors=True)
-    out.info(f"installed {len(files)} files to {app}")
-    return app
+        for name in ("app", "native"):
+            staged = os.path.join(stage, name)
+            current = os.path.join(prefix, name)
+            if os.path.isdir(staged):
+                if os.path.isdir(current):
+                    move(current, os.path.join(backup, name))
+                move(staged, current)
+            elif name == "native" and remove_reader and os.path.isfile(native_binary(prefix)):
+                move(native_binary(prefix), os.path.join(backup, name))
+        yield
+    except BaseException as exc:
+        failures = []
+        for src, dst in reversed(undo):
+            try:
+                os.replace(src, dst)
+            except OSError as error:
+                failures.append(str(error))
+        if failures:
+            raise InstallError(f"could not restore the previous installation. Backup kept at {backup}. "
+                               + " ".join(failures)) from exc
+        shutil.rmtree(backup, ignore_errors=True)
+        if isinstance(exc, OSError):
+            raise InstallError(f"could not replace {name}: {exc}. Close clients using HOI4 Live Tools and retry",
+                               EXIT_NATIVE if name == "native" else EXIT_FAILED) from exc
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
 
 
 def venv_python(prefix):
@@ -413,7 +463,7 @@ def fetch_url(location, timeout=180):
             raise ValueError("only https addresses and local folders are accepted")
         with open(location, "rb") as f:
             return f.read()
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         raise InstallError(f"could not download {location}: {exc}. Check the connection and run the install again")
 
 
@@ -509,11 +559,13 @@ def native_target(platform=None, machine=None):
         if machine in ("x86_64", "amd64"):
             return "linux-x86_64", None
         return None, f"the native runtime is built for x86_64 Linux, not {machine or 'this processor'}"
-    return None, "the native runtime's Windows adapter is unfinished; Windows uses the Python server"
+    if platform == "win32" and machine in ("x86_64", "amd64"):
+        return "windows-x86_64", None
+    return None, "the Windows native runtime requires x86_64; this computer uses the Python server"
 
 
 def native_binary(prefix):
-    return os.path.join(prefix, "native", NATIVE_BINARY)
+    return os.path.join(prefix, "native", NATIVE_BINARY + (".exe" if system() == "win32" else ""))
 
 
 def run_tool(args, timeout=120):
@@ -526,7 +578,7 @@ def run_tool(args, timeout=120):
     return result.returncode, result.stdout.decode("utf-8", errors="replace")
 
 
-def unpack_native(data, folder):
+def unpack_native(data, folder, executable=NATIVE_BINARY):
     """Unpack the files of a native release archive (one top folder, plain files only) into `folder`."""
     names = []
     try:
@@ -543,10 +595,10 @@ def unpack_native(data, folder):
             target = os.path.join(folder, parts[1])
             with open(target, "wb") as f:
                 shutil.copyfileobj(archive.extractfile(member), f)
-            os.chmod(target, 0o755 if parts[1] == NATIVE_BINARY else 0o644)
+            os.chmod(target, 0o755 if parts[1] == executable else 0o644)
             names.append(parts[1])
-    if NATIVE_BINARY not in names:
-        raise InstallError(f"the native archive holds no {NATIVE_BINARY}", EXIT_NATIVE)
+    if executable not in names:
+        raise InstallError(f"the native archive holds no {executable}", EXIT_NATIVE)
     return names
 
 
@@ -572,8 +624,34 @@ def ensure_signed(binary, out):
     return "signed"
 
 
-def install_native(prefix, version, sums, out, archive=None):
-    """Download, check, unpack, sign (macOS) and start-test the native runtime. Returns its record."""
+def verify_native(binary, target, version, out):
+    """Test the staged binary itself, including when a user supplies a local archive."""
+    record = {"status": "installed", "version": version, "platform": target}
+    if system() == "darwin":
+        record["signature"] = ensure_signed(binary, out)
+    code, text = run_tool([binary, "--supported-builds"])
+    try:
+        report = json.loads(text) if code == 0 else None
+    except ValueError:
+        report = None
+    if not isinstance(report, dict):
+        raise InstallError(f"the native runtime could not report its version ({text.strip()[:300]})", EXIT_NATIVE)
+    if report.get("runtime") != version or report.get("system") != target.split("-")[0]:
+        raise InstallError(f"native runtime reports {report.get('runtime')} on {report.get('system')}, "
+                           f"expected {version} for {target}", EXIT_NATIVE)
+    code, text = run_tool([binary, "--list-tools"])
+    try:
+        tools = json.loads(text)["tools"] if code == 0 else None
+    except (ValueError, KeyError, TypeError):
+        tools = None
+    if not isinstance(tools, list) or not any(isinstance(t, dict) and t.get("name") == "hoi4_overview" for t in tools):
+        raise InstallError(f"the native runtime did not list hoi4_overview ({text.strip()[:300]})", EXIT_NATIVE)
+    record["tools"] = len(tools)
+    return record
+
+
+def stage_native(stage, version, sums, out, archive=None):
+    """Download and start-test the runtime without disturbing the current installation."""
     target, reason = native_target()
     if not target:
         out.info(f"native runtime: not installed ({reason})")
@@ -584,34 +662,11 @@ def install_native(prefix, version, sums, out, archive=None):
     else:
         sums = sums if sums is not None else release_sums(version)[0]
         data = fetch_checked(version, f"{NATIVE_BINARY}-{version}-{target}.tar.gz", sums, out)
-    folder = os.path.join(prefix, "native")
-    staging, old = folder + ".new", folder + ".old"
-    for leftover in (staging, old):
-        shutil.rmtree(leftover, ignore_errors=True)
-    os.makedirs(staging)
-    unpack_native(data, staging)
-    try:
-        if os.path.isdir(folder):
-            os.replace(folder, old)
-        os.replace(staging, folder)
-    except OSError as exc:
-        if os.path.isdir(old) and not os.path.isdir(folder):
-            os.replace(old, folder)
-        raise InstallError(f"could not replace {folder}: {exc}. Close the game session that uses it and retry",
-                           EXIT_NATIVE)
-    shutil.rmtree(old, ignore_errors=True)
-    binary = native_binary(prefix)
-    record = {"status": "installed", "version": version, "platform": target, "path": binary}
-    if system() == "darwin":
-        record["signature"] = ensure_signed(binary, out)
-    code, text = run_tool([binary, "--list-tools"])
-    try:
-        record["tools"] = len(json.loads(text)["tools"]) if code == 0 else 0
-    except (ValueError, KeyError, TypeError):
-        record["tools"] = 0
-    if not record["tools"]:
-        tail = " | ".join(text.strip().splitlines()[-3:])
-        raise InstallError(f"the native runtime does not start on this computer ({tail})", EXIT_NATIVE)
+    folder = os.path.join(stage, "native")
+    os.makedirs(folder)
+    binary = native_binary(stage)
+    unpack_native(data, folder, os.path.basename(binary))
+    record = verify_native(binary, target, version, out)
     out.info(f"native runtime {version} ({target}): {record['tools']} tools"
              + (f", signature {record['signature']}" if "signature" in record else ""))
     return record
@@ -652,27 +707,44 @@ def path_folders():
     return [os.path.normcase(os.path.abspath(p)) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
 
 
-def link_location(home=None):
-    """The file on the user's PATH that carries the command, or None when no such folder is on PATH."""
+def link_location(home=None, *, require_path=True):
+    """The command link in this home. Uninstall still recognizes it after a PATH change."""
+    home = named_home(home)
     if system() == "win32":
-        base = os.environ.get("LOCALAPPDATA")
+        base = windows_local(home)
         folder = os.path.join(base, "Microsoft", "WindowsApps") if base else None
         name = COMMAND + ".cmd"
     else:
         folder, name = os.path.join(home_dir(home), ".local", "bin"), COMMAND
-    if not folder or os.path.normcase(os.path.abspath(folder)) not in path_folders():
+    if not folder or (require_path and os.path.normcase(os.path.abspath(folder)) not in path_folders()):
         return None
+    if home:
+        # A symlink or junction in a scratch home must not redirect a link into the real home.
+        root = os.path.normcase(os.path.realpath(home))
+        if not os.path.normcase(os.path.realpath(folder)).startswith(os.path.join(root, "")):
+            return None
     if system() == "win32" and not os.path.isdir(folder):
         return None
     return os.path.join(folder, name)
 
 
-def link_is_ours(link):
-    if os.path.islink(link):
-        return os.path.basename(os.readlink(link)) == COMMAND
+def windows_forwarder(prefix):
+    return f'@echo off\r\n{LINK_MARK}\r\n"{command_path(prefix)}" %*\r\n'.encode("utf-8")
+
+
+def link_is_ours(link, prefix):
+    """A marker or a basename alone could belong to a different install."""
     try:
-        with open(link, encoding="utf-8", errors="replace") as f:
-            return LINK_MARK in f.read(400)
+        if system() != "win32":
+            if not os.path.islink(link):
+                return False
+            target = os.path.join(os.path.dirname(link), os.readlink(link))
+            return same_path(target, command_path(prefix))
+        if os.path.islink(link) or not os.path.isfile(link):
+            return False
+        expected = windows_forwarder(prefix)
+        with open(link, "rb") as f:
+            return f.read(len(expected) + 1) == expected
     except OSError:
         return False
 
@@ -682,15 +754,14 @@ def link_command(prefix, home=None):
     link = link_location(home)
     if not link:
         return {"path": None, "status": "no_path_folder"}
-    if os.path.lexists(link) and not link_is_ours(link):
-        return {"path": link, "status": "conflict"}
+    if os.path.lexists(link):
+        # A link already pointing at our command stays valid across updates.
+        return {"path": link, "status": "linked" if link_is_ours(link, prefix) else "conflict"}
     try:
         os.makedirs(os.path.dirname(link), exist_ok=True)
-        if os.path.lexists(link):
-            os.remove(link)
         if system() == "win32":
-            with open(link, "w", encoding="utf-8", newline="") as f:
-                f.write(f"@echo off\r\n{LINK_MARK}\r\n\"{command_path(prefix)}\" %*\r\n")
+            with open(link, "xb") as f:
+                f.write(windows_forwarder(prefix))
         else:
             os.symlink(command_path(prefix), link)
     except OSError as exc:
@@ -698,10 +769,13 @@ def link_command(prefix, home=None):
     return {"path": link, "status": "linked"}
 
 
-def unlink_command(record):
+def unlink_command(record, prefix=None, home=None):
     """Remove the PATH link an install recorded, when it is still ours."""
-    link = ((record or {}).get("command") or {}).get("link")
-    if link and os.path.lexists(link) and link_is_ours(link):
+    command = (record or {}).get("command") or {}
+    prefix = prefix or (record or {}).get("prefix")
+    link = link_location(home or command.get("home"), require_path=False)
+    if (prefix and link and command.get("link") and same_path(command["link"], link)
+            and link_is_ours(link, prefix)):
         try:
             os.remove(link)
             return link
@@ -748,11 +822,38 @@ def run_doctor(prefix, out):
 
 
 def launcher_path(prefix):
+    if system() == "linux":
+        return native_binary(prefix)
     return os.path.join(prefix, "app", launcher_name())
+
+
+def launcher_args(prefix):
+    return ["--connect", os.path.join(prefix, "run", "current")] if system() == "linux" else []
+
+
+def linux_server_ready(prefix, record):
+    """A legacy update can leave an older reader behind even after the app was replaced."""
+    native = (record or {}).get("native") or {}
+    binary = native_binary(prefix)
+    target, _ = native_target()
+    if (not target or not isinstance(native, dict) or native.get("status") != "installed"
+            or native.get("path") != binary or native.get("platform") != target or not os.path.isfile(binary)):
+        return False
+    try:
+        version = read_version(os.path.join(prefix, "app"))
+        if version != record.get("version") or version != native.get("version"):
+            return False
+        verify_native(binary, native["platform"], version, Output(True))
+    except InstallError:
+        return False
+    return True
 
 
 def is_ours(command, server_id=SERVER_ID):
     command = command[0] if isinstance(command, list) and command else command
+    if server_id == SERVER_ID and system() == "linux" and isinstance(command, str):
+        if os.path.isabs(command) and os.path.basename(command) == NATIVE_BINARY:
+            return os.path.basename(os.path.dirname(command)) == "native"
     names = LAUNCHERS if server_id == SERVER_ID else (COMMAND, COMMAND + ".cmd")
     return isinstance(command, str) and os.path.basename(command.replace("\\", "/")).lower() in names
 
@@ -890,10 +991,13 @@ def _marks(server_id):
     return (MARK_BEGIN, MARK_END) if server_id == SERVER_ID else PLAY_MARKS
 
 
+def codex_args(args):
+    return "[" + ", ".join(f"'{a}'" for a in args) + "]"
+
+
 def codex_block(command, server_id=SERVER_ID, args=()):
     begin, end = _marks(server_id)
-    listed = ", ".join(f"'{a}'" for a in args)
-    return "\n".join([begin, f"[mcp_servers.{server_id}]", f"command = '{command}'", f"args = [{listed}]",
+    return "\n".join([begin, f"[mcp_servers.{server_id}]", f"command = '{command}'", f"args = {codex_args(args)}",
                       "startup_timeout_sec = 30", f"tool_timeout_sec = {TOOL_TIMEOUT_SEC}", end]) + "\n"
 
 
@@ -911,6 +1015,17 @@ _BLOCK = _block_re()
 _TABLE = _table_re()
 
 
+def codex_launch(block, server_id):
+    """Only recognize the parent table. A child settings table can have its own command or args."""
+    parent = re.match(r"[^\n]*\n\[mcp_servers\." + re.escape(server_id) + r"\]\n"
+                      r"((?:(?![ \t]*\[)[^\n]*\n)*)", block.group(0))
+    launch = re.search(r"^[ \t]*command[ \t]*=[ \t]*'([^'\n]+)'[ \t]*(?:#.*)?$", parent[1], re.M) if parent else None
+    return parent, launch
+
+
+_CODEX_ARGS = re.compile(r"^[ \t]*args[ \t]*=[ \t]*(\[.*\])[ \t]*(?:#.*)?$", re.M)
+
+
 def register_codex(path, command, server_id=SERVER_ID, args=()):
     if "'" in command:
         return {"client": "codex", "status": "failed", "path": path,
@@ -922,16 +1037,21 @@ def register_codex(path, command, server_id=SERVER_ID, args=()):
     block, managed = codex_block(command, server_id, args), _block_re(server_id)
     old = managed.search(text)
     if old:
-        # Only the launcher path changes on upgrade. Keep user settings (including dotted env keys
+        # Only the launcher and its managed connection arguments change. Keep settings (including dotted env keys
         # and child tables), comments and timeouts in place. Never replace a child table's command.
-        parent = re.match(r"[^\n]*\n\[mcp_servers\." + re.escape(server_id) + r"\]\n"
-                          r"((?:(?![ \t]*\[)[^\n]*\n)*)", old.group(0))
-        launch = re.search(r"^[ \t]*command[ \t]*=[ \t]*'([^'\n]+)'[ \t]*(?:#.*)?$", parent[1], re.M) if parent else None
+        parent, launch = codex_launch(old, server_id)
         if not launch or not is_ours(launch[1], server_id):
             return {"client": "codex", "status": "conflict", "path": path,
                     "detail": f"unrecognised launcher in the managed {server_id} entry, left unchanged"}
         start = old.start() + parent.start(1)
-        updated = text[:start + launch.start(1)] + command + text[start + launch.end(1):]
+        body = parent[1][:launch.start(1)] + command + parent[1][launch.end(1):]
+        if args and args[0] == "--connect":
+            line = _CODEX_ARGS.search(body)
+            if not line:
+                return {"client": "codex", "status": "conflict", "path": path,
+                        "detail": "unrecognised connection arguments in the managed entry, left unchanged"}
+            body = body[:line.start(1)] + codex_args(args) + body[line.end(1):]
+        updated = text[:start] + body + text[start + len(parent[1]):]
         if updated == text:
             return {"client": "codex", "status": "unchanged", "path": path}
         atomic_write(path, updated)
@@ -953,8 +1073,11 @@ def unregister_codex(path, launcher=None, server_id=SERVER_ID):
     block = managed.search(text)
     if not block:
         return {"client": "codex", "status": "absent", "path": path}
-    command = re.search(r"^command = '([^']*)'", block.group(0), re.M)
-    if launcher and command and not same_path(command.group(1), launcher):
+    _, command = codex_launch(block, server_id)
+    if not command or not is_ours(command.group(1), server_id):
+        return {"client": "codex", "status": "conflict", "path": path,
+                "detail": "unrecognised launcher in the managed entry, left unchanged"}
+    if launcher and not same_path(command.group(1), launcher):
         return {"client": "codex", "status": "other_install", "path": path,
                 "detail": f"{server_id} starts another install ({command.group(1)}); left unchanged"}
     updated = managed.sub("", text, count=1).rstrip("\n")
@@ -963,14 +1086,14 @@ def unregister_codex(path, launcher=None, server_id=SERVER_ID):
 
 
 def register_clients(clients, prefix, home=None):
-    command = launcher_path(prefix)
+    command, args = launcher_path(prefix), launcher_args(prefix)
     files = client_files(home)
     results = []
     for client in clients:
         path = files[client]
         try:
-            results.append(register_codex(path, command) if client == "codex"
-                           else register_json(client, path, command))
+            results.append(register_codex(path, command, args=args) if client == "codex"
+                           else register_json(client, path, command, args=args))
         except (OSError, ValueError) as exc:
             results.append({"client": client, "status": "failed", "path": path, "detail": str(exc)})
     return results
@@ -988,6 +1111,12 @@ def unregister_clients(clients, home=None, launcher=None, server_id=SERVER_ID):
         except (OSError, ValueError) as exc:
             results.append({"client": client, "status": "failed", "path": path, "detail": str(exc)})
     return results
+
+
+def remove_linux_clients(prefix, home):
+    """Drop only registrations pointing at this install when its reader is unavailable."""
+    return [r for r in unregister_clients(CLIENTS, home, native_binary(prefix))
+            if r["status"] in ("removed", "failed")]
 
 
 def play_supported(prefix):
@@ -1051,15 +1180,17 @@ def read_record(prefix):
 
 def write_record(prefix, version, python, registrations, native=None, command=None):
     previous = read_record(prefix) or {}
+    if native is None:
+        native = previous.get("native")
     data = {
         "name": "HOI4 Live Tools",
         "version": version,
         "installed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "prefix": prefix,
-        "launcher": launcher_path(prefix) if has_server() else None,
+        "launcher": launcher_path(prefix) if has_server() or (native or {}).get("status") == "installed" else None,
         "python": python,
         "registrations": [{"client": r["client"], "status": r["status"], "path": r["path"]} for r in registrations],
-        "native": native if native is not None else previous.get("native"),
+        "native": native,
         "command": command if command is not None else previous.get("command"),
     }
     with open(record_path(prefix), "w", encoding="utf-8", newline="\n") as f:
@@ -1081,7 +1212,7 @@ def cmd_install(args, out, from_release=False):
     prefix = os.path.abspath(args.prefix or default_prefix())
     clients = resolve_clients(args.register, args.home)
     previous = read_record(prefix)
-    work = None
+    work = stage = None
     try:
         src, sums = source_dir(), None
         local = os.path.isfile(os.path.join(src, "hoi4_live", "__init__.py"))
@@ -1096,34 +1227,59 @@ def cmd_install(args, out, from_release=False):
                 return EXIT_OK
             if from_release and previous and previous.get("version") == version and not args.version:
                 out.info(f"HOI4 Live Tools {version} is the latest release; installing it again")
+            # A staged release may have reached a different platform first. Keep
+            # an existing server, native reader and registrations together until
+            # the matching archive is published. A local archive stays explicit.
+            if args.native == "auto":
+                target, _ = native_target()
+                if target and f"{NATIVE_BINARY}-{version}-{target}.tar.gz" not in sums:
+                    raise InstallError(
+                        f"The {target} runtime is not listed in release {version}. "
+                        "Nothing was changed. Retry when the runtime for this computer is available.",
+                        EXIT_NATIVE)
             work = tempfile.mkdtemp(prefix="hoi4live_dl_")
             src = fetch_payload(version, sums, work, out)
+            if read_version(src) != version:
+                raise InstallError(f"the downloaded app does not match release {version}")
         version = read_version(src)
         out.info(f"HOI4 Live Tools {version} -> {prefix}"
                  + (f" (upgrading from {previous.get('version')})" if previous else ""))
         os.makedirs(prefix, exist_ok=True)
-        app = stage_app(src, prefix, out)
+        stage = tempfile.mkdtemp(prefix=".new-", dir=prefix)
+        app = stage_app(src, prefix, stage, version, out)
+        native = {"status": "skipped"}
+        if args.native != "skip":
+            try:
+                native = stage_native(stage, version, sums, out, None if args.native == "auto" else args.native)
+            except (InstallError, OSError, tarfile.TarError, EOFError) as exc:
+                raise InstallError(f"native runtime: {exc}. No packages were replaced.", EXIT_NATIVE) from exc
+            if native["status"] == "installed":
+                native["path"] = native_binary(prefix)
+
+        # A checksum entry alone does not mean the file is available. Both
+        # packages must be here and verified before even updating dependencies.
+        python = venv_python(prefix) if has_server() else None
+        if has_server() and not args.skip_dependencies:
+            python = ensure_venv(prefix, out, args.system_site_packages)
+            install_requirements(python, app, out)
+        remove_reader = previous and system() in ("win32", "linux") and native["status"] != "installed"
+        count = None
+        with activate_packages(prefix, stage, remove_reader):
+            if has_server() and not args.skip_verify:
+                try:
+                    count = verify_server(prefix, version, out)
+                except (InstallError, OSError) as exc:
+                    raise InstallError(f"the server did not start: {exc}", EXIT_UNVERIFIED) from exc
+    except (OSError, EOFError, zipfile.BadZipFile) as exc:
+        raise InstallError(f"could not install HOI4 Live Tools: {exc}") from exc
     finally:
         if work:
             shutil.rmtree(work, ignore_errors=True)
-    python = venv_python(prefix) if has_server() else None
-    if has_server() and not args.skip_dependencies:
-        python = ensure_venv(prefix, out, args.system_site_packages)
-        install_requirements(python, app, out)
-    native = {"status": "skipped"}
-    if args.native != "skip":
-        try:
-            native = install_native(prefix, version, sums, out, None if args.native == "auto" else args.native)
-        except InstallError as exc:
-            native = {"status": "failed", "detail": str(exc)}
-            out.warn(f"native runtime: {exc}")
-    count, registrations = None, []
-    if has_server():
-        if not args.skip_verify:
-            try:
-                count = verify_server(prefix, version, out)
-            except InstallError as exc:
-                raise InstallError(f"installed to {prefix}, but the server did not start: {exc}", EXIT_UNVERIFIED)
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+    registrations = []
+    server = has_server() or native["status"] == "installed"
+    if server:
         if clients:
             registrations = register_clients(clients, prefix, args.home)
             if play_supported(prefix):
@@ -1133,19 +1289,23 @@ def cmd_install(args, out, from_release=False):
         else:
             out.info(f"no client registration requested; register later with: {COMMAND} register")
     else:
-        out.info("no client is registered on Linux yet: the native runtime serves one game run at a time and is "
-                 "started for that run (docs/OWNED_LINUX_LAUNCHER.md)")
+        if previous:
+            registrations = remove_linux_clients(prefix, args.home)
+            show_registrations(registrations, out)
+        out.info("Linux client registration requires the native runtime. Run hoi4-live update to install it.")
     command = {"path": write_command(prefix)}
+    if args.home:
+        command["home"] = args.home
     link = {"path": None, "status": "not_requested"} if args.no_link else link_command(prefix, args.home)
     command["link"] = link["path"] if link["status"] == "linked" else None
     write_record(prefix, version, python, registrations, native, command)
     call = COMMAND if command["link"] else command["path"]
     if link["status"] == "conflict":
-        out.warn(f"{link['path']} belongs to another program; left unchanged")
+        out.warn(f"{link['path']} belongs to another command or installation. Left unchanged.")
     out.info(f"command: {call}" + ("  (no folder of your PATH could take a link)"
                                    if link["status"] == "no_path_folder" else ""))
     ready = None if args.skip_selftest else run_doctor(prefix, out)
-    summary = {"version": version, "prefix": prefix, "launcher": launcher_path(prefix) if has_server() else None,
+    summary = {"version": version, "prefix": prefix, "launcher": launcher_path(prefix) if server else None,
                "tools": count, "registrations": registrations, "native": native, "command": command,
                "ready": ready, "environment_problems": ["the doctor lists steps to take"] if ready is False else []}
     if args.json:
@@ -1156,9 +1316,6 @@ def cmd_install(args, out, from_release=False):
     if failed:
         out.warn("installed and verified, but not every client is registered")
         return EXIT_REGISTRATION
-    if native["status"] == "failed":
-        out.warn(f"installed, but without the native runtime; run `{call} update` to try again")
-        return EXIT_NATIVE
     if ready is False:
         out.info(f"Installed. Do the steps listed above, then check again with: {call} doctor")
     elif has_server():
@@ -1242,6 +1399,25 @@ def cmd_mcp(args, out):
     return run_app_module(prefix, argv, "mcp", stdin=None)
 
 
+def cmd_start(args, out):
+    """Run the Linux supervisor beside the registered MCP client."""
+    prefix = os.path.abspath(args.prefix or default_prefix())
+    if system() != "linux":
+        raise InstallError("start is for Linux. On this system start the game normally.", EXIT_USAGE)
+    if not linux_server_ready(prefix, read_record(prefix)):
+        raise InstallError("no matching Linux runtime is installed. Run hoi4-live update.", EXIT_USAGE)
+    argv = [sys.executable, "-m", "hoi4_live.platform.linux_start", "--prefix", prefix]
+    if args.playset:
+        argv += ["--playset", os.path.abspath(os.path.expanduser(args.playset))]
+    if args.vanilla:
+        argv.append("--vanilla")
+    if args.test:
+        argv.append("--test")
+    if getattr(args, "hotkeys", None):
+        argv += ["--hotkeys", os.path.abspath(os.path.expanduser(args.hotkeys))]
+    return run_app_module(prefix, argv, "start")
+
+
 GAME_EXECUTABLES = ("hoi4.exe", "hoi4", os.path.join("hoi4.app", "Contents", "MacOS", "hoi4"))
 
 
@@ -1270,9 +1446,9 @@ def cmd_game_dir(args, out):
 def cmd_register(args, out):
     check_platform()
     prefix = os.path.abspath(args.prefix or default_prefix())
-    if not has_server():
-        raise InstallError("there is no server to register on Linux yet (see docs/OWNED_LINUX_LAUNCHER.md)",
-                           EXIT_USAGE)
+    if system() == "linux" and not linux_server_ready(prefix, read_record(prefix)):
+        show_registrations(remove_linux_clients(prefix, args.home), out)
+        raise InstallError("Linux registration requires the matching native runtime. Run hoi4-live update.", EXIT_NATIVE)
     if not os.path.exists(launcher_path(prefix)):
         raise InstallError(f"HOI4 Live Tools is not installed at {prefix}; run: python install.py", EXIT_USAGE)
     clients = resolve_clients(args.register or args.clients, args.home)
@@ -1315,7 +1491,7 @@ def cmd_uninstall(args, out):
     for r in results:
         if r["status"] != "absent":
             out.info(f"{r['client']}: {r['status']}" + (f" - {r['detail']}" if r.get("detail") else ""))
-    link = unlink_command(read_record(prefix))
+    link = unlink_command(read_record(prefix), prefix, args.home)
     if link:
         out.info(f"removed {link}")
     for name in ("app", "app.new", "app.old", "venv", "native", "native.new", "native.old"):
@@ -1357,15 +1533,27 @@ def cmd_status(args, out):
         path = files[client]
         try:
             if client == "codex":
-                text = open(path, encoding="utf-8-sig").read() if os.path.exists(path) else ""
-                registered[client] = bool(_BLOCK.search(text))
+                with open(path, encoding="utf-8-sig") as f:
+                    block = _BLOCK.search(f.read())
+                registered[client] = bool(block)
+                if block and system() == "linux":
+                    parent, launch = codex_launch(block, SERVER_ID)
+                    line = _CODEX_ARGS.search(parent[1]) if parent else None
+                    registered[client] = bool(launch and launch[1] == launcher_path(prefix)
+                                              and line and line[1] == codex_args(launcher_args(prefix)))
             else:
                 servers = read_json_object(path).get(_json_servers_key(client)) or {}
                 entry = servers.get(SERVER_ID)
                 registered[client] = isinstance(entry, dict) and is_ours(entry.get("command"))
+                if registered[client] and system() == "linux":
+                    expected = _json_entry(client, launcher_path(prefix), launcher_args(prefix))
+                    registered[client] = all(entry.get(k) == expected.get(k) for k in ("command", "args"))
         except (OSError, ValueError):
             registered[client] = False
-    server = installed and has_server() and os.path.exists(launcher_path(prefix))
+    server = installed and (linux_server_ready(prefix, record) if system() == "linux"
+                            else os.path.exists(launcher_path(prefix)))
+    if not server and system() == "linux":
+        registered = dict.fromkeys(CLIENTS, False)
     status = {"installed": installed, "prefix": prefix, "version": (record or {}).get("version"),
               "launcher": launcher_path(prefix) if server else None, "registered": registered,
               "native": (record or {}).get("native"), "command": (record or {}).get("command")}
@@ -1373,7 +1561,7 @@ def cmd_status(args, out):
     return EXIT_OK if installed else EXIT_FAILED
 
 
-COMMANDS = ("install", "update", "doctor", "play", "stop", "report", "mcp", "game-dir", "status", "register",
+COMMANDS = ("install", "update", "doctor", "play", "start", "stop", "report", "mcp", "game-dir", "status", "register",
             "unregister", "uninstall")
 
 
@@ -1388,6 +1576,11 @@ def build_parser():
     parser.add_argument("--mode", choices=("fair", "meta"), default=None, help="play: the rule set")
     parser.add_argument("--plan", default=None, help="play: a strategist plan folder instead of a shipped plan")
     parser.add_argument("--launch", action="store_true", help="play: ask Steam to start the game")
+    mods = parser.add_mutually_exclusive_group()
+    mods.add_argument("--playset", metavar="FILE", help="start: use this dlc_load.json and its mod descriptors")
+    mods.add_argument("--vanilla", action="store_true", help="start: use an empty playset")
+    parser.add_argument("--test", action="store_true", help="start: explicitly enable test reads for this game")
+    parser.add_argument("--hotkeys", metavar="FILE", help="start --test: JSON list of temporary GUI shortcuts")
     parser.add_argument("--wait", type=int, default=None, help="play: minutes to wait for the game (default 15)")
     parser.add_argument("--idle-pause", dest="idle_pause", type=int, default=None, metavar="MINUTES",
                         help="play: pause the game after this many minutes without a call from the agent (0: never)")
@@ -1432,9 +1625,17 @@ def main(argv=None):
             parser.print_help()
             return EXIT_USAGE
         args.command = "install"
+    args.home = named_home(args.home)
+    args.prefix = os.path.abspath(args.prefix or default_prefix(args.home))
+    if not args.home:
+        # Installed launchers pass their prefix only. Keep the original home for
+        # later updates, client registrations and removal from a normal shell.
+        command = (read_record(args.prefix) or {}).get("command")
+        if isinstance(command, dict) and isinstance(command.get("home"), str):
+            args.home = command["home"]
     out = Output(args.quiet)
     handlers = {"install": cmd_install, "update": cmd_update, "doctor": cmd_doctor, "play": cmd_play,
-                "stop": cmd_stop, "report": cmd_report, "mcp": cmd_mcp,
+                "stop": cmd_stop, "report": cmd_report, "mcp": cmd_mcp, "start": cmd_start,
                 "game-dir": cmd_game_dir,
                 "register": cmd_register,
                 "unregister": cmd_unregister, "uninstall": cmd_uninstall, "status": cmd_status}

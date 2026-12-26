@@ -242,7 +242,8 @@ fn image_base(base: u64) -> Result<()> {
     if base < 0x10000
         || base % 0x1000 != 0
         || base
-            .checked_add(0x384b760)
+            .checked_add(0x384b758)
+            .and_then(|v| v.checked_add(8))
             .is_none_or(|p| p > 0x7fff_ffff_0000)
     {
         return Err(changed("Bounded aligned image base required"));

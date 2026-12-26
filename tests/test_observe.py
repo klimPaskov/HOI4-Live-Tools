@@ -358,6 +358,11 @@ class RecordedBodies(unittest.TestCase):
         s = build(raw, trigger="start")
         self.assertEqual(s["mode"], "testing")
         self.assertFalse(s["session_known"])
+        raw["overview"].update(default_mode="play", session_mode="testing")
+        s = build(raw, trigger="start")
+        self.assertEqual(s["mode"], "testing")
+        self.assertFalse(s["session_known"])
+        self.assertIsNone(s["clean_run"])
         raw["session"] = {"session": "campaign", "rules": "fair", "clean_run": False,
                           "marks": [{"tool": "hoi4_console", "game_date": "1936.2.3.15"},
                                     {"tool": "hoi4_eval_effect"}]}

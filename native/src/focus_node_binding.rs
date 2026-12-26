@@ -59,7 +59,7 @@ pub(crate) fn observe(
                 "Duplicate current focus item",
             ));
         }
-        exact(r, *item, base + 0x43e6918)?;
+        exact(r, *item, base + 0x46136d8)?;
         if r.u64(item + 0x2b0)? != view {
             return Err(Error::new(
                 "foreign_focus_scope",
@@ -89,7 +89,7 @@ pub(crate) fn observe(
     };
     out["materialized"] = json!(true);
     let window = r.u64(item + 0x10)?;
-    exact(r, window, base + 0x44e62b0)?;
+    exact(r, window, base + 0x47144c0)?;
     if r.u64(window + 0x98)? != registry {
         return Err(Error::new(
             "invalid_focus_owner",
@@ -128,7 +128,7 @@ pub(crate) fn observe(
             continue;
         }
         c["type_encoding"] = metadata(r, &mut reuse, *child)?;
-        if r.u64(*child)? != base + 0x44e54f0 {
+        if r.u64(*child)? != base + 0x4713700 {
             controls.push(c);
             continue;
         }
@@ -163,7 +163,7 @@ pub(crate) fn observe(
             c["renderer_type_encoding"] = metadata(r, &mut reuse, render)?;
             let primary = if render == 0 { 0 } else { r.u64(render)? };
             if render != 0
-                && [0x44f51d8, 0x44e95e0, 0x44ea820, 0x44f7818]
+                && [0x4723440, 0x4717800, 0x4718a38, 0x4726080]
                     .iter()
                     .any(|p| primary == base + p)
             {
@@ -194,7 +194,7 @@ fn metadata(r: &Reader<'_>, reuse: &mut Reuse, p: u64) -> Result<Value> {
     }
 }
 fn callback(r: &Reader<'_>, base: u64, item: u64, button: u64) -> Result<bool> {
-    if r.u64(button + 0x80)? != base + 0x44e58d0 || r.u64(button + 0xa0)? != 0 {
+    if r.u64(button + 0x80)? != base + 0x4713ae0 || r.u64(button + 0xa0)? != 0 {
         return Ok(false);
     }
     let count = r.i32(button + 0x98)?;
@@ -232,7 +232,7 @@ fn callback(r: &Reader<'_>, base: u64, item: u64, button: u64) -> Result<bool> {
         return Ok(false);
     }
     let glue = item + 0x28;
-    if r.u64(glue)? != base + 0x43e7638 {
+    if r.u64(glue)? != base + 0x4614330 {
         return Ok(false);
     }
     // Exact constructor first VOID +8 and UI-state VOID +148, distinct roles.

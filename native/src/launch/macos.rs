@@ -25,6 +25,10 @@ mod construction;
 mod construction_find;
 mod defines_read;
 mod fair_facts;
+// Linux and Windows only: beside this folder, whose files are all read at macOS addresses.
+#[cfg(not(target_os = "macos"))]
+#[path = "script_flags.rs"]
+mod flags;
 pub mod hour_ring;
 mod inproc;
 mod inproc_armies;
@@ -63,6 +67,8 @@ mod popup;
 mod railway;
 mod reach;
 mod readback;
+#[cfg(not(target_os = "macos"))]
+pub(crate) mod reads;
 mod straits;
 pub use answer_samples::{answer_sample, ANSWER_SAMPLES};
 mod volunteers;
@@ -1185,6 +1191,12 @@ fn clock_answer(mut receipts: Vec<Value>, route: &str) -> Value {
 /// given). The core's speed writer's exact arguments are tested through this.
 /// The request id, the lease token and the steps of one clock write.
 pub(crate) type ClockRequest<'a> = (String, &'a str, Vec<(String, Action)>);
+
+/// Stability and war support from the top bar, for the core economy answer of Linux and Windows.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn topbar_shares(process: &dyn Process) -> Result<[Option<f64>; 2]> {
+    country_status::shares(process)
+}
 
 /// A clock write's pause target (its last SetPaused step; None: a speed only), noted before it runs on every route
 /// (`Control` and the clock lane) so the pause watch knows a pause asked from one an order left.
@@ -12506,7 +12518,6 @@ fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
                 )
             })
             .collect();
-        drop(controller);
         Ok((own.clone(), passage.clone(), rows, cache.len()))
     })?;
     Ok(reach::answer(

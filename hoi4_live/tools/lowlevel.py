@@ -6,6 +6,7 @@ size). Every acting tool re-reads the screen afterwards and reports how much of 
 
 import time
 
+from .. import hotkeys
 from ..desktop import clipboard, images
 from ..errors import ToolError
 from ..game import ui
@@ -161,6 +162,52 @@ def hoi4_key(session, args):
     session.input.key(args["keys"], args["times"])
     return _after(session, ToolResult(f"pressed {args['keys']} x{args['times']}", {"keys": args["keys"]}),
                   before, "key", verify=args["verify"])
+
+
+@tool("hoi4_shortcuts",
+      "TESTING. List the running game's shortcut screens, or supply screen to list buttons and their effective "
+      "keys. To try a mod button once, pass screen, action, press=true, text currently visible on that screen "
+      "and new text you expect after the press. Only a fresh match verifies the binding.",
+      {"properties": {
+          "screen": {"type": "string", "minLength": 1},
+          "action": {"type": "string", "minLength": 1},
+          "press": {"type": "boolean", "default": False},
+          "visible": {"type": "string", "minLength": 1},
+          "expect": {"type": "string", "minLength": 1},
+          "region": REGION}},
+      family="lowlevel", lock="acting", test_only=True)
+def hoi4_shortcuts(session, args):
+    screen, action = args.get("screen"), args.get("action")
+    if action and not screen:
+        raise ToolError("Supply the GUI screen together with the action.")
+    info = hotkeys.describe(session, screen, action)
+    if not info:
+        raise ToolError("No current shortcut catalogue is available.")
+    if not args.get("press"):
+        return result("Shortcut catalogue", **info)
+    visible = " ".join(args.get("visible", "").casefold().split())
+    expect = " ".join(args.get("expect", "").casefold().split())
+    if not screen or not action or screen == "@engine" or not visible or not expect:
+        raise ToolError("A GUI button needs screen, action, visible and expect.")
+    if not info["buttons"] or not info["buttons"][0]["key"]:
+        raise ToolError("No usable binding for this button.", info)
+    key = info["buttons"][0]["key"]
+    def read():
+        lines = session.ocr.recognize(session.grab(), region=args.get("region")).lines
+        return " ".join(" ".join(line.text for line in lines).casefold().split())
+    before = read()
+    if visible not in before or expect in before:
+        raise ToolError("The current screen could not be confirmed or the target text is already visible.", info)
+    def press(combo):
+        if combo != key:
+            raise ToolError("The shortcut changed before the press.")
+        session.input.key(combo)
+    def verified():
+        return hotkeys.confirm(session, lambda: expect in read())
+    if not hotkeys.try_action(session, screen, action, verified, press=press):
+        raise ToolError("Could not verify the new text. Inspect the screen before taking another action.",
+                        {"error": "shortcut_unconfirmed", "screen": screen, "action": action, "key": key})
+    return result(f"Verified {key} for {action}", screen=screen, action=action, key=key, verified=True)
 
 
 @tool("hoi4_type",

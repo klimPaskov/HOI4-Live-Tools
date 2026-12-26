@@ -1,28 +1,67 @@
-# Owned Linux launcher preview
+# Start a game on Linux
+
+Install [HOI4 Live Tools](INSTALL.md#linux), restart the coding client, and close Steam. From a terminal
+on the local X desktop, run the following command and leave it running while you play.
+
+```sh
+hoi4-live start
+```
+
+Load a single-player game and ask your agent to call `hoi4_overview`. It returns your country,
+the date, pause state, internal speed and research slots. The registered `hoi4-live` entry connects
+to the current game. If the client starts first, it can list the tools and retry after launch.
+
+## Test your mod
+
+The launcher uses the enabled mods and disabled DLC in your game's `dlc_load.json`. To test a mod,
+run `hoi4-live start --test`. To select a different local playset, give the path to its file.
+
+```sh
+hoi4-live start --test --playset "$HOME/my-test/dlc_load.json"
+```
+
+Keep the enabled `mod/*.mod` descriptors next to that file in its `mod` folder. Each descriptor must
+point to one content directory or archive. The launcher copies the descriptors into the private game
+folder and resolves their paths. It leaves the original playset and mod files alone. Use
+`hoi4-live start --vanilla` for an empty playset.
+
+| Question | Native call |
+| --- | --- |
+| Which event is on screen? | `hoi4_events {}` |
+| Which focus has finished? | `hoi4_focus_completed {}` |
+| What is being researched? | `hoi4_research {}` |
+| Where are my divisions? | `hoi4_army {}` |
+| How many factories does each country own? | `hoi4_factories {}` in test mode |
+| Was a flag set? | `hoi4_flags {"country":"GER","query":"survey"}` in test mode |
+
+An empty event list describes the current moment. To check a closed event, look for a flag or
+variable its effect sets. A state ownership count can differ from the factories a country can use.
+Outside test mode only your own factory row is visible, and the script tool refuses the request.
+
+The default installation keeps the active run in `~/.local/share/hoi4-live-tools/run/current`.
+The next start preserves its saves and logs in a sibling folder named `previous-<timestamp>`.
+Keep enough space for those saves. The MCP client can be closed without quitting the game.
+Use the game's own Quit command when finished.
+
+## How it works
 
 The Rust supervisor launches one verified Linux game and remains its ordinary-user
 parent. MCP clients connect over a private local socket, so closing or restarting
 a client does not relaunch the game or remove its owner. Observations execute in
 that parent process and never attach, suspend, capture screenshots or parse saves.
 
-For developers. Read-only tools cover own state, focus/research
-catalogs, GUI diagnostics and bounded waits. An explicit
-owned binding can additionally enable exclusive leases and ordinary clock keys.
-Engine commands, strategic actions, daily automation, display provisioning and
-recording integration remain unfinished. Windows/macOS launch adapters return an explicit
-unavailable error.
+The installed client reads the game. It does not play a campaign, select a focus or answer an event.
+The explicit input bindings described below are for development.
 
 ## Prerequisites
 
-- Rust 1.86+, an ordinary Linux user, a licensed installed game and its normal
-  runtime libraries.
+- An ordinary Linux user, a licensed installed game and its normal runtime libraries.
+  Building from source also requires Rust 1.86 or newer.
 - The exact Linux x86_64 build listed in [Game versions](GAME_VERSIONS.md).
   A different executable hash or GNU build ID is refused before launch.
-- A task-owned local X11 server with its actual PID, creation ticks, executable
-  and UID, plus a private Xauthority file. The current launcher accepts this
-  display configuration; it does not provision or discover a desktop.
-- An existing private run parent directory, owned by the runtime user, mode
-  `0700`. Each launch uses a new run directory. Configuration files use `0600`.
+- A local X11 or Xwayland display belonging to the same user, with a private Xauthority file.
+  The start command reads the server identity from the local socket and creates a private
+  run parent directory. It does not create an X server.
 - On Linux, the complete `run_directory/control.sock` pathname must fit 107 raw
   bytes plus its terminating NUL. The launcher checks it before creating userdata;
   choose a short private path. This is a Linux pathname-socket limit.
@@ -35,14 +74,15 @@ stdio-client reconnects passed. These frontend checks do not prove game commands
 The fresh run then entered Normal historical Germany through the ordinary menus;
 its initial own-country snapshot also passed under the same unchanged policy.
 
-## Configuration and lifecycle
+## Manual configuration and lifecycle for developers
 
-Save a private JSON configuration with these fields:
+When invoking the supervisor directly instead of using `hoi4-live start`, save a private JSON configuration.
 
 | Field | Value |
 | --- | --- |
 | `executable` | Absolute installed game executable path |
 | `run_directory` | Absolute new directory under the private run parent |
+| `playset` | Optional absolute path to the selected `dlc_load.json` |
 | `display.number` | Local numeric X11 display |
 | `display.server` | Actual `pid`, string `start_ticks`, absolute `exe`, numeric `uid` |
 | `display.xauthority` | Absolute private regular Xauthority file |
@@ -54,7 +94,7 @@ Save a private JSON configuration with these fields:
 | `without_steam_client` | Optional `true`: start the game without the Steam client (below) |
 
 The settings seed and the DLC signature seed are copied into new isolated userdata. The only game launch
-argument is `-userdir=...`; the fresh playset enables no mods. Default user
+argument is `-userdir=...`. Omitting `playset` from the configuration enables no mods. Default user
 settings and playsets are never modified. Game output goes to a private file.
 
 The game gets a cleared environment: only `HOME` (the run's private home), `USER`, `LOGNAME`, `PATH`,
@@ -115,10 +155,7 @@ FEX's global settings still load. See the
 and [definition loader](https://github.com/FEX-Emu/FEX/blob/FEX-2610/Source/Tools/LinuxEmulation/LinuxSyscalls/FileManagement.cpp#L48).
 The unified GL profile passed isolated synthetic controls and a fresh actual-game
 startup at 1920×1080. Own-state reads passed, but the retained-goal Research
-action still timed out; gameplay performance and campaign acceptance remain
-unqualified. A later private bounded probe observed changing own animation
-values without a settled panel. Registration and raw values do not establish
-update cadence.
+action still timed out; The Research action can still time out under this profile.
 
 Readiness waits only for missing initial guest load coverage, within one ten-second
 deadline. Wrong hashes, ownership, offsets and permission errors do not retry.
@@ -152,7 +189,7 @@ optional domain profiles. Enabled domains must all use
 `linux_builtin_absolute_1920x1080_v1`. Native sessions reject this translated
 profile. This opt-in retains the existing exclusive lease, ordinary X11 controls,
 ID-derived previews, journaling and fresh readback; it does not approve a campaign
-or weaken ownership/guest-image checks. Live Rust-adapter acceptance is pending.
+or weaken ownership/guest-image checks. 
 Future campaigns must use native 1920×1080 or higher after independent validation.
 
 Build and start the supervisor in its own persistent terminal/service:
@@ -270,10 +307,10 @@ multiplayer flag. The private binding records this limitation.
 
 Research, Focus, construction and production accept two exact builtin profiles:
 
-| Profile | Physical client | Logical graphics | Status |
+| Profile | Physical client | Logical graphics | Use |
 | --- | --- | --- | --- |
-| `linux_builtin_absolute_1920x1080_v1` | 1920×1080 | 1920×1080 | Own-state/XTest key/diagnostic recording verified on FEX; Rust adapter acceptance pending |
-| `linux_builtin_absolute_512x288_v1` | 512×288 | 2560×1440 | Preserved diagnostic profile; not for future campaign tests |
+| `linux_builtin_absolute_1920x1080_v1` | 1920×1080 | 1920×1080 | Normal use |
+| `linux_builtin_absolute_512x288_v1` | 512×288 | 2560×1440 | Diagnostics only, not for campaigns |
 
 All enabled domain profiles must agree. The owner pins the actual X11 client
 dimensions; resizing refuses subsequent keys and pointer actions before dispatch.
@@ -283,9 +320,8 @@ Unknown sizes, logical scaling and mixed profiles refuse explicitly. Omitting al
 domain profiles preserves the legacy clock-only binding.
 
 Future campaigns and recordings require native 1920×1080 or higher and readable
-UI. The current profile does not yet support arbitrary larger sizes. Validate
-actual game geometry, UI and recording performance before campaign Start;
-selecting a profile alone is not live qualification.
+UI. The current profile does not support larger sizes. Check the game's size,
+UI and recording performance before you start a campaign.
 
 The production preview requires the chosen owned client and matching logical
 graphics. Its `production-actions.jsonl` keeps the original line identity and
@@ -317,36 +353,24 @@ ID returns its historical receipt, not a promise that state has stayed unchanged
 The guard checks process identity, own country, game roots, persisted playthrough
 ID, Normal/historical settings and the observed date. Changes invalidate input.
 The persisted ID does **not** prove same-campaign load generation. Do not load or
-switch campaigns under this binding; use a fresh owned run. Full generation,
-strategic actions and campaign acceptance remain open gates.
-
-A recorded clock test passed speed changes, unpause, a server wait
-to 3 January 1936 and verified pause under unchanged Yama 1. It used no screenshots
-or cursor movement. This verifies the installed-game clock adapter on that build;
-it does not verify strategic actions or a complete campaign.
+switch campaigns under this binding; use a fresh owned run. 
 
 ## Ordinary research preview
 
 The owner may add `"research_profile": "linux_builtin_absolute_1920x1080_v1"`
 to the private binding after corroborating its owned client. This requires the
 exact physical/logical dimensions and builtin absolute SDL/X11 association listed
-above. Installed-game qualification of this resolution remains pending. A recorded
-run used the older diagnostic profile and passed the assembled owner adapter with
-exclusive player input: exact-ID selection/assignment, independent canonical
-slot readback and counter advancement. Later runs verified panel opening and
-empty-slot navigation. Full campaign acceptance remains unfinished.
+above. 
 
 `hoi4_research_attempt` takes the planned `technology_id`, own `slot`,
 `stage` (`select_slot`, `view` or `research`), a separate stable `request_id`
 for each stage, and `lease_token`. The new `open_panel` stage requires known
 closed own views with no managed view selected and sends one ordinary `W` pair without
-pointer movement. An already open panel verifies without toggling it. This stage
-passed a recorded run. `select_slot` requires an open own panel
+pointer movement. An already open panel verifies without toggling it.  `select_slot` requires an open own panel
 and verifies the selected empty own tree; View/Research require that tree.
 Selection retains the planned technology ID in its durable target. It accepts
 no coordinates.
-A recorded run verified SelectSlot 0, View/Research and SelectSlot 1 with
-exclusive player input and independent own-state readback. Each stage derives its point from fresh internal observations and
+ Each stage derives its point from fresh internal observations and
 pins campaign, own status and full slot identities. A final read-only check
 follows X11 preparation. It attempts at most one motion/left-button pair.
 
@@ -360,9 +384,7 @@ and state fields; Drag fields stay separate.
 Raw category diagnostics retain false frame/routing/input-authority flags even
 when their typed Sprite fields are available. These flags never authorize a
 click. The opt-in action adapter separately checks its owned profile, candidate,
-lease and current state. A recorded run verified industry selection and a no-input
-completion, then quarantined an electronics switch that exceeded the five-second
-deadline. Do not retry an uncertain attempt.
+lease and current state.  Do not retry an uncertain attempt.
 
 Intent is durable before possible input. Any delivery gets bounded canonical
 readback, never another event, until the stage deadline or for three seconds
@@ -373,9 +395,7 @@ token, stage or clock action; read the state again before a fresh attempt. Only
 an intent left open by a server that stopped mid-stage holds input, for at most
 ten seconds. Known local refusal leaves the plan unfinished and permits a fresh
 attempt token.
-Verified retries return explicitly historical receipts. This does not establish
-atomic frame/routing authority, confirmation-dialog support, daily automation
-or campaign acceptance.
+Verified retries return explicitly historical receipts. Confirmation dialogs are not supported.
 
 ## Focus and daily previews
 
@@ -384,7 +404,7 @@ The private owned input binding can separately enable
 `"daily_prepared_research": true`. Both default off. The daily preview also
 requires the research profile. These are owner settings, not player-supplied
 geometry; they require the same reviewed client profile used by research.
-Installed-game acceptance at 1080p is pending.
+
 
 `hoi4_focus_attempt` accepts `stage`, `focus_id`, `request_id` and `lease_token`.
 Stages are `open_politics`, `close_politics`, `open_focus`, `view` and `start`. Each attempts at
@@ -399,8 +419,7 @@ own records and still stops on an unproven navigation or Focus step.
 `close_politics` requires the requested focus to be active, settled Politics
 mode12, a hidden Focus root and zero complete own detail/Info blockers. It sends
 one ordinary Q and requires settled mode23 with both roots hidden and the same
-active focus. A recorded run verified the ordinary route with a diagnostic;
-the new Rust service and automatic worker handoff still need recorded acceptance.
+active focus. 
 
 Start the daily preview with an existing exclusive lease and an explicit plan:
 
@@ -454,8 +473,7 @@ Private sequence and plan files preserve chronology across restarts. Use
 to add entries or change bounded policy with an increased revision. Exact retries
 are idempotent. Updates preserve existing specifications, navigation hints,
 attempts, consumed days and completion evidence; unresolved input refuses.
-This preview requires installed-game verification and is not full daily
-automation or campaign acceptance.
+This preview is not full daily automation.
 
 ## Ownership and recovery checks
 
@@ -512,8 +530,7 @@ identities and limits. The final Linux ordinary suite passed 25 library checks,
 12 integration checks and the isolated Xvfb check; 13 opt-in kernel checks were
 excluded from that ordinary pass and ran separately as described above.
 
-These are generated-process fixtures. They do not prove HOI4 commands or
-campaign acceptance. The previous native posting failure remains quarantined.
+
 
 Run the ordinary suite first, then the opt-in memory tests on an ordinary Linux
 x86_64 account where the existing Yama setting is 1:

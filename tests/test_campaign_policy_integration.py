@@ -32,6 +32,16 @@ class CampaignPolicyIntegration(unittest.TestCase):
         processes.start()
         self.addCleanup(processes.stop)
 
+    def test_status_distinguishes_play_from_explicit_testing(self):
+        for mode, kind in [('play', 'play'), ('test', 'testing'), ('campaign', 'campaign')]:
+            with self.subTest(mode=mode), mock.patch.object(self.cfg, 'mode', mode), \
+                    mock.patch.dict(os.environ, {'HOI4_TEST_MODE': '0'}):
+                session = Session(self.cfg, backend=self.backend)
+                self.addCleanup(session.shutdown)
+                data = session_tools.hoi4_status(session, {'look': False}).data
+                self.assertEqual((data['mode'], data['session_kind']), (mode, kind))
+                self.assertIs(data['clean_run'], True if mode == 'campaign' else None)
+
     def test_process_only_status_stays_available_without_client_bounds(self):
         window = self.session.window
         window.find.return_value = 41

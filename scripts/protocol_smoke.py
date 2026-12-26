@@ -9,9 +9,12 @@ import tempfile
 def _run(root, mode, messages):
     env = dict(os.environ, HOI4_LIVE_ARTIFACTS=root, HOI4_LIVE_GAME_DIR=root,
                HOI4_LIVE_USER_DIR=root, HOI4_LIVE_CONFIG=os.path.join(root, 'missing.json'))
+    env.pop('HOI4_TEST_MODE', None)
     env.pop('HOI4_LIVE_MODE', None)
     env.pop('HOI4_LIVE_PLAY_MODE', None)
-    if mode == 'campaign':
+    if mode == 'test':
+        env['HOI4_TEST_MODE'] = '1'
+    elif mode == 'campaign':
         env.update(HOI4_LIVE_MODE='campaign', HOI4_LIVE_PLAY_MODE='fair')
     proc = subprocess.run([sys.executable, '-m', 'hoi4_live'],
                           input=''.join(json.dumps(m) + '\n' for m in messages),
@@ -37,20 +40,27 @@ def main():
     status = {'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {
         'name': 'hoi4_status', 'arguments': {'look': False}}}
 
-    # The default session is testing: no FAIR/META rule refuses a test tool and
-    # nothing marks the run.
+    # PLAY refuses a test tool before any input, even on a desktop with a running game.
     with tempfile.TemporaryDirectory(prefix='hoi4-stdio-smoke-') as root:
         results = _run(root, None, [init, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
                                     console, status])
         assert results[1]['result']['serverInfo']['name'] == 'hoi4-live-tools'
         assert len(results[2]['result']['tools']) >= 43
         answer = results[3]['result']['structuredContent']
-        assert answer.get('error') != 'play_policy_refused', answer
+        assert answer.get('error') == 'test_mode_required', answer
         assert not (answer.get('run_mark') or {}).get('marked'), answer
         state = results[4]['result']['structuredContent']
         # hoi4_status needs a desktop (window lookup); a headless runner answers an error there
         if 'error' not in state:
-            assert state['session_kind'] == 'testing', state
+            assert (state['mode'], state['session_kind']) == ('play', 'play'), state
+        assert not _marks_files(root)
+
+    # Explicit testing can use test tools. Do not send a console command in this mode.
+    with tempfile.TemporaryDirectory(prefix='hoi4-stdio-smoke-') as root:
+        results = _run(root, 'test', [init, status])
+        state = results[4]['result']['structuredContent']
+        if 'error' not in state:
+            assert (state['mode'], state['session_kind']) == ('test', 'testing'), state
         assert not _marks_files(root)
 
     # In a campaign every test tool is refused before anything is sent, and the run stays clean.
@@ -63,7 +73,7 @@ def main():
         if 'error' not in state:
             assert state['session_kind'] == 'campaign' and state['clean_run'] is not False, state
         assert not _marks_files(root)
-    print('stdio initialize, tools/list, testing default and campaign test-tool refusal passed')
+    print('stdio initialize, tools/list, PLAY default, explicit testing and campaign test-tool refusal passed')
 
 
 if __name__ == '__main__':

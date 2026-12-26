@@ -8,7 +8,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-pub const BUILD_ID: &str = "8e7ff8b3de4402d28ada7f7c976e7464e1fbe458";
+pub const BUILD_ID: &str = "937d4e0e60e4c9a60a87c01c5341313459286e38";
 /// Overview offsets of one inspected build. Image offsets are relative to the
 /// verified image base; the rest are object field offsets.
 #[derive(Debug)]
@@ -19,28 +19,30 @@ pub(crate) struct Layout {
     pub(crate) tag_db_global: u64,
     pub(crate) gs_vtable: u64,
     pub(crate) idler_vtable: u64,
-    playthrough: u64,
+    pub(crate) playthrough: u64,
     pub(crate) date: u64,
     pub(crate) speed: u64,
     pub(crate) paused: u64,
     pub(crate) player_tag: u64,
     pub(crate) tag_country_index: u64,
     pub(crate) countries: u64,
-    difficulty: u64,
-    historical: u64,
+    pub(crate) difficulty: u64,
+    pub(crate) historical: u64,
     pub(crate) tag_stride: u64,
     pub(crate) country_focus_progress: u64,
     pub(crate) country_technology_status: u64,
     pub(crate) country_vtable: u64,
     pub(crate) country_production: u64,
     pub(crate) country_politics: u64,
+    pub(crate) politics_owner: u64,
+    pub(crate) political_power: u64,
     pub(crate) country_focus_tree: u64,
     pub(crate) production_vtable: u64,
     pub(crate) politics_vtable: u64,
     /// Image ranges holding primary vtables/type information and type names.
     pub(crate) type_metadata: (u64, u64),
     pub(crate) type_names: (u64, u64),
-    focus_name: u64,
+    pub(crate) focus_name: u64,
     /// CProductionStatus fields at or after `production_shift_from` moved by `production_shift`
     /// bytes in this build (1.19.4 inserted a 0x18-byte array before the country back-pointer).
     production_shift_from: u64,
@@ -48,21 +50,19 @@ pub(crate) struct Layout {
     pub(crate) build_id: &'static str,
     source: &'static str,
 }
-/// Linux ELF 8e7ff8b3 (HOI4 1.20.1.0, libstdc++): every image address as in ELF 71806afa (1.20.0.0;
-/// only .rodata grew by 16 bytes), which was migrated from ELF 2265e6e7 (1.19.4.1), itself
-/// migrated from a4971c9e (1.19.3), by scripts/linux_build_migrate.py: image addresses moved,
-/// own-country fields did not.
+/// Linux ELF 937d4e0e (HOI4 1.20.3.0, libstdc++), moved from ELF 8e7ff8b3 (1.20.1.0): image addresses by
+/// `scripts/game_migrate.py`, fields unchanged except the idler (+0x18 before `paused`).
 pub(crate) const LINUX: Layout = Layout {
-    gs_global: 0x45a6a00,
-    idler_global: 0x45a6918,
-    technology_db_global: 0x453d3b0,
-    tag_db_global: 0x4592088,
-    gs_vtable: 0x4465768,
-    idler_vtable: 0x4467770,
+    gs_global: 0x47e3ac0,
+    idler_global: 0x47e39c8,
+    technology_db_global: 0x4779d60,
+    tag_db_global: 0x47cf0c8,
+    gs_vtable: 0x4692a38,
+    idler_vtable: 0x4694a68,
     playthrough: 0x718,
     date: 0x460,
     speed: 0x4b4,
-    paused: 0x6c1,
+    paused: 0x6d9,
     player_tag: 0x518,
     tag_country_index: 0x340,
     countries: 0x310,
@@ -71,14 +71,16 @@ pub(crate) const LINUX: Layout = Layout {
     tag_stride: 32,
     country_focus_progress: 0x1348,
     country_technology_status: 0xf38,
-    country_vtable: 0x4396f00,
+    country_vtable: 0x45c3b90,
     country_production: 0xf40,
     country_politics: 0xf68,
+    politics_owner: 0xc8,
+    political_power: 0xe0,
     country_focus_tree: 0x1338,
-    production_vtable: 0x43a2450,
-    politics_vtable: 0x439ede8,
-    type_metadata: (0x4349500, 0x450b9f8),
-    type_names: (0x3684000, 0x3af6f39),
+    production_vtable: 0x45cf138,
+    politics_vtable: 0x45cba80,
+    type_metadata: (0x4575fd0, 0x47449d8),
+    type_names: (0x3843000, 0x3ceb7c8),
     focus_name: 0x60,
     production_shift_from: 0x288,
     production_shift: 0x18,
@@ -109,6 +111,8 @@ pub(crate) const MACOS: Layout = Layout {
     country_vtable: 0x357e388,
     country_production: 0xd10,
     country_politics: 0xd38,
+    politics_owner: 0xc8,
+    political_power: 0xe0,
     country_focus_tree: 0x10f8,
     production_vtable: 0x358e0c8,
     politics_vtable: 0x3589e48,
@@ -120,46 +124,41 @@ pub(crate) const MACOS: Layout = Layout {
     build_id: "DFA875A5-25BA-35E0-9736-627F8A5C4396",
     source: "native mach_vm_read",
 };
-/// Windows PE hoi4.exe 1.20.0.0 (MSVC), SHA-256 1beb2a38...b63a9f, read live
-/// from a game this runtime started: globals are the only `.data` pointers to objects
-/// whose vtable is the class's (vtables by RTTI name, `scripts/pe_rtti_map.py`); the date moved
-/// while unpaused, speed with the speed buttons, `paused` with the clock, the country join by
-/// tag (the tag database names the player tag GER), difficulty and historical match the lobby
-/// choices, country members by their vtables.
-/// What was not measured stays past the readable range, so that read fails with `read_bound`
-/// instead of reading a guessed place.
+/// Windows x64 1.20.3.0.bb4c (9926). Class tables by MSVC RTTI name and subobject.
+/// The image ranges of type names serve Linux diagnostics only and stay unmapped.
 pub(crate) const WINDOWS: Layout = Layout {
-    gs_global: 0x33e3b30,
-    idler_global: 0x33e3f88,
-    technology_db_global: 0x33e3968,
-    tag_db_global: 0x33e5708,
-    gs_vtable: 0x27a31b8,
-    idler_vtable: 0x29ea628,
-    playthrough: 0x728,
-    date: 0x468,
-    speed: 0x4bc,
-    paused: 0x6c1,
-    player_tag: 0x520,
-    tag_country_index: 0x340,
-    countries: 0x310,
-    difficulty: 0x630,
-    historical: 0x638,
+    gs_global: 0x36f4680,
+    idler_global: 0x36f4660,
+    technology_db_global: 0x3847908,
+    tag_db_global: 0x36edaa8,
+    gs_vtable: 0x2ca0200,
+    idler_vtable: 0x2ca9088,
+    playthrough: 0x6b8,
+    date: 0x41c,
+    speed: 0x450,
+    paused: 0x6d9,
+    player_tag: 0x4b0,
+    tag_country_index: 0x300,
+    countries: 0x2d0,
+    difficulty: 0x5c0,
+    historical: 0x5c8,
     tag_stride: 32,
-    country_focus_progress: 0x1380,
-    country_technology_status: 0xf60,
-    country_vtable: 0x28691d0,
-    country_production: 0xf68,
-    country_politics: 0xf90,
-    country_focus_tree: 0x1370,
-    production_vtable: 0x29f1de8,
-    politics_vtable: 0x29d1738,
+    country_focus_progress: 0x1360,
+    country_technology_status: 0xf40,
+    country_vtable: 0x2d5fd40,
+    country_production: 0xf48,
+    country_politics: 0xf70,
+    politics_owner: 0xa0,
+    political_power: 0xb8,
+    country_focus_tree: 0x1350,
+    production_vtable: 0x2d7db48,
+    politics_vtable: 0x2d77020,
     type_metadata: (UNMAPPED, UNMAPPED),
     type_names: (UNMAPPED, UNMAPPED),
-    focus_name: UNMAPPED,
-    // CProductionStatus members are not measured on Windows: every one fails.
-    production_shift_from: 0,
-    production_shift: UNMAPPED,
-    build_id: "1beb2a38fe2d747e5b7adb9b9648e350b0b851845dd228ffb87d2d2ac1b63a9f",
+    focus_name: 0x60,
+    production_shift_from: 0x288,
+    production_shift: 0x18,
+    build_id: WINDOWS_SHA256,
     source: "native ReadProcessMemory",
 };
 /// Each supported string ABI belongs to exactly one inspected build.
@@ -180,7 +179,9 @@ pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
         crate::memory::StringAbi::Msvc => &WINDOWS,
     }
 }
-pub const SHA256: &str = "0ad0c8cad5c8f65d86750454afd79c3f26ba5ca9e0f205a3abfaa8dff96c57a9";
+/// The Windows executable the WINDOWS layouts are for; its build is known by the whole file.
+pub const WINDOWS_SHA256: &str = "9b242be14c99d92ab30b23ecea3e0bc0eb6d60f1bf7ae8514dc1d7482215f1b1";
+pub const SHA256: &str = "8163d461f6fb414ac29bf9b6d1fc866188c34832e57382cb726abe100616d019";
 /// Additional own-campaign context for ordinary clock input. The persisted
 /// playthrough ID distinguishes campaigns, but is not a load-generation token.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -250,9 +251,8 @@ fn context_fields(r: &Reader<'_>, base: u64) -> Result<(SnapshotFields, ClockCon
             "Current in-game context required",
         ));
     }
-    // Current-build getter 0x200e720 returns GS+0x718. The generator and
-    // telemetry caller identify this string as playthrough_id. Serialization
-    // can restore it, so no claim is made that every reload changes it.
+    // The generator and telemetry caller identify this string as playthrough_id.
+    // Serialization can restore it, so a reload may keep the same ID.
     let playthrough_id = r.string(gs + l.playthrough)?;
     if playthrough_id.len() != 36
         || !playthrough_id.bytes().enumerate().all(|(i, b)| {
@@ -483,7 +483,7 @@ fn snapshot_fields(r: &Reader<'_>, base: u64) -> Result<SnapshotFields> {
             }
             let template = pointer(r, technology + 0x160)?;
             r.object_type(template, "CTechnologyTemplate")?;
-            json!(r.string_bounded(template + 8, 256)?)
+            json!(r.string_bounded(template + crate::research::layout(r).template_key, 256)?)
         };
         research.push(json!({"slot":index,"researching":id,"progress":null,"days_remaining":null}));
     }

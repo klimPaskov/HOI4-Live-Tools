@@ -262,7 +262,10 @@ fn operative(r: &Reader<'_>, image: u64, leader: u64) -> Result<Operative> {
         // The character id is {i32 kind, i32 index} at +0x8; the index tells operatives apart.
         id: r.i32(leader + 0xc)?,
         operation: None,
-        operation_id: Some(r.i32(leader + LEADER_OPERATION)?).filter(|i| *i > 0),
+        operation_id: Some(
+            r.i32(leader + crate::xlayout::mac_field(&LEADER_CLASS, LEADER_OPERATION)?)?,
+        )
+        .filter(|i| *i > 0),
     })
 }
 
@@ -381,7 +384,13 @@ pub(super) fn ruling_ideology(r: &Reader<'_>, country: u64) -> Result<String> {
         r.u64(country + at(r, &COUNTRY, POLITICS)?)?,
         POLITICS_TYPE,
     )?;
-    let party = object(r, r.u64(politics + RULING_PARTY)?, PARTY_TYPE)?;
+    let party = object(
+        r,
+        r.u64(
+            politics + crate::xlayout::mac_field(&Class::new("CPoliticalStatus", 0), RULING_PARTY)?,
+        )?,
+        PARTY_TYPE,
+    )?;
     let group = object(r, r.u64(party + PARTY_GROUP)?, GROUP_TYPE)?;
     let key = text(r, group + GROUP_KEY)?;
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
@@ -415,6 +424,7 @@ const DECRYPTION: u64 = 0x128;
 const DECRYPTION_CLASS: Class = Class::new("CCountryDecryptionState", 0);
 const CIPHER_RECORDS: u64 = 0x28;
 const CIPHER_STRIDE: u64 = 0x38;
+const CIPHER_SIZE: Class = Class::new("decryption.record.size", 0);
 const CIPHER_TAG: u64 = 0x8;
 const CIPHER_DAYS: u64 = 0xc;
 const CIPHER_ACTIVE: u64 = 0x10;
@@ -438,7 +448,14 @@ pub(super) fn decryption(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec
     let s = mgmt::pointer(r, a + at(r, &AGENCY_CLASS, DECRYPTION)?)?;
     let f = |mac| at(r, &DECRYPTION_CLASS, mac);
     let mut out = Vec::new();
-    for e in entries(r, s + f(CIPHER_RECORDS)?, CIPHER_STRIDE, CIPHER_LIMIT)? {
+    // bb4c stores the date at +0x20 in four bytes. Its record stride is
+    // 0x28, including alignment, instead of the earlier 0x38.
+    let stride = if crate::builds::READER_BUILD == "159A46AC-9085-3693-BBFF-51198B03538C" {
+        at(r, &CIPHER_SIZE, CIPHER_STRIDE)?
+    } else {
+        CIPHER_STRIDE
+    };
+    for e in entries(r, s + f(CIPHER_RECORDS)?, stride, CIPHER_LIMIT)? {
         let tag = r.i32(e + CIPHER_TAG)?;
         if tag <= 0 {
             continue;
@@ -532,7 +549,10 @@ const INSTANCE_AUTO_COMMENCE: u64 = 0x40;
 const OPERATION_KEY: u64 = 0x450;
 
 pub(super) fn operations(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec<Operation>> {
-    let manager = mgmt::pointer(r, country + OPERATION_MANAGER)?;
+    let manager = mgmt::pointer(
+        r,
+        country + crate::xlayout::mac_field(&COUNTRY, OPERATION_MANAGER)?,
+    )?;
     mgmt::expect_type(r, manager, OPERATION_MANAGER_TYPE)?;
     let mut out = Vec::new();
     for p in entries(r, manager + OPERATION_LIST, 8, LIMIT)? {
@@ -548,7 +568,15 @@ pub(super) fn operations(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec
         let key = mgmt::text(r, op + OPERATION_KEY, 128)?.unwrap_or_default();
         let target = states::tag_name(r, image, r.i32(inst + INSTANCE_TARGET)?)?;
         let mut operatives = Vec::new();
-        for e in entries(r, inst + INSTANCE_OPERATIVES, 8, 16)? {
+        for e in entries(
+            r,
+            inst + crate::xlayout::mac_field(
+                &crate::xlayout::Class::new("COperationInstance", 0),
+                INSTANCE_OPERATIVES,
+            )?,
+            8,
+            16,
+        )? {
             let index = r.i32(e + 4)?;
             if index > 0 {
                 operatives.push(index);

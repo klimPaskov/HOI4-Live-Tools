@@ -293,7 +293,14 @@ fn snapshot(r: &Reader<'_>, image: u64) -> Result<Detail> {
     for (label, off, vt) in CONSUMER_KINDS {
         let a = production + fld(abi, &PRODUCTION, CONSUMERS + off)?;
         object_vtable(r, a, image, vt, label)?;
-        consumers.push((label, r.i32(a + first)?, r.i32(a + second)?));
+        // bb4c initializes and updates only one byte at +8. The next three bytes
+        // are padding, so a four-byte read can report a fictitious factory count.
+        let flag = if crate::builds::READER_BUILD == "159A46AC-9085-3693-BBFF-51198B03538C" {
+            i32::from(r.byte(a + first)?)
+        } else {
+            r.i32(a + first)?
+        };
+        consumers.push((label, flag, r.i32(a + second)?));
     }
     let consumer_goods = production + fld(abi, &PRODUCTION, CONSUMERS)?;
     let consumer_goods_taken = r.i32(consumer_goods + fld(abi, &CONSUMER_GOODS, 0x10)?)?;
@@ -557,7 +564,7 @@ pub(super) fn detail(process: &dyn Process) -> Result<Value> {
         "free_for_projects": free,
         "split": civilian_split(civ, d.consumer_goods_taken as i64),
         "share_of_civilian": if civ > 0 { json!(d.consumer_goods_taken as f64 / civ as f64) } else { Value::Null },
-        "note": "taken_by_consumer_goods_raw is CConsumerGoodsConsumer+0x10; civilian_total minus it equals the 'available for projects' count (7 in the validated state) which every later consumer reports at +8. Not compared with the Production view (never opened); the relation of the raw count to expected_value (0.35) is unidentified, so do not read it as expected_value x factories",
+        "note": "taken_by_consumer_goods_raw is CConsumerGoodsConsumer+0x10; civilian_total minus it equals the 'available for projects' count (7 in the validated state) in the original observation. The +8 value on bb4c is a flag. Not compared with the Production view (never opened); the relation of the raw count to expected_value (0.35) is unidentified, so do not read it as expected_value x factories",
         "validated": false,
     }));
     o.insert("civilian_consumers".into(), json!(consumers));

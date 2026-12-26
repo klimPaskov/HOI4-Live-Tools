@@ -245,13 +245,13 @@ pub struct WindowsFacts {
 }
 
 pub fn windows_report(facts: &WindowsFacts) -> Report {
-    let same_user = ok("run the game and your coding client as the same Windows user, both without \"Run as administrator\" (or both with it): Windows lets a program read a game of the same user at the same level with no extra permission");
+    let same_user = ok("run the game and your coding client as the same Windows user, both without \"Run as administrator\"");
     if facts.native_adapter_verified {
         return Report {
             system: "Windows",
             verdict: Verdict::Ready,
             checks: vec![same_user],
-            note: None,
+            note: Some("The Python server checks the running game before reading it. Actions still use its window.".into()),
         };
     }
     Report {
@@ -259,7 +259,7 @@ pub fn windows_report(facts: &WindowsFacts) -> Report {
         verdict: Verdict::Unsupported,
         checks: vec![
             missing(
-                "the native runtime's Windows adapter is unfinished and refuses to attach",
+                "this build has no supported Windows reader",
                 "use the Windows package instead: unzip the release and run `python install.py` (the Python server is the supported Windows path)",
             ),
             same_user,
@@ -287,7 +287,7 @@ pub fn report() -> Report {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         windows_report(&WindowsFacts {
-            native_adapter_verified: false,
+            native_adapter_verified: cfg!(all(target_os = "windows", target_arch = "x86_64")),
         })
     }
 }

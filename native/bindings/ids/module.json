@@ -34,6 +34,7 @@
    "pins": [{"kind": "function_start"}],
    "tools": ["command-post"], "legacy": {"rows": ["cap.queue_getter"]}},
   {"id": "cap.forbid_tlv", "kind": "function", "formats": ["macho"], "what": "the thread-local accessor read before every 'thread is forbidden to access gamestate' check",
+   "build_variants": {"159A46AC-9085-3693-BBFF-51198B03538C": {"anchors": [{"kind": "inline_tlv", "functions": ["ev.update", "ev.answer_auth"]}], "pins": [{"kind": "function_start"}, {"kind": "references_section", "section": "__thread_vars"}, {"kind": "max_size", "bytes": 32}]}},
    "anchors": [{"kind": "callee", "function": "ev.update", "filter": {"references_section": "__thread_vars", "max_size": 32}, "nth": 0},
                {"kind": "callee", "function": "ev.answer_auth", "filter": {"references_section": "__thread_vars", "max_size": 32}, "nth": 0}],
    "pins": [{"kind": "function_start"}, {"kind": "references_section", "section": "__thread_vars"}],

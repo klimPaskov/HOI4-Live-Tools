@@ -617,7 +617,10 @@ fn live_read(
         ));
     }
     let gs = r.u64(image + crate::game::layout(r).gs_global)?;
-    let mgr = super::mgmt::pointer(r, gs + GS_WEATHER)?;
+    let mgr = super::mgmt::pointer(
+        r,
+        gs + crate::xlayout::mac_field(&crate::xlayout::MAC_GAME_STATE, GS_WEATHER)?,
+    )?;
     super::mgmt::expect_type(r, mgr, MANAGER_TYPE)?;
     let rdata = super::mgmt::pointer(r, mgr + W_REGIONS)?;
     let rcount = r.i32(mgr + W_REGION_COUNT)?;

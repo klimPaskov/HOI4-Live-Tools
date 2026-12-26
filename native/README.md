@@ -4,8 +4,9 @@
 process (no screenshots, no save parsing), acts through ordinary player input or the experimental in-game command
 module, verifies every effect from memory, and serves the tools over MCP on standard input and output.
 
-Users install it with the release installer ([docs/INSTALL.md](../docs/INSTALL.md)); `hoi4-live play` and the
-`hoi4-live-play` server start it. You do not need to run it by hand.
+Use the [release installer](../docs/INSTALL.md). On macOS, `hoi4-live play` and the `hoi4-live-play` server
+start the runtime. On Windows, the installed Python server starts a read-only observer. On Linux,
+`hoi4-live start` runs the supervisor for the registered `hoi4-live` client.
 
 ## Commands
 
@@ -14,7 +15,9 @@ Users install it with the release installer ([docs/INSTALL.md](../docs/INSTALL.m
 | `hoi4-live-native --doctor` | checks memory access and prints the step that fixes anything missing (`--sign` signs a binary you built) |
 | `hoi4-live-native --list-tools` | prints the tool catalogue as JSON, without a game |
 | `hoi4-live-native --supported-builds` | prints the game builds this binary reads, as JSON |
-| `hoi4-live-native --attach PID RUN_DIR` | attaches to a running game (what `hoi4-live play` uses) |
+| `hoi4-live-native --attach PID RUN_DIR` | attaches to a running game on macOS |
+| `hoi4-live-native --windows-read PID CREATION_FILETIME EXE_PATH` | reads the exact Windows game identified by the desktop server |
+| `hoi4-live-native --connect RUN_DIR` | connects to a [Linux supervisor](../docs/OWNED_LINUX_LAUNCHER.md) |
 
 ## Build
 
@@ -35,7 +38,7 @@ cargo build --manifest-path OUT/native/Cargo.toml --release --locked --bin hoi4-
 codesign --force --sign - --entitlements native/macos/debugger.entitlements OUT/native/target/release/hoi4-live-native
 ```
 
-That is what the release workflow does for the macOS archive (1.20.1.0). Linux reads per-build tables in
+The release workflow uses the migration map for the current macOS archive. Linux and Windows use per-build tables in
 `native/layouts/`. [Game versions](../docs/GAME_VERSIONS.md) explains both and how a new build is brought up.
 
 ## Licence

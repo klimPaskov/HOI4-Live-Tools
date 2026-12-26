@@ -106,6 +106,17 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(dict((l, s) for l, s, _ in doctor.runtimes(f, items)),
                          {"Python server": 0, "native runtime": 1})
 
+    def test_mac_betas_name_the_checksum_of_the_installed_reader(self):
+        for reader, code in (("A7252CC4-F9B2-3529-9F4A-48228933AE29", "7728"),
+                             ("159A46AC-9085-3693-BBFF-51198B03538C", "9926")):
+            builds = copy.deepcopy(BUILDS)
+            builds["reader_build"] = reader
+            builds["builds"] = [dict(system="macos", label="macOS open beta", game_version="1.20.3.0",
+                                     build_id=reader, sha256="f" * 64)]
+            f = facts("macos", builds=builds, game={"sha256": "0" * 64, "version": "1.20.3.0"})
+            title = fixes(doctor.evaluate(f), doctor.NATIVE)[0]["title"]
+            self.assertIn(f"1.20.3.0 ({code}) on macOS open beta", title)
+
     def test_12030_screen_layouts_were_tried_on_windows(self):
         def notices(system, version):
             return [i["title"] for i in doctor.check_build(facts(system, game={"version": version}))
@@ -195,7 +206,8 @@ class DecisionTests(unittest.TestCase):
     def test_the_doctor_says_what_play_does_on_each_system(self):
         self.assertIn("attaches", doctor.play_summary(facts("macos")))
         self.assertIn("Python server", doctor.play_summary(facts("macos", native={"installed": False})))
-        self.assertIn("no Windows adapter", doctor.play_summary(facts("windows")))
+        self.assertIn("Python server", doctor.play_summary(facts("windows")))
+        self.assertIn("native reader", doctor.play_summary(facts("windows", native={"installed": True})))
         self.assertIn("cannot start", doctor.play_summary(facts("linux")))
         self.assertIn("hoi4-live play on this system: attaches", doctor.render(facts("macos"), []))
 
@@ -345,6 +357,7 @@ class FactTests(unittest.TestCase):
         self.assertEqual(found["native"]["reason"], "no build for this processor")
         items = doctor.evaluate(found)
         self.assertTrue(any("no build for this processor" in i["title"] for i in items))
+        self.assertFalse(doctor.ready(found, items))
         self.assertIn("doctor (", doctor.render(found, items))
 
 

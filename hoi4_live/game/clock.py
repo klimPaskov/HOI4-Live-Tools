@@ -83,28 +83,17 @@ def icon_state(session, img=None):
 
 
 def set_running(session, want_running, tries=3, settle=4.0):
-    """Space until the speed icon shows the wanted state. True when it does."""
+    """Only a confirmed opposite icon authorizes toggling the clock."""
     want = "running" if want_running else "paused"
-    for _ in range(tries):
-        state = icon_state(session)
-        # A transition frame can obscure the icon. Resample briefly without
-        # input; only a known opposite state may authorize a Space toggle.
-        for _sample in range(2):
-            if state in ("running", "paused"):
-                break
+    for sample in range(tries):
+        if sample:
             time.sleep(0.1)
-            state = icon_state(session)
+        state = icon_state(session)
         if state == want:
             return True
-        if state not in ("running", "paused"):
-            return False  # An obscured clock cannot authorize a toggle.
-        session.input.key("space")
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < settle:
-            time.sleep(0.25)
-            if icon_state(session) == want:
-                return True
-    return icon_state(session) == want
+        if state in ("running", "paused"):
+            return timectl.toggle_clock(session, want_running, icon_state, settle)
+    return False
 
 
 def ensure_speed(session, speed):

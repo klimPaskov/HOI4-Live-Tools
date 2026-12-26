@@ -17,6 +17,7 @@ _lock: acting_
 | `allow_user_dir_mismatch` | boolean |  | false | launch even when the game's user folder (gameDataPath in launcher-settings.json; on macOS and Linux a -userdir= argument comes first) is not the folder this server reads |
 | `restart` | boolean |  | false | quit a running game first |
 | `prepare_dlc` | boolean |  | false | copy launcher-v2.sqlite and dlc_signature into the run's user folder first (see hoi4_prepare); hoi4_shutdown puts the folder back |
+| `test_hotkeys` | array of object |  |  | Windows TESTING only. Start in a private profile with temporary shortcuts for unbound buttons. Supply screen and action names from the GUI. Omit key to choose a free letter or chord. For a saved map place, use screen hoi4_live_places and action state_<id>. The temporary mod is removed after exit. |
 | `timeout_s` | integer |  | 900 |  |
 | `mode` | test \| campaign |  |  | enter campaign mode or confirm an existing test session (enable test mode at startup) |
 
@@ -259,6 +260,22 @@ _lock: acting_
 | `verify` | boolean |  | true | re-read the screen and attach a screenshot |
 
 - `hoi4_scroll {"x": 960, "y": 540, "notches": -5}` (zoom the map out)
+
+### `hoi4_shortcuts`
+
+TESTING. List the running game's shortcut screens, or supply screen to list buttons and their effective keys. To try a mod button once, pass screen, action, press=true, text currently visible on that screen and new text you expect after the press. Only a fresh match verifies the binding.
+
+_lock: acting, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `screen` | string |  |  |  |
+| `action` | string |  |  |  |
+| `press` | boolean |  | false |  |
+| `visible` | string |  |  |  |
+| `expect` | string |  |  |  |
+| `region` | array of integer |  |  | [x, y, width, height] in game client pixels |
+
 
 ### `hoi4_type`
 
@@ -547,6 +564,38 @@ _lock: self_
 - `hoi4_briefing {"save": "fresh"}` (test mode: write a save first so focus and research are current)
 - `hoi4_briefing {"screen": false, "save": "none"}` (telemetry only (fast, no screen read))
 
+### `hoi4_factories`
+
+Rank countries by the factories in the states they own. Each row gives civilian factories, military factories and dockyards. Give a country tag to check just its row. Test mode only. Trade and occupation can change what a country can use.
+
+_lock: none, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `country` | string |  |  |  |
+| `sort` | military \| civilian \| naval |  | "military" |  |
+| `limit` | integer |  |  |  |
+
+- `hoi4_factories {"sort": "military", "limit": 5}`
+- `hoi4_factories {"country": "GER"}`
+
+### `hoi4_flags`
+
+Read script flags and variables for a country (default player), state or the whole game. Choose one scope. Query filters names. Test mode only.
+
+_lock: none, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `country` | string |  |  |  |
+| `state` | integer |  |  |  |
+| `global` | boolean |  |  |  |
+| `query` | string |  |  |  |
+| `limit` | integer |  |  |  |
+
+- `hoi4_flags {"global": true}`
+- `hoi4_flags {"country": "GER"}`
+
 ### `hoi4_map`
 
 The map. modes: the map modes on the F-key buttons (read from their tooltips once, cached). view: switch the map mode (name or F-key), move the camera to a state (id or name, 'capital', or 'front'), zoom (close, province, region, country, continent, world, or notches) and take a screenshot (optionally a region). front: the front overview from telemetry (enemy-held states touching ours by enemy, our front states, lost states, wars) plus a view centred on the front. at: the tooltip of the map at (x, y) (province, state, owner, what the map mode shows).
@@ -573,10 +622,16 @@ _lock: acting_
 
 ### `hoi4_memory`
 
-Read verified player-visible fields from this server's own Windows game launch. Refuses other processes, unknown builds, invalid pointers and inconsistent objects. Reports unavailable fields explicitly; date and command posting are not yet supported. No game state is written and the game is never paused.
+Read the current player, clock, economy, divisions, research, national focus or open events without moving the mouse. Only fields verified on this system are returned. The default is the player snapshot.
 
 _lock: none_
 
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `query` | snapshot \| overview \| economy \| divisions \| research \| focus \| events |  | "snapshot" |  |
+
+- `hoi4_memory {"query": "economy"}`
+- `hoi4_memory {"query": "divisions"}`
 
 ### `hoi4_screen`
 

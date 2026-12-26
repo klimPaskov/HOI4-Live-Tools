@@ -96,7 +96,7 @@ fn from_reader(
     }
     pointer(registry)?;
     pointer(manager)?;
-    exact(r, registry, base + 0x4411218)?;
+    exact(r, registry, base + 0x463df08)?;
     if r.u64(manager + 0x180)? != idler || r.u64(base + 0x47166f8)? != registry {
         return Err(refuse("Opening manager/input registry owner changed"));
     }
@@ -110,8 +110,8 @@ fn from_reader(
     }
     pointer(view)?;
     pointer(tree)?;
-    exact(r, view, base + 0x43eac28)?;
-    exact(r, tree, base + 0x43eae38)?;
+    exact(r, view, base + 0x4617920)?;
+    exact(r, tree, base + 0x4617b30)?;
     if r.u64(view + 0x2f0)? != idler
         || r.u64(tree + 0x2f0)? != idler
         || r.i32(tree + 0xe24)? != 6
@@ -125,7 +125,7 @@ fn from_reader(
     }
     let root = r.u64(view + 0x2f8)?;
     pointer(root)?;
-    exact(r, root, base + 0x44e62b0)?;
+    exact(r, root, base + 0x47144c0)?;
     if r.u64(root + 0x98)? != registry {
         return Err(refuse("Own Research opening root registry changed"));
     }

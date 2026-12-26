@@ -1,6 +1,6 @@
 //! Independently recovered current Linux own Army list/handle/location getters.
 //! No native calls or action eligibility.
-use crate::xlayout::UNMAPPED;
+use crate::xlayout::Class;
 use crate::{
     error::{Error, Result},
     game,
@@ -16,6 +16,8 @@ use std::{
 /// Division-list layout of one inspected build.
 struct Layout {
     country_divisions: u64,
+    owner: u64,
+    location: u64,
     division_vtable: u64,
     strength: u64,
     organisation: u64,
@@ -24,7 +26,9 @@ struct Layout {
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
     country_divisions: 0x290,
-    division_vtable: 0x4415b30,
+    owner: 0x1d8,
+    location: 0x1f0,
+    division_vtable: 0x46427c0,
     strength: 0x420,
     organisation: 0x428,
     province_id: 0xa4,
@@ -33,20 +37,23 @@ const LINUX: Layout = Layout {
 /// 30 CArmy divisions and the field offsets agree with aligned methods.
 const MACOS: Layout = Layout {
     country_divisions: 0x250,
+    owner: 0x1d8,
+    location: 0x1f0,
     division_vtable: 0x34ace60,
     strength: 0x418,
     organisation: 0x420,
     province_id: 0x9c,
 };
-/// Windows PE hoi4.exe 1.20.0.0 (MSVC), read live: the own country's
-/// division list holds only CArmy objects (vtable by RTTI name); strength and organisation sit
-/// where Linux has them. The province is not measured and fails with `read_bound`.
+/// Windows bb4c. The unit serializer works from the secondary base at +0x10.
+/// These fields are relative to the primary CArmy pointer in the country list.
 const WINDOWS: Layout = Layout {
-    country_divisions: 0x290,
-    division_vtable: 0x29db9c8,
-    strength: 0x420,
-    organisation: 0x428,
-    province_id: UNMAPPED,
+    country_divisions: 0x268,
+    owner: 0x19c,
+    location: 0x1b0,
+    division_vtable: 0x2b21890,
+    strength: 0x3e0,
+    organisation: 0x3e8,
+    province_id: 0xa4,
 };
 fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {
@@ -103,6 +110,11 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let r = Reader::new(&w);
     let base = process.image_base();
     let g = game::layout(&r);
+    const ARMY: Class = Class::new("CArmy", 0x34ace60);
+    let army_field = |key| match r.string_abi() {
+        crate::memory::StringAbi::LibCxx => crate::xlayout::mac_field(&ARMY, key),
+        _ => Ok(key),
+    };
     let l = layout(&r);
     let provinces = crate::construction::layout(&r).gs_provinces;
     let gs = r.u64(base + g.gs_global)?;
@@ -159,7 +171,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
             ));
         }
         exact(&r, army, base + l.division_vtable)?;
-        if r.i32(army + 0x1d8)? != tag {
+        if r.i32(army + army_field(l.owner)?)? != tag {
             return Err(Error::new(
                 "invalid_army_owner",
                 "Own division owner required; alternate controller never expands scope",
@@ -174,7 +186,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
                 "Nonnull unique complete own division handle required",
             ));
         }
-        let location_pointer = r.u64(army + 0x1f0)?;
+        let location_pointer = r.u64(army + army_field(l.location)?)?;
         let location = if location_pointer == 0 {
             json!({"available":false,"reason":"location_absent"})
         } else {
@@ -214,6 +226,6 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let (end_calls, end_bytes) = w.finish()?;
     process.check()?;
     Ok(
-        json!({"source":"native own division snapshot","build_id":g.build_id,"owned":true,"player":context.player,"identity_scope":{"pid":identity.pid,"process_start_ticks":identity.start_ticks,"playthrough_id":context.playthrough_id,"meaning":"complete handle in this owned process/campaign observation; not persistent across reloads or pointer/ID reuse"},"count":count,"divisions":output,"unavailable":{"registry_publication":true,"handle_generation_semantics":true,"persistent_unit_ids":true,"normalised_strength_organisation":true,"viewport_visibility":true,"commands":true},"input_authorized":false,"observation_paused_game":false,"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes}}),
+        json!({"source":"native own division snapshot","build_id":g.build_id,"owned":true,"player":context.player,"date":crate::calendar::decode(context.date_raw)?,"identity_scope":{"pid":identity.pid,"process_start_ticks":identity.start_ticks,"playthrough_id":context.playthrough_id,"meaning":"complete handle in this owned process/campaign observation; not persistent across reloads or pointer/ID reuse"},"count":count,"divisions":output,"unavailable":{"registry_publication":true,"handle_generation_semantics":true,"persistent_unit_ids":true,"normalised_strength_organisation":true,"viewport_visibility":true,"commands":true},"input_authorized":false,"observation_paused_game":false,"freshness":{"observed_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"elapsed_ms":start.elapsed().as_secs_f64()*1000.0,"read_calls_kind":"logical_read_requests","read_calls":r.calls.get()+end_calls as u64,"read_bytes":r.bytes.get()+end_bytes}}),
     )
 }

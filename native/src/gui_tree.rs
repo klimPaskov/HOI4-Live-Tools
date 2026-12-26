@@ -67,18 +67,15 @@ const MACOS: Layout = Layout {
 pub(crate) fn layout(r: &Reader<'_>) -> Result<&'static Layout> {
     match r.string_abi() {
         StringAbi::LibCxx => Ok(&MACOS),
-        StringAbi::LibStdCxx => linux(),
-        StringAbi::Msvc => Err(Error::new(
-            "layout_unmapped",
-            "The widget tree has no reviewed Windows layout",
-        )),
+        a => translated(a),
     }
 }
 
-/// The macOS layout translated through the generated Linux table; every entry
-/// must be mapped or the widget tree is unavailable on this build.
-fn linux() -> Result<&'static Layout> {
-    use crate::xlayout::{fld, img, Class};
+/// The macOS layout translated through the build's own table. The tree itself (names, children, visibility) must be
+/// mapped. On Windows the parts only rectangles and button states need may still be missing: reading them then fails
+/// with `read_bound`.
+fn translated(a: StringAbi) -> Result<&'static Layout> {
+    use crate::xlayout::{fld, img, Class, UNMAPPED};
     use std::sync::OnceLock;
     const CONTAINER: Class = Class::new("CContainerWindow", 0x36ba978);
     const GUI_OBJECT: Class = Class::new("gui.object", 0);
@@ -87,9 +84,12 @@ fn linux() -> Result<&'static Layout> {
     const SPRITE_TYPE: Class = Class::new("gui.sprite_type", 0);
     const TEXT_SPRITE: Class = Class::new("gui.text_sprite", 0x36cee08);
     const BUTTON: Class = Class::new("CButtonStandard", 0x36b9738);
-    fn translate() -> Result<Layout> {
-        let a = StringAbi::LibStdCxx;
+    fn translate(a: StringAbi) -> Result<Layout> {
         let m = &MACOS;
+        let part = |v: Result<u64>| match v {
+            Err(e) if a == StringAbi::Msvc && e.code == "layout_unmapped" => Ok(UNMAPPED),
+            v => v,
+        };
         let renderers = m
             .renderers
             .iter()
@@ -99,7 +99,7 @@ fn linux() -> Result<&'static Layout> {
                     0x36b9738 => "CButtonStandard",
                     _ => "CCheckBox",
                 };
-                Ok((img(a, *vt)?, fld(a, &Class::new(name, *vt), *off)?))
+                Ok((img(a, *vt)?, part(fld(a, &Class::new(name, *vt), *off))?))
             })
             .collect::<Result<Vec<_>>>()?;
         let sprites = m
@@ -118,22 +118,28 @@ fn linux() -> Result<&'static Layout> {
             renderers: Box::leak(renderers.into_boxed_slice()),
             sprite_vtables: Box::leak(sprites.into_boxed_slice()),
             text_sprite_vtable: img(a, m.text_sprite_vtable)?,
-            text_sprite_size: fld(a, &TEXT_SPRITE, m.text_sprite_size)?,
-            sprite_translation: fld(a, &SPRITE, m.sprite_translation)?,
-            sprite_type: fld(a, &SPRITE, m.sprite_type)?,
-            sprite_size: fld(a, &SPRITE_TYPE, m.sprite_size)?,
-            sprite_frames: fld(a, &SPRITE_TYPE, m.sprite_frames)?,
-            button_state: fld(a, &BUTTON, m.button_state)?,
+            text_sprite_size: part(fld(a, &TEXT_SPRITE, m.text_sprite_size))?,
+            sprite_translation: part(fld(a, &SPRITE, m.sprite_translation))?,
+            sprite_type: part(fld(a, &SPRITE, m.sprite_type))?,
+            sprite_size: part(fld(a, &SPRITE_TYPE, m.sprite_size))?,
+            sprite_frames: part(fld(a, &SPRITE_TYPE, m.sprite_frames))?,
+            button_state: part(fld(a, &BUTTON, m.button_state))?,
             widget_flags: fld(a, &GUI_OBJECT, m.widget_flags)?,
         })
     }
     // Only a complete translation is kept; a refusal is answered again on the next read.
     static LINUX: OnceLock<Layout> = OnceLock::new();
-    if let Some(layout) = LINUX.get() {
+    static WINDOWS: OnceLock<Layout> = OnceLock::new();
+    let kept = if a == StringAbi::Msvc {
+        &WINDOWS
+    } else {
+        &LINUX
+    };
+    if let Some(layout) = kept.get() {
         return Ok(layout);
     }
-    let layout = translate()?;
-    Ok(LINUX.get_or_init(|| layout))
+    let layout = translate(a)?;
+    Ok(kept.get_or_init(|| layout))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rect {

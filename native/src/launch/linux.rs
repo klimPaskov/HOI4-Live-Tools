@@ -35,6 +35,7 @@ use std::{
 };
 mod clock;
 mod fex_config;
+mod playset;
 mod steam_guard;
 mod translated;
 
@@ -60,9 +61,15 @@ struct Config {
     run_directory: PathBuf,
     display: Display,
     settings_seed: Option<PathBuf>,
+    /// Only the selected user profile, next to the source settings directory.
+    #[serde(default)]
+    keybind_profile_seed: Option<PathBuf>,
     /// Optional `dlc_signature` from a user folder of the same installation.
     #[serde(default)]
     dlc_signature_seed: Option<PathBuf>,
+    /// Optional user dlc_load.json. Only its selected descriptors enter userdata.
+    #[serde(default)]
+    playset: Option<PathBuf>,
     #[serde(default)]
     renderer: Renderer,
     gpu_transport: Option<PathBuf>,
@@ -392,7 +399,20 @@ fn request(directory: &Path, value: Value) -> Result<Value> {
 pub fn connect(directory: &Path) -> Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
+    // An MCP client may register and initialize before the player starts the game.
+    // No connection is cached. The first call after launch still authenticates the
+    // supervisor, and there is no replay if a request has already been sent.
+    let idle = Server {
+        process: None,
+        unavailable: Some(Error::new(
+            "no_session",
+            "Start a single-player game with hoi4-live start, then try this read again.",
+        )),
+    };
     framing::serve(stdin.lock(), stdout.lock(), |message| {
+        if !directory.join("control.sock").try_exists().unwrap_or(true) {
+            return idle.handle_observation(message);
+        }
         let id = message.get("id").cloned();
         match request(directory, json!({"op":"mcp","message":message})) {
             Ok(reply) if reply.get("error").is_some() => id.map(|id| json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":reply["error"].to_string()}})),
@@ -1138,9 +1158,11 @@ fn service_client(stream: UnixStream, shared: Arc<Shared>) {
                     (!framing::is_read_call(&message, reads))
                         .then(|| InputCall::new(&shared.input_calls))
                 });
-                Ok(
-                    json!({"reply":shared.server.handle_with_commands(message, commands.as_deref())}),
-                )
+                let reply = match commands.as_deref() {
+                    Some(binding) => shared.server.handle_with_commands(message, Some(binding)),
+                    None => shared.server.handle_observation(message),
+                };
+                Ok(json!({"reply":reply}))
             }
             Some("bind_input") => {
                 // The legacy clock, research, focus and production adapters were
@@ -1600,11 +1622,26 @@ pub fn serve(path: &Path) -> Result<()> {
         ));
     }
     let seed = read_seed(config.settings_seed.as_deref(), "Settings seed", 1 << 20)?;
+    let profile = config.keybind_profile_seed.as_deref();
+    if let Some(path) = profile {
+        let parent = config.settings_seed.as_deref().and_then(Path::parent);
+        if parent.is_none()
+            || path.parent() != parent.map(|p| p.join("keybind_profiles")).as_deref()
+            || path.extension().is_none_or(|ext| ext != "txt")
+        {
+            return Err(Error::new(
+                "invalid_session",
+                "Expected a keyboard profile beside the selected settings",
+            ));
+        }
+    }
+    let keys = read_seed(profile, "Keyboard profile", 1 << 20)?;
     let dlc_signature = read_seed(
         config.dlc_signature_seed.as_deref(),
         "DLC signature seed",
         4096,
     )?;
+    let playset = playset::Playset::read(config.playset.as_deref())?;
     let directory = &config.run_directory;
     let parent = directory
         .parent()
@@ -1620,15 +1657,17 @@ pub fn serve(path: &Path) -> Result<()> {
     if let Some(seed) = &seed {
         write_new(&userdata.join("settings.txt"), seed)?;
     }
+    if let (Some(name), Some(bytes)) = (profile.and_then(Path::file_name), keys) {
+        let profiles = userdata.join("keybind_profiles");
+        fs::DirBuilder::new().mode(0o700).create(&profiles)?;
+        write_new(&profiles.join(name), &bytes)?;
+    }
     // Without Steam a fresh user folder enables no DLC; the copied signature
     // lets the game enable the DLC the installation already holds.
     if let Some(signature) = &dlc_signature {
         write_new(&userdata.join("dlc_signature"), signature)?;
     }
-    write_new(
-        &userdata.join("dlc_load.json"),
-        b"{\"disabled_dlcs\":[],\"enabled_mods\":[]}",
-    )?;
+    playset.write(&userdata)?;
     // Copies and changes are confined to fresh isolated userdata. The seed and
     // user's default settings/playsets are never modified, including on exit.
     let log = OpenOptions::new()

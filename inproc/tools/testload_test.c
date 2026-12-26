@@ -27,7 +27,11 @@ int main(int argc, char **argv) {
         int ok = testload_scan(&im, &f);
         printf("%s %s\n", ok && f.load == want ? "ok  " : "FAIL", f.evidence);
         if (!ok || f.load != want) fails++;
-        check("controller slot 0x398, player tag +0x4d8/+0x4dc", f.ctrl_slot == 0x398 && f.tag_off == 0x4d8 && f.tag_alt_off == 0x4dc);
+        if (!strcmp(im.uuid, "159A46AC-9085-3693-BBFF-51198B03538C"))
+            check("9926 save description and player tag", f.ctrl_slot == 0x398 && f.tag_off == 0x468 && f.tag_alt_off == 0x46c &&
+                  f.desc_size == 0xb8 && f.desc_ctor == 0x10229f5b0 && f.desc_dtor == 0x10229fa00);
+        else
+            check("controller slot 0x398, player tag +0x4d8/+0x4dc", f.ctrl_slot == 0x398 && f.tag_off == 0x4d8 && f.tag_alt_off == 0x4dc);
         check("destructor after constructor", f.desc_dtor > f.desc_ctor && f.desc_dtor - f.desc_ctor < 0x1000);
         scan_image_free(&im);
         munmap(map, (size_t)st.st_size);

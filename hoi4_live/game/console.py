@@ -8,6 +8,7 @@ ignored, so every toggle waits out the animation and the state is verified from 
 import re
 import time
 
+from .. import hotkeys
 from ..desktop import clipboard
 from ..errors import ToolError
 from ..perception import screen as screen_mod
@@ -21,8 +22,7 @@ def is_open(session, img=None):
     return screen_mod.console_open(img)
 
 
-def _toggle(session, alternate=False):
-    key = session.cfg["console"]["toggle_key"]
+def _toggle(session, key, alternate=False):
     if key in ("grave", "`") and hasattr(type(session.input), "toggle_console"):
         session.input.toggle_console(alternate=alternate)
     else:
@@ -50,37 +50,66 @@ def open_console(session):
     img = session.grab()
     if screen_mod.console_open(img):
         return "frame"
-    for attempt in range(3):
+    how = None
+
+    def press(key):
+        nonlocal how
         before = img
-        # After two unchanged frames, use the other physical position on keyboards that support it.
-        _toggle(session, alternate=attempt == 2)
-        img = session.grab()
-        if screen_mod.console_open(img):
-            return "frame"
-        if zone_change(before, img) >= BLIND_CHANGE:
-            return "blind"
+        for attempt in range(3):
+            # Some Mac keyboards need the other physical position after two unchanged frames.
+            _toggle(session, key, alternate=attempt == 2)
+            after = session.grab()
+            if screen_mod.console_open(after):
+                how = "frame"
+                return
+            change = zone_change(before, after)
+            if change >= BLIND_CHANGE:
+                how = "blind"
+                return
+            if change:                       # partial transition: don't toggle it back
+                session.sleep(session.cfg["console"]["slide_seconds"])
+                after = session.grab()
+                if screen_mod.console_open(after):
+                    how = "frame"
+                elif zone_change(before, after) >= BLIND_CHANGE:
+                    how = "blind"
+                return
+            before = after
+
+    if hotkeys.try_action(session, "@engine", "console", lambda: how is not None, press=press,
+                          fallback_key=session.cfg["console"]["toggle_key"]):
+        return how
     raise ToolError("the console did not open (is the console key bound to ` on this keyboard layout? An open "
                     "panel or a mod's own window can also sit over it)", {"error": "console_not_open"})
 
 
 def close_console(session, blind=False):
     """Close the console. blind=True confirms the close by the screen change, because the frame is not seen."""
-    if blind:
-        for _ in range(3):
-            before = session.grab()
-            _toggle(session)
+    before = session.grab()
+    if not blind and not screen_mod.console_open(before):
+        return True
+
+    closed = False
+
+    def press(key):
+        nonlocal closed
+        for attempt in range(3):
+            if attempt:
+                # A delayed close must not be toggled back open by the retry.
+                frame = session.grab()
+                if (zone_change(before, frame) >= BLIND_CHANGE if blind else not screen_mod.console_open(frame)):
+                    closed = True
+                    return
+            _toggle(session, key, alternate=attempt == 2)
             after = session.grab()
-            if zone_change(before, after) >= BLIND_CHANGE:
-                return True
-        raise ToolError("the console did not close; press ` by hand before the next command",
-                        {"error": "console_not_closed"})
-    for _ in range(3):
-        if not is_open(session):
-            return True
-        _toggle(session)
-    if is_open(session):
-        raise ToolError("the console did not close")
-    return True
+            if (zone_change(before, after) >= BLIND_CHANGE if blind else not screen_mod.console_open(after)):
+                closed = True
+                return
+
+    if hotkeys.try_action(session, "@engine", "console", lambda: closed, press=press,
+                          fallback_key=session.cfg["console"]["toggle_key"]):
+        return True
+    raise ToolError("the console did not close", {"error": "console_not_closed"})
 
 
 def console_region(img):

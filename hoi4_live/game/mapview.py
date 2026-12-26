@@ -14,9 +14,10 @@ import os
 import re
 import time
 
+from .. import hotkeys
 from ..desktop import clipboard
 from ..errors import ToolError
-from ..perception import tooltip
+from ..perception import mapmodes, tooltip
 from . import mapmodes_layout, ui
 
 # (key, x, y, size) relative to the map mode window origin (w - 631, h - 244), gui_scale 1
@@ -24,6 +25,7 @@ BUTTONS = [("F1", 564, 48, 36), ("F2", 564, 95, 36), ("F3", 564, 143, 36), ("F4"
            ("F5", 608, 63, 18), ("F6", 608, 86, 18), ("F7", 608, 107, 18), ("F8", 608, 129, 18),
            ("F9", 608, 151, 18), ("F10", 608, 173, 18)]
 ZOOM = {"close": 0, "province": -3, "region": -7, "country": -11, "continent": -16, "world": -24}
+_PANEL = "MapmodesInterface_Ingame"
 
 
 def _cache_path(session):
@@ -82,7 +84,8 @@ def _cached(session, layout):
             data = json.load(f)
     except (OSError, ValueError):
         return {}
-    if data.get("size") != list(session.window.size()) or data.get("version") != 4             or data.get("layout") != _signature(layout):
+    if (data.get("size") != list(session.window.size()) or data.get("version") != 5
+            or data.get("layout") != _signature(layout) or data.get("bindings") != hotkeys.fingerprint(session)):
         return {}
     return data
 
@@ -137,7 +140,8 @@ def calibrate_modes(session, force=False):
             modes[key] = name
             xy[key] = [ox + x + size // 2, oy + y + size // 2]
     with open(p, "w", encoding="utf-8") as f:
-        json.dump({"size": [w, h], "modes": modes, "extra": extra, "xy": xy, "time": time.time(), "version": 4,
+        json.dump({"size": [w, h], "modes": modes, "extra": extra, "xy": xy, "time": time.time(), "version": 5,
+                   "bindings": hotkeys.fingerprint(session),
                    "layout": _signature(layout), "layout_unknown": unknown}, f, indent=1)
     return modes
 
@@ -148,11 +152,7 @@ def layout_unknown(session):
 
 
 def _extra_modes(session):
-    try:
-        with open(_cache_path(session), encoding="utf-8") as f:
-            return json.load(f).get("extra") or {}
-    except (OSError, ValueError):
-        return {}
+    return _cached(session, layout_for(session)).get("extra") or {}
 
 
 def resolve_mode(session, mode):
@@ -175,19 +175,55 @@ def _mode_xy(session):
 
 
 def set_mode(session, mode, click=False):
-    """Switch the map mode. The F-key goes to whatever holds the keyboard: with an army selected (its name box
-    keeps the focus) the key did nothing in a live run, so click=True presses the mode's button instead."""
+    """F1..F10 identify slots. The active profile determines the actual shortcut.
+
+    An army name box can retain keyboard focus. In that case callers request the button directly.
+    """
     key = resolve_mode(session, mode)
-    pos = None
-    if click and not key.startswith("click:"):
-        pos = _mode_xy(session).get(key)
     if key.startswith("click:"):
         pos = [int(v) for v in key[6:].split(",")]
-    if pos:
-        session.input.click(pos[0], pos[1])
-        session.park_cursor()
     else:
-        session.input.key(key.lower())
+        layout = layout_for(session) or {}
+        widget = layout.get("widgets", {}).get(key)
+        ox, oy = origin_for(layout, *session.window.size())
+        positions = [(ox + x, oy + y) for x, y in layout.get("variants", {}).get(key, ())]
+        sprites = mapmodes.templates(session, key in ("F1", "F2", "F3")) if positions else None
+        selected, pos = (mapmodes.selected(session.grab(), positions, sprites) if sprites is not None
+                         else (None, None))
+        if selected:
+            return key
+
+        def verify():
+            def lit():
+                nonlocal selected, pos
+                selected, at = mapmodes.selected(session.grab(), positions, sprites)
+                pos = at or pos
+                return selected
+
+            return bool(hotkeys.confirm(session, lit))
+
+        if not click and widget and selected is False:
+            if hotkeys.try_action(session, _PANEL, widget, verify):
+                return key
+            if selected is None:                  # the key may have worked: no second input on a guess
+                raise ToolError("The map mode could not be confirmed. Look at the screen before pressing again.",
+                                {"mode": key})
+        # If sprites are replaced or unreadable, use the button located by its actual tooltip.
+        if not pos:
+            pos = _mode_xy(session).get(key)
+        if not pos:
+            calibrate_modes(session, force=True)
+            pos = _mode_xy(session).get(key)
+        if not pos:
+            raise ToolError("The map mode button could not be located.", {"mode": key})
+        if selected is False:
+            session.input.click(*pos)
+            session.park_cursor()
+            if not verify():
+                raise ToolError("The map mode did not become selected.", {"mode": key})
+            return key
+    session.input.click(*pos)
+    session.park_cursor()
     time.sleep(0.8)
     return key
 
@@ -232,19 +268,23 @@ def _fold(text):
 
 
 def _press_find(session):
-    """Open the Find view: Ctrl+F (HOI4 1.19.4+), then F (1.19.3 and older) if it did not open.
+    """Check for the Find controls before pasting anything, including after a button fallback."""
+    res = None
 
-    Untested on Windows 1.19.4; each chord is pressed once and verified by OCR before the next.
-    """
-    opened, res = False, None
-    for combo in ("ctrl+f", "f"):
-        session.input.key(combo)
-        for _ in range(4):
-            time.sleep(0.6)
-            opened, res = _find_open(session)
-            if opened:
-                return opened, res
-    return opened, res
+    def verified():
+        def opened():
+            nonlocal res
+            shown, res = _find_open(session)
+            return shown
+
+        return hotkeys.confirm(session, opened)
+
+    action = "open_find_view_button"
+    if hotkeys.try_action(session, _PANEL, action, verified, fallback_key="ctrl+f"):
+        return True, res
+    if mapmodes_layout.click_button(session, "mapmodes_interface", _PANEL, action):
+        return verified(), res
+    return False, res if res is not None else _ocr_find(session)
 
 
 def _find_hits(session, name):
@@ -286,7 +326,7 @@ def go_to(session, name, attempts=2, check=None):
         hits, res = _find_hits(session, name)
         if hits is None:
             last = {"seen": [l.text for l in res.lines][:20], "note": "the Find view did not open"}
-            continue
+            break                              # key and button were waited for; another press could close it
         if not hits:
             last = {"seen": [l.text for l in res.lines][:20]}
             if tried >= attempts:
@@ -330,6 +370,37 @@ class _Point:
         self.center, self.text = center, text
 
 
+def _saved_place(session, sid):
+    """Learn a reference through Find, then check future jumps against its minimap marker."""
+    if getattr(session, "mode", None) != "test":
+        return None, False
+    from ..test_hotkeys import PLACES
+    action = f"state_{sid}"
+    if not hotkeys.temporary(session, PLACES, action):
+        return None, False
+    key = (hotkeys.fingerprint(session), session.window.pid, tuple(session.window.size()), sid)
+    if not hasattr(session, "_place_markers"):
+        session._place_markers = {}
+    marker = session._place_markers.get(key)
+    if not marker:
+        return key, False
+
+    def near(point):
+        # A minimap centre can move a pixel as the red rectangle rounds to the
+        # current zoom. The threshold is in client pixels at the reference size.
+        return point and all(abs(a - b) <= 2 * scale / base
+                             for a, b, scale, base in zip(point, marker, key[2], (1920, 1080)))
+
+    start = camera_on_minimap(session)
+    if not start or near(start):
+        return key, False
+
+    def arrived():
+        return hotkeys.confirm(session, lambda: near(camera_on_minimap(session)))
+
+    return key, hotkeys.try_action(session, PLACES, action, arrived)
+
+
 def go_to_id(session, sid, expect=None):
     """Centre the camera on a state by its id through the Find view. The view matches numbers as well as names and
     lists the state with exactly that id first (checked live: 1 Corsica, 9 Bohemia, 11 Kaunas, 64 Brandenburg, 100
@@ -337,6 +408,9 @@ def go_to_id(session, sid, expect=None):
     name; when the first result's text is readable it must resemble it, else the next results are tried."""
     import difflib
     sid = int(sid)
+    place, arrived = _saved_place(session, sid)
+    if arrived:
+        return {"id": sid, "name": expect or str(sid), "by": "shortcut", "verified": "minimap"}
     last = None
     for attempt in range(4):
         session.park_cursor()
@@ -345,7 +419,7 @@ def go_to_id(session, sid, expect=None):
             opened, res = _press_find(session)
         if not opened:
             last = {"seen": [l.text for l in res.lines][:20], "note": "the Find view did not open"}
-            continue
+            break
         with clipboard.Preserved():
             session.input.key("end")
             session.input.key("backspace", times=40, delay=0.01)
@@ -362,6 +436,10 @@ def go_to_id(session, sid, expect=None):
         session.park_cursor()
         if _find_open(session)[0]:
             _close_find(session)
+        if place:
+            marker = camera_on_minimap(session)
+            if marker:
+                session._place_markers[place] = marker
         return {"id": sid, "name": expect or str(sid), "clicked": "first result", "by": "id"}
     if _find_open(session)[0]:
         _close_find(session)
@@ -423,7 +501,7 @@ def calibrate_minimap(session, idx, force=False, probes=(100, 11, 1, 454, 64)):
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            if data.get("size") == list(session.window.size()):
+            if data.get("size") == list(session.window.size()) and data.get("bindings") == hotkeys.fingerprint(session):
                 return data
         except (OSError, ValueError):
             pass
@@ -447,6 +525,7 @@ def calibrate_minimap(session, idx, force=False, probes=(100, 11, 1, 454, 64)):
     ay, by = np.linalg.lstsq(B, np.array([p[3] for p in pts]), rcond=None)[0]
     resid = max(abs(ax * p[0] + bx - p[2]) for p in pts), max(abs(ay * p[1] + by - p[3]) for p in pts)
     data = {"size": list(session.window.size()), "ax": float(ax), "bx": float(bx), "ay": float(ay), "by": float(by),
+            "bindings": hotkeys.fingerprint(session),
             "points": pts, "residual_px": [round(float(r), 2) for r in resid], "time": time.time()}
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)

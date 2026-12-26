@@ -14,7 +14,7 @@ use crate::{
         game_input::{Capture, GameInput},
         Process,
     },
-    xlayout::{fld, img, Class},
+    xlayout::{fld, img, optional, Class},
 };
 use serde_json::{json, Value};
 
@@ -93,7 +93,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
     let m = &MACOS;
     Ok(Ui {
         gui: fld(abi, &IDLER, m.gui)?,
-        popups: fld(abi, &GAME_GUI, m.popups)?,
+        popups: crate::xlayout::list_field(abi, &GAME_GUI, m.popups)?,
         event_window_vtable: img(abi, m.event_window_vtable)?,
         root: fld(abi, &EVENT_WINDOW, m.root)?,
         event: fld(abi, &EVENT_WINDOW, m.event)?,
@@ -102,14 +102,14 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         container_base: fld(abi, &CONTAINER, m.container_base)?,
         grid_items: fld(abi, &GRID, m.grid_items)?,
         item_container: fld(abi, &GRID_ITEM, m.item_container)?,
-        grid_position: fld(abi, &GRID, m.grid_position)?,
-        grid_slot: fld(abi, &GRID, m.grid_slot)?,
-        grid_screen: fld(abi, &GRID, m.grid_screen)?,
-        icon_position: fld(abi, &ICON, m.icon_position)?,
+        grid_position: optional(abi, fld(abi, &GRID, m.grid_position))?,
+        grid_slot: optional(abi, fld(abi, &GRID, m.grid_slot))?,
+        grid_screen: m.grid_screen,
+        icon_position: optional(abi, fld(abi, &ICON, m.icon_position))?,
         text: fld(abi, &TEXT_BOX, m.text)?,
-        manager: fld(abi, &IDLER, m.manager)?,
-        peace_view: fld(abi, &MANAGER, m.peace_view)?,
-        peace_window: fld(abi, &PEACE, m.peace_window)?,
+        manager: optional(abi, fld(abi, &IDLER, m.manager))?,
+        peace_view: optional(abi, fld(abi, &MANAGER, m.peace_view))?,
+        peace_window: optional(abi, fld(abi, &PEACE, m.peace_window))?,
     })
 }
 /// The peace conference window object (null while none was opened).
@@ -169,11 +169,41 @@ struct Open {
     layout: String,
 }
 
+/// A failed Windows text read must not look like a genuinely empty widget.
+/// The other controllers still use the window and its input geometry without text.
+fn event_text(
+    r: &Reader<'_>,
+    widget: Option<u64>,
+    text_offset: u64,
+    field: &str,
+    limit: usize,
+) -> Result<String> {
+    let text = match widget {
+        Some(t) => r.string_bounded(t + text_offset, limit),
+        None => Err(Error::new(
+            "unsupported_field",
+            format!("The event window has no readable {field} widget."),
+        )),
+    };
+    if r.string_abi() == crate::memory::StringAbi::Msvc {
+        text
+    } else {
+        Ok(text.unwrap_or_default())
+    }
+}
+
 fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
     let u = ui(r)?;
+    let observing_windows = r.string_abi() == crate::memory::StringAbi::Msvc;
     let idler = r.u64(image + game::layout(r).idler_global)?;
     let gui = r.u64(idler + u.gui)?;
     let (_, data, count) = r.array_header(gui + u.popups)?;
+    if observing_windows && count > 32 {
+        return Err(Error::new(
+            "unsupported_field",
+            "Cannot inspect every open popup.",
+        ));
+    }
     let mut out = Vec::new();
     for index in 0..count.min(32) as u64 {
         let entry = r.u64(data + index * 8)?;
@@ -182,6 +212,12 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
         }
         let root = r.u64(entry + u.root)?;
         let Some(window) = gui_tree::container(r, base_of(r, image, root)?, image)? else {
+            if observing_windows {
+                return Err(Error::new(
+                    "invalid_gui",
+                    "The event window is unavailable.",
+                ));
+            }
             continue;
         };
         if !gui_tree::visible(r, window)? {
@@ -189,43 +225,75 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
         }
         let event = r.u64(entry + u.event)?;
         let id = r.string_bounded(event + u.event_id, 128)?;
-        // the secondary vtable's offset-to-top (Itanium ABI: the i64 two slots before it) leads to the window object
-        let to_top = r.u64(image + u.event_window_vtable - 16)? as i64;
+        // the way from the secondary base to the window object: the Itanium ABI keeps the offset-to-top two slots before
+        // the vtable, MSVC the base's offset in the complete object locator the slot before it leads to
+        let to_top = if r.string_abi() == crate::memory::StringAbi::Msvc {
+            let locator = r.u64(image + u.event_window_vtable - 8)?;
+            -i64::from(r.i32(locator + 4)?)
+        } else {
+            r.u64(image + u.event_window_vtable - 16)? as i64
+        };
         // (named `object`: the GUI container `window` above stays the one the widget finds walk; s6u: shadowing
         // it made every read with an event open fail "Event options not found")
         let object = entry.wrapping_add_signed(to_top);
         let kind = gui_tree::name(r, base_of(r, image, root)?, image)?.unwrap_or_default();
-        let title = match find(r, image, window, "Title", 0)? {
-            Some(t) => r.string_bounded(t + u.text, 256).unwrap_or_default(),
-            None => String::new(),
+        let text_of = |name: &str, limit| {
+            event_text(r, find(r, image, window, name, 0)?, u.text, name, limit)
         };
-        let text_of = |name: &str| -> Result<Option<String>> {
-            Ok(match find(r, image, window, name, 0)? {
-                Some(t) => r
-                    .string_bounded(t + u.text, 4096)
-                    .ok()
-                    .map(|v| plain_text(&v)),
-                None => None,
-            })
+        let title = text_of("Title", 256)?;
+        let description = plain_text(&text_of("Description", 4096)?);
+        let leader = if observing_windows {
+            None
+        } else {
+            Some(plain_text(&text_of("leader_fullname", 4096)?)).filter(|v| !v.trim().is_empty())
         };
-        let description = text_of("Description")?.unwrap_or_default();
-        let leader = text_of("leader_fullname")?.filter(|v| !v.trim().is_empty());
         let grid = find(r, image, window, "options_grid", 0)?
             .ok_or_else(|| Error::new("gui_target_unavailable", "Event options not found"))?;
         let (_, items, n) = r.array_header(grid + u.grid_items)?;
+        if observing_windows && n > 8 {
+            return Err(Error::new(
+                "unsupported_field",
+                "Cannot inspect every event option.",
+            ));
+        }
         let mut options = Vec::new();
         for i in 0..n.min(8) as u64 {
             let item = r.u64(items + i * 8)?;
             let entry = r.u64(item + u.item_container)?;
             let frame = gui_tree::container(r, base_of(r, image, entry)?, image)?
                 .ok_or_else(|| Error::new("invalid_gui", "Event option entry required"))?;
-            let text = match gui_tree::child(r, image, frame, "Name")? {
-                Some(t) => r.string_bounded(t + u.text, 256).unwrap_or_default(),
-                None => String::new(),
-            };
+            let text = event_text(
+                r,
+                gui_tree::child(r, image, frame, "Name")?,
+                u.text,
+                "Name",
+                256,
+            )?;
             options.push(text);
         }
-        let (centres, scan) = option_centres(r, image, window, grid, &kind, options.len())?;
+        // The Windows observer needs only what the window says. Its input geometry
+        // is not mapped, so never follow those pointers to estimate click positions.
+        if observing_windows {
+            out.push(Open {
+                event,
+                window: object,
+                id,
+                title,
+                description,
+                leader,
+                options,
+                centres: None,
+                scan: None,
+                bottom: None,
+                layout: kind,
+            });
+            continue;
+        }
+        // where to click: a build whose table lacks a place on the grid still answers what the event says
+        let (centres, scan) = match option_centres(r, image, window, grid, &kind, options.len()) {
+            Err(e) if unplaced(r, &e) => (None, None),
+            found => found?,
+        };
         // the window's bottom edge: a container has no sprite of its own to measure, so the
         // window's own Background sprite gives it (builder 284I, w10f: every read was 'window
         // bottom None', and the scan's last bar, the commanders' row at y 995 under
@@ -392,7 +460,8 @@ fn grid_centres(
     u: &Ui,
     count: usize,
 ) -> Result<Option<Vec<(f64, f64)>>> {
-    let raw = r.read(grid + u.grid_screen, 8)?;
+    let abi = r.string_abi();
+    let raw = r.read(grid + optional(abi, fld(abi, &GRID, u.grid_screen))?, 8)?;
     let x = f64::from(f32::from_le_bytes(raw[..4].try_into().unwrap()));
     let y = -f64::from(f32::from_le_bytes(raw[4..].try_into().unwrap()));
     let (sw, sh) = pair(r, grid + u.grid_slot)?;
@@ -480,6 +549,17 @@ fn peace_conference_open(r: &Reader<'_>, image: u64) -> Result<bool> {
         None => Ok(false),
     }
 }
+/// A field this Linux or Windows build's table does not place (`xlayout::UNMAPPED`): that part stays unknown.
+fn unplaced(r: &Reader<'_>, e: &Error) -> bool {
+    r.string_abi() != crate::memory::StringAbi::LibCxx && e.code == "read_bound"
+}
+/// `peace_conference_open`, None where this build's table does not place the window.
+fn peace_shown(r: &Reader<'_>, image: u64) -> Result<Option<bool>> {
+    match peace_conference_open(r, image) {
+        Err(e) if unplaced(r, &e) => Ok(None),
+        open => open.map(Some),
+    }
+}
 /// Root container of the open peace conference window, None while closed.
 /// Same pointer path as `peace_conference_open` (validated only for the
 /// closed/open flag; names below it come from peaceconferencewindow.gui).
@@ -540,7 +620,7 @@ pub(super) fn peace_status(process: &dyn Process) -> Result<Value> {
 /// Open events in list order; the last one is drawn on top.
 /// What decides `list`'s answer, read cheaply (the popup array and each event window's visibility, the
 /// peace screen): the open event windows (entry, visible) and whether the peace conference is open.
-type PopupPrint = (Vec<(u64, bool)>, bool);
+type PopupPrint = (Vec<(u64, bool)>, Option<bool>);
 
 fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
     let u = ui(r)?;
@@ -560,7 +640,7 @@ fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
         };
         windows.push((entry, visible));
     }
-    Ok((windows, peace_conference_open(r, image)?))
+    Ok((windows, peace_shown(r, image)?))
 }
 
 /// The last answer of `list` and the print it was made for (with the game's identity): while no event
@@ -569,6 +649,26 @@ fn popup_print(r: &Reader<'_>, image: u64) -> Result<PopupPrint> {
 static LISTED: std::sync::Mutex<Option<(String, PopupPrint, Value)>> = std::sync::Mutex::new(None);
 
 pub(super) fn list(process: &dyn Process) -> Result<Value> {
+    if process.string_abi() == crate::memory::StringAbi::Msvc {
+        // A popup can be reused for a different event. Read the actual text on both
+        // sides of the snapshot instead of caching by window address or loading scripts.
+        let open = read(process, open_events)?;
+        if read(process, open_events)? != open {
+            return Err(Error::new(
+                "torn_read",
+                "The event windows changed during the read.",
+            ));
+        }
+        let events: Vec<_> = open
+            .into_iter()
+            .map(|e| {
+                json!({
+                    "event":e.id, "title":e.title, "description":e.description, "options":e.options
+                })
+            })
+            .collect();
+        return Ok(json!({"events":events}));
+    }
     let who = format!("{:?}", process.identity());
     let print = read(process, popup_print)?;
     if let Some((w, p, v)) = LISTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -586,7 +686,7 @@ pub(super) fn list(process: &dyn Process) -> Result<Value> {
 
 fn list_read(process: &dyn Process) -> Result<Value> {
     let open = read(process, open_events)?;
-    let peace = read(process, peace_conference_open)?;
+    let peace = read(process, peace_shown)?;
     let last = open.len().saturating_sub(1);
     // The content folder (install, or the merged mod layer) names each shown option the way
     // the event script does; without it the names are simply unknown.
@@ -1332,6 +1432,96 @@ mod tests {
 
     use super::*;
     use crate::memory::StringAbi;
+
+    #[test]
+    fn windows_popup_uses_the_secondary_interface_and_container_visibility() {
+        // The popup list holds an interface, whereas the root is the complete object.
+        // Bit 2 is also set on hidden containers. A visible one must read its event.
+        const IMAGE: u64 = 0x0001_4000_0000;
+        struct Popup(u8);
+        impl crate::memory::ReadMemory for Popup {
+            fn string_abi(&self) -> StringAbi {
+                StringAbi::Msvc
+            }
+            fn read(&self, address: u64, len: usize) -> Result<Vec<u8>> {
+                let ptr: u64 = match address {
+                    a if a == IMAGE + 0x36f4660 => 0x10000,
+                    0x10510 => 0x20000,
+                    0x20d48 => {
+                        assert_eq!(len, 16);
+                        return Ok(
+                            [0x30000_u64.to_le_bytes(), 0x1_0000_0001_u64.to_le_bytes()].concat()
+                        );
+                    }
+                    0x30000 => 0x40028,
+                    0x40028 => IMAGE + 0x2df1480,
+                    0x40050 => 0x50000,
+                    0x50000 => IMAGE + 0x2ede920,
+                    0x50030 => IMAGE + 0x2edeb98,
+                    0x500a5 => return Ok(vec![self.0]),
+                    0x40068 => return Err(Error::new("event_read", "The event is requested")),
+                    _ => panic!("unexpected Windows read at {address:x}"),
+                };
+                assert_eq!(len, 8);
+                Ok(ptr.to_le_bytes().to_vec())
+            }
+        }
+        assert!(open_events(&Reader::new(&Popup(4)), IMAGE)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            open_events(&Reader::new(&Popup(8)), IMAGE)
+                .unwrap_err()
+                .code,
+            "event_read"
+        );
+    }
+
+    #[test]
+    fn windows_event_text_distinguishes_empty_missing_and_unreadable() {
+        struct Widget;
+        impl crate::memory::ReadMemory for Widget {
+            fn string_abi(&self) -> StringAbi {
+                StringAbi::Msvc
+            }
+            fn read(&self, address: u64, len: usize) -> Result<Vec<u8>> {
+                assert_eq!(len, 32);
+                let mut header = vec![0; len];
+                let (size, capacity): (u64, u64) = match address {
+                    0x10000 => (4097, 4097),
+                    0x11000 => {
+                        header[0] = 0xff;
+                        (1, 15)
+                    }
+                    0x12000 => (0, 15),
+                    _ => panic!("unexpected text read"),
+                };
+                header[16..24].copy_from_slice(&size.to_le_bytes());
+                header[24..32].copy_from_slice(&capacity.to_le_bytes());
+                Ok(header)
+            }
+        }
+        let r = Reader::new(&Widget);
+        assert_eq!(
+            event_text(&r, Some(0x10000), 0, "Description", 4096)
+                .unwrap_err()
+                .code,
+            "invalid_string"
+        );
+        for field in ["Title", "Description", "Name"] {
+            assert_eq!(
+                event_text(&r, None, 0, field, 256).unwrap_err().code,
+                "unsupported_field"
+            );
+            assert_eq!(
+                event_text(&r, Some(0x11000), 0, field, 256)
+                    .unwrap_err()
+                    .code,
+                "invalid_string"
+            );
+            assert_eq!(event_text(&r, Some(0x12000), 0, field, 256).unwrap(), "");
+        }
+    }
 
     fn refused() -> Result<()> {
         Err(Error::new(

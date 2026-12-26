@@ -4,6 +4,26 @@ The agentic modding workflow: your agent **loads** the mod, **plays** it to a da
 **reports** what happened, with nobody at the keyboard. Live testing is something you ask for; an agent should never
 start the game on its own initiative.
 
+On Windows, start the mod in the usual launcher. In a single-player game, `hoi4_memory {"query":"overview"}`
+checks the player and clock without moving the mouse. [Enable test mode](#switch-test-mode-on) and
+restart your coding client to check your mod. For example, replace `ABC` with your own tag and
+`survey` with part of a flag name or a filename from your mod.
+
+- `hoi4_factories {"country":"ABC"}` shows factories in the states that country owns. A missing row
+  can mean the country has no land. Check a flag set by its country history to distinguish those cases.
+- `hoi4_memory {"query":"events"}` reads an open event's ID, title, description and choices.
+  After choosing an option, use `hoi4_flags {"country":"ABC","query":"survey"}` to see its effects.
+- `hoi4_logs {"log":"error","since":"all","grep":"survey"}` reads the error log from disk.
+  Check that the log exists, is current and was read in full. An empty match list only rules out
+  errors containing the search term in the lines read.
+
+The [Windows tool list](tools.md) covers the desktop server and the installed reader together.
+
+On Linux, use [`hoi4-live start --test`](OWNED_LINUX_LAUNCHER.md#test-your-mod) from the local desktop.
+The registered client can inspect the loaded mod. Call `hoi4_factories {}` to find the states' owners,
+`hoi4_events {}` while an event is open and `hoi4_flags {"country":"GER","query":"survey"}` to check
+its effects. Substitute your tag and flag prefix. The Linux reader cannot answer popups or run a test plan.
+
 ## Switch test mode on
 
 **Both servers start in play mode, not in test mode.** Play mode is for playing: ordinary player actions work, the test
@@ -12,7 +32,7 @@ tools (`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigge
 (`hidden_by_fog` names what was refused or removed). **For mod or scenario testing, switch test mode on before the
 server starts**, by any one of these, then restart your client. A tool call cannot switch it on.
 
-| Way | Python server (Windows) | Native runtime |
+| Way | Python server (Windows) | Native runtime (macOS) |
 | --- | --- | --- |
 | `HOI4_TEST_MODE=1` in the `env` block of the client's server entry | yes | yes |
 | `HOI4_LIVE_MODE=test` in the same place | yes | no |
@@ -128,39 +148,26 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 | Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query`, `hoi4_screenshot` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree), `hoi4_logs` and `hoi4_screenshot` |
 | Report | `hoi4_scenario`, `hoi4_smoke_namespace` | `hoi4-live report` for a run with a plan |
 
-### What is proven and what is only written
+### Console and screenshots on macOS
 
-- **Windows (Python server):** the test tools ran live in earlier releases. The default is now play mode (test
-  tools refused, testing switched on explicitly as above), and in a campaign a test tool is refused: this change is
-  written and unit-tested, not yet run live.
-- **macOS (native runtime): proven in the game** on 4 December 2026, HOI4 1.20.1.0, in one testing session with a
-  development build of 1.5.0-beta.2: a session with no plan is a testing session (`hoi4_session`), `hoi4_logs` (with
-  `system_debug.log`), `hoi4_screenshot` (window and rectangle; the console panel refused while closed),
-  `hoi4_console` with its reply image, `hoi4_eval_effect` (+100 political power read back from memory),
-  `hoi4_fire_event` (an event opened and answered), `hoi4_check_trigger` (true, false, the failing condition named),
-  and the run mark (after a FAIR plan was written, a console call was allowed, written to `test_marks.jsonl`, and the
-  run was no longer clean). The fixes for the faults that session found (any client name takes the input lease in a
-  testing session, `clean_run` is null outside a campaign, the game date in a mark is plain text, the effect's text
-  read-back) are written and unit-tested, not yet run in the game, and the released build itself has not been run
-  against the game yet. The console key is the ISO section key (key code 10; `toggle_key_code` picks
-  another), which opened the console by hand on the 1.20.1 macOS game. Whether the console is open is read from a
-  capture of the game window before and after (its frame colour, or the change in its zone when a dark panel hides
-  the frame): an open console is not toggled again, a toggle with no visible effect stops the call before anything is
-  typed, and the close is checked. The console's reply comes back as an image of its output area (also saved under
-  `screenshots/` in the run folder); the game writes console replies to no log, so there is no text copy. The answer
-  also carries the new `error.log` and `game.log` lines.
-- `hoi4_screenshot` (macOS): the whole window, a rectangle `[x, y, width, height]` in game
-  pixels, or the `console` panel. The full-size PNG is saved under `screenshots/` in the run folder and the image comes
-  back in the answer (MCP image content, no wider than `max_width`, default 960). A pure read: no lease, never a mark.
-- `hoi4_check_trigger` (macOS): each top-level condition is asked through the console as an
-  `if` whose `log` effect writes `<tag>_<n> TRUE|FALSE` to `game.log`, and the answer is read back from there. A false
-  block is not yet explained by its children (the Python server does that). `hoi4_logs` also reads
-  `system_debug.log`, where the game writes "illegal position" lines for clipped interface elements.
-- The console is not available in multiplayer or ironman games (the 1.20.1 binary's own message); the native tools
-  do not read those flags yet, so the refusal shows only in the reply image.
-- **Not built on macOS yet:** named panels other than the console, a false block's explanation in `hoi4_check_trigger`,
-  `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the interface review report and
-  balance runs.
+- The console key is the ISO section key (key code 10, `toggle_key_code` picks another). The tools read whether the
+  console is open from the game window before and after, so an open console is not toggled again and the close is
+  checked. A toggle with no visible effect stops the call before anything is typed.
+- The console's reply comes back as an image of its output area, also saved under `screenshots/` in the run folder.
+  The game writes console replies to no log, so there is no text copy. The answer also carries the new `error.log`
+  and `game.log` lines.
+- `hoi4_screenshot`: the whole window, a rectangle `[x, y, width, height]` in game pixels, or the `console` panel
+  (refused while closed). The full-size PNG is saved under `screenshots/` in the run folder and the image comes back
+  in the answer (MCP image content, no wider than `max_width`, default 960). A pure read: no lease, never a mark.
+- `hoi4_check_trigger`: each top-level condition is asked through the console as an `if` whose `log` effect writes
+  `<tag>_<n> TRUE|FALSE` to `game.log`, and the answer is read back from there. A false block is not explained by
+  its children (the Python server does that). `hoi4_logs` also reads `system_debug.log`, where the game writes
+  "illegal position" lines for clipped interface elements.
+- The console is not available in multiplayer or ironman games. The native tools do not read those flags, so the
+  refusal shows only in the reply image.
+- Not available on macOS: named panels other than the console, a false block's explanation in
+  `hoi4_check_trigger`, `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the
+  interface review report and balance runs.
 
 ### Test plans: deliberate and autonomous testing
 
@@ -206,15 +213,14 @@ campaign plan: it lives in the report folder, never in the run folder's `plan.js
   text); what they cannot decide comes back as `pending_looks` (the image and a precise question). The calling agent
   looks and records `hoi4_test {op: verdict, claim, check, ok, note}`; the note (what it saw) is kept as the reason.
 - **Running it:** one tool, `hoi4_test {op: validate | derive | run | status | report | verdict}`, in both servers:
-  the native server on macOS and Linux (nothing else to install: `hoi4_test` is part of `hoi4-live-native`) and the
+  the native server on macOS (`hoi4_test` is part of `hoi4-live-native`) and the
   Python server on Windows. Both read the same schema and write the same report for the same plan (a test compares
   them). `validate` and `derive` need no game: give `mod_dir` and `game_dir`, and a coordinator can check its plan
   against the mod before any launch. In a running session the mod folder is the plan's `mod.path` or `mod.name`, else
   the last enabled mod, and the game folder the running game's. A run takes the input lease for its steps (or uses
   `lease_token`) and releases it after.
-- **Proof status:** the plan format and the Python runner ran in the game on 4 Dec (a plain game and The New Order 1.10.0c on 1.20.1, through the native server's tools); their faults (answering an event before its screenshot, option numbers instead of keys, a tool failure reported as a mod finding) are fixed in both runners. The native `hoi4_test` is written and unit-tested against a fake game, with the same report as the Python runner; not yet run in the game. Not built: a second launch
-  mode in one session on macOS, top-bar windows (the interface walk), an old save on macOS, defines (balance runs),
-  bounded day steps on the native server.
+- **Not available:** a second launch mode in one session on macOS, top-bar windows (the interface walk), an old save
+  on macOS, defines (balance runs), bounded day steps on the native server.
 
 ### macOS: attach to a running game without a plan
 
@@ -234,9 +240,50 @@ claude mcp add hoi4-live-test -- "$NATIVE" --session "$RUN/session.json" --mac-i
 With no `plan.json` in the run folder the session is a play session; with test mode switched on
 (`HOI4_TEST_MODE=1`, or `{"test_mode": true}` in `<RUN_FOLDER>/test_mode.json`) it is a testing session: read, act, and
 use the test tools. Acting tools take the input lease first (`hoi4_input_lease {"op": "acquire", "holder": "<your
-client's name>"}`), then pass its `lease_token` and a fresh `request_id` with each call. This manual route ran in the
-game through the developer test setup; started from an installed release it is not proven yet. One command that does all
-of this through the registered `hoi4-live-play` server is not in 1.5.0.
+client's name>"}`), then pass its `lease_token` and a fresh `request_id` with each call. No single command does all of this through the registered `hoi4-live-play` server.
+
+## Test shortcuts
+
+On Windows, [enable test mode](#switch-test-mode-on) and load your playset. Ask the agent to call
+`hoi4_shortcuts {}` for the screen names, then `hoi4_shortcuts {"screen":"topbar"}` for the buttons
+and their keys. The desktop server reads the game files, enabled mods in load order and your selected
+keyboard profile. It remembers successful and failed checks separately for each combination.
+
+To try a mod button, supply its exact GUI names and some text that identifies the screen. For example,
+if the panel says **Workshop** and the button should open a **Factory Inspection** window, use
+
+```json
+{"screen":"workshop","action":"inspect","press":true,"visible":"Workshop","expect":"Factory Inspection"}
+```
+
+The server checks the first text and the absence of the second, sends the key once and looks for the
+new text. If it cannot confirm the result, inspect the screen before taking another action.
+
+### Give an unbound button a temporary key
+
+With the game closed, pass `test_hotkeys` to `hoi4_launch`. Substitute your own mod's GUI names.
+This example requests a key for the mod button, one for speed 5 and a shortcut back to state 55.
+
+```json
+{
+  "test_hotkeys": [
+    {"screen":"workshop","action":"inspect"},
+    {"screen":"topbar","action":"button_speedstep5"},
+    {"screen":"hoi4_live_places","action":"state_55"}
+  ]
+}
+```
+
+Omit `key` for an unused shortcut, or request a letter or chord such as `"key":"shift+j"`.
+The server refuses duplicate buttons and occupied keys. Use `hoi4_map {"target":"55"}` for the
+first visit so the server can learn the camera position through Find. It checks later shortcut
+jumps against that position on the minimap.
+
+The temporary mod loads last in a private playset. When the game exits the server removes the
+bindings and keeps your saves. Your original settings, playset, game files and source mod stay unchanged.
+On Linux, where the reader is available, pass the **array** alone in a JSON file to
+`hoi4-live start --test --hotkeys FILE`. The launcher prints the keys for use in the private game.
+The Linux client reads game state and leaves the controls to you.
 
 ## Windows: the mod-testing toolkit
 

@@ -1,6 +1,7 @@
 /* HOI4 Live Tools in-process module: the player's decisions without the decisions view (see decisions.h). */
 #include "decisions.h"
 #include "gcmds.h"
+#include "cmd.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -26,17 +27,84 @@ static int d_str_eq(const scan_image *im, uint64_t a, const char *s) {
     return p && !memcmp(p, s, n) && p[n] == 0;
 }
 
+/* 9926 inlines the status and allowed-list getters, and constructs the visibility
+ * scope inside the tag wrapper. Match the command, both writers and that wrapper
+ * independently. The database reference goes through a GOT slot. */
+static int d_9926(const scan_image *im, uint64_t vt, uint32_t slot, dec_facts *f) {
+    uint64_t valid, auth, read, sw, cw, tw;
+    if (!vt || slot != 0x50 || !scan_q(im, vt + slot, &valid) || !scan_q(im, vt + 0xa8, &auth) ||
+        !scan_q(im, vt + 0xc0, &read) || !scan_q(im, f->vt_status + 0x18, &sw) ||
+        !scan_q(im, f->vt_cooldown + 0x18, &cw) || !scan_q(im, f->vt_instance + 0x10, &tw)) return 0;
+    const uint8_t *v = scan_ptr(im, valid, 0x330), *a = scan_ptr(im, auth, 0xb0), *r = scan_ptr(im, read, 0x240);
+    uint32_t x[4], y[4];
+    if (!v || !a || !r || !cmd_pmatch(v + 0x14c, 14, "48 8b 7b 28 4c 89 fe e8 D 84 c0", x, 1) ||
+        !cmd_pmatch(v + 0x316, 22, "48 8b b8 D 4c 89 f6 ba 01 00 00 00 e8 D 84 c0", y, 2)) return 0;
+    f->is_available = d_call(valid + 0x153, v + 0x153);
+    const uint8_t *av = scan_ptr(im, f->is_available, 0x90);
+    if (!av || !d_str_eq(im, d_lea(av + 0x86, f->is_available + 0x86), "is_available")) return 0;
+    f->status_off = y[0];
+    if (!cmd_pmatch(a + 0x85, 31, "48 8b 91 D 8b 4a B 85 c9 7e 2b 48 8b 7a B 31 d2 0f 1f 80 00 00 00 00 48 39 34 d7", x, 3) ||
+        x[0] != f->status_off || x[1] != x[2] + 12) return 0;
+    f->allowed_off = x[2]; f->allowed_slot = 0xa8;
+
+    if (!cmd_pmatch(r + 0x209, 10, "48 8b 05 D 4c 8b 38", x, 1) ||
+        !cmd_pmatch(r + 0x232, 14, "4c 89 ff 89 c6 e8 D 48 89 43 28", y, 1) ||
+        !scan_q(im, read + 0x210 + (int32_t)x[0], &f->db_inst) || f->db_inst != 0x1046e1f40) return 0;
+    uint64_t find = d_call(read + 0x237, r + 0x237);
+    const uint8_t *db = scan_ptr(im, find, 0xf0);
+    if (!db || !cmd_pmatch(db + 0x1a, 3, "8b 47 B", x, 1) ||
+        !cmd_pmatch(db + 0xe3, 12, "48 8b 53 B 48 0f 4e c1 48 8b 04 c2", y, 1) || x[0] != y[0] + 12) return 0;
+    f->arr_off = y[0];
+
+    /* Two cooldown vectors, then the timed decisions. The latter implement a
+     * second interface, so their decision pointer follows two vtable pointers. */
+    const uint8_t *s = scan_ptr(im, sw, 0x360), *c = scan_ptr(im, cw, 48), *t = scan_ptr(im, tw, 48);
+    if (!s || !c || !t || !cmd_pmatch(s + 0x17, 4, "83 7f B 00", x, 1) || x[0] <= 12) return 0;
+    f->taken_off = x[0] - 12;
+    for (unsigned i = 0; i < 2; i++) {
+        if (!cmd_pmatch(s + 0x2bd + i * 0x40, 17, "49 8b 46 B 4a 8b 3c e0 48 8b 07 48 89 de ff 50 10", x, 1)) return 0;
+        f->list_off[i] = x[0];
+    }
+    if (!cmd_pmatch(s + 0x33d, 31, "49 8b 86 D 4a 8b 04 e0 48 8d 78 08 48 85 c0 48 0f 44 f8 48 8b 07 48 89 de ff 50 10", x, 1)) return 0;
+    f->timed_off = x[0];
+    const char *key = "ba D 48 03 57 B 48 89 f7 be 86 2b 00 00 31 c9 e8 D 41 8b 56 B";
+    if (!cmd_pmatch(c + 13, 28, key, x, 4) || !cmd_pmatch(t + 17, 28, key, y, 4) ||
+        x[0] != y[0] || x[1] != 8 || y[1] != 16 || x[3] != 16 || y[3] != 24) return 0;
+    f->key_off = x[0]; f->item_dec_off = x[1]; f->instance_dec_off = y[1]; f->cd_days_off = x[3];
+
+    /* The wrapper takes (decision, &tag), copies *tag into a local scope,
+     * calls should_show, destroys the scope and returns the saved result. */
+    f->visible_fn = 0x102061140;
+    const uint8_t *w = scan_ptr(im, f->visible_fn, 0x181);
+    if (!w || memcmp(w + 0x12, "\x49\x89\xf6\x48\x89\xfb", 6) ||
+        !cmd_pmatch(w + 0x10f, 26, "41 8b 06 89 85 30 ff ff ff 48 8d b5 28 ff ff ff 48 89 df e8 D 89 c3", x, 1) ||
+        memcmp(w + 0x16f, "\x89\xd8", 2) || w[0x180] != 0xc3) return 0;
+    uint64_t show = d_call(f->visible_fn + 0x122, w + 0x122);
+    const uint8_t *sb = scan_ptr(im, show, 0x90);
+    return sb && d_str_eq(im, d_lea(sb + 0x89, show + 0x89), "should_show") &&
+           f->status_off == 0xd28 && f->arr_off == 0x28 && f->allowed_off == 0x10 && f->taken_off == 0x40 &&
+           f->list_off[0] == 0x58 && f->list_off[1] == 0x70 && f->timed_off == 0xa0 && f->key_off == 0x108;
+}
+
 int scan_decisions(const scan_image *im, uint64_t select_vtable, uint32_t valid_slot, dec_facts *f) {
     memset(f, 0, sizeof *f);
     scan_cap c;
     if (!scan_class_vtable(im, "9CDecision", &c)) { snprintf(f->evidence, sizeof f->evidence, "CDecision vtable: %s", c.evidence); return 0; }
     f->vt_decision = c.value;
-    if (!scan_class_vtable(im, "17CDecisionInstance", &c)) { snprintf(f->evidence, sizeof f->evidence, "CDecisionInstance vtable: %s", c.evidence); return 0; }
+    int optimized = !strcmp(im->uuid, "159A46AC-9085-3693-BBFF-51198B03538C");
+    if (!scan_class_vtable(im, optimized ? "14CTimedDecision" : "17CDecisionInstance", &c)) { snprintf(f->evidence, sizeof f->evidence, "CDecisionInstance vtable: %s", c.evidence); return 0; }
     f->vt_instance = c.value;
     if (!scan_class_vtable(im, "17CDecisionCooldown", &c)) { snprintf(f->evidence, sizeof f->evidence, "CDecisionCooldown vtable: %s", c.evidence); return 0; }
     f->vt_cooldown = c.value;
     if (!scan_class_vtable(im, "15CDecisionStatus", &c)) { snprintf(f->evidence, sizeof f->evidence, "CDecisionStatus vtable: %s", c.evidence); return 0; }
     f->vt_status = c.value;
+    if (optimized) {
+        if (!d_9926(im, select_vtable, valid_slot, f)) {
+            snprintf(f->evidence, sizeof f->evidence, "9926 decision command, writer or visibility signature mismatch");
+            return 0;
+        }
+        goto resolved;
+    }
     f->db_inst = gcmds_symbol(im, "__ZN17TGameItemDatabaseI17CDecisionDatabaseE10_pInstanceE");
     if (!f->db_inst) { snprintf(f->evidence, sizeof f->evidence, "the decision database's instance symbol is absent"); return 0; }
 
@@ -176,6 +244,8 @@ int scan_decisions(const scan_image *im, uint64_t select_vtable, uint32_t valid_
     }
     if (n_vis != 1) { snprintf(f->evidence, sizeof f->evidence, "the visible test: %u candidates near 0x%llx (1 wanted)", n_vis,
                                (unsigned long long)f->is_available); return 0; }
+    f->instance_dec_off = f->item_dec_off;
+resolved:
     f->ok = 1;
     snprintf(f->evidence, sizeof f->evidence, "db 0x%llx +0x%x, available 0x%llx, visible 0x%llx, status +0x%x (allowed +0x%x by slot +0x%x, taken +0x%x, lists +0x%x +0x%x), key +0x%x, cooldown +0x%x",
              (unsigned long long)f->db_inst, f->arr_off, (unsigned long long)f->is_available, (unsigned long long)f->visible_fn,

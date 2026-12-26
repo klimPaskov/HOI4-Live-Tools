@@ -1492,12 +1492,22 @@ container's local bit 3; close `0x2a3bbe0` hides the window before setting bit
 `0x10`, which persists while hidden.
 
 
-## Dormant Windows owned reader
+## Windows single-player reader
 
 `platform/windows.rs` and its subordinate modules are new Rust implementations
 informed by this project's legacy `hoi4_live/memory/winproc.py`, `pe.py`,
-`reader.py`, `layout.py` and memory-reader tests. No game binary data was copied. There are no Windows game offsets, MSVC string/RTTI
-assumptions, Process/ReadMemory implementation or production build profiles.
+`reader.py`, `layout.py` and memory-reader tests. The desktop server identifies
+the game window. The native reader checks the owner, process creation time,
+executable path, loaded image and single-player state.
+
+The Windows 1.20.3.0.bb4c profile uses the CodeView ID and whole-file SHA-256
+of the x86_64 executable. The layout table maps unique runtime type names and
+reviewed field locations to the canonical keys. The checks for the current
+game, country, research, divisions, factories, event windows and script data
+come from the corresponding Windows initializers, accessors and save writers.
+In particular, this build uses 24-byte flag records. The Linux reader retains
+its own record layout. The repository contains numeric mappings and synthetic
+test data. It contains no copy of the game executable.
 
 Win32 contracts were checked against Microsoft Learn documentation for
 [process access rights](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights),
@@ -1515,5 +1525,5 @@ requests no write/injection/control rights or privilege changes.
 
 Portable generated fixtures and a Windows-only owned synthetic-child endpoint
 are separate from game evidence. Production cannot select their generated
-profile. The empty production allowlist refuses before VM-read rights or remote
-payload; the module remains disconnected from all tools and input.
+profile. An unknown image is refused before requesting memory read access.
+The installed observation path leaves input to the desktop server.

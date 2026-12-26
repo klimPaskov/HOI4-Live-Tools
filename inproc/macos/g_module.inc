@@ -8,17 +8,16 @@ typedef void (*g_dtor_fn)(void *obj);
 typedef int64_t (*g_cost_fn)(const void *old_part, const void *new_part, const int32_t *tag);
 typedef const void *(*g_part_fn)(const void *data);
 typedef void (*g_tmpl_ctor_fn)(void *cmd, const void *data, int64_t cost, const int32_t *tag, void *tmpl);
-typedef void *(*g_country_fn)(const int32_t *tag);
 static int parse_list_u64(const char *s, uint64_t *out, int max);
 
-#define G_TMPL_BUF 0x400 /* the data is 0x230 bytes on 1.19.4.1 to 1.20.3.0 (the command keeps +0x28..+0x258 for it) */
+#define G_TMPL_BUF 0x400 /* 0x230 bytes through A7252CC4, 0x220 on bb4c */
 #define G_GRID_CELLS 256
 
 /* the player's country and its templates (array, count); 0 when unreadable */
 static uint64_t g_tmpl_country(const gcmd_tmpl_facts *tf, int32_t tag, uint64_t *list, int32_t *cnt) {
     uint64_t cf = tf->country_of + (uint64_t)g_slide;
-    if (!code_ptr(cf)) return 0;
-    uint64_t country = (uint64_t)(uintptr_t)((g_country_fn)(uintptr_t)cf)(&tag);
+    if (!country_lookup_ok(cf)) return 0;
+    uint64_t country = (uint64_t)(uintptr_t)country_for_tag(cf, tag);
     if (!plausible(country) || !sq(country + tf->list_off, list) || !sread(country + tf->cnt_off, cnt, 4) || *cnt < 0 || *cnt > 4096 ||
         (*cnt && !plausible(*list)))
         return 0;
@@ -79,7 +78,7 @@ static int g_build_tmpl(job2_t *j, const cmd_type *ct, char *cmd, void *objp, ui
     if (!sq(src, &vt) || vt != tf->data_vt + sl || !sq(obj + 8, &h) || !h) { snprintf(j->reason, sizeof j->reason, "the template's data is not the designer's data class"); return 0; }
     uint64_t fn[8] = {tf->copy, tf->dtor, tf->cost_grid, tf->cost_support, tf->part, tf->cost_part,
                       ct->spec->ctor == GCTOR_TEMPLATE_CREATE ? tf->create_ctor : tf->update_ctor, 0};
-    for (int k = 0; k < 7; k++) if (!code_ptr(fn[k] + sl)) { snprintf(j->reason, sizeof j->reason, "a designer function is not game code"); return 0; }
+    for (int k = 0; k < 7; k++) if (!(k == 4 && tf->part_off) && !code_ptr(fn[k] + sl)) { snprintf(j->reason, sizeof j->reason, "a designer function is not game code"); return 0; }
     /* the cell edits (checked by gcmd_tmpl_edits before the job: quads, ending at grid 0) */
     int ne = 0;
     while (4 * ne + 3 < J2_VALS && j->val[4 * ne] != 0) ne++;
@@ -108,7 +107,8 @@ static int g_build_tmpl(job2_t *j, const cmd_type *ct, char *cmd, void *objp, ui
         const void *nw = buf, *old = (const void *)(uintptr_t)src;
         int64_t cost = ((g_cost_fn)(uintptr_t)(tf->cost_grid + sl))((const uint8_t *)old + tf->grid_off[0], (const uint8_t *)nw + tf->grid_off[0], &j->player_tag) +
                        ((g_cost_fn)(uintptr_t)(tf->cost_support + sl))((const uint8_t *)old + tf->grid_off[1], (const uint8_t *)nw + tf->grid_off[1], &j->player_tag);
-        const void *po = ((g_part_fn)(uintptr_t)(tf->part + sl))(old), *pn = ((g_part_fn)(uintptr_t)(tf->part + sl))(nw);
+        const void *po = tf->part_off ? (const uint8_t *)old + tf->part_off : ((g_part_fn)(uintptr_t)(tf->part + sl))(old);
+        const void *pn = tf->part_off ? (const uint8_t *)nw + tf->part_off : ((g_part_fn)(uintptr_t)(tf->part + sl))(nw);
         cost += ((g_cost_fn)(uintptr_t)(tf->cost_part + sl))(po, pn, &j->player_tag);
         ((g_dtor_fn)(uintptr_t)(tf->dtor + sl))(cmd + 0x28); /* the factory's default data: the constructor builds its own there */
         ((g_tmpl_ctor_fn)(uintptr_t)(fn[6] + sl))(cmd, nw, cost, &j->player_tag, objp);

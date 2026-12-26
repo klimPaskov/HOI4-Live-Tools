@@ -84,6 +84,11 @@ class GameWindow:
     def process_ids(self):
         return win32.find_processes(self.process_name)
 
+    @property
+    def identity(self):
+        """The exact process bound by find(), including its creation time."""
+        return self._identity
+
     def require(self):
         if not self.find():
             raise GameNotRunning("Hearts of Iron IV is not running (no hoi4.exe window). Use hoi4_launch first.")
@@ -167,9 +172,26 @@ class GameWindow:
     def ensure_foreground(self):
         """Focus the game; abort (instead of typing into another app) when Windows refuses."""
         h = self.require()
+        identity = self.identity
+        deadline = time.monotonic() + 20
         for attempt in range(4):              # Windows refuses now and then (another app just took focus)
-            if win32.foreground() == h:
+            fg = win32.foreground()
+            # A toast temporarily owns focus. Do not send even the focus helper's
+            # synthetic Alt key while it is on top, or replay an entire action.
+            while fg and fg != h and win32.window_text(fg).strip().casefold() in (
+                    "new notification", "нове сповіщення", "новое уведомление"):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise ToolError("A Windows notification is still in front of the game. No input was sent.",
+                                    {"error": "notification_in_front"})
+                time.sleep(min(left, 0.25))
+                if self.require() != h or self.identity != identity:
+                    raise ToolError("The game window changed while waiting for a notification. No input was sent.")
+                fg = win32.foreground()
+            if fg == h:
                 break
+            if fg and win32.window_text(fg).casefold().startswith("error.log"):
+                self.close_notepad_logs(only=fg)
             win32.focus(h)
             time.sleep(0.2 + 0.4 * attempt)
         if win32.foreground() != h:
@@ -192,15 +214,29 @@ class GameWindow:
         time.sleep(0.3)
         return True
 
-    def close_notepad_logs(self):
-        """The debug build opens error.log in Notepad when errors arrive; close those windows (WM_CLOSE)."""
+    def close_notepad_logs(self, only=None):
+        """Close only a clean error.log window that this exact game opened in Notepad."""
         closed = []
-        for h in win32.enum_windows():
+        if not self.find() or not self.identity:
+            return closed
+        game = self.identity
+        children = win32.find_processes("notepad.exe", parent_pid=game.pid)
+        if not children:
+            return closed
+        for h in ([only] if only else win32.enum_windows()):
+            pid = win32.window_pid(h)
             title = win32.window_text(h)
-            if "error.log" not in title.lower():
+            if pid not in children or not title.casefold().startswith(("error.log - ", "error.log – ")):
                 continue
-            img = (win32.process_image(win32.window_pid(h)) or "").lower()
-            if os.path.basename(img) in ("notepad.exe", "notepad++.exe") or "notepad" in title.lower():
-                win32.post_close(h)
+            try:
+                editor = self.process_backend.capture_process_identity(pid)
+                if (editor.creation_time < game.creation_time
+                        or os.path.basename(editor.executable_path).casefold() != "notepad.exe"
+                        or self.process_backend.capture_process_identity(game.pid) != game
+                        or self.process_backend.capture_process_identity(pid) != editor):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            if win32.window_pid(h) == pid and win32.window_text(h) == title and win32.post_close(h):
                 closed.append(title)
         return closed

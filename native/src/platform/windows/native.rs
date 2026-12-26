@@ -1,6 +1,6 @@
 //! Windows 10+ x64 metadata/read implementation. All handles are RAII and
 //! non-inheritable; only query/read/synchronize process rights are requested.
-//! Dormant: no production build profile or server entry point can call reads.
+//! Reads only through `OwnedReader`, which refuses every executable but the listed build.
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{
@@ -240,6 +240,27 @@ fn architecture_query() -> Result<ArchitectureQuery> {
         std::mem::transmute::<unsafe extern "system" fn() -> isize, ArchitectureQuery>(function)
     })
 }
+/// Wait on the same kernel object even if the PID later gets reused. The waiter
+/// holds no image files and does not keep the stdio process alive after EOF.
+pub(super) fn watch_exit(
+    process: &OwnedHandle,
+    notify: impl FnOnce(Result<()>) + Send + 'static,
+) -> Result<()> {
+    let handle = process.try_clone()?;
+    std::thread::Builder::new()
+        .name("game-exit".into())
+        .spawn(move || {
+            // SAFETY: this thread owns the duplicate with SYNCHRONIZE for the
+            // entire wait. INFINITE on a process returns WAIT_OBJECT_0 on exit.
+            let result = unsafe { WaitForSingleObject(handle.as_raw_handle(), u32::MAX) };
+            notify(if result == 0 {
+                Ok(())
+            } else {
+                Err(os_error("Waiting for the observed game to exit"))
+            });
+        })?;
+    Ok(())
+}
 fn handle_identity(process: &OwnedHandle) -> Result<(u32, u64)> {
     let h = process.as_raw_handle();
     // SAFETY: SYNCHRONIZE was requested; zero timeout never blocks.
@@ -314,6 +335,11 @@ enum Census {
 }
 pub(crate) struct Native;
 pub(crate) struct NativeImage(File);
+enum CensusSource<'a> {
+    Owned,
+    Observation(&'a Observation<'a>, &'a Sid),
+    Held(&'a Metadata),
+}
 impl Native {
     /// Whether two path spellings open the same regular file (volume and file ID).
     fn same_file(a: &str, b: &str) -> bool {
@@ -444,25 +470,7 @@ impl Native {
             "Module census exceeds observer bound",
         )))
     }
-}
-impl Api for Native {
-    type Process = OwnedHandle;
-    type Image = NativeImage;
-    fn current_owner(&self) -> Result<(Sid, bool)> {
-        // SAFETY: borrowed pseudo-handle, never closed or retained as OwnedHandle.
-        owner(unsafe { GetCurrentProcess() })
-    }
-    fn open_process(&self, pid: u32, rights: u32) -> Result<OwnedHandle> {
-        if pid == 0 || !matches!(rights, QUERY | QUERY_READ) {
-            return Err(error(
-                "invalid_access",
-                "Only query/read/synchronize rights allowed",
-            ));
-        }
-        // SAFETY: documented API; handle is non-inheritable and read/query only.
-        owned(unsafe { OpenProcess(rights, 0, pid) })
-    }
-    fn inspect(&self, process: &OwnedHandle) -> Result<Metadata> {
+    fn census(process: &OwnedHandle, source: CensusSource<'_>) -> Result<Metadata> {
         let h = process.as_raw_handle();
         let (pid, creation_filetime) = handle_identity(process)?;
         let mut pm = 0;
@@ -489,7 +497,9 @@ impl Api for Native {
         }
         path[count as usize] = 0;
         let executable = wchar(&path[..=count as usize])?;
-        let file = file_identity(&Self::executable(&executable)?)?;
+        if let CensusSource::Observation(target, _) = &source {
+            target.verify(pid, creation_filetime, &executable)?;
+        }
         let (owner, elevated) = owner(h)?;
         if elevated {
             return Err(error(
@@ -497,8 +507,24 @@ impl Api for Native {
                 "Elevated process not supported by ordinary-user reader",
             ));
         }
-        let parent_pid = Self::parent(pid)?;
-        let (image_base, image_size) = Self::module(pid, &executable)?;
+        if let CensusSource::Observation(_, expected) = &source {
+            if &owner != *expected {
+                return Err(changed());
+            }
+        }
+        let file = file_identity(&Self::executable(&executable)?)?;
+        let (parent_pid, image_base, image_size) = match source {
+            CensusSource::Held(k) => (k.parent_pid, k.image_base, k.image_size),
+            CensusSource::Owned => {
+                let (base, size) = Self::module(pid, &executable)?;
+                (Self::parent(pid)?, base, size)
+            }
+            CensusSource::Observation(..) => {
+                // There is no launch relationship. Never enumerate or open other processes.
+                let (base, size) = Self::module(pid, &executable)?;
+                (0, base, size)
+            }
+        };
         // SAFETY: recheck borrowed live handle after the metadata census.
         if unsafe { WaitForSingleObject(h, 0) } != 0x102 {
             return Err(changed());
@@ -515,6 +541,38 @@ impl Api for Native {
             image_base,
             image_size,
         })
+    }
+}
+impl Api for Native {
+    type Process = OwnedHandle;
+    type Image = NativeImage;
+    fn current_owner(&self) -> Result<(Sid, bool)> {
+        // SAFETY: borrowed pseudo-handle, never closed or retained as OwnedHandle.
+        owner(unsafe { GetCurrentProcess() })
+    }
+    fn open_process(&self, pid: u32, rights: u32) -> Result<OwnedHandle> {
+        if pid == 0 || !matches!(rights, QUERY | QUERY_READ) {
+            return Err(error(
+                "invalid_access",
+                "Only query/read/synchronize rights allowed",
+            ));
+        }
+        // SAFETY: documented API; handle is non-inheritable and read/query only.
+        owned(unsafe { OpenProcess(rights, 0, pid) })
+    }
+    fn inspect(&self, process: &OwnedHandle) -> Result<Metadata> {
+        Self::census(process, CensusSource::Owned)
+    }
+    fn inspect_game(
+        &self,
+        process: &OwnedHandle,
+        target: &Observation<'_>,
+        owner: &Sid,
+    ) -> Result<Metadata> {
+        Self::census(process, CensusSource::Observation(target, owner))
+    }
+    fn reinspect(&self, process: &OwnedHandle, known: &Metadata) -> Result<Metadata> {
+        Self::census(process, CensusSource::Held(known))
     }
     fn check_handle(&self, process: &OwnedHandle, expected: &Identity) -> Result<()> {
         if handle_identity(process)? != (expected.pid, expected.creation_filetime) {
