@@ -61,6 +61,9 @@ struct Config {
     run_directory: PathBuf,
     display: Display,
     settings_seed: Option<PathBuf>,
+    /// Only the selected user profile, next to the source settings directory.
+    #[serde(default)]
+    keybind_profile_seed: Option<PathBuf>,
     /// Optional `dlc_signature` from a user folder of the same installation.
     #[serde(default)]
     dlc_signature_seed: Option<PathBuf>,
@@ -1619,6 +1622,20 @@ pub fn serve(path: &Path) -> Result<()> {
         ));
     }
     let seed = read_seed(config.settings_seed.as_deref(), "Settings seed", 1 << 20)?;
+    let profile = config.keybind_profile_seed.as_deref();
+    if let Some(path) = profile {
+        let parent = config.settings_seed.as_deref().and_then(Path::parent);
+        if parent.is_none()
+            || path.parent() != parent.map(|p| p.join("keybind_profiles")).as_deref()
+            || path.extension().is_none_or(|ext| ext != "txt")
+        {
+            return Err(Error::new(
+                "invalid_session",
+                "Expected a keyboard profile beside the selected settings",
+            ));
+        }
+    }
+    let keys = read_seed(profile, "Keyboard profile", 1 << 20)?;
     let dlc_signature = read_seed(
         config.dlc_signature_seed.as_deref(),
         "DLC signature seed",
@@ -1639,6 +1656,11 @@ pub fn serve(path: &Path) -> Result<()> {
     fs::DirBuilder::new().mode(0o700).create(&private_home)?;
     if let Some(seed) = &seed {
         write_new(&userdata.join("settings.txt"), seed)?;
+    }
+    if let (Some(name), Some(bytes)) = (profile.and_then(Path::file_name), keys) {
+        let profiles = userdata.join("keybind_profiles");
+        fs::DirBuilder::new().mode(0o700).create(&profiles)?;
+        write_new(&profiles.join(name), &bytes)?;
     }
     // Without Steam a fresh user folder enables no DLC; the copied signature
     // lets the game enable the DLC the installation already holds.
