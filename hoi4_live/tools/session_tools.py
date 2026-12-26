@@ -275,7 +275,8 @@ def _ui_profile(session):
               "type": "array", "minItems": 1,
               "description": "Windows TESTING only. Start in a private profile with temporary shortcuts for "
                              "unbound buttons. Supply screen and action names from the GUI. Omit key to choose "
-                             "a free letter or chord. The temporary mod is removed after exit.",
+                             "a free letter or chord. For a saved map place, use screen hoi4_live_places and "
+                             "action state_<id>. The temporary mod is removed after exit.",
               "items": {"type": "object", "required": ["screen", "action"], "additionalProperties": False,
                         "properties": {"screen": {"type": "string"}, "action": {"type": "string"},
                                        "key": {"type": "string"}}}},

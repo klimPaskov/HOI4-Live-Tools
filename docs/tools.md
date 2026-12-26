@@ -17,6 +17,7 @@ _lock: acting_
 | `allow_user_dir_mismatch` | boolean |  | false | launch even when the game's user folder (gameDataPath in launcher-settings.json; on macOS and Linux a -userdir= argument comes first) is not the folder this server reads |
 | `restart` | boolean |  | false | quit a running game first |
 | `prepare_dlc` | boolean |  | false | copy launcher-v2.sqlite and dlc_signature into the run's user folder first (see hoi4_prepare); hoi4_shutdown puts the folder back |
+| `test_hotkeys` | array of object |  |  | Windows TESTING only. Start in a private profile with temporary shortcuts for unbound buttons. Supply screen and action names from the GUI. Omit key to choose a free letter or chord. For a saved map place, use screen hoi4_live_places and action state_<id>. The temporary mod is removed after exit. |
 | `timeout_s` | integer |  | 900 |  |
 | `mode` | test \| campaign |  |  | enter campaign mode or confirm an existing test session (enable test mode at startup) |
 
@@ -259,6 +260,22 @@ _lock: acting_
 | `verify` | boolean |  | true | re-read the screen and attach a screenshot |
 
 - `hoi4_scroll {"x": 960, "y": 540, "notches": -5}` (zoom the map out)
+
+### `hoi4_shortcuts`
+
+TESTING. List the running game's shortcut screens, or supply screen to list buttons and their effective keys. To try a mod button once, pass screen, action, press=true, text currently visible on that screen and new text you expect after the press. Only a fresh match verifies the binding.
+
+_lock: acting, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `screen` | string |  |  |  |
+| `action` | string |  |  |  |
+| `press` | boolean |  | false |  |
+| `visible` | string |  |  |  |
+| `expect` | string |  |  |  |
+| `region` | array of integer |  |  | [x, y, width, height] in game client pixels |
+
 
 ### `hoi4_type`
 

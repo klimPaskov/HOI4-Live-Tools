@@ -29,6 +29,9 @@ from .testplan.clausewitz import _TOKEN, _unquote
 _JOURNAL = ".lt-hotkeys.json"
 _NAME = "HOI4 Live TEST hotkeys"
 _BUTTONS = {"buttontype", "guibuttontype", "checkbuttontype", "guicheckbuttontype"}
+PLACES = "hoi4_live_places"
+_PLACES_GUI = "interface/" + PLACES + ".gui"
+_PLACES_SCRIPT = "common/scripted_guis/" + PLACES + ".txt"
 
 
 def _require(ok, reason):
@@ -126,8 +129,34 @@ def _choose(requested, used):
     raise ValueError("The test shortcut is already in use or no safe key remains.")
 
 
+def _places(pairs, gui_files):
+    """Make shortcut carriers for the game's own goto_state effect in the private mod."""
+    actions = [action for screen, action in pairs if screen == PLACES]
+    if not actions:
+        return {}, {}
+    _require(_PLACES_GUI not in gui_files and not any(PLACES in text for text in gui_files.values()),
+             "The map shortcut window already exists.")
+    gui = [f'guiTypes = {{ containerWindowType = {{ name = "{PLACES}"',
+           'size = { width = 1 height = 1 }']
+    script = [f'scripted_gui = {{ {PLACES} = {{ context_type = player_context window_name = "{PLACES}"',
+              'visible = { always = yes } effects = {']
+    for action in actions:
+        state = re.fullmatch(r"state_([1-9][0-9]{0,9})", action)
+        _require(state and int(state[1]) <= 2**31 - 1, "Use state_<positive state ID> for a map shortcut.")
+        # The top bar uses off-screen button carriers to keep shortcuts active
+        # without drawing over the map or occupying a mouse target.
+        gui.append(f'buttonType = {{ name = "{action}" position = {{ x = -9000 y = -9000 }} '
+                   'quadTextureSprite = "GFX_empty_button" }')
+        script.append(f'{action}_click = {{ goto_state = {state[1]} }}')
+    return ({_PLACES_GUI: "\n".join(gui + ["} }", ""])},
+            {_PLACES_SCRIPT: "\n".join(script + ["} } }", ""]).encode("utf-8")})
+
+
 def _overlay(catalogue, gui_files, requests, mod_id):
     pairs, used = _requested(requests, catalogue)
+    places, scripts = _places(pairs, gui_files)
+    if places:
+        gui_files = {**gui_files, **places}
     matches = {}
     for name, text in gui_files.items():
         _gui(name)
@@ -159,6 +188,7 @@ def _overlay(catalogue, gui_files, requests, mod_id):
         for pos, key in sorted(changes, reverse=True):
             text = text[:pos] + f' shortcut = "{key}" ' + text[pos:]
         edits[name] = text.encode("utf-8")
+    edits.update(scripts)
     return rows, edits
 
 
@@ -357,7 +387,7 @@ def _safe_files(state):
     files = state["files"]
     _require(base + ".mod" in files and "dlc_load.json" in files, "Incomplete hotkey journal.")
     for name in files:
-        if name in ("dlc_load.json", base + "/descriptor.mod"):
+        if name in ("dlc_load.json", base + "/descriptor.mod", base + "/" + _PLACES_SCRIPT):
             continue
         if name.startswith(base + "/"):
             _gui(name[len(base) + 1:])

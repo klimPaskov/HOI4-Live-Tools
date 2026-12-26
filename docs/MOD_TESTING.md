@@ -258,6 +258,49 @@ client's name>"}`), then pass its `lease_token` and a fresh `request_id` with ea
 game through the developer test setup; started from an installed release it is not proven yet. One command that does all
 of this through the registered `hoi4-live-play` server is not in 1.5.0.
 
+## Test shortcuts
+
+On Windows, [enable test mode](#switch-test-mode-on) and load your playset. Ask the agent to call
+`hoi4_shortcuts {}` for the screen names, then `hoi4_shortcuts {"screen":"topbar"}` for the buttons
+and their keys. The desktop server reads the game files, enabled mods in load order and your selected
+keyboard profile. It remembers successful and failed checks separately for each combination.
+
+To try a mod button, supply its exact GUI names and some text that identifies the screen. For example,
+if the panel says **Workshop** and the button should open a **Factory Inspection** window, use
+
+```json
+{"screen":"workshop","action":"inspect","press":true,"visible":"Workshop","expect":"Factory Inspection"}
+```
+
+The server checks the first text and the absence of the second, sends the key once and looks for the
+new text. If it cannot confirm the result, inspect the screen before taking another action.
+
+### Give an unbound button a temporary key
+
+With the game closed, pass `test_hotkeys` to `hoi4_launch`. Substitute your own mod's GUI names.
+This example requests a key for the mod button, one for speed 5 and a shortcut back to state 55.
+
+```json
+{
+  "test_hotkeys": [
+    {"screen":"workshop","action":"inspect"},
+    {"screen":"topbar","action":"button_speedstep5"},
+    {"screen":"hoi4_live_places","action":"state_55"}
+  ]
+}
+```
+
+Omit `key` for an unused shortcut, or request a letter or chord such as `"key":"shift+j"`.
+The server refuses duplicate buttons and occupied keys. Use `hoi4_map {"target":"55"}` for the
+first visit so the server can learn the camera position through Find. It checks later shortcut
+jumps against that position on the minimap.
+
+The temporary mod loads last in a private playset. When the game exits the server removes the
+bindings and keeps your saves. Your original settings, playset, game files and source mod stay unchanged.
+On Linux, where the reader is available, pass the **array** alone in a JSON file to
+`hoi4-live start --test --hotkeys FILE`. The launcher prints the keys for use in the private game.
+The Linux client reads game state and leaves the controls to you.
+
 ## Windows: the mod-testing toolkit
 
 1. **Test mode.** The server starts in play mode; [switch test mode on](#switch-test-mode-on) first.

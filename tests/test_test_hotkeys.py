@@ -43,6 +43,18 @@ def wait_for(predicate):
 
 
 class TestPrivateHotkeys(unittest.TestCase):
+    def test_map_shortcuts_are_temporary_and_only_accept_state_ids(self):
+        for action in ("state_0", "state_7 } foo = {", "state_9999999999"):
+            with self.assertRaises(ValueError):
+                self.stage([dict(screen=hk.PLACES, action=action)])
+        lease = self.stage([dict(screen=hk.PLACES, action="state_55", key="shift+j"), REQUEST])
+        gui, = self.user.glob("mod/*/interface/hoi4_live_places.gui")
+        script, = self.user.glob("mod/*/common/scripted_guis/hoi4_live_places.txt")
+        self.assertIn('shortcut = "shift+j"', gui.read_text())
+        self.assertIn("state_55_click = { goto_state = 55 }", script.read_text())
+        self.assertTrue(lease.close())
+        self.assertFalse(gui.exists() or script.exists())
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

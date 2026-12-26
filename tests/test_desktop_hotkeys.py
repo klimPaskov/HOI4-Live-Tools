@@ -10,6 +10,7 @@ from hoi4_live import hotkeys
 from hoi4_live.errors import ToolError
 from hoi4_live.game import mapview, panels, timectl
 from hoi4_live.hotkey_files import binding
+from hoi4_live.tools.lowlevel import hoi4_shortcuts
 
 
 def session(*controls):
@@ -21,6 +22,46 @@ def session(*controls):
 
 
 class DesktopKeyTests(unittest.TestCase):
+    def test_map_shortcuts_need_a_reference_and_confirmed_arrival_in_this_game(self):
+        s = session(("hoi4_live_places", "state_55", "shift+j"))
+        row = s._test_hotkeys.catalogue["entries"][0]
+        row["own"] = True
+        s.mode, s.window.pid = "test", 42
+        s._test_hotkeys.catalogue["fingerprint"] = "run"
+        marker, arrived = mapview._saved_place(s, 55)
+        self.assertFalse(arrived)
+        s.input.key.assert_not_called()
+        s._place_markers[marker] = (1610, 1010)
+        with patch.object(mapview, "camera_on_minimap", side_effect=[(1700, 1050), (1611, 1009)]):
+            self.assertEqual(mapview.go_to_id(s, 55)["by"], "shortcut")
+        self.assertEqual(row["result"], "verified")
+        s.window.pid = 43
+        self.assertFalse(mapview._saved_place(s, 55)[1])
+        s.window.pid, s.mode = 42, "campaign"
+        self.assertEqual(mapview._saved_place(s, 55), (None, False))
+        s.input.key.assert_called_once_with("shift+j")
+
+    def test_mod_shortcut_needs_a_confirmed_screen_and_a_new_result(self):
+        s = session(("survey", "show_report", "shift+j"))
+        s.ocr = Mock()
+        frame = lambda text: SimpleNamespace(lines=[SimpleNamespace(text=text)])
+        s.ocr.recognize.side_effect = [frame("Another panel"), frame("Survey Report"),
+                                       frame("Survey"), frame("Report"), frame("Survey"),
+                                       frame("Survey"), frame("Survey"), frame("Survey")]
+        args = dict(screen="survey", action="show_report", visible="survey", expect="report", press=True)
+        self.assertIn("survey", hoi4_shortcuts(s, {}).data["screens"])
+        for _ in range(2):
+            with self.assertRaises(ToolError):
+                hoi4_shortcuts(s, args)
+        s.input.key.assert_not_called()
+        self.assertTrue(hoi4_shortcuts(s, args).data["verified"])
+        s.input.key.assert_called_once_with("shift+j")
+        for _ in range(2):
+            with self.assertRaises(ToolError):
+                hoi4_shortcuts(s, args)
+        self.assertEqual(s.input.key.call_count, 2)
+        self.assertIsNone(hotkeys.resolve(s, "survey", "show_report"))
+
     def test_research_uses_the_players_key_even_when_the_carrier_is_off_screen(self):
         s = session(("topbar", "technology_button_shortcut", "ctrl+w"))
         with patch.object(panels, "current", return_value=None), patch.object(panels, "dismiss_notices"), \

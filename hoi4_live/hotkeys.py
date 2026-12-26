@@ -52,9 +52,17 @@ def _previous(path, current):
         return {}
 
 
+def _private_mod(descriptor):
+    import re
+    return bool(descriptor and re.fullmatch(r"mod/hoi4_live_hotkeys_[0-9a-f]{32}\.mod", descriptor))
+
+
 def remember(catalogue, path=None, changed=None):
     """Reconcile checks only. The cache cannot supply new keys, widgets or input commands."""
-    if any(r["own"] or r["source"]["kind"] == "test" for r in catalogue["entries"]):
+    # A second client attached to an already running test reads the staged GUI
+    # from disk. Its rows carry the private descriptor instead of the lease.
+    if (any(_private_mod(m["id"]) for m in catalogue["mod_set"])
+            or any(r["own"] or r["source"]["kind"] == "test" for r in catalogue["entries"])):
         return
     try:
         path = Path(path) if path else cache_dir() / (catalogue_id(catalogue) + ".json")
@@ -222,6 +230,33 @@ def resolve(session, screen, action, *, fallback_key=None):
     """Resolve without sending input or claiming a successful action."""
     with _LOCK:
         return _combo(_target(session, screen, action, fallback_key)[1])
+
+
+def describe(session, screen=None, action=None):
+    """Names available on this launch, including any private TESTING overlay."""
+    with _LOCK:
+        active = _load(session)
+        if not active:
+            return {}
+        if not screen:
+            return {"screens": sorted({key[0] for key in active.index})}
+        buttons = []
+        for (window, name), rows in active.index.items():
+            if window != screen or (action and name != action):
+                continue
+            row = active.choose(window, name)
+            buttons.append(dict(action=name, key=_combo(row), own=any(r["own"] for r in rows),
+                                result=row["result"] if row else "unavailable"))
+        return {"screen": screen, "buttons": buttons}
+
+
+def temporary(session, screen, action):
+    """Only private TESTING bindings can stand for saved places."""
+    if getattr(session, "mode", None) != "test":
+        return False
+    with _LOCK:
+        _, row = _target(session, screen, action, None)
+        return bool(row and (row["own"] or _private_mod(row["source"].get("mod"))))
 
 
 def try_action(session, screen, action, verify, *, fallback_key=None, press=None):

@@ -367,6 +367,41 @@ class _Point:
         self.center, self.text = center, text
 
 
+def _saved_place(session, sid):
+    """Learn a reference through Find, then check future jumps against its minimap marker."""
+    if getattr(session, "mode", None) != "test":
+        return None, False
+    from ..test_hotkeys import PLACES
+    action = f"state_{sid}"
+    if not hotkeys.temporary(session, PLACES, action):
+        return None, False
+    key = (hotkeys.fingerprint(session), session.window.pid, tuple(session.window.size()), sid)
+    if not hasattr(session, "_place_markers"):
+        session._place_markers = {}
+    marker = session._place_markers.get(key)
+    if not marker:
+        return key, False
+
+    def near(point):
+        # A minimap centre can move a pixel as the red rectangle rounds to the
+        # current zoom. The threshold is in client pixels at the reference size.
+        return point and all(abs(a - b) <= 2 * scale / base
+                             for a, b, scale, base in zip(point, marker, key[2], (1920, 1080)))
+
+    start = camera_on_minimap(session)
+    if not start or near(start):
+        return key, False
+
+    def arrived():
+        for delay in (.15, .3, .5):
+            session.sleep(delay)
+            if near(camera_on_minimap(session)):
+                return True
+        return False
+
+    return key, hotkeys.try_action(session, PLACES, action, arrived)
+
+
 def go_to_id(session, sid, expect=None):
     """Centre the camera on a state by its id through the Find view. The view matches numbers as well as names and
     lists the state with exactly that id first (checked live: 1 Corsica, 9 Bohemia, 11 Kaunas, 64 Brandenburg, 100
@@ -374,6 +409,9 @@ def go_to_id(session, sid, expect=None):
     name; when the first result's text is readable it must resemble it, else the next results are tried."""
     import difflib
     sid = int(sid)
+    place, arrived = _saved_place(session, sid)
+    if arrived:
+        return {"id": sid, "name": expect or str(sid), "by": "shortcut", "verified": "minimap"}
     last = None
     for attempt in range(4):
         session.park_cursor()
@@ -399,6 +437,10 @@ def go_to_id(session, sid, expect=None):
         session.park_cursor()
         if _find_open(session)[0]:
             _close_find(session)
+        if place:
+            marker = camera_on_minimap(session)
+            if marker:
+                session._place_markers[place] = marker
         return {"id": sid, "name": expect or str(sid), "clicked": "first result", "by": "id"}
     if _find_open(session)[0]:
         _close_find(session)
