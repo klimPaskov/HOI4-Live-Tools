@@ -100,6 +100,10 @@ class Session:
 
     def set_mode(self, mode):
         from .errors import ModeRefused
+        if mode == "campaign" and getattr(self, "_shortcut_run", None) is not None:
+            from .platform import windows_shortcuts
+            if not windows_shortcuts.finish(self):
+                raise ModeRefused("Temporary test shortcuts cannot be used in a campaign.")
         if mode not in ("test", "campaign"):
             raise ModeRefused("mode must be test or campaign")
         if mode == "test" and self._campaign_latched:
@@ -429,6 +433,12 @@ class Session:
             log.exception("could not release session-held input during shutdown")
         finally:
             self.ui_mutex.release()
+        if getattr(self, "_shortcut_run", None) is not None:
+            try:
+                from .platform import windows_shortcuts
+                windows_shortcuts.finish(self)
+            except (OSError, ValueError):
+                log.exception("could not finish the private test launch")
         try:
             if getattr(self, "native_reader", None):
                 self.native_reader.close()

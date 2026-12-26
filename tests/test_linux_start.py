@@ -47,6 +47,40 @@ class StartTests(unittest.TestCase):
             linux_start.display_settings(dict(env, DISPLAY="host:74"))
 
     @patch.object(linux_start, "display_settings", return_value={"number": 74})
+    def test_only_a_test_launch_can_use_a_temporary_last_mod(self, _display):
+        (self.root / "launcher-settings.json").write_text('{"version":"fixture"}')
+        (self.root / "interface").mkdir()
+        (self.root / "interface/test.gui").write_text(
+            'guiTypes = { containerWindowType = { name = "panel" buttonType = { name = "inspect" } } }')
+        (self.user / "settings.txt").write_text('keybind_profile="mine"')
+        (self.user / "keybind_profiles").mkdir()
+        profile = self.user / "keybind_profiles/mine.txt"
+        profile.write_text('research_open = { primary="a" }')
+        self.playset.write_text('{"enabled_mods":[]}')
+        request = self.root / "keys.json"
+        request.write_text('[{"screen":"panel","action":"inspect","key":"shift+j"}]')
+
+        def verify(command, env, data, lease):
+            self.assertEqual(env["HOI4_TEST_MODE"], "1")
+            self.assertEqual(data["keybind_profile_seed"], str(profile))
+            self.assertEqual(data["playset"], str(lease.playset))
+            self.assertEqual(lease.entries[0]["raw"], "shift+j")
+            self.assertEqual(len(json.loads(lease.playset.read_text())["enabled_mods"]), 1)
+            self.assertEqual(json.loads(Path(command[2]).read_text()), data)
+            return 0
+
+        with self.assertRaises(ValueError):
+            linux_start.start(self.root, hotkey_file=request)
+        with patch.object(linux_start, "installed_binary", return_value="/runtime"), \
+                patch.object(linux_start.config, "load", return_value=self.cfg), \
+                patch.object(linux_start.hotkeys, "cache_dir", return_value=self.root / "cache"), \
+                patch.object(linux_start, "_supervise", side_effect=verify) as supervise:
+            self.assertEqual(linux_start.start(self.root, testing=True, hotkey_file=request), 0)
+            supervise.assert_called_once()
+        self.assertEqual(self.playset.read_text(), '{"enabled_mods":[]}')
+        self.assertEqual(list((self.root / "run").glob("test-keys-*")), [])
+
+    @patch.object(linux_start, "display_settings", return_value={"number": 74})
     def test_start_keeps_the_playset_previous_saves_and_one_stable_endpoint(self, _display):
         previous = self.root / "run" / "current"
         previous.parent.mkdir(mode=0o700)
