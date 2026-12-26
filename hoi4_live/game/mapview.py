@@ -194,16 +194,20 @@ def set_mode(session, mode, click=False):
             return key
 
         def verify():
-            nonlocal selected, pos
-            for delay in (.12, .25, .43):
-                time.sleep(delay)
-                selected, pos = mapmodes.selected(session.grab(), positions, sprites)
-                if selected:
-                    return True
-            return False
+            def lit():
+                nonlocal selected, pos
+                selected, at = mapmodes.selected(session.grab(), positions, sprites)
+                pos = at or pos
+                return selected
 
-        if not click and widget and selected is False and hotkeys.try_action(session, _PANEL, widget, verify):
-            return key
+            return bool(hotkeys.confirm(session, lit))
+
+        if not click and widget and selected is False:
+            if hotkeys.try_action(session, _PANEL, widget, verify):
+                return key
+            if selected is None:                  # the key may have worked: no second input on a guess
+                raise ToolError("The map mode could not be confirmed. Look at the screen before pressing again.",
+                                {"mode": key})
         # If sprites are replaced or unreadable, use the button located by its actual tooltip.
         if not pos:
             pos = _mode_xy(session).get(key)
@@ -268,13 +272,12 @@ def _press_find(session):
     res = None
 
     def verified():
-        nonlocal res
-        for delay in (.15, .35, .6, .9):
-            time.sleep(delay)
-            opened, res = _find_open(session)
-            if opened:
-                return True
-        return False
+        def opened():
+            nonlocal res
+            shown, res = _find_open(session)
+            return shown
+
+        return hotkeys.confirm(session, opened)
 
     action = "open_find_view_button"
     if hotkeys.try_action(session, _PANEL, action, verified, fallback_key="ctrl+f"):
@@ -323,7 +326,7 @@ def go_to(session, name, attempts=2, check=None):
         hits, res = _find_hits(session, name)
         if hits is None:
             last = {"seen": [l.text for l in res.lines][:20], "note": "the Find view did not open"}
-            continue
+            break                              # key and button were waited for; another press could close it
         if not hits:
             last = {"seen": [l.text for l in res.lines][:20]}
             if tried >= attempts:
@@ -393,11 +396,7 @@ def _saved_place(session, sid):
         return key, False
 
     def arrived():
-        for delay in (.15, .3, .5):
-            session.sleep(delay)
-            if near(camera_on_minimap(session)):
-                return True
-        return False
+        return hotkeys.confirm(session, lambda: near(camera_on_minimap(session)))
 
     return key, hotkeys.try_action(session, PLACES, action, arrived)
 
@@ -420,7 +419,7 @@ def go_to_id(session, sid, expect=None):
             opened, res = _press_find(session)
         if not opened:
             last = {"seen": [l.text for l in res.lines][:20], "note": "the Find view did not open"}
-            continue
+            break
         with clipboard.Preserved():
             session.input.key("end")
             session.input.key("backspace", times=40, delay=0.01)

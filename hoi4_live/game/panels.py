@@ -93,7 +93,7 @@ def open_panel(session, name, settle=1.2):
 
     def opened():
         time.sleep(settle)                   # panels slide in
-        return wait_panel(session, name) == name
+        return wait_panel(session, name, timeout=hotkeys.patience(session)) == name
 
     widget = PANEL_WIDGETS[name]
     verified = not cur and hotkeys.try_action(session, "topbar", widget, opened,
@@ -131,7 +131,7 @@ def close(session, name=None):
 
     def closed():
         time.sleep(0.8)
-        return wait_panel(session, cur, present=False) != cur
+        return wait_panel(session, cur, timeout=hotkeys.patience(session), present=False) != cur
 
     # The full-screen tree's search field can hold keyboard focus.
     if cur in PANEL_WIDGETS and cur not in CLOSE_BUTTONS:

@@ -45,9 +45,8 @@ class DesktopKeyTests(unittest.TestCase):
         s = session(("survey", "show_report", "shift+j"))
         s.ocr = Mock()
         frame = lambda text: SimpleNamespace(lines=[SimpleNamespace(text=text)])
-        s.ocr.recognize.side_effect = [frame("Another panel"), frame("Survey Report"),
-                                       frame("Survey"), frame("Report"), frame("Survey"),
-                                       frame("Survey"), frame("Survey"), frame("Survey")]
+        frames = iter([frame("Another panel"), frame("Survey Report"), frame("Survey"), frame("Report")])
+        s.ocr.recognize.side_effect = lambda *a, **k: next(frames, frame("Report"))
         args = dict(screen="survey", action="show_report", visible="survey", expect="report", press=True)
         self.assertIn("survey", hoi4_shortcuts(s, {}).data["screens"])
         for _ in range(2):
@@ -56,11 +55,53 @@ class DesktopKeyTests(unittest.TestCase):
         s.input.key.assert_not_called()
         self.assertTrue(hoi4_shortcuts(s, args).data["verified"])
         s.input.key.assert_called_once_with("shift+j")
-        for _ in range(2):
-            with self.assertRaises(ToolError):
-                hoi4_shortcuts(s, args)
+        with self.assertRaises(ToolError):      # already visible: nothing is pressed
+            hoi4_shortcuts(s, args)
+        s.ocr.recognize.side_effect = lambda *a, **k: frame("Survey")
+        with self.assertRaises(ToolError):
+            hoi4_shortcuts(s, args)
         self.assertEqual(s.input.key.call_count, 2)
-        self.assertIsNone(hotkeys.resolve(s, "survey", "show_report"))
+        self.assertEqual(hotkeys.resolve(s, "survey", "show_report"), "shift+j")
+
+    def test_a_slow_game_is_waited_for_and_a_silent_key_stays_usable(self):
+        layout = {"orientation": "upper_left", "position": (0, 0), "widgets": {"F1": "x", "F2": "y"},
+                  "variants": {"F1": [(1, 2)], "F2": [(1, 40)]}}
+        for answer in (1, 3, 6, None):
+            with self.subTest(answer=answer):
+                s = session((mapview._PANEL, "x", "q"), ("survey", "report", "shift+j"))
+                clock = [0.0]
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                def drawn():
+                    return answer is not None and s.input.key.called and clock[0] >= answer
+
+                s.sleep = sleep
+                s.ocr = Mock()
+                s.ocr.recognize.side_effect = lambda *a, **k: SimpleNamespace(
+                    lines=[SimpleNamespace(text="Survey Report" if drawn() else "Survey")])
+                with patch.object(mapview, "layout_for", return_value=layout), \
+                        patch.object(mapview.time, "sleep", sleep), \
+                        patch.object(mapview.mapmodes, "templates", return_value=object()), \
+                        patch.object(mapview.mapmodes, "selected", side_effect=lambda *a:
+                                     (drawn() or s.input.click.called, (18, 17))), \
+                        patch.object(mapview, "calibrate_modes") as tooltips:
+                    mapview.set_mode(s, "F1")
+                tooltips.assert_not_called()
+                s.input.key.assert_called_once_with("q")
+                self.assertEqual(s.input.click.called, answer is None)
+                s.input.reset_mock()
+                clock[0] = 0.0
+                args = dict(screen="survey", action="report", visible="survey", expect="report", press=True)
+                if answer is None:
+                    with self.assertRaises(ToolError):
+                        hoi4_shortcuts(s, args)
+                else:
+                    self.assertTrue(hoi4_shortcuts(s, args).data["verified"])
+                    self.assertLess(clock[0], answer + 0.6)
+                s.input.key.assert_called_once_with("shift+j")
+                self.assertEqual(hotkeys.resolve(s, "survey", "report"), "shift+j")
 
     def test_research_uses_the_players_key_even_when_the_carrier_is_off_screen(self):
         s = session(("topbar", "technology_button_shortcut", "ctrl+w"))
@@ -108,12 +149,11 @@ class DesktopKeyTests(unittest.TestCase):
         s = session((mapview._PANEL, "x", "q"))
         layout = {"orientation": "upper_left", "position": (0, 0), "widgets": {"F1": "x"},
                   "variants": {"F1": [(1, 2)]}}
-        off, on = (False, (18, 17)), (True, (18, 17))
-        with patch.object(mapview, "layout_for", return_value=layout), patch.object(mapview.time, "sleep"), \
+        with patch.object(mapview, "layout_for", return_value=layout), \
                 patch.object(mapview.mapmodes, "templates", return_value=object()), \
-                patch.object(mapview.mapmodes, "selected", side_effect=[off, off, off, off, on, off, on]):
-            mapview.set_mode(s, "F1")
+                patch.object(mapview.mapmodes, "selected", side_effect=lambda *a:
+                             (s.input.click.called, (18, 17))):
             mapview.set_mode(s, "F1")
         s.input.key.assert_called_once_with("q")
-        self.assertEqual(s.input.click.call_count, 2)
-        self.assertEqual(s._test_hotkeys.catalogue["entries"][0]["result"], "failed")
+        s.input.click.assert_called_once_with(18, 17)
+        self.assertEqual(s._test_hotkeys.catalogue["entries"][0]["result"], "unconfirmed")

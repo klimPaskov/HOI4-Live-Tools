@@ -219,8 +219,9 @@ class Input:
             _send(_key(last))
             time.sleep(0.03 if delay is None else min(0.03, delay))
             _send(_key(last, up=True))
+            if mods:
+                time.sleep(0.12)     # the game reads modifiers once per drawn frame; a slow frame must still see them
             for m in reversed(mods):
-                time.sleep(0.02)
                 _send(_key(m, up=True))
             time.sleep(self.key_delay if delay is None else delay)
 

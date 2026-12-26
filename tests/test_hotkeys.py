@@ -105,8 +105,9 @@ class Shortcuts(unittest.TestCase):
 
     def test_carry_engine_checks_only_for_identical_game(self):
         self.assertFalse(hotkeys.try_action(self.session, "@engine", "menu", lambda: False, fallback_key="esc"))
+        self.assertEqual(hotkeys.resolve(self.session, "@engine", "menu", fallback_key="esc"), "esc")
+        self.assertTrue(hotkeys.try_action(self.session, "@engine", "menu", lambda: True, fallback_key="esc"))
         hotkeys.invalidate(self.session)
-        self.assertIsNone(hotkeys.resolve(self.session, "@engine", "menu", fallback_key="esc"))
         write(self.version, '{"version":"beta build 22"}')
         self.assertEqual(hotkeys.resolve(self.session, "@engine", "menu", fallback_key="esc"), "esc")
         self.assertEqual(len(list(self.cache.glob("*.json"))), 2)

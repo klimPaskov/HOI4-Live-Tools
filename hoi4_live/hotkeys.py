@@ -46,7 +46,7 @@ def _previous(path, current):
                 or catalogue_id(saved) != catalogue_id(current)):
             return {}
         return {_signature(row): row for row in saved["entries"]
-                if isinstance(row, dict) and row.get("result") in ("verified", "failed")
+                if isinstance(row, dict) and row.get("result") == "verified"
                 and type(row.get("last_checked")) is int and not row.get("own")}
     except _ERRORS:
         return {}
@@ -135,7 +135,7 @@ class Active:
             return None
         # The same action can occur in two layouts, e.g. wide and narrow map bars.
         # A chord that is identical in both is safe. Diverging definitions need a button.
-        for result in ("verified", "unchecked"):
+        for result in ("verified", "unchecked", "unconfirmed"):
             for slot in ("primary", "secondary"):
                 rows = [r for r in candidates if r["slot"] == slot]
                 if len({(r["key"], tuple(r["modifiers"])) for r in rows}) > 1:
@@ -259,8 +259,31 @@ def temporary(session, screen, action):
         return bool(row and (row["own"] or _private_mod(row["source"].get("mod"))))
 
 
+def patience(session):
+    """Seconds to wait for the game to show an effect. A game that answered slowly before gets longer."""
+    return min(20.0, max(8.0, 4 * getattr(session, "_reaction", 0.0)))
+
+
+def confirm(session, check):
+    """Poll the game's state until check() holds. A quick game returns at the first poll."""
+    waited, delay, limit = 0.0, .1, patience(session)
+    while True:
+        session.sleep(delay)
+        started = time.monotonic()
+        seen = check()
+        waited += delay + time.monotonic() - started
+        if seen or waited >= limit:
+            if seen:
+                session._reaction = max(waited, .8 * getattr(session, "_reaction", 0.0))
+            return seen
+        delay = min(.5, delay * 1.5)
+
+
 def try_action(session, screen, action, verify, *, fallback_key=None, press=None):
-    """Try one chord on the caller's confirmed screen. Only a fresh state check can verify it."""
+    """Try one chord on the caller's confirmed screen. Only a fresh state check can verify it.
+
+    An unconfirmed press never retires the key: a slow or covered game looks the same as a dead one. Its other
+    binding is tried first next time, and only a confirmation reaches the disk."""
     with _LOCK:
         active, row = _target(session, screen, action, fallback_key)
         combo = _combo(row)
@@ -272,11 +295,12 @@ def try_action(session, screen, action, verify, *, fallback_key=None, press=None
         except ToolError as exc:
             if exc.details.get("error") not in ("unknown_key", "unsupported_key", "reserved_key"):
                 raise
-            ok = False
+            ok, outcome = False, "failed"            # the input layer cannot send this chord at all
         else:
             ok = bool(verify())
+            outcome = "verified" if ok else "unconfirmed"
         if active:
-            row.update(last_checked=int(time.time()), result="verified" if ok else "failed")
+            row.update(last_checked=int(time.time()), result=outcome)
             if active is not getattr(session, "_test_hotkeys", None):
                 remember(active.catalogue, changed=row)
         return ok

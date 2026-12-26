@@ -62,7 +62,7 @@ def open_esc_menu(session, max_presses=6):
                 seen.add(child)
                 session.input.key(key)
 
-    if hotkeys.try_action(session, screen, action, lambda: ok or opened(), press=press, fallback_key=fallback):
+    if hotkeys.try_action(session, screen, action, lambda: ok or hotkeys.confirm(session, opened), press=press, fallback_key=fallback):
         return hits
     ok, hits = esc_menu_open(session)
     if not ok and mapmodes_layout.click_button(session, "topbar", "topbar", "menu_button"):
@@ -82,8 +82,7 @@ def close_esc_menu(session):
         return
 
     def closed():
-        session.sleep(0.8)
-        return not esc_menu_open(session)[0]
+        return hotkeys.confirm(session, lambda: not esc_menu_open(session)[0])
 
     if hotkeys.try_action(session, "ingamemenu", "menu_close_button", closed, fallback_key="esc"):
         return
@@ -103,11 +102,7 @@ def clear_windows(session, max_presses=8):
 def _navigate(session, screen, action, label, arrived, **click):
     """Only for reversible navigation. Validate against the destination before finding a fresh source label."""
     def verified():
-        for _ in range(4):
-            session.sleep(0.6)
-            if arrived():
-                return True
-        return False
+        return hotkeys.confirm(session, arrived)
 
     if hotkeys.try_action(session, screen, action, verified):
         return {"shortcut": action}

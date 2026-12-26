@@ -203,11 +203,7 @@ def hoi4_shortcuts(session, args):
             raise ToolError("The shortcut changed before the press.")
         session.input.key(combo)
     def verified():
-        for delay in (.15, .35, .6):
-            session.sleep(delay)
-            if expect in read():
-                return True
-        return False
+        return hotkeys.confirm(session, lambda: expect in read())
     if not hotkeys.try_action(session, screen, action, verified, press=press):
         raise ToolError("Could not verify the new text. Inspect the screen before taking another action.",
                         {"error": "shortcut_unconfirmed", "screen": screen, "action": action, "key": key})

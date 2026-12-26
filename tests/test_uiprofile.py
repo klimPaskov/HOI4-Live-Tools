@@ -340,7 +340,7 @@ class FailureTests(ProfileCase):
 
     def test_a_panel_that_does_not_open_names_the_titles_it_looked_for(self):
         uiprofile.activate(self.derived())
-        session = mock.Mock()
+        session = mock.Mock(_reaction=0.0)
         session.window.size.return_value = (1920, 1080)
         session.grab.return_value = np.zeros((1080, 1920, 3), np.uint8)
         with mock.patch.object(panels, "current", return_value=None), \

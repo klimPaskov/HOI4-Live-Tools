@@ -99,11 +99,7 @@ def set_speed(session, speed):
         return topbar.speed_level(session.grab())
 
     def reached(target):
-        for _ in range(4):
-            session.sleep(0.1)
-            if level() == target:
-                return True
-        return False
+        return hotkeys.confirm(session, lambda: level() == target)
 
     got = level()
     step = f"button_speedstep{speed}"

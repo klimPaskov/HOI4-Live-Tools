@@ -45,7 +45,7 @@ def open_tree(session):
         return title
     if name in (None, "politics") and hotkeys.try_action(
             session, "topbar", panels.PANEL_WIDGETS["focus_tree"],
-            lambda: panels.wait_panel(session, "focus_tree") == "focus_tree"):
+            lambda: panels.wait_panel(session, "focus_tree", timeout=hotkeys.patience(session)) == "focus_tree"):
         return panels.read_title(session)[1]
     name, title = panels.read_title(session)
     if name == "focus_tree":
