@@ -419,15 +419,10 @@ class FlowTests(Sandbox):
         alias = install.link_command(self.prefix)["path"]
         with open(alias, "rb") as f:
             original = f.read()
-        src = os.path.join(self.tmp, "source")
-        os.makedirs(os.path.join(src, "hoi4_live"))
-        with open(os.path.join(src, "hoi4_live", "__init__.py"), "w", encoding="utf-8") as f:
-            f.write(f'__version__ = "{VERSION}"\n')
         private_prefix = os.path.join(private, install.APP_DIR_NAME)
         opts = [*self.ARGS, "--native", "skip", "--quiet"]
-        with mock.patch.object(install, "source_dir", return_value=src), \
-                mock.patch.object(install, "release_sums", return_value=({}, VERSION)), \
-                mock.patch.object(install, "fetch_payload", return_value=src):
+        with mock.patch.object(install, "release_sums", return_value=({}, VERSION)), \
+                mock.patch.object(install, "fetch_payload", return_value=helpers.ROOT):
             self.assertEqual(install.main(["install", "--home", self.home, *opts]), install.EXIT_OK)
             with open(alias, "rb") as f:
                 self.assertEqual(f.read(), original)
@@ -630,6 +625,18 @@ class FlowTests(Sandbox):
         code, text = self.run_main("update", *self.ARGS)
         self.assertEqual(code, install.EXIT_FAILED)
         self.assertIn("does not match its checksum", text)
+        self.assertFalse(os.path.exists(os.path.join(self.prefix, "app")))
+
+    @mock.patch.object(install, "system", return_value="win32")
+    def test_incomplete_windows_app_is_rejected_before_updating_dependencies(self, _):
+        files = [(name, path) for name, path in install.payload_files(helpers.ROOT)
+                 if name != "hoi4_live/platform/native_reader.py"]
+        with mock.patch.object(install, "payload_files", return_value=files), \
+                mock.patch.object(install, "ensure_venv") as venv:
+            code, text = self.run_main("install", "--skip-selftest")
+        self.assertEqual(code, install.EXIT_FAILED, text)
+        self.assertIn("native_reader.py", text)
+        venv.assert_not_called()
         self.assertFalse(os.path.exists(os.path.join(self.prefix, "app")))
 
     def test_a_tampered_native_archive_installs_nothing(self):
