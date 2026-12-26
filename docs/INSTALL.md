@@ -2,21 +2,12 @@
 
 ## What changes in 1.6.0
 
-| Release | State | What it gives you |
-| --- | --- | --- |
-| **1.6.0** | **this version** | The Windows server uses the native reader automatically on 1.20.3.0.bb4c (9926). Check the release assets for other platforms. |
-| **1.5.2** (25 December 2026) | the previous release | The Python server plots industry over a test run with `hoi4_economy_graph`. It also fixes Windows display detection, log reading and updates. The native runtime is unchanged. |
-| **1.5.1** (23 December 2026) | an older release | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
-| **1.5.0** (20 December 2026) | an older release | play mode by default, and test mode with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen; the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
-| **1.4.2** (14 November 2026) | an older release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
+1.6.0 comes for Windows, macOS and Linux. All three read one game build, the current open beta
+**1.20.3.0.bb4c (9926)**, and refuse every other build with a message. On Windows the native reader is new and the
+server learns your hotkeys. See the [changelog](../CHANGELOG.md) and [Game versions](GAME_VERSIONS.md).
 
-**Check your platform before upgrading.** Windows is first. On macOS and Linux, keep your existing version
-until the [1.6.0 release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.6.0) includes the matching native
-archive. The installer downloads both packages, checks their contents and starts the reader before replacing
-either package. If a download is missing or damaged, your existing installation stays in place.
-See [Game versions](GAME_VERSIONS.md) for the exact builds.
-The commands below install 1.6.0 even while GitHub lists 1.5.2 as Latest. Instructions for 1.4.2 are at the
-[end of this page](#the-older-release-142).
+The installer downloads both packages, checks their contents and starts the reader before replacing either
+package. If a download is missing or damaged, your existing installation stays in place.
 
 ## Install the latest release
 
@@ -39,9 +30,7 @@ The server starts in **play mode**, which refuses the console, effects, events a
 
 ### macOS
 
-Use these steps when the release includes `macos-arm64`.
-
-**You need:** a Mac with Apple silicon (M1 or later), Hearts of Iron IV **1.20.3.0** from Steam, Python 3.9+
+**You need:** a Mac with Apple silicon (M1 or later), Hearts of Iron IV **1.20.3.0.bb4c (9926)** from Steam, Python 3.9+
 (python.org, or Apple's command-line tools: `xcode-select --install`), about 16 GB of memory, and a display that can
 show a 1920x1080 window (an external monitor, or a "More Space" display setting on a large laptop screen).
 
@@ -72,7 +61,7 @@ If you downloaded an archive with a browser instead of the installer, remove the
 
 ### Windows
 
-**You need:** Windows 10 or 11, Hearts of Iron IV from Steam (borderless, or a window smaller than the screen, UI scale 1), Python 3.9+, and
+**You need:** Windows 10 or 11, Hearts of Iron IV **1.20.3.0.bb4c (9926)** from Steam (borderless, or a window smaller than the screen, UI scale 1), Python 3.9+, and
 the Windows OCR component for English (installed with an English display language). FFmpeg is optional.
 
 **Install** (PowerShell):
@@ -100,7 +89,7 @@ See [Windows usage and configuration](LEGACY_WINDOWS_USAGE.md).
 
 ### Linux
 
-Use these steps when the release includes `linux-x86_64`. The native runtime starts the game as your user and registers the
+The native runtime starts the game as your user and registers the
 `hoi4-live` server with your coding client.
 
 **Install:**
@@ -118,7 +107,7 @@ See [Linux launcher and playsets](OWNED_LINUX_LAUNCHER.md).
 Open [release 1.6.0](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.6.0) and use `1.6.0` for `<version>`.
 
 - `hoi4-live-tools-<version>.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
-  install.py`) in that folder. It also downloads the native archive for your system when available.
+  install.py`) in that folder. It also downloads the native archive for your system.
 - `hoi4-live-native-<version>-macos-arm64.tar.gz`, `...-windows-x86_64.tar.gz` and `...-linux-x86_64.tar.gz` contain the native runtime (the
   macOS archive also holds `libhoi4live_inproc.dylib`, the in-game command module, and its `MODULE.md`).
 - `SHA256SUMS.txt`: check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`),
@@ -159,9 +148,8 @@ OpenCode takes `{"mcp": {"hoi4-live-play": {"type": "local", "command": ["...", 
 
 ### Update and uninstall
 
-**From 1.5.2 on Windows or Linux**, use the install command above once your platform is listed. The old updater
-can miss the Windows reader or replace the Linux app before it discovers a missing runtime. If you already
-tried it, use the same install command to repair the installation and restart the client.
+**From 1.5.2**, run the install command above again. The old updater can miss the Windows reader. If you already
+used it, run the install command to repair the installation and restart the client.
 
 **Upgrading from 1.5.1 with test mode enabled in a client?** Run the install command above again.
 The 1.5.2 installer keeps the client's environment settings. The older `hoi4-live update` command
@@ -176,29 +164,6 @@ runs the 1.5.1 installer once and can clear those settings. Test mode in `config
 The installer never touches the game, its settings, your playset or your saves, and never changes a system security
 setting. If your shell does not find `hoi4-live`, use the full path the installer printed (`<install
 folder>/hoi4-live`), or add `~/.local/bin` to your `PATH`.
-
-## The older release 1.4.2
-
-Download from the [1.4.2 release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.4.2). 1.4.2 has no one-line installer; its installer is
-`install.py` inside the ZIP. Its own instructions: the [1.4.2 README](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/README.md).
-
-- **Windows** (10 or 11, HOI4 from Steam windowed or borderless at UI scale 1, Python 3.9+, the English Windows OCR
-  component): download [`hoi4-live-tools-1.4.2.zip`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-tools-1.4.2.zip), unpack
-  it, run `python install.py` in that folder, restart your coding client, then run
-  `%LOCALAPPDATA%\hoi4-live-tools\app\hoi4-live-tools.cmd selftest`. In 1.4.2 the server starts in campaign mode;
-  for mod testing (console, events, effects) set `HOI4_LIVE_MODE=test` before starting it. Usage:
-  [Windows setup and usage (1.4.2)](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/docs/LEGACY_WINDOWS_USAGE.md).
-- **macOS**: the same ZIP and `python3 install.py` install the Python server, which is not live-tested on macOS. The
-  native runtime, [`hoi4-live-native-1.4.2-macos-arm64.tar.gz`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-macos-arm64.tar.gz),
-  reads only HOI4 1.19.4.1 (checksum f584, under Rosetta) and refuses 1.20.1. Setup:
-  [native setup (1.4.2)](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/native/README.md).
-- **Linux**: the 1.4.2 `install.py` refuses Linux. The native runtime,
-  [`hoi4-live-native-1.4.2-linux-x86_64.tar.gz`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/hoi4-live-native-1.4.2-linux-x86_64.tar.gz),
-  reads only HOI4 1.19.4.1 and refuses 1.20.1. Its launcher:
-  [the owned Linux launcher (1.4.2)](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.4.2/docs/OWNED_LINUX_LAUNCHER.md).
-
-Check a download against [`SHA256SUMS.txt`](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.4.2/SHA256SUMS.txt):
-`shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`).
 
 ## From a checkout (contributors)
 

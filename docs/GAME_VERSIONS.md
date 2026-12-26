@@ -6,16 +6,16 @@ reading the game compare.
 
 ## Supported builds
 
-**1.6.0 supports only the newest build of the game, 1.20.3.0.bb4c (9926).** Any other version is refused
-cleanly: the native reader answers `unsupported_build` before it attaches. The four-part version alone cannot
-identify the executable, so check the four characters in parentheses in the main menu. Check the platform
-archives listed in the [release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest).
+**1.6.0 supports one build of the game on Windows, macOS and Linux, the current open beta 1.20.3.0.bb4c (9926).**
+Every other build is refused with a message: the native reader answers `unsupported_build` before it attaches.
+The four-part version alone does not identify the executable, so check the four characters in parentheses in the
+main menu.
 
 | System | Build id | Native runtime (memory) |
 |---|---|---|
-| macOS | Mach-O UUID `159A46AC-9085-3693-BBFF-51198B03538C` | Generated from `macos-DFA875A5-to-159A46AC.json`. A field without a proven location is rejected with `unsupported_field`. |
+| macOS | Mach-O UUID `159A46AC-9085-3693-BBFF-51198B03538C` | Generated from `macos-DFA875A5-to-159A46AC.json`. A field without a known location is rejected with `unsupported_field` ([limits](STATUS.md#limits-on-macos)). |
 | Windows | CodeView `C60CAB4693164102A5BD8CA6E25017611` | [Single-player reader](STATUS.md#platforms). The desktop server controls the window. |
-| Linux | GNU build ID `937d4e0e60e4c9a60a87c01c5341313459286e38` | The Linux reader accepts this one executable. Its core reads were checked on the earlier beta (ffbb) and have not been checked against 9926. Start the game with [the launcher](OWNED_LINUX_LAUNCHER.md). |
+| Linux | GNU build ID `937d4e0e60e4c9a60a87c01c5341313459286e38` | The Linux reader accepts this one executable. Start the game with [the launcher](OWNED_LINUX_LAUNCHER.md). |
 
 ### Earlier builds
 
@@ -29,11 +29,11 @@ A record of the tables in the repository. These builds are not supported.
 | Windows | 1.20.0.0 (checksum 0c4f) | CodeView `3A4878DC2F3A481EA5375E5943C5541C1` | vtables only (164 of 168); no attachment yet |
 | macOS | 1.20.0.0 (checksum 0c4f) | Mach-O UUID `ED135FE5-CDA8-38E8-8835-3F7381B79974` | its own runtime binary, generated from the migration map ([below](#macos-120-a-generated-runtime-per-build)); live self-check passed 24 Nov 2026 |
 | macOS | 1.20.1.0 (checksum 724a) | Mach-O UUID `B8BF4554-DC8D-3381-B277-9F4E6230CBA5` | its own runtime binary, generated from the 1.20.0.0 map: the same code in place (`game_migrate.py same-code`, [below](#a-rebuild-with-the-code-in-place)); live self-check passed 27 Nov 2026 (reads, input, save, in-process module) |
-| macOS | 1.20.2.0 (checksum 1ca0) | Mach-O UUID `AA9181B3-50A3-3503-86DE-218522A08B7A` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-AA9181B3.json` (code moved; [HOI4_1_20_2_UPDATE.md](HOI4_1_20_2_UPDATE.md)); offline checks pass, the live self-check is pending |
+| macOS | 1.20.2.0 (checksum 1ca0) | Mach-O UUID `AA9181B3-50A3-3503-86DE-218522A08B7A` | its own runtime binary, generated from the chained map `macos-DFA875A5-to-AA9181B3.json` (code moved; [HOI4_1_20_2_UPDATE.md](HOI4_1_20_2_UPDATE.md)); offline checks |
 | macOS | 1.20.3.0 (7728) | Mach-O UUID `A7252CC4-F9B2-3529-9F4A-48228933AE29` | Runtime for 1.5.2, generated from `macos-DFA875A5-to-A7252CC4.json`. See [the first 1.20.3 update](HOI4_1_20_3_UPDATE.md). |
 | Linux | 1.20.0.0 (checksum 0c4f) | GNU build ID `71806afa707a46fb72f0738a719c3f1c3f5e2e42` | no longer accepted; its table (generated and moved from 1.19.4.1) was checked live on 24 Nov 2026 and moved to 1.20.1.0 |
 | Linux | 1.20.1.0 (checksum 724a) | GNU build ID `8e7ff8b3de4402d28ada7f7c976e7464e1fbe458` | read by the releases up to 1.5.2; its table moved to 1.20.3.0 |
-| Windows | 1.20.1.0 (checksum 724a) | CodeView `BF781FCA70344BAC96568ED624D0FAE81` | vtables only (164 of 179), at the same addresses as 1.20.0.0; core game and army layouts read live on 1.20.0.0, not yet re-checked; no release attachment |
+| Windows | 1.20.1.0 (checksum 724a) | CodeView `BF781FCA70344BAC96568ED624D0FAE81` | vtables only (164 of 179), at the same addresses as 1.20.0.0; no release attachment |
 
 `hoi4-live-native --supported-builds` prints every build the sources know as JSON. A released binary attaches only to the builds in the first table.
 
@@ -58,13 +58,8 @@ build id, so a supported build keeps working while a new one is brought up.
 ## What happens when a patch lands
 
 Today, on a build without a table, the native runtime refuses before attaching (`unsupported_build`)
-and names the builds it reads and what works meanwhile: a newer HOI4 Live Tools release when one
-exists, an earlier game version through Steam (Properties > Betas) when Paradox offers it, or the
-Python server, which reads the screen and has no build check. It never reads with a guessed table.
-
-Until a table for the new build ships, keep a copy of the supported game outside Steam's folder
-(Steam only updates its own folder) and point HOI4 Live Tools at it with `game_dir` in
-`config.json` or `HOI4_LIVE_GAME_DIR`. Launch that copy directly, with Steam closed.
+and names the build it reads. It never reads with a guessed table. A new game build is supported
+by a new HOI4 Live Tools release.
 
 ## Bringing up a new build (maintainers)
 

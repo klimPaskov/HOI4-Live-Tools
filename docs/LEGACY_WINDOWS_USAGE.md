@@ -1,7 +1,7 @@
 # Windows: the Python server
 
 The Windows entry starts the Python desktop server. It uses the matching native reader automatically
-for supported observations on HOI4 1.20.3.0. You can start a single-player game through the usual
+for supported observations on HOI4 1.20.3.0.bb4c (9926). You can start a single-player game through the usual
 launcher. The Python server still handles input, OCR, saves and logs.
 See the [project README](../README.md) for other platforms.
 

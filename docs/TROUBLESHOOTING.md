@@ -37,8 +37,8 @@ installer writes it): a wait for a game date can take minutes.
 ## Native reads
 
 **`unsupported_build`** means the reader could not match the game to a supported executable.
-This release targets HOI4 1.20.3.0 on all three platforms. Each platform has its own build check.
-See [Game versions](GAME_VERSIONS.md) before changing the game or the installation.
+This release reads HOI4 1.20.3.0.bb4c (9926), the current open beta, on all three platforms.
+See [Game versions](GAME_VERSIONS.md) for how to check your build.
 
 **`no_session`** can appear before a single-player game has loaded. Once you reach the map,
 repeat the read. On Windows, run one game and the client under the same ordinary account. On

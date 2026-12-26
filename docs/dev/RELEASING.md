@@ -66,18 +66,10 @@ raw file copies them too). On that day remove the "not published yet" lines and 
 
 ## What the release workflow builds
 
-`.github/workflows/release.yml` creates a Windows draft on a tag push. To include other verified readers, use
-**Actions > Release > Run workflow** on the branch and enter the tag and platform selection. Choose
-`windows-macos`, `windows-linux` or `all` as appropriate. The draft names any platforms that will follow.
-Check the selected archives against the proof records before publishing. The installer downloads and verifies
-both the app and the matching reader before replacing either package.
-
-**Keep Latest on the previous complete release during a staged rollout.** Older updaters can replace the app
-before discovering a missing native archive. For a partial 1.6.0 release, leave **Set as the latest release**
-unchecked at publication (`gh release edit v1.6.0 --draft=false --latest=false`). Verify that Latest still
-resolves to 1.5.2. Link the README, release page and Setup manifest directly to the v1.6.0 downloads.
-Only attach readers built for that version. Verify their installation and live records, then update the
-checksums, attestations and release notes. Once every platform is available, mark 1.6.0 Latest and verify it.
+`.github/workflows/release.yml` creates a Windows draft on a tag push. 1.6.0 ships Windows, macOS and Linux
+together: use **Actions > Release > Run workflow** on the branch, enter the tag and choose `all`. Check the
+selected archives against the proof records before publishing. The installer downloads and verifies both the
+app and the matching reader before replacing either package. Publish 1.6.0 as Latest and verify it.
 
 The draft contains the shared files and only the selected runtime archives.
 

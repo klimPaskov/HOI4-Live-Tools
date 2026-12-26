@@ -175,12 +175,11 @@ Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://h
 
 ### From the command line
 
-You need Python 3.9 or newer and an MCP client. **1.6.0 starts on Windows** for the
-1.20.3.0.bb4c open beta (9926). On macOS and Linux, keep your current installation until the
-[1.6.0 release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.6.0) lists your platform archive.
-These commands install 1.6.0 even while GitHub lists 1.5.2 as Latest.
+You need Python 3.9 or newer and an MCP client. 1.6.0 comes for Windows, macOS and Linux. On all three it reads
+one game build, the current open beta **1.20.3.0.bb4c (9926)**, and refuses every other build with a message.
+On Linux, 1.6.0 reads the same build, 9926.
 
-On macOS and Linux, once your archive is listed, run the following command.
+macOS and Linux:
 
 ```sh
 curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.6.0/install.sh | sh
@@ -227,8 +226,7 @@ Other clients take the same command and argument.
 **Upgrading from 1.5.1?** Run the install command above again. The old updater can remove
 `HOI4_TEST_MODE` from your Claude Code or Codex configuration.
 
-**Upgrading from 1.5.2 on Windows or Linux?** Run the install command again to add the Windows reader or register
-the Linux client. After that, use `hoi4-live update`.
+**Upgrading from 1.5.2?** Run the install command above again. After that, use `hoi4-live update`.
 `hoi4-live uninstall` removes the program, the native runtime, the command and the client registrations.
 
 Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage and configuration:
@@ -243,11 +241,12 @@ Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage
 | Runtime | Native runtime, over 200 tools | Python server with native reads and screen controls | Native reader with its own [launcher](docs/OWNED_LINUX_LAUNCHER.md) |
 | Mod testing | yes | yes, including your launcher playset | read the game with your selected mods |
 | Campaigns (`hoi4-live play`) | yes | through the Python server | no |
-| Game version for native reads | See the [build list](docs/GAME_VERSIONS.md) | 1.20.3.0.bb4c (9926, x86_64) | See the [build list](docs/GAME_VERSIONS.md) |
+| Game version | 1.20.3.0.bb4c (9926) | 1.20.3.0.bb4c (9926) | 1.20.3.0.bb4c (9926) |
+| New in 1.6.0 | the current open beta | native reader, learned hotkeys | the current open beta |
 
 On **Windows**, start a single-player game normally and ask the agent for the date or your factory counts.
-The installed server reads them directly when it recognizes the game. It still uses the window to click buttons,
-and can read the clock from the screen if an update changes the executable.
+The server reads them directly from the game and uses the window to click buttons. It also learns the hotkeys of
+your playset and keyboard profile.
 For a mod test, [turn on test mode](docs/MOD_TESTING.md#switch-test-mode-on) and ask for the new country's
 factories, the text and choices of an open event, and the script flags left by your answer.
 Use [shortcuts in test mode](docs/MOD_TESTING.md#test-shortcuts) to see the keys your playset uses.
@@ -257,9 +256,9 @@ then ask the registered `hoi4-live` server for `hoi4_overview`. Use `hoi4-live s
 and variables. The [Linux guide](docs/OWNED_LINUX_LAUNCHER.md) explains how to select a playset.
 
 > [!NOTE]
-> The native runtime reads exactly the game builds it has a table for and refuses any other build by name, so a
-> Steam update never feeds it wrong data. [Game versions](docs/GAME_VERSIONS.md) explains how to keep a supported
-> build and how a new one is brought up. [Status](docs/STATUS.md) keeps what is tested on each system.
+> The native runtime reads the open beta 1.20.3.0.bb4c (9926) and refuses any other build with a message, so it
+> never reads wrong data. [Game versions](docs/GAME_VERSIONS.md) shows how to check your build.
+> [Status](docs/STATUS.md) lists what works on each system.
 
 ## Usage examples
 

@@ -30,7 +30,7 @@ test on the current game build:
 - **Built, not live-tested (11):** `events`, `training`, `projects`, `navyhq`, `raids`, `diplomacy2`, `leader`,
   `faction`, `faction2`, `occupation`, `ability`. These are used only when you set `HOI4_BACKEND=inprocess`.
 
-Game builds: macOS 1.19.4.1, 1.20.0.0 and 1.20.1.0. On another build the module finds no proof for the commands it
+Game build: macOS 1.20.3.0.bb4c (9926). On another build the module finds no proof for the commands it
 needs and stays off; the tools then use the mouse.
 
 ## How to use it
