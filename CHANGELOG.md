@@ -57,8 +57,8 @@ reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS an
   bonuses twice. It now uses the general weights only when the specific model cannot price a bonus.
 - **Game time.** The Python server now uses the game's 365-day year for time steps, save dates and campaign
   deadlines. A step from 2 February to 2 March 1936 takes 672 hours. The old report added a day.
-- **Mac keyboards.** On an ISO keyboard the Python server now opens the console with the key to the left of 1.
-  This fixes a failed `hoi4_save` in test mode.
+- **Mac keyboards.** If the console stays closed, the Python server tries the other key position used by ISO
+  and ANSI keyboards. It uses the same key to close the console. Custom bindings stay unchanged.
 - **Windowed play on macOS.** The Python server can read the game when the window exposes only its title bar.
   It checks the current game resolution against the window controls before capturing the screen.
   A process-only status check still works if the server cannot verify the window bounds.
@@ -71,6 +71,8 @@ reading logs and testing mods on game 1.20.3.0. The native runtimes for macOS an
 - Telemetry, state, briefing notes, test plans and the log importer read the repeated time and date in new logs
   and the source file in older logs.
 - The focus selector recognises an empty button even when text recognition adds punctuation.
+- If Windows reads no text on the main menu, the server retries once at 1.5×. This can happen when the
+  pointer rests on Subscribe.
 - The load dialog moves the pointer out of the list so a tooltip cannot cover a save name. The server reads
   enlarged rows and checks names against the save folder.
 - The map can find a capital before the first save, using the player's country and its history file.
@@ -255,7 +257,7 @@ a final release. Some of what is new is proven in the game, some is only written
   clean), `hoi4_console` (checks whether the console is open, types the command, returns an image of the console's
   reply), `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger` (true or false, and which top-level condition
   fails), `hoi4_screenshot` (the game window or a rectangle, returned to the agent as an image) and `hoi4_logs`
-  (`error.log`, `game.log` and `system_debug.log` since a mark). [Testing a mod](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md) has the recipes.
+  (`error.log`, `game.log` and `system_debug.log` since a mark). [Testing a mod](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md) has the recipes.
 - **203 native tools** (196 in 1.5.0-beta.1). The Python server keeps its 52 tools.
 - **The operational judge.** While a campaign's operation runs, it is compared with the plan's own schedule (its
   start, milestones, deadline and expected exchange of casualties). An operation behind it raises
@@ -301,7 +303,7 @@ a final release. Some of what is new is proven in the game, some is only written
 - Test plans (a written test plan for a mod, run and reported) and the structured test report.
 - One command that starts a testing session through the registered `hoi4-live-play` server. On macOS a testing
   session without a campaign is started by hand: `hoi4-live-native --attach <PID> <RUN_FOLDER>`, then
-  `hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>` ([how](https://github.com/hoops-mccann-dev/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md)).
+  `hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>` ([how](https://github.com/hoopsmc/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md)).
 - On macOS: `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep (the Windows Python
   server has them).
 - The work on the West (France) and the campaign reviewer.
