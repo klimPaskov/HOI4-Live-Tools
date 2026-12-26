@@ -17,6 +17,8 @@ still uses the keyboard and mouse for actions. If you have 1.5.2, run the Window
 - The desktop server looks up shortcuts in the active playset and keyboard profile. It checks the
   result before remembering a key. Test runs can assign unused keys in a private profile.
 - A private Windows installation with `--home` keeps its command shortcut in that home.
+- The updater checks both downloads and starts the reader before replacing any installed package. If the
+  desktop server fails to start during verification, the installer restores the previous packages.
 
 ## 1.5.2 - 2026-12-25
 

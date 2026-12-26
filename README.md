@@ -177,18 +177,19 @@ Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://h
 
 You need Python 3.9 or newer and an MCP client. **1.6.0 starts on Windows** for the
 1.20.3.0.bb4c open beta (9926). On macOS and Linux, keep your current installation until the
-[release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest) lists your platform archive.
+[1.6.0 release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.6.0) lists your platform archive.
+These commands install 1.6.0 even while GitHub lists 1.5.2 as Latest.
 
 On macOS and Linux, once your archive is listed, run the following command.
 
 ```sh
-curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.6.0/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.ps1 | iex
+irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.6.0/install.ps1 | iex
 ```
 
 The installer checks every file against the release checksums, installs for your user and registers the servers
@@ -211,8 +212,8 @@ changes a system setting.
 
 <br>
 
-Download the `hoi4-live-tools-<version>.zip` archive from the
-[latest release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest), unpack it and run `python3 install.py`
+Download [hoi4-live-tools-1.6.0.zip](https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.6.0/hoi4-live-tools-1.6.0.zip),
+unpack it and run `python3 install.py`
 (Windows: `python install.py`) in that folder. The installer downloads the matching native runtime on supported systems.
 
 To register the server by hand, the macOS entry for Claude Code is:

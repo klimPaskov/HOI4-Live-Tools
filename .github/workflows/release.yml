@@ -165,14 +165,27 @@ jobs:
       - name: Release notes from the changelog
         env:
           PENDING: ${{ needs.python.outputs.pending }}
+          PLATFORMS: ${{ needs.python.outputs.platforms }}
         run: |
           version="${TAG#v}"
+          files="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           awk -v v="$version" '$0 ~ "^## "v" " {on=1; next} on && /^(## |### Native runtime)/ {exit} on {print}' CHANGELOG.md > notes.md
           test -s notes.md
           {
+            echo
+            echo "### Install $version"
+            echo
+            echo "Download and run the [Windows installer]($files/install.ps1). Use it again to upgrade from 1.5.2."
+            case "$PLATFORMS" in
+              *macos*linux*) echo "Use [install.sh]($files/install.sh) on macOS and Linux." ;;
+              *macos*) echo "Use [install.sh]($files/install.sh) on macOS." ;;
+              *linux*) echo "Use [install.sh]($files/install.sh) on Linux." ;;
+            esac
+            echo "For a manual install, download [the app archive]($files/hoi4-live-tools-$version.zip)."
             if [ -n "$PENDING" ]; then
               echo
-              echo "$PENDING"
+              echo "$PENDING Keep your current installation until your platform is listed."
+              echo "GitHub Latest stays on the previous release until every platform is available."
             fi
             echo
             echo "Full list of changes: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/CHANGELOG.md)."
@@ -180,11 +193,13 @@ jobs:
             echo "Verify a download: \`sha256sum -c SHA256SUMS.txt --ignore-missing\` and"
             echo "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
           } >> notes.md
-      - name: Publish
+      - name: Create draft
         env:
           GH_TOKEN: ${{ github.token }}
+          PENDING: ${{ needs.python.outputs.pending }}
         run: |
           flags=(--draft --target "$GITHUB_SHA")
+          if [ -n "$PENDING" ]; then flags+=(--latest=false); fi
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac
           if [ "$GITHUB_EVENT_NAME" = push ]; then flags+=(--verify-tag); fi
           title="HOI4 Live Tools ${TAG#v}"

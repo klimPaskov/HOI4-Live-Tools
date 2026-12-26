@@ -11,10 +11,11 @@
 | **1.4.2** (14 November 2026) | an older release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
 
 **Check your platform before upgrading.** Windows is first. On macOS and Linux, keep your existing version
-until the [release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest) includes the matching native
-archive. The new installer checks the list of archives before replacing an older installation.
+until the [1.6.0 release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.6.0) includes the matching native
+archive. The installer downloads both packages, checks their contents and starts the reader before replacing
+either package. If a download is missing or damaged, your existing installation stays in place.
 See [Game versions](GAME_VERSIONS.md) for the exact builds.
-The commands below install the latest published release. Instructions for 1.4.2 are at the
+The commands below install 1.6.0 even while GitHub lists 1.5.2 as Latest. Instructions for 1.4.2 are at the
 [end of this page](#the-older-release-142).
 
 ## Install the latest release
@@ -47,7 +48,7 @@ show a 1920x1080 window (an external monitor, or a "More Space" display setting 
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.6.0/install.sh | sh
 ```
 
 Then, once:
@@ -77,7 +78,7 @@ the Windows OCR component for English (installed with an English display languag
 **Install** (PowerShell):
 
 ```powershell
-irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.ps1 | iex
+irm https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.6.0/install.ps1 | iex
 ```
 
 The Python server starts in play mode. For mod testing, the main use on Windows, write this into
@@ -105,7 +106,7 @@ Use these steps when the release includes `linux-x86_64`. The native runtime sta
 **Install:**
 
 ```sh
-curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/download/v1.6.0/install.sh | sh
 ```
 
 Close Steam, run `hoi4-live start` from your local X desktop and leave the terminal open. Load a single-player game
@@ -114,7 +115,7 @@ See [Linux launcher and playsets](OWNED_LINUX_LAUNCHER.md).
 
 ### Manual install from the release files
 
-Open the [latest release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest) and match `<version>` to its version number.
+Open [release 1.6.0](https://github.com/hoopsmc/HOI4-Live-Tools/releases/tag/v1.6.0) and use `1.6.0` for `<version>`.
 
 - `hoi4-live-tools-<version>.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
   install.py`) in that folder. It also downloads the native archive for your system when available.
@@ -158,16 +159,16 @@ OpenCode takes `{"mcp": {"hoi4-live-play": {"type": "local", "command": ["...", 
 
 ### Update and uninstall
 
-**From 1.5.2 on Windows or Linux**, run the install command above again. The old updater does not fetch the
-Windows reader or register the Linux server on its first pass. If you already used the old updater, run
-`hoi4-live update` once more with the new installer and restart the client.
+**From 1.5.2 on Windows or Linux**, use the install command above once your platform is listed. The old updater
+can miss the Windows reader or replace the Linux app before it discovers a missing runtime. If you already
+tried it, use the same install command to repair the installation and restart the client.
 
 **Upgrading from 1.5.1 with test mode enabled in a client?** Run the install command above again.
 The 1.5.2 installer keeps the client's environment settings. The older `hoi4-live update` command
 runs the 1.5.1 installer once and can clear those settings. Test mode in `config.json` is unaffected.
 
-- `hoi4-live update` installs the newest release. On a pre-release it keeps your version when the latest stable
-  release is older; pass `--version X.Y.Z` (for example `--version 1.4.2`) to move to another release.
+- `hoi4-live update` follows GitHub's Latest release and keeps your version if it is newer. Pass
+  `--version X.Y.Z` to select a specific release.
 - `hoi4-live uninstall` removes the program, the native runtime, the command and the client registrations it wrote;
   `--purge` also removes `config.json` and `artifacts/`.
 - `hoi4-live status` prints the installed version, paths and registrations.
