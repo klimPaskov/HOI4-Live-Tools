@@ -15,6 +15,8 @@ use std::{
 /// Division-list layout of one inspected build.
 struct Layout {
     country_divisions: u64,
+    owner: u64,
+    location: u64,
     division_vtable: u64,
     strength: u64,
     organisation: u64,
@@ -23,6 +25,8 @@ struct Layout {
 /// Linux ELF a4971c9e (libstdc++).
 const LINUX: Layout = Layout {
     country_divisions: 0x290,
+    owner: 0x1d8,
+    location: 0x1f0,
     division_vtable: 0x46427c0,
     strength: 0x420,
     organisation: 0x428,
@@ -32,18 +36,22 @@ const LINUX: Layout = Layout {
 /// 30 CArmy divisions and the field offsets agree with aligned methods.
 const MACOS: Layout = Layout {
     country_divisions: 0x250,
+    owner: 0x1d8,
+    location: 0x1f0,
     division_vtable: 0x34ace60,
     strength: 0x418,
     organisation: 0x420,
     province_id: 0x9c,
 };
-/// Windows PE hoi4.exe 1.20.3.0 (MSVC): the list, strength and organisation were read live on 1.20.0.0
-/// and are confirmed by `scripts/pe_match.py`, which also places the province where Linux has it.
+/// Windows bb4c. The unit serializer works from the secondary base at +0x10.
+/// These fields are relative to the primary CArmy pointer in the country list.
 const WINDOWS: Layout = Layout {
-    country_divisions: 0x290,
-    division_vtable: 0x2afefd8,
-    strength: 0x420,
-    organisation: 0x428,
+    country_divisions: 0x268,
+    owner: 0x19c,
+    location: 0x1b0,
+    division_vtable: 0x2b21890,
+    strength: 0x3e0,
+    organisation: 0x3e8,
     province_id: 0xa4,
 };
 fn layout(r: &Reader<'_>) -> &'static Layout {
@@ -157,7 +165,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
             ));
         }
         exact(&r, army, base + l.division_vtable)?;
-        if r.i32(army + 0x1d8)? != tag {
+        if r.i32(army + l.owner)? != tag {
             return Err(Error::new(
                 "invalid_army_owner",
                 "Own division owner required; alternate controller never expands scope",
@@ -172,7 +180,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
                 "Nonnull unique complete own division handle required",
             ));
         }
-        let location_pointer = r.u64(army + 0x1f0)?;
+        let location_pointer = r.u64(army + l.location)?;
         let location = if location_pointer == 0 {
             json!({"available":false,"reason":"location_absent"})
         } else {

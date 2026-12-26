@@ -1,17 +1,17 @@
 //! Passive session identification for the one Windows PE pinned by WINDOWS_SHA256.
-//! Never call game code. The loaded idler's virtual getter at slot 17 (RVA b96420)
-//! delegates through its application to slot 17 (1800f0). The matching slot 18
-//! setter stores a CSession. Both CSession constructors assign the selected server
-//! at 22d7e96 and 22d81fa. Vtables below are primary MSVC RTTI address points.
+//! Never call game code. The loaded idler's virtual getter at slot 17 (RVA 7dd040)
+//! delegates through its application to slot 17 (671d70). The CSession constructor
+//! stores the selected server at 22e2b84 and the destructor reads it at 22e33dc.
+//! Require the primary MSVC RTTI address point of CDummyServer.
 use super::{error, Api, Error, OwnedReader, Result, USER_END};
 use crate::game::WINDOWS;
 
 const APPLICATION: u64 = 0x548;
 const SESSION: u64 = 0x380;
 const SERVER: u64 = 0x40;
-const APPLICATION_VTABLE: u64 = 0x28bc178;
-const SESSION_VTABLE: u64 = 0x2cdf860;
-const DUMMY_SERVER_VTABLE: u64 = 0x2cf6db0;
+const APPLICATION_VTABLE: u64 = 0x2c9d158;
+const SESSION_VTABLE: u64 = 0x2edc128;
+const DUMMY_SERVER_VTABLE: u64 = 0x2eef558;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Witness([u64; 5]);

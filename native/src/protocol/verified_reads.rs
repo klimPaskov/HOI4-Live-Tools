@@ -7,11 +7,16 @@ use serde_json::{json, Value};
 pub(super) fn available(os: &str, name: &str) -> bool {
     match name {
         "hoi4_session" | "hoi4_capabilities" => true,
-        "hoi4_overview" | "hoi4_economy" | "hoi4_army" | "hoi4_research" | "hoi4_factories"
-        | "hoi4_events" | "hoi4_flags" => {
+        "hoi4_overview"
+        | "hoi4_economy"
+        | "hoi4_army"
+        | "hoi4_research"
+        | "hoi4_factories"
+        | "hoi4_events"
+        | "hoi4_flags"
+        | "hoi4_focus_completed" => {
             matches!(os, "windows" | "linux")
         }
-        "hoi4_focus_completed" => os == "linux",
         _ => false,
     }
 }
@@ -23,6 +28,7 @@ pub(super) fn catalogue(os: &str, mut value: Value) -> Value {
             let description = match tool["name"].as_str().unwrap_or("") {
                 "hoi4_session" => "Mode of this read-only session. Test mode permits the listed mod checks. It does not enable input.",
                 "hoi4_capabilities" => "Reader platform, game build and session availability. Use tools/list for the supported reads.",
+                "hoi4_focus_completed" if os == "windows" => "Completed national focus IDs for the player.",
                 "hoi4_focus_completed" => "Current national focus ID and a page of completed focus IDs for the player.",
                 "hoi4_army" => "Own division count, division IDs and province locations.",
                 "hoi4_research" if os == "linux" => "Own research slots, active technology IDs and completed technologies by level.",
@@ -177,6 +183,11 @@ pub(super) fn project(os: &str, name: &str, mut v: Value) -> Result<Value> {
             }
         }
         "hoi4_focus_completed" => {
+            if os == "windows" {
+                v.as_object_mut()
+                    .ok_or_else(|| refusal(name, os))?
+                    .remove("active_key");
+            }
             keep(
                 &mut v,
                 &[
@@ -252,7 +263,7 @@ mod tests {
                 );
             }
             assert!(!names.contains(&"hoi4_commanders"));
-            assert_eq!(names.contains(&"hoi4_focus_completed"), os == "linux");
+            assert!(names.contains(&"hoi4_focus_completed"));
             assert!(!names.contains(&"hoi4_focus_list"));
             assert!(!names.contains(&"hoi4_state_snapshot"));
             assert!(!names.contains(&"hoi4_orders"));
@@ -266,7 +277,15 @@ mod tests {
             assert!(available(os, "hoi4_events"));
             assert!(available(os, "hoi4_flags"));
             assert!(!available(os, "hoi4_commanders"));
-            assert_eq!(available(os, "hoi4_focus_completed"), os == "linux");
+            assert!(available(os, "hoi4_focus_completed"));
+            let focus = project(
+                os,
+                "hoi4_focus_completed",
+                json!({"active_key":"next","completed":["first"],"completed_count":1}),
+            )
+            .unwrap();
+            assert_eq!(focus["completed"], json!(["first"]));
+            assert_eq!(focus.get("active_key").is_some(), os == "linux");
             let army = project(
                 os,
                 "hoi4_army",

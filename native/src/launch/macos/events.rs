@@ -107,7 +107,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         grid_screen: optional(abi, fld(abi, &GRID, m.grid_screen))?,
         icon_position: optional(abi, fld(abi, &ICON, m.icon_position))?,
         text: fld(abi, &TEXT_BOX, m.text)?,
-        manager: fld(abi, &IDLER, m.manager)?,
+        manager: optional(abi, fld(abi, &IDLER, m.manager))?,
         peace_view: optional(abi, fld(abi, &MANAGER, m.peace_view))?,
         peace_window: optional(abi, fld(abi, &PEACE, m.peace_window))?,
     })
@@ -1431,6 +1431,50 @@ mod tests {
 
     use super::*;
     use crate::memory::StringAbi;
+
+    #[test]
+    fn windows_popup_uses_the_secondary_interface_and_container_visibility() {
+        // The popup list holds an interface, whereas the root is the complete object.
+        // Bit 2 is also set on hidden containers. A visible one must read its event.
+        const IMAGE: u64 = 0x0001_4000_0000;
+        struct Popup(u8);
+        impl crate::memory::ReadMemory for Popup {
+            fn string_abi(&self) -> StringAbi {
+                StringAbi::Msvc
+            }
+            fn read(&self, address: u64, len: usize) -> Result<Vec<u8>> {
+                let ptr: u64 = match address {
+                    a if a == IMAGE + 0x36f4660 => 0x10000,
+                    0x10510 => 0x20000,
+                    0x20d48 => {
+                        assert_eq!(len, 16);
+                        return Ok(
+                            [0x30000_u64.to_le_bytes(), 0x1_0000_0001_u64.to_le_bytes()].concat()
+                        );
+                    }
+                    0x30000 => 0x40028,
+                    0x40028 => IMAGE + 0x2df1480,
+                    0x40050 => 0x50000,
+                    0x50000 => IMAGE + 0x2ede920,
+                    0x50030 => IMAGE + 0x2edeb98,
+                    0x500a5 => return Ok(vec![self.0]),
+                    0x40068 => return Err(Error::new("event_read", "The event is requested")),
+                    _ => panic!("unexpected Windows read at {address:x}"),
+                };
+                assert_eq!(len, 8);
+                Ok(ptr.to_le_bytes().to_vec())
+            }
+        }
+        assert!(open_events(&Reader::new(&Popup(4)), IMAGE)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            open_events(&Reader::new(&Popup(8)), IMAGE)
+                .unwrap_err()
+                .code,
+            "event_read"
+        );
+    }
 
     #[test]
     fn windows_event_text_distinguishes_empty_missing_and_unreadable() {

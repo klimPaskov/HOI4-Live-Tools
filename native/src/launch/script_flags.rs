@@ -22,6 +22,7 @@ const NAME_LIMIT: usize = 512;
 
 /// Where one build keeps them. `country`, `state` and `game` hold (flag manager, variables) pointers.
 struct Places {
+    flag: FlagRecord,
     token_names: u64,
     token_last: u64,
     country: (u64, u64),
@@ -32,6 +33,12 @@ struct Places {
     probes: u64,
 }
 const LINUX: Places = Places {
+    flag: FlagRecord {
+        size: 0x30,
+        date: 0x18,
+        value: 0x28,
+        days: 0x2a,
+    },
     token_names: 0x4a517c0,
     token_last: 0x4a517f8,
     country: (0x230, 0x218),
@@ -42,22 +49,30 @@ const LINUX: Places = Places {
     probes: 0x20,
 };
 const WINDOWS: Places = Places {
-    token_names: 0x381bf50,
-    token_last: 0x381bf24,
+    flag: FlagRecord {
+        size: 0x18,
+        date: 0x10,
+        value: 0x14,
+        days: 0x16,
+    },
+    token_names: 0x37c0f90,
+    token_last: 0x36f4e5c,
     country: (0x230, 0x218),
     state: (0x540, 0x7f8),
-    game: (0x258, 0x980),
+    game: (0x218, 0x910),
     slots: 0x18,
     mask: 0x24,
     probes: 0x28,
 };
-/// `CFlagManager`: its array of `CScriptFlag`, whose members both systems keep at the same places.
+/// Windows bb4c writes a compact record. The token remains at the same position.
+struct FlagRecord {
+    size: usize,
+    date: usize,
+    value: usize,
+    days: usize,
+}
 const FLAG_ARRAY: u64 = 0x8;
-const FLAG_SIZE: usize = 0x30;
 const FLAG_TOKEN: usize = 0x8;
-const FLAG_DATE: usize = 0x18;
-const FLAG_VALUE: usize = 0x28;
-const FLAG_DAYS: usize = 0x2a;
 /// One slot of the variable table: hash, distance (0: empty), name, value.
 const SLOT_SIZE: usize = 0x30;
 const SLOT_DISTANCE: usize = 0x4;
@@ -100,21 +115,25 @@ struct Flag {
 }
 
 fn flags_of(r: &Reader<'_>, manager: u64) -> Result<Vec<Flag>> {
+    let record = &places(r)?.flag;
     let (header, data, count) = r.array_header(manager + FLAG_ARRAY)?;
+    if count > BUDGET {
+        return Err(Error::new("invalid_array", "Too many script flags"));
+    }
     if count == 0 {
         return Ok(Vec::new());
     }
-    let bytes = r.read(data, count * FLAG_SIZE)?;
+    let bytes = r.read(data, count * record.size)?;
     if r.read(manager + FLAG_ARRAY, header.len())? != header {
         return Err(Error::new("torn_read", "The flags changed"));
     }
     Ok(bytes
-        .chunks_exact(FLAG_SIZE)
+        .chunks_exact(record.size)
         .map(|b| Flag {
             token: i32_at(b, FLAG_TOKEN),
-            date: i32_at(b, FLAG_DATE),
-            value: i16_at(b, FLAG_VALUE),
-            days: i16_at(b, FLAG_DAYS),
+            date: i32_at(b, record.date),
+            value: i16_at(b, record.value),
+            days: i16_at(b, record.days),
         })
         .collect())
 }
@@ -326,15 +345,22 @@ mod tests {
             let mut m = vec![0; 0x20];
             put(&mut m, 8, &flags.to_le_bytes());
             put(&mut m, 16, &[4, 0, 0, 0, 2, 0, 0, 0]);
-            let mut f = vec![0; 2 * FLAG_SIZE];
+            // Fixture bytes are independent of the runtime table. A wrong stride
+            // must fail on the second record even if the first token still fits.
+            let (size, date, val, duration) = match abi {
+                StringAbi::Msvc => (24, 16, 20, 22),
+                StringAbi::LibStdCxx => (48, 24, 40, 42),
+                _ => unreachable!(),
+            };
+            let mut f = vec![0; 2 * size];
             for (i, (token, value, days)) in
                 [(1i32, 1i16, 0i16), (2, -3, 30)].into_iter().enumerate()
             {
-                let at = i * FLAG_SIZE;
-                put(&mut f, at + FLAG_TOKEN, &token.to_le_bytes());
-                put(&mut f, at + FLAG_DATE, &60_759_371i32.to_le_bytes());
-                put(&mut f, at + FLAG_VALUE, &value.to_le_bytes());
-                put(&mut f, at + FLAG_DAYS, &days.to_le_bytes());
+                let at = i * size;
+                put(&mut f, at + 8, &token.to_le_bytes());
+                put(&mut f, at + date, &60_759_371i32.to_le_bytes());
+                put(&mut f, at + val, &value.to_le_bytes());
+                put(&mut f, at + duration, &days.to_le_bytes());
             }
             let mut v = vec![0; 0x38];
             put(&mut v, p.slots as usize, &slots.to_le_bytes());
@@ -372,13 +398,20 @@ mod tests {
             let read: Vec<_> = flags_of(&r, manager)
                 .unwrap()
                 .iter()
-                .map(|f| (token_name(&r, p, image, f.token).unwrap(), f.value, f.days))
+                .map(|f| {
+                    (
+                        token_name(&r, p, image, f.token).unwrap(),
+                        f.date,
+                        f.value,
+                        f.days,
+                    )
+                })
                 .collect();
             assert_eq!(
                 read,
                 [
-                    ("went_to_war".to_string(), 1, 0),
-                    ("asked_twice".to_string(), -3, 30)
+                    ("went_to_war".to_string(), 60_759_371, 1, 0),
+                    ("asked_twice".to_string(), 60_759_371, -3, 30)
                 ]
             );
             assert_eq!(

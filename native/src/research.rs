@@ -56,14 +56,14 @@ const MACOS: Layout = Layout {
 /// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
     template_key: 0x10,
-    database_vtable: 0x2ae9540,
-    template_vtable: 0x2ae1fa0,
+    database_vtable: 0x2d9daf0,
+    template_vtable: 0x2d74ef0,
     database_templates: 0x48,
     template_index: 0x38,
     template_threshold: 0x3dc,
-    technology_vtable: 0x2b19b90,
-    status_vtable: 0x2b19c50,
-    slot_vtable: 0x2b19c00,
+    technology_vtable: 0x2d9d0e8,
+    status_vtable: 0x2d9d028,
+    slot_vtable: 0x2d9d078,
 };
 pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     match r.string_abi() {

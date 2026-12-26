@@ -34,6 +34,8 @@ pub(crate) struct Layout {
     pub(crate) country_vtable: u64,
     pub(crate) country_production: u64,
     pub(crate) country_politics: u64,
+    pub(crate) politics_owner: u64,
+    pub(crate) political_power: u64,
     pub(crate) country_focus_tree: u64,
     pub(crate) production_vtable: u64,
     pub(crate) politics_vtable: u64,
@@ -72,6 +74,8 @@ pub(crate) const LINUX: Layout = Layout {
     country_vtable: 0x45c3b90,
     country_production: 0xf40,
     country_politics: 0xf68,
+    politics_owner: 0xc8,
+    political_power: 0xe0,
     country_focus_tree: 0x1338,
     production_vtable: 0x45cf138,
     politics_vtable: 0x45cba80,
@@ -107,6 +111,8 @@ pub(crate) const MACOS: Layout = Layout {
     country_vtable: 0x357e388,
     country_production: 0xd10,
     country_politics: 0xd38,
+    politics_owner: 0xc8,
+    political_power: 0xe0,
     country_focus_tree: 0x10f8,
     production_vtable: 0x358e0c8,
     politics_vtable: 0x3589e48,
@@ -118,36 +124,35 @@ pub(crate) const MACOS: Layout = Layout {
     build_id: "DFA875A5-25BA-35E0-9736-627F8A5C4396",
     source: "native mach_vm_read",
 };
-/// Windows PE hoi4.exe 1.20.3.0 (MSVC). Class tables by RTTI name, globals and fields by
-/// `scripts/pe_match.py` against the Linux executable of the same version (reports in
-/// docs/dev/CROSS_PLATFORM_MAP.md). The own-country fields were read in a running 1.20.0.0 game and
-/// neither the Linux nor the macOS build moved these classes since, except the idler (+0x18 before `paused`).
+/// Windows x64 1.20.3.0.bb4c (9926). Class tables by MSVC RTTI name and subobject.
 /// The image ranges of type names serve Linux diagnostics only and stay unmapped.
 pub(crate) const WINDOWS: Layout = Layout {
-    gs_global: 0x356dea0,
-    idler_global: 0x356e318,
-    technology_db_global: 0x356dce0,
-    tag_db_global: 0x356fa78,
-    gs_vtable: 0x28c5010,
-    idler_vtable: 0x2b0dc48,
-    playthrough: 0x728,
-    date: 0x468,
-    speed: 0x4bc,
+    gs_global: 0x36f4680,
+    idler_global: 0x36f4660,
+    technology_db_global: 0x3847908,
+    tag_db_global: 0x36edaa8,
+    gs_vtable: 0x2ca0200,
+    idler_vtable: 0x2ca9088,
+    playthrough: 0x6b8,
+    date: 0x41c,
+    speed: 0x450,
     paused: 0x6d9,
-    player_tag: 0x520,
-    tag_country_index: 0x340,
-    countries: 0x310,
-    difficulty: 0x630,
-    historical: 0x638,
+    player_tag: 0x4b0,
+    tag_country_index: 0x300,
+    countries: 0x2d0,
+    difficulty: 0x5c0,
+    historical: 0x5c8,
     tag_stride: 32,
-    country_focus_progress: 0x1380,
-    country_technology_status: 0xf60,
-    country_vtable: 0x298bda0,
-    country_production: 0xf68,
-    country_politics: 0xf90,
-    country_focus_tree: 0x1370,
-    production_vtable: 0x2b15468,
-    politics_vtable: 0x2af4d38,
+    country_focus_progress: 0x1360,
+    country_technology_status: 0xf40,
+    country_vtable: 0x2d5fd40,
+    country_production: 0xf48,
+    country_politics: 0xf70,
+    politics_owner: 0xa0,
+    political_power: 0xb8,
+    country_focus_tree: 0x1350,
+    production_vtable: 0x2d7db48,
+    politics_vtable: 0x2d77020,
     type_metadata: (UNMAPPED, UNMAPPED),
     type_names: (UNMAPPED, UNMAPPED),
     focus_name: 0x60,
@@ -175,7 +180,7 @@ pub(crate) fn layout(r: &Reader<'_>) -> &'static Layout {
     }
 }
 /// The Windows executable the WINDOWS layouts are for; its build is known by the whole file.
-pub const WINDOWS_SHA256: &str = "63fe9050f21c9a7f2f1c32a75aa456fbe191899883e8d98e2e13180740417c29";
+pub const WINDOWS_SHA256: &str = "9b242be14c99d92ab30b23ecea3e0bc0eb6d60f1bf7ae8514dc1d7482215f1b1";
 pub const SHA256: &str = "8163d461f6fb414ac29bf9b6d1fc866188c34832e57382cb726abe100616d019";
 /// Additional own-campaign context for ordinary clock input. The persisted
 /// playthrough ID distinguishes campaigns, but is not a load-generation token.
@@ -246,9 +251,8 @@ fn context_fields(r: &Reader<'_>, base: u64) -> Result<(SnapshotFields, ClockCon
             "Current in-game context required",
         ));
     }
-    // Current-build getter 0x200e720 returns GS+0x718. The generator and
-    // telemetry caller identify this string as playthrough_id. Serialization
-    // can restore it, so no claim is made that every reload changes it.
+    // The generator and telemetry caller identify this string as playthrough_id.
+    // Serialization can restore it, so a reload may keep the same ID.
     let playthrough_id = r.string(gs + l.playthrough)?;
     if playthrough_id.len() != 36
         || !playthrough_id.bytes().enumerate().all(|(i, b)| {

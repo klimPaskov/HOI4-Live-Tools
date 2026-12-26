@@ -64,7 +64,7 @@ pub const SUPPORTED: [Build; 7] = [
         system: "windows",
         label: "Windows open beta (x86_64)",
         game_version: "1.20.3.0",
-        build_id: "A78299FB51744BA292BBCFA02B3513211",
+        build_id: "C60CAB4693164102A5BD8CA6E25017611",
         sha256: crate::game::WINDOWS_SHA256,
     },
 ];

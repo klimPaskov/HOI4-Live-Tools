@@ -66,15 +66,15 @@ const MACOS: Layout = Layout {
 const WINDOWS: Layout = Layout {
     type_key: 0x18,
     line_counts: 0x18,
-    military_line_vtable: 0x2b20980,
-    naval_line_vtable: 0x2b20b00,
-    equipment_db_global: 0x356daf8,
-    equipment_db_vtable: 0x2addfd0,
+    military_line_vtable: 0x2d7ae48,
+    naval_line_vtable: 0x2d7afa8,
+    equipment_db_global: 0x3847980,
+    equipment_db_vtable: 0x2d5abc0,
     equipment_catalog: 0x68,
-    variant_vtable: 0x2af6480,
+    variant_vtable: 0x2d5e170,
     variant_type: 0x408,
     variant_intern: 0x18,
-    equipment_type_vtable: 0x2addeb0,
+    equipment_type_vtable: 0x2d5ac28,
 };
 /// Where a production or construction line keeps its active and damaged factories.
 pub(crate) fn line_counts(r: &Reader<'_>) -> u64 {

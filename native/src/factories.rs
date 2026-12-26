@@ -132,8 +132,9 @@ fn owned(
             }
         };
         if let Some(kind) = kind {
-            out.entry(*owner).or_default().levels[kind] +=
-                u32::from(u16::from_le_bytes(at(body, BUILDING_LEVEL)));
+            let level = i16::from_le_bytes(at(body, BUILDING_LEVEL));
+            out.entry(*owner).or_default().levels[kind] += u32::try_from(level)
+                .map_err(|_| Error::new("invalid_construction", "Negative building level"))?;
         }
     }
     // A wrong key offset would find no factory anywhere: that is a fault, not a world without industry.

@@ -805,10 +805,27 @@ fn linux() -> Result<&'static Table> {
         .map_err(|m| Error::new("layout_unmapped", m.clone()))
 }
 
-/// Table for the Windows build (HOI4 1.20.3.0, CodeView A78299FB): `scripts/pe_match.py` against the Linux
-/// executable of the same version. A key it could not place is left out and refuses.
+/// Windows bb4c. Only exact RTTI matches and fields checked on this image are included.
 const WINDOWS_TABLE: &str =
-    include_str!("../layouts/windows-A78299FB51744BA292BBCFA02B3513211.json");
+    include_str!("../layouts/windows-C60CAB4693164102A5BD8CA6E25017611.json");
+
+fn windows_table(text: &str) -> Result<Table> {
+    let table = Table::parse_table(text, true)?;
+    let metadata: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| Error::new("layout_invalid", e.to_string()))?;
+    if !crate::builds::SUPPORTED.iter().any(|b| {
+        b.system == "windows"
+            && b.build_id == table.build_id
+            && metadata["system"] == b.system
+            && metadata["sha256"] == b.sha256
+    }) {
+        return Err(Error::new(
+            "unsupported_build",
+            "Windows layout and game identity disagree",
+        ));
+    }
+    Ok(table)
+}
 
 /// The Windows table. A development build reads its working table from `HOI4_LIVE_DEV_TABLE` like on Linux.
 fn windows() -> Result<&'static Table> {
@@ -818,7 +835,7 @@ fn windows() -> Result<&'static Table> {
     }
     static TABLE: OnceLock<std::result::Result<Table, String>> = OnceLock::new();
     TABLE
-        .get_or_init(|| Table::parse_table(WINDOWS_TABLE, true).map_err(|e| e.message))
+        .get_or_init(|| windows_table(WINDOWS_TABLE).map_err(|e| e.message))
         .as_ref()
         .map_err(|m| Error::new("layout_unmapped", m.clone()))
 }
@@ -880,6 +897,17 @@ pub(crate) fn optional(abi: StringAbi, found: Result<u64>) -> Result<u64> {
 mod tests {
     use super::*;
     const VIEW: Class = Class::new("CCountryPoliticsView", 0x36511f0);
+
+    #[test]
+    fn windows_layout_requires_the_executable_digest_as_well_as_the_version() {
+        let current = windows_table(WINDOWS_TABLE).unwrap();
+        assert_eq!(
+            current.image(0x35044e8).unwrap(),
+            crate::game::WINDOWS.gs_vtable
+        );
+        let altered = WINDOWS_TABLE.replace(crate::game::WINDOWS_SHA256, "different");
+        assert!(matches!(windows_table(&altered), Err(e) if e.code == "unsupported_build"));
+    }
 
     #[test]
     fn windows_popup_list_must_be_verified_before_reading_even_an_empty_header() {

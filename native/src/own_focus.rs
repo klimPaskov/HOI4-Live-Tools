@@ -62,11 +62,11 @@ const MACOS: Layout = Layout {
 };
 /// Windows PE hoi4.exe 1.20.3.0 (MSVC): see `game::WINDOWS`.
 const WINDOWS: Layout = Layout {
-    progress_vtable: 0x28de588,
-    tree_vtable: 0x28de3f0,
-    database_global: 0x356dbb0,
-    database_vtable: 0x28de508,
-    focus_vtable: 0x28de440,
+    progress_vtable: 0x2d76010,
+    tree_vtable: 0x2d76380,
+    database_global: 0x38478c8,
+    database_vtable: 0x2d76060,
+    focus_vtable: 0x2d76248,
     tree_focuses: 0x30,
     focus_tree: 0x160,
 };

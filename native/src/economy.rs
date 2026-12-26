@@ -168,7 +168,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     let g = game::layout(&r);
     let politics = r.u64(country + g.country_politics)?;
     exact(&r, politics, base + g.politics_vtable)?;
-    if r.u64(politics + 0xc8)? != country {
+    if r.u64(politics + g.politics_owner)? != country {
         return Err(Error::new(
             "invalid_economy_owner",
             "Own politics country join required",
@@ -197,10 +197,14 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
     // `project` is the construction POOL (civilian factories left after consumer goods and
     // trade), not spare capacity: the queue's lines already use part of it. Idle = pool minus
     // the factories working on queued projects (pool 22, all 22 on lines).
-    let lines = r
-        .i32(country + 8)
-        .ok()
-        .and_then(|tag| crate::construction::lines_in(&r, base, production, tag, false).ok());
+    // The Windows pool is independent of the unverified construction queue.
+    let lines = if r.string_abi() == crate::memory::StringAbi::Msvc {
+        None
+    } else {
+        r.i32(country + 8)
+            .ok()
+            .and_then(|tag| crate::construction::lines_in(&r, base, production, tag, false).ok())
+    };
     // Projects in the queue (working or waiting): a queue deeper than the pool keeps the
     // factories busy the moment a project finishes.
     let projects_queued: Option<i64> = lines.as_ref().map(|l| l.rows.len() as i64);
@@ -213,7 +217,7 @@ pub fn snapshot(process: &dyn Process) -> Result<Value> {
             .sum()
     });
     let idle = on_construction.map(|used| (project as i64 - used).max(0));
-    let pp = raw(&r, politics + 0xe0, true)?;
+    let pp = raw(&r, politics + g.political_power, true)?;
     #[cfg(not(target_os = "macos"))]
     let shares = crate::launch::macos::topbar_shares(process);
     let (end_calls, end_bytes) = w.finish()?;
