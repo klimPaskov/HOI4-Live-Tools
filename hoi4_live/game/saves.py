@@ -125,7 +125,7 @@ def load(session, name, timeout=None):
         if popups_mod.detect(img):
             steps.append({"note": "popups open; the pause menu opens over them"})
         menu.open_esc_menu(session)
-        ui.click_text(session, r"load\s*game")
+        menu.open_load_dialog(session)
         session.sleep(2.0)
     elif scr in ("main_menu", "single_player_menu"):
         menu.main_menu_load(session)

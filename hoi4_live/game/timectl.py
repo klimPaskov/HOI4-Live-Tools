@@ -10,10 +10,11 @@ while time runs are handled by the popup policy (see game.popups).
 
 import time
 
+from .. import hotkeys
 from ..errors import ToolError
 from ..perception import popups as popups_mod
 from ..perception import topbar
-from . import console
+from . import console, mapmodes_layout
 
 
 def read_date(session, img=None):
@@ -52,46 +53,76 @@ def probe_running(session, wait=0.9, tries=5):
                                                            "after": d2.get("hoi4")}
 
 
+def toggle_clock(session, want_running, read_state, settle):
+    """The caller observed the opposite state. Wait for a queued key before considering a date-button click."""
+    want, opposite = ("running", "paused") if want_running else ("paused", "running")
+    widget = "pause_button_date_paused" if want_running else "pause_button_date"
+
+    def verified():
+        deadline = time.monotonic() + settle
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            if read_state(session) == want:
+                return True
+        return False
+
+    if hotkeys.try_action(session, "topbar", widget, verified, fallback_key="space"):
+        return True
+    state = read_state(session)
+    if state != opposite:
+        return state == want
+    return mapmodes_layout.click_button(session, "topbar", "topbar", widget, inset=(45, 12)) and verified()
+
+
 def set_paused(session, paused=True, attempts=3, settle=6.0):
-    """Toggle with Space until the state matches; verified by the speed icon. A busy game can take seconds to
-    react, so after each press the icon is watched for `settle` seconds before pressing again (a second press
-    while the first is still queued would undo it). Returns the final date dict."""
-    want = "paused" if paused else "running"
-    for _ in range(attempts):
-        running, d, ev = probe_running(session)
-        if running is None:
-            raise ToolError(topbar.month_error(ev) or "cannot read the in-game date; is a game loaded and the interface shown?", ev)
-        if running != paused:
-            return d
-        session.input.key("space")
-        t0 = time.time()
-        while time.time() - t0 < settle:
-            session.sleep(0.4)
-            state, _ = topbar.pause_state(session.grab())
-            if state == want:
-                d2, _ = read_date(session)
-                return d2 if "error" not in d2 else d
+    """Set the desired state from a confirmed clock reading and return the final date."""
+    running, d, ev = probe_running(session, tries=attempts)
+    if running is None:
+        raise ToolError(topbar.month_error(ev) or "cannot read the in-game date; is a game loaded and the interface shown?", ev)
+    if running != paused:
+        return d
+    if toggle_clock(session, not paused, lambda s: topbar.pause_state(s.grab())[0], settle):
+        d2, _ = read_date(session)
+        return d2 if "error" not in d2 else d
     running, d, ev = probe_running(session)
-    if running == paused:
+    if running is None or running == paused:
         raise ToolError(f"could not {'pause' if paused else 'unpause'} the game", ev)
     return d
 
 
 def set_speed(session, speed):
-    """Speed 1-5 through the speed keys (numpad minus down to 1, then numpad plus), verified on the speed bar
-    under the date and corrected once if a key press was dropped."""
+    """Read the speed bar, change only the missing steps and remember only an observed result."""
     speed = int(speed)
     if not 1 <= speed <= 5:
         raise ToolError("speed must be 1-5")
-    session.input.key("subtract", times=5, delay=0.06)
-    if speed > 1:
-        session.input.key("add", times=speed - 1, delay=0.06)
-    for _ in range(2):
-        session.sleep(0.4)
-        got = topbar.speed_level(session.grab())
-        if got is None or got == speed:
-            break
-        session.input.key("add" if got < speed else "subtract", times=abs(speed - got), delay=0.08)
+    def level():
+        return topbar.speed_level(session.grab())
+
+    def reached(target):
+        for _ in range(4):
+            session.sleep(0.1)
+            if level() == target:
+                return True
+        return False
+
+    got = level()
+    step = f"button_speedstep{speed}"
+    if got is not None and got != speed:
+        if hotkeys.resolve(session, "topbar", step):
+            hotkeys.try_action(session, "topbar", step, lambda: reached(speed))
+        else:
+            direction = 1 if speed > got else -1
+            action, key = ("button_speedup", "add") if direction > 0 else ("button_speeddown", "subtract")
+            for target in range(got + direction, speed + direction, direction):
+                if not hotkeys.try_action(session, "topbar", action, lambda: reached(target), fallback_key=key):
+                    break
+        got = level()
+    if got is not None and got != speed and mapmodes_layout.click_button(
+            session, "topbar", "topbar", step, inset=(12, 4)):
+        reached(speed)
+        got = level()
+    if got != speed:
+        raise ToolError("could not verify the game speed on the speed bar", {"wanted": speed, "seen": got})
     session.calibration["speed"] = speed
     return speed
 

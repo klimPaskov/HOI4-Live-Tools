@@ -1,0 +1,78 @@
+"""Verify each shortcut through the screen it controls."""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import needs
+needs.require_cv2()
+
+from hoi4_live import hotkeys
+from hoi4_live.errors import ToolError
+from hoi4_live.game import mapview, panels, timectl
+from hoi4_live.hotkey_files import binding
+
+
+def session(*controls):
+    rows = [binding(screen, widget, key, dict(kind="shortcut")) for screen, widget, key in controls]
+    return SimpleNamespace(
+        _test_hotkeys=hotkeys.Active(dict(entries=rows), {}),
+        window=SimpleNamespace(size=lambda: (1920, 1080)), park_cursor=Mock(), input=Mock(),
+        calibration={}, sleep=Mock(), grab=Mock(), cfg=SimpleNamespace())
+
+
+class DesktopKeyTests(unittest.TestCase):
+    def test_research_uses_the_players_key_even_when_the_carrier_is_off_screen(self):
+        s = session(("topbar", "technology_button_shortcut", "ctrl+w"))
+        with patch.object(panels, "current", return_value=None), patch.object(panels, "dismiss_notices"), \
+                patch.object(panels, "wait_panel", return_value="research"), patch.object(panels.time, "sleep"):
+            self.assertEqual(panels.open_panel(s, "research"), "research")
+        s.input.key.assert_called_once_with("ctrl+w")
+        self.assertEqual(s._test_hotkeys.catalogue["entries"][0]["result"], "verified")
+
+    def test_speed_moves_just_one_level_and_never_blindly_resets_the_bar(self):
+        s = session(("topbar", "button_speedup", "shift+p"))
+        with patch.object(timectl.topbar, "speed_level", side_effect=[4, 5, 5]):
+            self.assertEqual(timectl.set_speed(s, 5), 5)
+        s.input.key.assert_called_once_with("shift+p")
+        s.sleep.assert_called_once_with(.1)
+        with patch.object(timectl.topbar, "speed_level", return_value=None), self.assertRaises(ToolError):
+            timectl.set_speed(s, 3)
+        self.assertEqual(s.input.key.call_count, 1)
+
+    def test_find_honours_a_removed_binding_and_confirms_the_fallback_before_pasting(self):
+        s = session((mapview._PANEL, "open_find_view_button", ""))
+        seen = object()
+        with patch.object(mapview.mapmodes_layout, "click_button", return_value=True) as click, \
+                patch.object(mapview, "_find_open", return_value=(True, seen)), patch.object(mapview.time, "sleep"):
+            self.assertEqual(mapview._press_find(s), (True, seen))
+        click.assert_called_once_with(s, "mapmodes_interface", mapview._PANEL, "open_find_view_button")
+        s.input.key.assert_not_called()
+
+    def test_map_slot_uses_the_mod_chord_and_verifies_the_selected_sprite(self):
+        s = session((mapview._PANEL, "mapmode_button_5", "ctrl+k"))
+        layout = {"orientation": "lower_right", "position": (-600, -200),
+                  "widgets": {"F4": "mapmode_button_5"}, "variants": {"F4": [(570, 60)]}}
+        off, on = (False, (1900, 949)), (True, (1900, 949))
+        with patch.object(mapview, "layout_for", return_value=layout), patch.object(mapview.time, "sleep"), \
+                patch.object(mapview.mapmodes, "templates", return_value=object()), \
+                patch.object(mapview.mapmodes, "selected", side_effect=[off, on, on]) as selected:
+            self.assertEqual(mapview.set_mode(s, "F4"), "F4")
+            self.assertEqual(mapview.set_mode(s, "F4"), "F4")
+        self.assertEqual(selected.call_args.args[1], [(1890, 940)])
+        s.input.key.assert_called_once_with("ctrl+k")
+        s.input.click.assert_not_called()
+        self.assertEqual(s._test_hotkeys.catalogue["entries"][0]["result"], "verified")
+
+    def test_focused_text_box_makes_a_failed_map_chord_fall_back_to_the_button(self):
+        s = session((mapview._PANEL, "x", "q"))
+        layout = {"orientation": "upper_left", "position": (0, 0), "widgets": {"F1": "x"},
+                  "variants": {"F1": [(1, 2)]}}
+        off, on = (False, (18, 17)), (True, (18, 17))
+        with patch.object(mapview, "layout_for", return_value=layout), patch.object(mapview.time, "sleep"), \
+                patch.object(mapview.mapmodes, "templates", return_value=object()), \
+                patch.object(mapview.mapmodes, "selected", side_effect=[off, off, off, off, on, off, on]):
+            mapview.set_mode(s, "F1")
+            mapview.set_mode(s, "F1")
+        s.input.key.assert_called_once_with("q")
+        self.assertEqual(s.input.click.call_count, 2)
+        self.assertEqual(s._test_hotkeys.catalogue["entries"][0]["result"], "failed")

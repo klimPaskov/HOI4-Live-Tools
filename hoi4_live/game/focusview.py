@@ -13,6 +13,7 @@ Nothing here depends on where the focus sits in the tree, so it works for any tr
 import re
 import time
 
+from .. import hotkeys
 from ..desktop import clipboard, images
 from ..errors import ToolError
 from . import panels
@@ -38,7 +39,14 @@ def read_button(session, img=None):
 
 
 def open_tree(session):
-    """Open the focus tree from the politics panel. Returns the view title."""
+    """Prefer the tree shortcut. The politics panel's focus button works when it is unbound."""
+    name, title = panels.read_title(session)
+    if name == "focus_tree":
+        return title
+    if name in (None, "politics") and hotkeys.try_action(
+            session, "topbar", panels.PANEL_WIDGETS["focus_tree"],
+            lambda: panels.wait_panel(session, "focus_tree") == "focus_tree"):
+        return panels.read_title(session)[1]
     name, title = panels.read_title(session)
     if name == "focus_tree":
         return title

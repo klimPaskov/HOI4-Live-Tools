@@ -189,8 +189,9 @@ def hoi4_screen(session, args):
         data["paused"] = {"paused": True, "running": False}.get(ps)
         data["speed"] = topbar.speed_level(img)
     if st.get("panel"):
+        from ..game import panels
         data["panel"] = {"name": st["panel"], "title": st.get("panel_title"),
-                         "toggle_key": screen_mod.PANEL_KEYS.get(st["panel"])}
+                         "toggle_key": panels.panel_key(session, st["panel"])}
     if st.get("window"):
         data["window"] = st["window"]
     found = popups_mod.detect(img)

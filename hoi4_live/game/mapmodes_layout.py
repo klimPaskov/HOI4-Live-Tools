@@ -6,6 +6,7 @@ panel ships its own copy of that file; the last enabled mod holding one wins, an
 fallback. The result replaces the vanilla constants of mapview.py. When nothing can be read the caller keeps them.
 """
 
+import functools
 import os
 import re
 
@@ -71,22 +72,73 @@ def _num(d, key):
         return None
 
 
-def parse(text):
-    """{"orientation", "position": (x, y), "buttons": {"F1": (x, y)}} of the map mode window, or None."""
+def _roots(text):
     toks = _tokens(text)
     i = 0
     n = len(toks)
     while i < n:
         if i + 2 < n and toks[i + 1] == ("p", "=") and toks[i + 2] == ("p", "{"):
             props, children, j = _parse_block(toks, i + 3)
-            top = [(toks[i][1].lower(), props, children)]
-            found = _find_window(top)
-            if found:
-                return found
+            yield toks[i][1].lower(), props, children
             i = j
         else:
             i += 1
-    return None
+
+
+def parse(text):
+    """{"orientation", "position": (x, y), "buttons": {"F1": (x, y)}} of the map mode window, or None."""
+    return _find_window(_roots(text))
+
+
+@functools.lru_cache(maxsize=3)
+def _button_positions(text, root, w, h):
+    """Clickable controls at GUI scale 1. Ignore ambiguous names and unsupported anchors."""
+    out = {}
+
+    def visit(blocks, ox, oy, width, height, inside=False):
+        for kind, props, children in blocks:
+            name = props.get("name")
+            if not inside and name != root:
+                visit(children, ox, oy, width, height)
+                continue
+            pos = props.get("position") or {}
+            if not isinstance(pos, dict):
+                continue
+            x, y = _num(pos, "x"), _num(pos, "y")
+            if x is None or y is None:
+                continue
+            rel = origin({"position": (x, y), "orientation": str(props.get("orientation", "upper_left")).lower()},
+                         width, height)
+            if rel is None:
+                continue
+            x, y = ox + rel[0], oy + rel[1]
+            if kind == "containerwindowtype":
+                size = props.get("size") or {}
+                if isinstance(size, dict):
+                    visit(children, x, y, _num(size, "width") or width, _num(size, "height") or height, True)
+            elif kind in ("buttontype", "guibuttontype") and isinstance(name, str):
+                out[name] = None if name in out else (x, y)
+
+    visit(_roots(text), 0, 0, w, h)
+    return out
+
+
+def click_button(session, file, root, action, inset=(12, 12)):
+    """Use only the active GUI file and a unique, on-screen button. The caller verifies the result."""
+    from .. import hotkeys
+    text = hotkeys.gui_text(session, "interface/" + file + ".gui")
+    if not text:
+        return False
+    w, h = session.window.size()
+    pos = _button_positions(text, root, w, h).get(action)
+    if not pos:
+        return False
+    x, y = pos[0] + inset[0], pos[1] + inset[1]
+    if not (0 <= x < w and 0 <= y < h):
+        return False
+    session.input.click(x, y)
+    session.park_cursor()
+    return True
 
 
 def _find_window(blocks):
@@ -96,28 +148,43 @@ def _find_window(blocks):
             x, y = _num(pos, "x"), _num(pos, "y")
             if x is None or y is None:
                 return None
-            buttons = {}
-            _collect(children, 0, 0, buttons)
+            buttons, widgets, variants = {}, {}, {}
+            _collect(children, 0, 0, buttons, widgets, variants)
             if not buttons:
                 return None
             return {"orientation": str(props.get("orientation", "upper_left")).lower(), "position": (x, y),
-                    "buttons": buttons}
+                    "buttons": buttons, "widgets": widgets, "variants": variants}
         found = _find_window(children)
         if found:
             return found
     return None
 
 
-def _collect(children, ox, oy, out):
+def _collect(children, ox, oy, out, widgets, variants):
     for kind, props, sub in children:
         pos = props.get("position") if isinstance(props.get("position"), dict) else {}
         x, y = _num(pos, "x") or 0, _num(pos, "y") or 0
         if kind == "containerwindowtype":
-            _collect(sub, ox + x, oy + y, out)
+            _collect(sub, ox + x, oy + y, out, widgets, variants)
         elif kind in ("buttontype", "guibuttontype"):
-            key = str(props.get("shortcut", "")).strip()
-            if re.fullmatch(r"F\d{1,2}", key, re.I) and key.upper() not in out:
-                out[key.upper()] = (ox + x, oy + y)
+            widget = str(props.get("name", ""))
+            if widget.endswith("_s"):
+                continue                      # selected sprite of this same control
+            key = str(props.get("shortcut", "")).strip().upper()
+            slot = re.fullmatch(r"mapmode_button_(\d+)", widget)
+            if slot:
+                # F1..F10 remain the public slot names even if a mod uses a non-function key.
+                number = int(slot[1])
+                if number == 4 or number > 11:
+                    continue                  # optional extra mode, found by its tooltip
+                key = "F%d" % (number if number < 4 else number - 1)
+            if re.fullmatch(r"F\d{1,2}", key):
+                xy = ox + x, oy + y
+                out.setdefault(key, xy)
+                widgets.setdefault(key, widget)
+                candidates = variants.setdefault(key, [])
+                if xy not in candidates:
+                    candidates.append(xy)
 
 
 def origin(layout, w, h):
