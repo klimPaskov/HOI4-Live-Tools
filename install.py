@@ -1209,6 +1209,16 @@ def cmd_install(args, out, from_release=False):
                 return EXIT_OK
             if from_release and previous and previous.get("version") == version and not args.version:
                 out.info(f"HOI4 Live Tools {version} is the latest release; installing it again")
+            # A staged release may have reached a different platform first. Keep
+            # an existing server, native reader and registrations together until
+            # the matching archive is published. A local archive stays explicit.
+            if args.native == "auto":
+                target, _ = native_target()
+                if target and f"{NATIVE_BINARY}-{version}-{target}.tar.gz" not in sums:
+                    raise InstallError(
+                        f"The {target} runtime is not listed in release {version}. "
+                        "Nothing was changed. Retry when the runtime for this computer is available.",
+                        EXIT_NATIVE)
             work = tempfile.mkdtemp(prefix="hoi4live_dl_")
             src = fetch_payload(version, sums, work, out)
             if read_version(src) != version:
@@ -1385,6 +1395,8 @@ def cmd_start(args, out):
         argv.append("--vanilla")
     if args.test:
         argv.append("--test")
+    if getattr(args, "hotkeys", None):
+        argv += ["--hotkeys", os.path.abspath(os.path.expanduser(args.hotkeys))]
     return run_app_module(prefix, argv, "start")
 
 
@@ -1550,6 +1562,7 @@ def build_parser():
     mods.add_argument("--playset", metavar="FILE", help="start: use this dlc_load.json and its mod descriptors")
     mods.add_argument("--vanilla", action="store_true", help="start: use an empty playset")
     parser.add_argument("--test", action="store_true", help="start: explicitly enable test reads for this game")
+    parser.add_argument("--hotkeys", metavar="FILE", help="start --test: JSON list of temporary GUI shortcuts")
     parser.add_argument("--wait", type=int, default=None, help="play: minutes to wait for the game (default 15)")
     parser.add_argument("--idle-pause", dest="idle_pause", type=int, default=None, metavar="MINUTES",
                         help="play: pause the game after this many minutes without a call from the agent (0: never)")

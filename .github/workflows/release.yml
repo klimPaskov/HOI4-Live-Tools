@@ -12,6 +12,11 @@ on:
       tag:
         description: 'Release tag, v<version> (must match the version in the sources), e.g. v1.5.0-beta.1'
         required: true
+      platforms:
+        description: Native readers verified for this draft
+        type: choice
+        options: [windows, windows-macos, windows-linux, all]
+        default: windows
 permissions:
   contents: read
 env:
@@ -22,6 +27,10 @@ env:
 jobs:
   python:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      platforms: ${{ steps.targets.outputs.platforms }}
+      pending: ${{ steps.targets.outputs.pending }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,6 +38,11 @@ jobs:
           python-version: '3.13'
       - name: Tag matches the package version
         run: test "v$(python -c 'import install; print(install.read_version("."))')" = "$TAG"
+      - name: Select the verified readers
+        id: targets
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'windows' }}
+        run: python scripts/release_targets.py "$PLATFORMS" >> "$GITHUB_OUTPUT"
       - run: python scripts/build_release.py --out dist
       - uses: actions/upload-artifact@v4
         with:
@@ -36,18 +50,10 @@ jobs:
           path: dist/hoi4-live-tools-*.zip
 
   native:
+    needs: python
     strategy:
       fail-fast: true
-      matrix:
-        include:
-          # 22.04 keeps the glibc floor at 2.35 for older WSL and desktop distributions.
-          - os: ubuntu-22.04
-            platform: linux-x86_64
-          - os: windows-latest
-            platform: windows-x86_64
-          # The ScreenCaptureKit recorder needs the macOS 15 SDK.
-          - os: macos-15
-            platform: macos-arm64
+      matrix: ${{ fromJSON(needs.python.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -130,13 +136,17 @@ jobs:
           python scripts/pin_installer_version.py dist "${TAG#v}"
       - name: SHA256SUMS
         working-directory: dist
+        env:
+          PLATFORMS: ${{ needs.python.outputs.platforms }}
         run: |
-          for platform in windows-x86_64 linux-x86_64 macos-arm64; do
+          for platform in $PLATFORMS; do
             test -s "hoi4-live-native-${TAG#v}-$platform.tar.gz"
           done
+          test "$(ls -1 hoi4-live-native-*.tar.gz | wc -l)" -eq "$(wc -w <<< "$PLATFORMS")"
           sha256sum hoi4-live-tools-*.zip hoi4-live-native-*.tar.gz install.py install.sh install.ps1 > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: The one-line installer installs this release from the built files
+        if: contains(needs.python.outputs.platforms, 'linux-x86_64')
         run: |
           HOI4_LIVE_RELEASE_BASE="$PWD/dist" sh dist/install.sh --prefix "$RUNNER_TEMP/prefix" --home "$RUNNER_TEMP/home" \
             --register none --skip-selftest
@@ -153,11 +163,17 @@ jobs:
             dist/install.ps1
             dist/SHA256SUMS.txt
       - name: Release notes from the changelog
+        env:
+          PENDING: ${{ needs.python.outputs.pending }}
         run: |
           version="${TAG#v}"
           awk -v v="$version" '$0 ~ "^## "v" " {on=1; next} on && /^(## |### Native runtime)/ {exit} on {print}' CHANGELOG.md > notes.md
           test -s notes.md
           {
+            if [ -n "$PENDING" ]; then
+              echo
+              echo "$PENDING"
+            fi
             echo
             echo "Full list of changes: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/CHANGELOG.md)."
             echo

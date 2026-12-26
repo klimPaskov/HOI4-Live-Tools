@@ -24,6 +24,7 @@ import helpers  # noqa: F401
 sys.path.insert(0, os.path.join(helpers.ROOT, "scripts"))
 import install  # noqa: E402
 import build_release  # noqa: E402
+import release_targets  # noqa: E402
 
 VERSION = install.read_version(helpers.ROOT)
 FAKE_NATIVE = """#!/bin/sh
@@ -649,6 +650,32 @@ class FlowTests(Sandbox):
         code, text = self.run_main("update", *self.ARGS)
         self.assertEqual(code, install.EXIT_NATIVE)
         self.assertIn("not listed", text)
+
+    def test_windows_only_release_preserves_a_linux_install(self):
+        windows = release_targets.selection("windows")
+        self.assertEqual(json.loads(windows["matrix"])["include"],
+                         [{"os": "windows-latest", "platform": "windows-x86_64"}])
+        self.assertEqual(windows["pending"], "The macOS and Linux runtimes will follow.")
+        self.assertEqual(release_targets.selection("windows-macos")["pending"], "The Linux runtime will follow.")
+        self.assertFalse(release_targets.selection("all")["pending"])
+        self.publish()
+        names = [f"hoi4-live-tools-{VERSION}.zip", f"hoi4-live-native-{VERSION}-{windows['platforms']}.tar.gz"]
+        self.write_sums(names)
+        os.makedirs(os.path.join(self.prefix, "native"))
+        with open(os.path.join(self.prefix, "install.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": "1.5.2", "native": {"status": "installed"}}, f)
+        reader = os.path.join(self.prefix, "native", "hoi4-live-native")
+        with open(reader, "wb") as f:
+            f.write(b"previous")
+        with mock.patch.object(install, "native_target", return_value=("linux-x86_64", None)), \
+                mock.patch.object(install, "stage_app") as stage:
+            code, text = self.run_main("update", *self.ARGS)
+        self.assertEqual(code, install.EXIT_NATIVE, text)
+        self.assertIn("linux-x86_64", text)
+        stage.assert_not_called()
+        self.assertEqual(self.record()["version"], "1.5.2")
+        with open(reader, "rb") as f:
+            self.assertEqual(f.read(), b"previous")
 
     def test_native_can_be_skipped_and_status_reports_the_install(self):
         self.publish(native=False)
