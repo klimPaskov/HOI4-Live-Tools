@@ -31,9 +31,9 @@ def hoi4_status(session, args):
     data = {
         "server_version": __version__,
         "mode": session.mode,
-        "session_kind": "campaign" if session.mode == "campaign" else "testing",
+        "session_kind": "testing" if session.mode == "test" else session.mode,
         "test_marks": list(getattr(session, "test_marks", [])),
-        # a clean FAIR/META run is a campaign's property: None (not applicable) in testing
+        # A clean FAIR/META run applies only to a campaign.
         "clean_run": (not getattr(session, "test_marks", [])) if session.mode == "campaign" else None,
         "play_policy": session.play_policy.summary() if hasattr(session, "play_policy") else None,
         "game": {"running": bool(hwnd), "pids": process.running_pids(cfg["window"]["process_name"]),
