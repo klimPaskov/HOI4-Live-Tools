@@ -175,7 +175,11 @@ Downloads and docs for all HOI4 Factory tools are on [hoi4factory.app](https://h
 
 ### From the command line
 
-You need Python 3.9 or newer and an MCP client. macOS and Linux:
+You need Python 3.9 or newer and an MCP client. **1.6.0 starts on Windows** for the
+1.20.3.0.bb4c open beta (9926). On macOS and Linux, keep your current installation until the
+[release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest) lists your platform archive.
+
+On macOS and Linux, once your archive is listed, run the following command.
 
 ```sh
 curl -fsSL https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest/download/install.sh | sh
@@ -238,13 +242,14 @@ Every system and client, step by step: [Install](docs/INSTALL.md). Windows usage
 | Runtime | Native runtime, over 200 tools | Python server with native reads and screen controls | Native reader with its own [launcher](docs/OWNED_LINUX_LAUNCHER.md) |
 | Mod testing | yes | yes, including your launcher playset | read the game with your selected mods |
 | Campaigns (`hoi4-live play`) | yes | through the Python server | no |
-| Game version for native reads | 1.20.3.0 (build A7252CC4) | 1.20.3.0 (x86_64) | 1.20.3.0 (x86_64) |
+| Game version for native reads | See the [build list](docs/GAME_VERSIONS.md) | 1.20.3.0.bb4c (9926, x86_64) | See the [build list](docs/GAME_VERSIONS.md) |
 
 On **Windows**, start a single-player game normally and ask the agent for the date or your factory counts.
 The installed server reads them directly when it recognizes the game. It still uses the window to click buttons,
 and can read the clock from the screen if an update changes the executable.
 For a mod test, [turn on test mode](docs/MOD_TESTING.md#switch-test-mode-on) and ask for the new country's
 factories, the text and choices of an open event, and the script flags left by your answer.
+Use [shortcuts in test mode](docs/MOD_TESTING.md#test-shortcuts) to see the keys your playset uses.
 
 On **Linux**, close Steam and run `hoi4-live start` on your local X display. Load a single-player game,
 then ask the registered `hoi4-live` server for `hoi4_overview`. Use `hoi4-live start --test` for script flags

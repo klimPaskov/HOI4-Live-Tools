@@ -4,11 +4,15 @@ This page covers [HOI4 Live Tools 1.6.0](INSTALL.md) and the game records behind
 
 ## Platforms
 
+The 1.6.0 rollout starts with Windows. The table describes what each platform does when its archive
+is available. On macOS and Linux, check the [release assets](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest)
+before upgrading. The earlier beta has a separate [verification record](dev/PORTING_STATUS.md).
+
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
 | Runtime | Native runtime | Python server with native reads and screen controls | Native supervisor and reader |
 | Tools | over 200 ([reference](TOOL_REFERENCE.md)) | [Windows tools](tools.md) | [Linux reads](OWNED_LINUX_LAUNCHER.md#test-your-mod) |
-| Native game build | 1.20.3.0 (build A7252CC4) | 1.20.3.0 | 1.20.3.0 |
+| Native game build | [macOS builds](GAME_VERSIONS.md) | 1.20.3.0.bb4c (9926) | [Linux builds](GAME_VERSIONS.md) |
 | Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | yes: `hoi4-live` |
 | `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
 | Mod testing ([test mode](MOD_TESTING.md#switch-test-mode-on)) | console, effects, events, trigger checks, screenshots, logs and native reads | launcher playset, console, events, trigger and focus checks, localisation sweep, `error.log`, saves and native reads | launch with a playset, read open events, script flags, variables and state ownership |

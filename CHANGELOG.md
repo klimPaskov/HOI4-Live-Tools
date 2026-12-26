@@ -1,22 +1,22 @@
 # Changelog
 
-## 1.6.0 - 2026-12-25
+## 1.6.0 - 2026-12-26
 
-### Native reads on Windows and Linux
+### Read a running Windows game
 
-On Windows the desktop server can read an existing single-player game of Hearts of Iron IV 1.20.3.0.
-The installer puts the reader beside the server. The server still uses the keyboard and mouse for actions.
-On Linux, `hoi4-live start` launches a private game with your enabled mods. Your registered client
-connects to it automatically. Use `hoi4-live start --test` for script checks.
+Start a single-player game of Hearts of Iron IV **1.20.3.0.bb4c (9926)** as usual. On x86_64 Windows,
+the installer puts a native reader beside the desktop server. The server reads the game directly and
+still uses the keyboard and mouse for actions. If you have 1.5.2, run the Windows installer again.
 
 - Ask for the player, date, pause state, speed, factory counts, political power, stability, war support,
   division count or number of research slots. The server labels the source of each observation.
-- Both readers report completed technology IDs, division locations and factory levels in owned states.
-  In test mode you can compare countries and read script flags and variables. On Windows, use
-  `hoi4_memory {"query":"events"}` while the event is open. On Linux, use `hoi4_events`.
-- Linux also reports the current research projects, technology levels, active focus and completed focuses.
+- In test mode you can compare countries and read script flags and variables. Ask for
+  `hoi4_memory {"query":"events"}` while an event is open to see its text and choices.
 - An unknown executable or a change during a read can cause the reader to refuse a sample. The Windows
   clock and state tools can still use their regular sources. A direct native query explains a refusal.
+- The desktop server looks up shortcuts in the active playset and keyboard profile. It checks the
+  result before remembering a key. Test runs can assign unused keys in a private profile.
+- A private Windows installation with `--home` keeps its command shortcut in that home.
 
 ## 1.5.2 - 2026-12-25
 

@@ -4,14 +4,16 @@
 
 | Release | State | What it gives you |
 | --- | --- | --- |
-| **1.6.0** | **this version** | Native reads for 1.20.3.0 on Windows and Linux. The Windows server uses the reader automatically. The Linux client connects to the game started by `hoi4-live start`. |
+| **1.6.0** | **this version** | The Windows server uses the native reader automatically on 1.20.3.0.bb4c (9926). Check the release assets for other platforms. |
 | **1.5.2** (25 December 2026) | the previous release | The Python server plots industry over a test run with `hoi4_economy_graph`. It also fixes Windows display detection, log reading and updates. The native runtime is unchanged. |
 | **1.5.1** (23 December 2026) | an older release | the code of 1.5.0 unchanged: only names, links and documentation lines differ |
 | **1.5.0** (20 December 2026) | an older release | play mode by default, and test mode with its test tools; the Python server for Windows, which reads HOI4 **1.20.3.0** from the screen; the native runtime for HOI4 **1.20.3.0** on macOS (Apple silicon, build A7252CC4) and HOI4 **1.20.1.0** on Linux x86_64; the in-game command module (macOS) |
 | **1.4.2** (14 November 2026) | an older release | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1**, so it refuses HOI4 1.20 |
 
-Version 1.6.0 supports HOI4 1.20.3.0 on macOS, Windows and Linux. See
-[Game versions](GAME_VERSIONS.md) for the exact builds and the Windows mod test of 23 December.
+**Check your platform before upgrading.** Windows is first. On macOS and Linux, keep your existing version
+until the [release](https://github.com/hoopsmc/HOI4-Live-Tools/releases/latest) includes the matching native
+archive. The new installer checks the list of archives before replacing an older installation.
+See [Game versions](GAME_VERSIONS.md) for the exact builds.
 The commands below install the latest published release. Instructions for 1.4.2 are at the
 [end of this page](#the-older-release-142).
 
@@ -35,6 +37,8 @@ The server starts in **play mode**, which refuses the console, effects, events a
 [Play a campaign](CAMPAIGN_GUIDE.md).
 
 ### macOS
+
+Use these steps when the release includes `macos-arm64`.
 
 **You need:** a Mac with Apple silicon (M1 or later), Hearts of Iron IV **1.20.3.0** from Steam, Python 3.9+
 (python.org, or Apple's command-line tools: `xcode-select --install`), about 16 GB of memory, and a display that can
@@ -95,7 +99,7 @@ See [Windows usage and configuration](LEGACY_WINDOWS_USAGE.md).
 
 ### Linux
 
-The x86_64 native runtime reads HOI4 1.20.3.0. It starts the game as your user and registers the
+Use these steps when the release includes `linux-x86_64`. The native runtime starts the game as your user and registers the
 `hoi4-live` server with your coding client.
 
 **Install:**

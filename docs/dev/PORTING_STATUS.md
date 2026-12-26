@@ -5,7 +5,9 @@ platform, which of its tools exist, compile, have a memory layout for the curren
 and were last proven against the running game, and what is left to finish each port. It is kept
 current by hand; the check in `tests/test_xlayout_coverage.py` keeps the Linux layout list honest.
 
-The release targets HOI4 1.20.3.0 on all three platforms. The source keys still refer to the canonical
+The Windows 1.6.0 reader targets 1.20.3.0.bb4c (9926). The December 24 and 25 measurements below
+cover the earlier ffbb executable. They cannot establish field support on a later build.
+The source keys still refer to the canonical
 macOS 1.19.4.1 build. The release workflow generates the macOS variant with
 `scripts/macos_build_variant.py` and `native/layouts/migrations/macos-DFA875A5-to-A7252CC4.json`.
 Linux and Windows each use a separate table for the exact executable. All three builds keep the same
@@ -20,7 +22,7 @@ The [full reference](../TOOL_REFERENCE.md) includes the macOS command tools.
 |---|---|---|---|
 | Client entry | Native server with game commands | Native reader for a supervised game | Python desktop server with a native reader for the running game |
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
-| Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0: 98 of 99 image keys, 572 of 654 field keys the sources use | 1.20.3.0: 215 of 218 image keys, 1,974 of 3,371 fields of the Linux table; the core layouts complete |
+| Memory layout | 1.19.4.1, native (the canonical values) | 1.20.3.0.ffbb, 98 of 99 image keys, 572 of 654 field keys the sources use | [Dedicated bb4c layout](../GAME_VERSIONS.md#windows) |
 | Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested; a file-driven probe (development builds only, `dev-table`) bound, activated, clicked, typed and scrolled in the live game, left drag partly, right drag not shown; not wired into the product tools |
 | Last proven live | continuously | 24 December 2026 on 1.20.3.0: the core reads ([below](#live-check-on-24-december-2026-12030)); 5 November 2026 on 1.19.4.1: 104 tools verified, 11 refusal-only, 8 not reached | [25 December 2026 on 1.20.3.0](#windows), including a second reader, state ownership, script flags and variables |
 
